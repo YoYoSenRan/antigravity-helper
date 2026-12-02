@@ -1,4 +1,8 @@
-import { parseContextSnapshot, type ContextSnapshot } from '../../shared/context.ts';
+import {
+  parseContextSnapshot,
+  parseSessionPerfSnapshot,
+  type ContextSnapshot,
+} from '../../shared/context.ts';
 import { cleanModelLabel } from '../../shared/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -17,6 +21,10 @@ export const SELECTORS = {
   sidebarSpinner: '[data-testid="status-loading-spinner"]',
   sidebarUnreadDot: '[data-testid="status-unread-dot"]',
   sidebarIdleTime: '[data-screenshot-volatile="true"]',
+  overviewPanelHost: '[data-testid="overview-panel-host"]',
+  overviewPanelCard:
+    '[data-testid="overview-panel-host-gutter"], [data-testid="overview-panel-host-sibling"], [data-testid="overview-panel-host-overlay"]',
+  hoverCardPopup: '[data-hover-card-popup]',
   composerEditors: [
     '[role="combobox"][contenteditable="true"]',
     '[aria-label="Message input"]',
@@ -33,6 +41,7 @@ export const SELECTORS = {
     'button[aria-label*="Stop generating" i]',
   ],
   agentLoading: '[data-testid="agent-loading"]',
+  overviewPanel: '[data-testid="overview-panel"]',
 } as const;
 
 const ACTIVE_STEP_STATUSES = new Set<unknown>([
@@ -139,15 +148,16 @@ interface ReactFiberNode {
       next?: unknown;
     } | null;
   } | null;
-  memoizedProps?: {
-    cascadeId?: unknown;
-    value?: Record<string, unknown> & {
+    memoizedProps?: {
       cascadeId?: unknown;
-      core?: HostCore;
-      store?: unknown;
+      panelScope?: { cascadeId?: unknown } | null;
+      value?: Record<string, unknown> & {
+        cascadeId?: unknown;
+        core?: HostCore;
+        store?: unknown;
+      };
+      ['aria-label']?: string;
     };
-    ['aria-label']?: string;
-  };
 }
 
 function getReactFiber(el: Element): ReactFiberNode | null {
@@ -563,6 +573,44 @@ export function findHostReduxStore(anchor?: Element | null): HostReduxStore | nu
 }
 
 /**
+ * Resolves the conversation UUID bound to a specific DOM element (such as a hover card popup
+ * or overview panel host) by checking data attributes and walking its React Fiber return chain.
+ */
+export function findCascadeIdFromElement(el: Element | null | undefined): string | null {
+  if (!el) return null;
+  try {
+    const attr =
+      el.getAttribute('data-cascade-id')?.trim() ||
+      el.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim() ||
+      '';
+    if (attr && UUID_RE.test(attr)) return attr.toLowerCase();
+
+    let fiber = getReactFiber(el);
+    for (let i = 0; fiber && i < 60; i++, fiber = fiber.return ?? null) {
+      const cid = fiber.memoizedProps?.cascadeId ?? fiber.memoizedProps?.value?.cascadeId;
+      if (typeof cid === 'string' && UUID_RE.test(cid.trim())) {
+        return cid.trim().toLowerCase();
+      }
+      let dep = fiber.dependencies?.firstContext as
+        | { memoizedValue?: unknown; next?: unknown }
+        | null
+        | undefined;
+      for (let d = 0; dep && d < 12; d++) {
+        const val = dep.memoizedValue as { cascadeId?: unknown } | null | undefined;
+        if (val && typeof val === 'object' && typeof val.cascadeId === 'string') {
+          const trimmed = val.cascadeId.trim();
+          if (UUID_RE.test(trimmed)) return trimmed.toLowerCase();
+        }
+        dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+      }
+    }
+  } catch {
+    // Ignore transient DOM/Fiber states.
+  }
+  return null;
+}
+
+/**
  * Resolves the active conversation UUID bound to the visible composer (never picks background tabs).
  */
 export function getActiveConversationId(composerBox?: HTMLElement | null): string | null {
@@ -586,6 +634,36 @@ export function getActiveConversationId(composerBox?: HTMLElement | null): strin
     // Ignore transient DOM states during route switches.
   }
   return null;
+}
+
+/**
+ * Resolves the conversation UUID bound to a specific Overview panel element.
+ */
+export function getOverviewConversationId(panelEl?: Element | null): string | null {
+  try {
+    if (panelEl) {
+      const domAttr = panelEl.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim();
+      if (domAttr && UUID_RE.test(domAttr)) return domAttr;
+
+      let fiber = getReactFiber(panelEl);
+      for (let i = 0; fiber && i < 100; i++, fiber = fiber.return ?? null) {
+        const props = fiber.memoizedProps;
+        const candidates = [
+          props?.cascadeId,
+          props?.panelScope?.cascadeId,
+          props?.value?.cascadeId,
+        ];
+        for (const candidate of candidates) {
+          if (typeof candidate === 'string' && UUID_RE.test(candidate.trim())) {
+            return candidate.trim();
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore transient DOM/fiber states during route switches.
+  }
+  return getActiveConversationId(findToolbarMount()?.composerBox ?? null);
 }
 
 /**
@@ -657,7 +735,8 @@ export function readContextFromProvider(provider: AgentStateProvider): ContextSn
       }
     }
 
-    return parseContextSnapshot(state.contextWindowUsage, latestUsage);
+    const perf = parseSessionPerfSnapshot(steps);
+    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf);
   } catch {
     return null;
   }

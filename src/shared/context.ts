@@ -14,6 +14,20 @@ export interface ContextCategoryBucket {
   items: ContextTokenItem[];
 }
 
+export interface SessionPerfSnapshot {
+  avgTps: number | null;
+  latestTps: number | null;
+  avgTtftSec: number | null;
+  rateSamples: number;
+  cacheHitRate: number | null;
+  cacheReadTokens: number;
+  totalInputTokens: number;
+  uncachedInputTokens: number;
+  cacheWriteTokens: number;
+  cacheRequests: number;
+  cacheWarn: boolean;
+}
+
 export interface ContextSnapshot {
   usedTokens: number;
   maxTokens: number;
@@ -22,7 +36,15 @@ export interface ContextSnapshot {
   level: ContextLevel;
   compacted: boolean;
   categories: ContextCategoryBucket[];
+  perf?: SessionPerfSnapshot | null;
 }
+
+const MIN_RATE_STREAM_SEC = 1;
+const MAX_SANE_TPS = 5000;
+const CACHE_WARN_MIN_INPUT_TOKENS = 20_000;
+const CACHE_WARN_THRESHOLD = 0.5;
+const INACTIVE_STEP_STATUS_NUMS = new Set<number>([1, 2, 4, 5, 6, 7, 8, 9, 11, 12]);
+const INACTIVE_STEP_STATUS_RE = /PENDING|RUNNING|GENERATING|WAITING|QUEUED|INVALID|CLEARED|CANCEL|ERROR|INTERRUPT/i;
 
 interface RawCategoryMeta {
   key: ContextCategoryKey;
@@ -81,6 +103,221 @@ export function formatTokenCount(tokens: number): string {
     return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
   }
   return String(n);
+}
+
+/**
+ * Formats output throughput concisely (integer at >=10 tok/s, 1 decimal below 10).
+ */
+export function formatTps(tps: number): string {
+  if (!Number.isFinite(tps) || tps <= 0) return '0';
+  return tps >= 10 ? String(Math.round(tps)) : tps.toFixed(1);
+}
+
+/**
+ * Formats latency/duration in seconds concisely (1 decimal below 10s, integer at >=10s).
+ */
+export function formatDurationSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
+  return sec >= 10 ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`;
+}
+
+function parseTimestampSec(value: unknown): number | null {
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms >= 0 ? ms / 1000 : null;
+  }
+  if (!isRecord(value)) return null;
+  if (value.seconds === undefined && value.nanos === undefined) return null;
+  const whole = value.seconds === undefined ? 0 : parseNonNegInt(value.seconds);
+  const nanos = value.nanos === undefined ? 0 : parseNonNegInt(value.nanos);
+  if (whole === null || nanos === null || nanos >= 1_000_000_000) return null;
+  const sec = whole + nanos / 1_000_000_000;
+  return Number.isFinite(sec) ? sec : null;
+}
+
+function isInactiveStepStatus(status: unknown): boolean {
+  if (status === undefined || status === null) return false;
+  if (typeof status === 'number' || typeof status === 'bigint') {
+    return INACTIVE_STEP_STATUS_NUMS.has(Number(status));
+  }
+  return INACTIVE_STEP_STATUS_RE.test(String(status));
+}
+
+function extractStepModelKey(
+  metadata: Record<string, unknown>,
+  usage: Record<string, unknown>
+): string | null {
+  const raw = usage.model ?? metadata.generatorModel;
+  if (typeof raw === 'number' || typeof raw === 'bigint') {
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n > 0 ? String(n) : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed && trimmed !== '0' ? trimmed : null;
+  }
+  return null;
+}
+
+function extractUsageDedupKey(usage: Record<string, unknown>): string | null {
+  const provider = usage.apiProvider !== undefined && usage.apiProvider !== null
+    ? String(usage.apiProvider)
+    : '';
+  if (typeof usage.responseId === 'string' && usage.responseId.trim()) {
+    return `r:${provider}:${usage.responseId.trim()}`;
+  }
+  if (typeof usage.messageId === 'string' && usage.messageId.trim()) {
+    return `m:${provider}:${usage.messageId.trim()}`;
+  }
+  return null;
+}
+
+function hasConflictingRetryUsage(
+  metadata: Record<string, unknown>,
+  usage: Record<string, unknown>
+): boolean {
+  if (!Array.isArray(metadata.retryInfos) || metadata.retryInfos.length <= 1) return false;
+  const attempts = metadata.retryInfos.filter(
+    (info): info is { usage: Record<string, unknown> } =>
+      isRecord(info) && isRecord(info.usage)
+  );
+  if (attempts.length <= 1) return false;
+  const targetOut = parseNonNegInt(usage.outputTokens);
+  return attempts.some((info) => parseNonNegInt(info.usage.outputTokens) !== targetOut);
+}
+
+/**
+ * Computes recent-window throughput (tok/s) and cache hit rate from in-memory trajectory steps.
+ * Scopes statistics to the latest executed model in the slice to avoid mixing different models.
+ */
+export function parseSessionPerfSnapshot(rawSteps: unknown): SessionPerfSnapshot | null {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
+
+  interface EligibleStep {
+    metadata: Record<string, unknown>;
+    usage: Record<string, unknown>;
+    modelKey: string | null;
+  }
+
+  const eligible: EligibleStep[] = [];
+  for (const rawStep of rawSteps) {
+    if (!isRecord(rawStep)) continue;
+    if (isInactiveStepStatus(rawStep.status)) continue;
+    const metadata = isRecord(rawStep.metadata) ? rawStep.metadata : null;
+    const usage = metadata && isRecord(metadata.modelUsage) ? metadata.modelUsage : null;
+    if (!metadata || !usage) continue;
+    eligible.push({
+      metadata,
+      usage,
+      modelKey: extractStepModelKey(metadata, usage),
+    });
+  }
+  if (eligible.length === 0) return null;
+
+  let activeModelKey: string | null = null;
+  for (let i = eligible.length - 1; i >= 0; i--) {
+    if (eligible[i].modelKey !== null) {
+      activeModelKey = eligible[i].modelKey;
+      break;
+    }
+  }
+
+  const seenIds = new Set<string>();
+  let sumOutput = 0;
+  let sumStreamSec = 0;
+  let rateSamples = 0;
+  let latestTps: number | null = null;
+  let sumTtftSec = 0;
+  let ttftSamples = 0;
+
+  let uncachedInputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let totalInputTokens = 0;
+  let cacheRequests = 0;
+
+  for (const entry of eligible) {
+    if (activeModelKey !== null && entry.modelKey !== activeModelKey) continue;
+
+    const dedupKey = extractUsageDedupKey(entry.usage);
+    if (dedupKey) {
+      if (seenIds.has(dedupKey)) continue;
+      seenIds.add(dedupKey);
+    }
+
+    const input = parseNonNegInt(entry.usage.inputTokens);
+    const read =
+      entry.usage.cacheReadTokens === undefined
+        ? 0
+        : parseNonNegInt(entry.usage.cacheReadTokens);
+    const write =
+      entry.usage.cacheWriteTokens === undefined
+        ? 0
+        : parseNonNegInt(entry.usage.cacheWriteTokens);
+    if (input !== null && read !== null && write !== null) {
+      const reqTotal = input + read + write;
+      if (Number.isSafeInteger(reqTotal) && reqTotal >= 0) {
+        uncachedInputTokens += input;
+        cacheReadTokens += read;
+        cacheWriteTokens += write;
+        totalInputTokens += reqTotal;
+        cacheRequests++;
+      }
+    }
+
+    if (hasConflictingRetryUsage(entry.metadata, entry.usage)) continue;
+
+    const rawOut = parseNonNegInt(entry.usage.outputTokens);
+    const respOut = parseNonNegInt(entry.usage.responseOutputTokens);
+    const thinkOut = parseNonNegInt(entry.usage.thinkingOutputTokens);
+    const outputTokens =
+      rawOut ?? (respOut !== null || thinkOut !== null ? (respOut ?? 0) + (thinkOut ?? 0) : null);
+
+    const viewSec = parseTimestampSec(entry.metadata.viewableAt);
+    const finishSec = parseTimestampSec(entry.metadata.finishedGeneratingAt);
+    const createSec = parseTimestampSec(entry.metadata.createdAt);
+    const streamSec =
+      viewSec !== null && finishSec !== null && finishSec > viewSec ? finishSec - viewSec : null;
+
+    if (outputTokens !== null && outputTokens > 0 && streamSec !== null && streamSec >= MIN_RATE_STREAM_SEC) {
+      const tps = outputTokens / streamSec;
+      if (Number.isFinite(tps) && tps > 0 && tps <= MAX_SANE_TPS) {
+        sumOutput += outputTokens;
+        sumStreamSec += streamSec;
+        rateSamples++;
+        latestTps = tps;
+        if (createSec !== null && viewSec !== null && viewSec >= createSec) {
+          sumTtftSec += viewSec - createSec;
+          ttftSamples++;
+        }
+      }
+    }
+  }
+
+  const avgTps = sumStreamSec > 0 ? sumOutput / sumStreamSec : null;
+  const avgTtftSec = ttftSamples > 0 ? sumTtftSec / ttftSamples : null;
+  const cacheHitRate = totalInputTokens > 0 ? cacheReadTokens / totalInputTokens : null;
+
+  if (avgTps === null && cacheHitRate === null) return null;
+
+  const cacheWarn =
+    totalInputTokens >= CACHE_WARN_MIN_INPUT_TOKENS &&
+    cacheHitRate !== null &&
+    cacheHitRate < CACHE_WARN_THRESHOLD;
+
+  return {
+    avgTps,
+    latestTps,
+    avgTtftSec,
+    rateSamples,
+    cacheHitRate,
+    cacheReadTokens,
+    totalInputTokens,
+    uncachedInputTokens,
+    cacheWriteTokens,
+    cacheRequests,
+    cacheWarn,
+  };
 }
 
 function mapRawTokenGroup(name: string, type: unknown): { cat: ContextCategoryKey; label: string } {
@@ -171,7 +408,8 @@ export function aggregateTokenGroups(rawGroups: unknown): ContextCategoryBucket[
  */
 export function parseContextSnapshot(
   rawContextWindowUsage: unknown,
-  latestModelUsage?: unknown
+  latestModelUsage?: unknown,
+  perf: SessionPerfSnapshot | null = null
 ): ContextSnapshot | null {
   if (!isRecord(rawContextWindowUsage)) return null;
   const estUsed = parseNonNegInt(rawContextWindowUsage.estimatedTokensUsed);
@@ -197,5 +435,6 @@ export function parseContextSnapshot(
     level,
     compacted,
     categories,
+    perf,
   };
 }

@@ -1,5 +1,30 @@
 export type QuotaWindow = '5h' | 'weekly';
 export type QuotaLevel = 'ok' | 'warn' | 'low' | 'disabled';
+export type QuotaPaceStatus = 'idle' | 'ok' | 'tight' | 'exhaust';
+
+export interface QuotaPacing {
+  timeLeftPct: number;
+  leftMs: number;
+  elapsedMs: number;
+  paceRatio: number;
+  status: QuotaPaceStatus;
+  projectedEndPct: number;
+  exhaustInMs: number | null;
+}
+
+const QUOTA_WINDOW_SPAN_MS: Readonly<Record<QuotaWindow, number>> = {
+  '5h': 5 * 60 * 60 * 1000,
+  weekly: 7 * 24 * 60 * 60 * 1000,
+};
+
+const QUOTA_PACE_FLOOR_MS: Readonly<Record<QuotaWindow, number>> = {
+  '5h': 15 * 60 * 1000,
+  weekly: 2 * 60 * 60 * 1000,
+};
+
+const QUOTA_PACE_MIN_ELAPSED_MS = 3 * 60 * 1000;
+const QUOTA_PACE_MIN_MARK_PCT = 2;
+const QUOTA_PACE_MAX_MARK_PCT = 98;
 
 export interface QuotaBucket {
   window: QuotaWindow;
@@ -357,21 +382,85 @@ export function hasExpiredQuotaBucket(groups: QuotaGroup[], nowMs: number): bool
   return false;
 }
 
-export function formatQuotaCountdown(
-  resetMs: number | null,
-  remainingFraction: number,
-  nowMs: number
-): string {
-  if (resetMs === null || remainingFraction >= 1) return '—';
-  const diffMs = Math.max(0, resetMs - nowMs);
-  if (diffMs < 60_000) return '0m';
-  const totalMinutes = Math.floor(diffMs / 60_000);
+export function formatQuotaDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return '0m';
+  if (durationMs < 60_000) return '0m';
+  const totalMinutes = Math.floor(durationMs / 60_000);
   const days = Math.floor(totalMinutes / (60 * 24));
   const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
   const mins = totalMinutes % 60;
   if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
   return `${mins}m`;
+}
+
+export function formatQuotaCountdown(
+  resetMs: number | null,
+  remainingFraction: number,
+  nowMs: number
+): string {
+  if (resetMs === null || remainingFraction >= 1) return '—';
+  return formatQuotaDuration(Math.max(0, resetMs - nowMs));
+}
+
+/**
+ * Computes the remaining-time tick position and damped burn-rate forecast for a quota bucket.
+ * Stateless O(1) math using only existing bucket fields; returns null when full, exhausted, disabled, or near edges.
+ */
+export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPacing | null {
+  if (
+    bucket.disabled ||
+    bucket.resetMs === null ||
+    !Number.isFinite(bucket.resetMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return null;
+  }
+  const rem = bucket.remainingFraction;
+  if (!Number.isFinite(rem) || rem >= 0.995 || rem <= 0) return null;
+
+  const rawLeft = bucket.resetMs - nowMs;
+  if (rawLeft <= 0) return null;
+
+  const spanMs = QUOTA_WINDOW_SPAN_MS[bucket.window];
+  const leftMs = Math.min(spanMs, rawLeft);
+  const elapsedMs = Math.max(0, spanMs - leftMs);
+  const timeLeftPct = (leftMs / spanMs) * 100;
+  if (timeLeftPct < QUOTA_PACE_MIN_MARK_PCT || timeLeftPct > QUOTA_PACE_MAX_MARK_PCT) {
+    return null;
+  }
+
+  const used = Math.max(0, 1 - rem);
+  if (used < 0.005 || elapsedMs < QUOTA_PACE_MIN_ELAPSED_MS) {
+    return {
+      timeLeftPct,
+      leftMs,
+      elapsedMs,
+      paceRatio: 0,
+      status: 'idle',
+      projectedEndPct: bucket.pct,
+      exhaustInMs: null,
+    };
+  }
+
+  const burnRate = used / Math.max(elapsedMs, QUOTA_PACE_FLOOR_MS[bucket.window]);
+  const idealUsed = elapsedMs / spanMs;
+  const paceRatio = used / Math.max(idealUsed, 0.02);
+  const toZeroMs = burnRate > 0 ? rem / burnRate : Number.POSITIVE_INFINITY;
+  const endRem = Math.max(0, Math.min(rem, rem - burnRate * leftMs));
+  const willExhaust = Number.isFinite(toZeroMs) && toZeroMs < leftMs * 0.95 && used >= 0.06;
+  const isTight = !willExhaust && paceRatio > 1.18 && used >= 0.05;
+  const status: QuotaPaceStatus = willExhaust ? 'exhaust' : isTight ? 'tight' : 'ok';
+
+  return {
+    timeLeftPct,
+    leftMs,
+    elapsedMs,
+    paceRatio: Math.round(paceRatio * 100) / 100,
+    status,
+    projectedEndPct: Math.round(endRem * 100),
+    exhaustInMs: willExhaust ? Math.max(0, Math.round(toZeroMs)) : null,
+  };
 }
 
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;

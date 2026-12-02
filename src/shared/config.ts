@@ -32,6 +32,11 @@ export interface ThemeConfig {
   };
   sidebar: {
     enabled: boolean;
+    overviewStats: boolean;
+    hoverStats: boolean;
+  };
+  overview: {
+    progress: boolean;
   };
   updates: {
     checkInterval: UpdateCheckInterval;
@@ -64,6 +69,11 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   },
   sidebar: {
     enabled: true,
+    overviewStats: true,
+    hoverStats: true,
+  },
+  overview: {
+    progress: true,
   },
   updates: {
     checkInterval: '24h',
@@ -91,6 +101,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
   const rawMenu = isRecord(obj.menu) ? obj.menu : {};
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
+  const rawOverview = isRecord(obj.overview) ? obj.overview : {};
   const rawUpdates = isRecord(obj.updates) ? obj.updates : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
@@ -154,6 +165,20 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawSidebar.enabled === 'boolean'
           ? rawSidebar.enabled
           : DEFAULT_CONFIG.sidebar.enabled,
+      overviewStats:
+        typeof rawSidebar.overviewStats === 'boolean'
+          ? rawSidebar.overviewStats
+          : DEFAULT_CONFIG.sidebar.overviewStats,
+      hoverStats:
+        typeof rawSidebar.hoverStats === 'boolean'
+          ? rawSidebar.hoverStats
+          : DEFAULT_CONFIG.sidebar.hoverStats,
+    },
+    overview: {
+      progress:
+        typeof rawOverview.progress === 'boolean'
+          ? rawOverview.progress
+          : DEFAULT_CONFIG.overview.progress,
     },
     updates: {
       checkInterval,

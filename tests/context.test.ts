@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  formatTriggerAriaLabel,
+  renderCardHtml,
+  renderTriggerHtml,
+} from '../src/runtime/toolbar/render.ts';
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import {
   aggregateTokenGroups,
   classifyContextLevel,
   computeModelUsageContextTokens,
+  formatDurationSec,
   formatTokenCount,
+  formatTps,
   parseContextSnapshot,
+  parseSessionPerfSnapshot,
 } from '../src/shared/context.ts';
 
 test('classifyContextLevel applies 70% warn and 85% low thresholds', () => {
@@ -120,4 +129,276 @@ test('parseContextSnapshot calibrates usage when not compacted and preserves com
   assert.equal(postCompact.compacted, true);
 
   assert.equal(parseContextSnapshot({ estimatedTokensUsed: 100, maxContextTokens: 0 }), null);
+});
+
+function protoTs(sec: number, nanos = 0) {
+  return { seconds: String(sec), nanos };
+}
+
+test('formatTps and formatDurationSec format values cleanly across scales', () => {
+  assert.equal(formatTps(0), '0');
+  assert.equal(formatTps(4.84), '4.8');
+  assert.equal(formatTps(9.94), '9.9');
+  assert.equal(formatTps(10.2), '10');
+  assert.equal(formatTps(128.6), '129');
+  assert.equal(formatDurationSec(0.45), '0.5s');
+  assert.equal(formatDurationSec(5.42), '5.4s');
+  assert.equal(formatDurationSec(12.6), '13s');
+});
+
+test('parseSessionPerfSnapshot computes weighted tok/s, TTFT, and cache hit rate', () => {
+  const perf = parseSessionPerfSnapshot([
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1000, 0),
+        viewableAt: protoTs(1005, 0),
+        finishedGeneratingAt: protoTs(1015, 0), // 10s -> 1000 / 10 = 100 tok/s, ttft 5s
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'r1',
+          inputTokens: '4000',
+          cacheReadTokens: '76000',
+          cacheWriteTokens: '0',
+          outputTokens: '1000',
+          thinkingOutputTokens: '400',
+          responseOutputTokens: '600',
+        },
+      },
+    },
+    // Duplicate responseId must be ignored
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1000, 0),
+        viewableAt: protoTs(1005, 0),
+        finishedGeneratingAt: protoTs(1015, 0),
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'r1',
+          inputTokens: '4000',
+          cacheReadTokens: '76000',
+          cacheWriteTokens: '0',
+          outputTokens: '1000',
+        },
+      },
+    },
+    // Second valid sample: 20s -> 3000 / 20 = 150 tok/s, ttft 7s
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1020, 0),
+        viewableAt: protoTs(1027, 0),
+        finishedGeneratingAt: protoTs(1047, 0),
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'r2',
+          inputTokens: '2000',
+          cacheReadTokens: '98000',
+          cacheWriteTokens: '0',
+          outputTokens: '3000',
+        },
+      },
+    },
+    // Short <1s tool burst: included in cache, excluded from rate
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1050, 0),
+        viewableAt: protoTs(1056, 0),
+        finishedGeneratingAt: protoTs(1056, 20_000_000), // 0.02s
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'r3',
+          inputTokens: '2000',
+          cacheReadTokens: '18000',
+          cacheWriteTokens: '0',
+          outputTokens: '150',
+        },
+      },
+    },
+    // In-progress step must be excluded completely
+    {
+      status: 2,
+      metadata: {
+        createdAt: protoTs(1060, 0),
+        viewableAt: protoTs(1062, 0),
+        finishedGeneratingAt: protoTs(1064, 0),
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'r4',
+          inputTokens: '50000',
+          cacheReadTokens: '0',
+          outputTokens: '500',
+        },
+      },
+    },
+  ]);
+
+  assert.ok(perf);
+  // Weighted avg: (1000 + 3000) / (10 + 20) = 133.333...
+  assert.ok(perf.avgTps !== null && Math.abs(perf.avgTps - 4000 / 30) < 0.01);
+  assert.ok(perf.latestTps !== null && Math.abs(perf.latestTps - 150) < 0.01);
+  assert.ok(perf.avgTtftSec !== null && Math.abs(perf.avgTtftSec - 6) < 0.01);
+  assert.equal(perf.rateSamples, 2);
+  // Cache across r1+r2+r3: read = 76k + 98k + 18k = 192k, total = 80k + 100k + 20k = 200k => 96%
+  assert.equal(perf.cacheRequests, 3);
+  assert.equal(perf.cacheReadTokens, 192_000);
+  assert.equal(perf.totalInputTokens, 200_000);
+  assert.equal(perf.uncachedInputTokens, 8_000);
+  assert.equal(perf.cacheHitRate, 0.96);
+  assert.equal(perf.cacheWarn, false);
+});
+
+test('parseSessionPerfSnapshot scopes to latest model and flags low cache hit warning', () => {
+  const perf = parseSessionPerfSnapshot([
+    // Older Gemini turn should not pollute newer Claude turn
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1000, 0),
+        viewableAt: protoTs(1002, 0),
+        finishedGeneratingAt: protoTs(1012, 0),
+        modelUsage: {
+          model: 1535,
+          apiProvider: 24,
+          responseId: 'old-gemini',
+          inputTokens: '1000',
+          cacheReadTokens: '199000',
+          outputTokens: '2000',
+        },
+      },
+    },
+    // Newer Claude turn with cold cache (25% hit on 40k total input => cacheWarn=true)
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(1020, 0),
+        viewableAt: protoTs(1024, 0),
+        finishedGeneratingAt: protoTs(1034, 0),
+        modelUsage: {
+          model: 2001,
+          apiProvider: 26,
+          responseId: 'new-claude',
+          inputTokens: '30000',
+          cacheReadTokens: '10000',
+          cacheWriteTokens: '0',
+          outputTokens: '900',
+        },
+      },
+    },
+  ]);
+
+  assert.ok(perf);
+  assert.equal(perf.rateSamples, 1);
+  assert.ok(perf.avgTps !== null && Math.abs(perf.avgTps - 90) < 0.01);
+  assert.equal(perf.cacheRequests, 1);
+  assert.equal(perf.cacheHitRate, 0.25);
+  assert.equal(perf.cacheWarn, true);
+});
+
+test('parseSessionPerfSnapshot returns cache-only when all steps are short bursts and null on empty', () => {
+  const cacheOnly = parseSessionPerfSnapshot([
+    {
+      status: 3,
+      metadata: {
+        createdAt: protoTs(100, 0),
+        viewableAt: protoTs(104, 0),
+        finishedGeneratingAt: protoTs(104, 50_000_000),
+        modelUsage: {
+          responseId: 'short-1',
+          inputTokens: '1000',
+          cacheReadTokens: '9000',
+          outputTokens: '120',
+        },
+      },
+    },
+  ]);
+  assert.ok(cacheOnly);
+  assert.equal(cacheOnly.avgTps, null);
+  assert.equal(cacheOnly.latestTps, null);
+  assert.equal(cacheOnly.rateSamples, 0);
+  assert.equal(cacheOnly.cacheHitRate, 0.9);
+  assert.equal(cacheOnly.cacheWarn, false);
+
+  assert.equal(parseSessionPerfSnapshot([]), null);
+  assert.equal(parseSessionPerfSnapshot(null), null);
+});
+
+test('toolbar trigger and card render tok/s and cache hit rate with tooltips and warning state', () => {
+  const perf = {
+    avgTps: 128.4,
+    latestTps: 152.9,
+    avgTtftSec: 5.4,
+    rateSamples: 12,
+    cacheHitRate: 0.42,
+    cacheReadTokens: 42_000,
+    totalInputTokens: 100_000,
+    uncachedInputTokens: 58_000,
+    cacheWriteTokens: 0,
+    cacheRequests: 15,
+    cacheWarn: true,
+  };
+  const ctx = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 180_000,
+      maxContextTokens: 512_000,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 180_000 }],
+    },
+    undefined,
+    perf
+  );
+  assert.ok(ctx);
+
+  const triggerHtml = renderTriggerHtml(null, ctx, false);
+  assert.match(triggerHtml, /agt-toolbar-perf-divider/);
+  assert.match(triggerHtml, /153<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.match(triggerHtml, /data-warn="true".*缓存.*42%/);
+
+  const aria = formatTriggerAriaLabel(null, ctx, null);
+  assert.match(aria, /速率 153 tok\/s，缓存 42%/);
+
+  const cardHtml = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    ctx,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
+  assert.match(cardHtml, /153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
+  assert.match(cardHtml, /缓存命中 42\.0% · 命中 42k \/ 总输入 100k · 新增 58k · 近 15 次请求/);
+  assert.match(cardHtml, /agt-ctx-perf-item" data-warn="true"/);
+
+  // Without perf, neither trigger nor card renders perf elements
+  const noPerfCtx = parseContextSnapshot({ estimatedTokensUsed: 10_000, maxContextTokens: 512_000 });
+  assert.ok(noPerfCtx);
+  assert.doesNotMatch(renderTriggerHtml(null, noPerfCtx, false), /agt-toolbar-perf/);
+  const noPerfCard = renderCardHtml(
+    null,
+    -1,
+    '',
+    noPerfCtx,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.doesNotMatch(noPerfCard, /agt-ctx-perf/);
+  assert.doesNotMatch(noPerfCard, /agt-ctx-legend-tail has-perf/);
 });

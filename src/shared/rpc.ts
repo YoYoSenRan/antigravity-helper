@@ -1,4 +1,5 @@
 import { normalizeConfig, type ThemeConfig } from './config.ts';
+import type { ConversationTelemetrySnapshot } from './telemetry.ts';
 
 export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
 export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
@@ -99,6 +100,14 @@ export interface RpcContract {
       updateStatus: UpdateStatusSnapshot | null;
     };
   };
+  'telemetry.get': {
+    req: { cascadeId: string };
+    res: {
+      ok: boolean;
+      snapshot: ConversationTelemetrySnapshot | null;
+      error?: string;
+    };
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -110,6 +119,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'update.apply',
   'update.rollback',
   'update.dismiss',
+  'telemetry.get',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
@@ -119,6 +129,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'update.apply': 30_000,
   'update.rollback': 10_000,
   'update.dismiss': 5_000,
+  'telemetry.get': 5_000,
 };
 
 export interface RpcRequestEnvelope {

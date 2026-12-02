@@ -21,6 +21,7 @@ function makeContext(overrides: Partial<ContextSnapshot> = {}): ContextSnapshot 
     level: overrides.level ?? (pct >= 85 ? 'low' : pct >= 70 ? 'warn' : 'ok'),
     compacted: overrides.compacted ?? false,
     categories: overrides.categories ?? [],
+    perf: overrides.perf ?? null,
   };
 }
 

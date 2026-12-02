@@ -59,7 +59,10 @@ function contextSignature(
 ): string {
   if (!ctx) return `${cid ?? ''}|none|${compacting ? 1 : 0}`;
   const cats = ctx.categories.map((c) => `${c.key}:${c.tokens}`).join(',');
-  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${compacting ? 1 : 0}|${cats}`;
+  const perf = ctx.perf
+    ? `${ctx.perf.rateSamples}:${ctx.perf.avgTps !== null ? Math.round(ctx.perf.avgTps * 10) : '-'}:${ctx.perf.latestTps !== null ? Math.round(ctx.perf.latestTps * 10) : '-'}:${ctx.perf.cacheRequests}:${ctx.perf.cacheReadTokens}/${ctx.perf.totalInputTokens}`
+    : 'none';
+  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${compacting ? 1 : 0}|${cats}|${perf}`;
 }
 
 export interface ToolbarHandle {

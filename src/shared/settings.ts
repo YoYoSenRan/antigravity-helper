@@ -36,6 +36,8 @@ export interface SettingsStrings {
   menuEnabledDesc: string;
   sidebarEnabledLabel: string;
   sidebarEnabledDesc: string;
+  overviewProgressLabel: string;
+  overviewProgressDesc: string;
 
   secUpdates: string;
   versionLabel: string;
@@ -114,6 +116,9 @@ const EN_STRINGS: SettingsStrings = {
   sidebarEnabledLabel: 'Sidebar working timer',
   sidebarEnabledDesc:
     'Show live elapsed time (MM:SS) beside the working spinner and keep it frozen beside the unread dot until viewed.',
+  overviewProgressLabel: 'Overview task progress',
+  overviewProgressDesc:
+    'Show current-turn tool calls, per-step durations, and turn elapsed time at the bottom of the Overview panel.',
 
   secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
@@ -205,6 +210,9 @@ const ZH_STRINGS: SettingsStrings = {
   sidebarEnabledLabel: '侧边栏工作时长',
   sidebarEnabledDesc:
     '在工作动画旁实时计时（如 03:12），完成后在未读圆点旁定格显示，查看已读或悬停时自动隐藏。',
+  overviewProgressLabel: '概览面板任务进度',
+  overviewProgressDesc:
+    '在右侧概览面板底部展示本轮工具调用步骤、单步耗时与总用时。',
 
   secUpdates: '版本与更新',
   versionLabel: '当前版本',

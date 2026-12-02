@@ -19,6 +19,10 @@ import {
 import { readManifest, rollbackBundles } from './manifest.ts';
 import { resolvePaths, type ResolvedPaths } from './paths.ts';
 import {
+  createConversationTelemetryReader,
+  type ConversationTelemetryReader,
+} from './telemetry.ts';
+import {
   applyReleaseUpdate,
   checkForUpdate,
   createUpdateCoordinator,
@@ -50,6 +54,7 @@ export interface DaemonRpcContext {
   onBundleChanged?: () => void;
   scheduleServiceRestart?: () => boolean;
   updateCoordinator?: UpdateCoordinator;
+  telemetryReader?: ConversationTelemetryReader;
   fetchImpl?: FetchLike;
 }
 
@@ -57,6 +62,7 @@ export interface DaemonRpcContext {
  * Creates the daemon-side RPC handler map backing page-initiated settings and update actions.
  */
 export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
+  const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
   return {
     'config.get': () => {
       const paths = ctx.getPaths();
@@ -179,6 +185,14 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         ? ctx.updateCoordinator.dismiss(params?.version)
         : null;
       return { updateStatus };
+    },
+
+    'telemetry.get': async (params) => {
+      const cascadeId =
+        params && typeof params === 'object' && typeof params.cascadeId === 'string'
+          ? params.cascadeId
+          : '';
+      return telemetryReader.read(cascadeId, ctx.getPaths().conversationsDir);
     },
   };
 }

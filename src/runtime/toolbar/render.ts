@@ -1,13 +1,22 @@
 import type { QuickActionIcon, ResolvedQuickAction } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
-import { formatTokenCount, type ContextSnapshot } from '../../shared/context.ts';
+import {
+  formatDurationSec,
+  formatTokenCount,
+  formatTps,
+  type ContextSnapshot,
+  type SessionPerfSnapshot,
+} from '../../shared/context.ts';
 import {
   classifyQuotaLevel,
+  computeQuotaPacing,
   formatQuotaCountdown,
+  formatQuotaDuration,
   formatQuotaResetClock,
   type QuotaBucket,
   type QuotaGroup,
   type QuotaLevel,
+  type QuotaPacing,
 } from '../../shared/quota.ts';
 import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
 import type { SyncStatusKind } from './poller.ts';
@@ -142,6 +151,92 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
   return parts.join(`<span class="agt-toolbar-sep" aria-hidden="true">·</span>`);
 }
 
+function resolvePrimaryTps(perf: SessionPerfSnapshot): number | null {
+  return perf.latestTps ?? perf.avgTps;
+}
+
+function formatPerfRateTitle(perf: SessionPerfSnapshot): string {
+  const primary = resolvePrimaryTps(perf);
+  if (primary === null) return '';
+  const parts = [`最近 ${primary.toFixed(1)} tok/s`];
+  if (perf.avgTps !== null && perf.rateSamples > 1) {
+    parts.push(`近期均速 ${perf.avgTps.toFixed(1)} tok/s`);
+  }
+  if (perf.avgTtftSec !== null) {
+    parts.push(`首字 ${formatDurationSec(perf.avgTtftSec)}`);
+  }
+  parts.push(`近 ${perf.rateSamples} 次有效输出`);
+  return parts.join(' · ');
+}
+
+function formatPerfCacheTitle(perf: SessionPerfSnapshot): string {
+  if (perf.cacheHitRate === null) return '';
+  const pct = (perf.cacheHitRate * 100).toFixed(1);
+  const parts = [
+    `缓存命中 ${pct}%`,
+    `命中 ${formatTokenCount(perf.cacheReadTokens)} / 总输入 ${formatTokenCount(perf.totalInputTokens)}`,
+  ];
+  if (perf.uncachedInputTokens > 0) {
+    parts.push(`新增 ${formatTokenCount(perf.uncachedInputTokens)}`);
+  }
+  if (perf.cacheWriteTokens > 0) {
+    parts.push(`写入 ${formatTokenCount(perf.cacheWriteTokens)}`);
+  }
+  parts.push(`近 ${perf.cacheRequests} 次请求`);
+  return parts.join(' · ');
+}
+
+function renderPerfTriggerParts(perf: SessionPerfSnapshot | null): string {
+  if (!perf) return '';
+  const parts: string[] = [];
+  const tps = resolvePrimaryTps(perf);
+  if (tps !== null) {
+    parts.push(
+      `<span class="agt-toolbar-perf-item">` +
+        `<span class="agt-toolbar-val">${formatTps(tps)}</span>` +
+        `<span class="agt-toolbar-lbl">tok/s</span>` +
+        `</span>`
+    );
+  }
+  if (perf.cacheHitRate !== null) {
+    const pct = Math.round(perf.cacheHitRate * 100);
+    parts.push(
+      `<span class="agt-toolbar-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''}>` +
+        `<span class="agt-toolbar-lbl">缓存</span>` +
+        `<span class="agt-toolbar-val">${pct}%</span>` +
+        `</span>`
+    );
+  }
+  return parts.join(`<span class="agt-toolbar-perf-sep" aria-hidden="true">·</span>`);
+}
+
+function renderContextPerfInline(perf: SessionPerfSnapshot | null): string {
+  if (!perf) return '';
+  const parts: string[] = [];
+  const tps = resolvePrimaryTps(perf);
+  if (tps !== null) {
+    const tip = formatPerfRateTitle(perf);
+    parts.push(
+      `<span class="agt-ctx-perf-item" title="${escHtml(tip)}">` +
+        `<b class="agt-ctx-perf-val">${formatTps(tps)}</b>` +
+        `<span class="agt-ctx-perf-lbl">tok/s</span>` +
+        `</span>`
+    );
+  }
+  if (perf.cacheHitRate !== null) {
+    const pct = Math.round(perf.cacheHitRate * 100);
+    const tip = formatPerfCacheTitle(perf);
+    parts.push(
+      `<span class="agt-ctx-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''} title="${escHtml(tip)}">` +
+        `<span class="agt-ctx-perf-lbl">缓存</span>` +
+        `<b class="agt-ctx-perf-val">${pct}%</b>` +
+        `</span>`
+    );
+  }
+  if (parts.length === 0) return '';
+  return `<span class="agt-ctx-perf">${parts.join(`<span class="agt-ctx-perf-sep" aria-hidden="true">·</span>`)}</span>`;
+}
+
 export function renderTriggerHtml(
   group: QuotaGroup | null,
   context: ContextSnapshot | null,
@@ -154,14 +249,16 @@ export function renderTriggerHtml(
     const ctxHtml =
       buildGaugeSvg(context.pct, context.level) +
       `<span class="agt-toolbar-ctx" data-level="${context.level}">${context.pct}%</span>`;
-    if (!group) return ctxHtml + dotHtml;
-    const quotaHtml = renderQuotaTriggerParts(group);
-    return (
-      ctxHtml +
-      `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
-      `<span class="agt-toolbar-quota">${quotaHtml}</span>` +
-      dotHtml
-    );
+    const quotaHtml = group
+      ? `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
+        `<span class="agt-toolbar-quota">${renderQuotaTriggerParts(group)}</span>`
+      : '';
+    const perfParts = renderPerfTriggerParts(context.perf ?? null);
+    const perfHtml = perfParts
+      ? `<span class="agt-toolbar-divider agt-toolbar-perf-divider" aria-hidden="true"></span>` +
+        `<span class="agt-toolbar-perf">${perfParts}</span>`
+      : '';
+    return ctxHtml + quotaHtml + perfHtml + dotHtml;
   }
 
   if (!group) return '';
@@ -180,6 +277,17 @@ export function formatTriggerAriaLabel(
     sections.push(
       `上下文 ${context.pct}%（${formatTokenCount(context.usedTokens)} / ${formatTokenCount(context.maxTokens)}）`
     );
+    if (context.perf) {
+      const perfParts: string[] = [];
+      const tps = resolvePrimaryTps(context.perf);
+      if (tps !== null) {
+        perfParts.push(`速率 ${formatTps(tps)} tok/s`);
+      }
+      if (context.perf.cacheHitRate !== null) {
+        perfParts.push(`缓存 ${Math.round(context.perf.cacheHitRate * 100)}%`);
+      }
+      if (perfParts.length > 0) sections.push(perfParts.join('，'));
+    }
   }
   if (group) {
     const parts: string[] = [];
@@ -275,10 +383,51 @@ function formatBucketMeta(bucket: QuotaBucket, nowMs: number): string {
   return clock ? `${cd} · ${clock}` : `${cd} 后重置`;
 }
 
+function renderQuotaPaceOverlay(bucket: QuotaBucket, pacing: QuotaPacing | null): string {
+  if (!pacing) return '';
+  const leftStr = `${pacing.timeLeftPct.toFixed(1)}%`;
+  const headline = `剩余时间 ${Math.round(pacing.timeLeftPct)}% · 剩余额度 ${bucket.pct}%`;
+  let badge: string;
+  let sub: string;
+  if (pacing.status === 'exhaust') {
+    const eta =
+      pacing.exhaustInMs !== null && pacing.exhaustInMs >= 60_000
+        ? formatQuotaDuration(pacing.exhaustInMs)
+        : '1 分钟内';
+    badge = `消耗偏快 ${pacing.paceRatio.toFixed(1)}×`;
+    sub = `按当前均速约 ${eta} 后耗尽（早于重置）`;
+  } else if (pacing.status === 'tight') {
+    badge = `消耗略快 ${pacing.paceRatio.toFixed(1)}×`;
+    sub = `按当前均速重置时预计仅剩 ${pacing.projectedEndPct}%`;
+  } else if (pacing.status === 'idle') {
+    badge = '刚起步';
+    sub = '周期刚开始，暂不预估耗尽时间';
+  } else {
+    badge = '节奏充裕';
+    sub = `按当前均速可撑至重置，预计剩 ${pacing.projectedEndPct}%`;
+  }
+  const aria = `${headline}，${badge}，${sub}`;
+  return (
+    `<span class="agt-quota-pace-hit" style="left:${leftStr}" tabindex="0" aria-label="${escHtml(aria)}">` +
+    `<span class="agt-quota-pace-mark"></span>` +
+    `</span>` +
+    `<span class="agt-quota-pace-arrow" style="left:${leftStr}" aria-hidden="true"></span>` +
+    `<div class="agt-quota-pace-pop" style="--agt-pace-x:${leftStr}" role="tooltip">` +
+    `<div class="agt-quota-pace-top">` +
+    `<span class="agt-quota-pace-head">${escHtml(headline)}</span>` +
+    `<span class="agt-quota-pace-badge" data-status="${pacing.status}">${escHtml(badge)}</span>` +
+    `</div>` +
+    `<div class="agt-quota-pace-sub">${escHtml(sub)}</div>` +
+    `</div>`
+  );
+}
+
 function renderFluidMeter(title: string, bucket: QuotaBucket, nowMs: number): string {
   const level = classifyQuotaLevel(bucket.pct, bucket.disabled);
   const clamped = Math.max(0, Math.min(100, bucket.pct));
   const meta = formatBucketMeta(bucket, nowMs);
+  const pacing = computeQuotaPacing(bucket, nowMs);
+  const paceHtml = renderQuotaPaceOverlay(bucket, pacing);
   const titleAttr = bucket.disabled
     ? ` title="${escHtml(bucket.disabledReason || '周限额已耗尽，当前窗口暂不可用')}"`
     : '';
@@ -290,8 +439,11 @@ function renderFluidMeter(title: string, bucket: QuotaBucket, nowMs: number): st
     `<b class="agt-quota-meter-pct">${bucket.pct}%</b>` +
     `<span class="agt-quota-meter-meta">${escHtml(meta)}</span>` +
     `</div>` +
+    `<div class="agt-quota-bar">` +
     `<div class="agt-toolbar-track">` +
     `<div class="agt-quota-fill" style="width:${clamped}%"></div>` +
+    `</div>` +
+    paceHtml +
     `</div>` +
     `</div>`
   );
@@ -373,10 +525,17 @@ function renderContextSection(
     })
     .join('');
 
+  const perfInlineHtml = renderContextPerfInline(context.perf ?? null);
+  const legendTailHtml =
+    `<span class="agt-ctx-legend-tail${perfInlineHtml ? ' has-perf' : ''}">` +
+    perfInlineHtml +
+    `<span class="agt-ctx-meta-narrow">${escHtml(narrowMeta)}</span>` +
+    `</span>`;
+
   const legendHtml =
     `<div class="agt-ctx-legend">` +
     legendItems +
-    `<span class="agt-ctx-meta-narrow">${escHtml(narrowMeta)}</span>` +
+    legendTailHtml +
     `</div>`;
 
   const summaryMeta = `${narrowMeta} · 剩余 ${formatTokenCount(context.remainingTokens)}`;

@@ -35,6 +35,7 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '#agt-menu',
   '#agt-settings-nav',
   '#agt-settings-pane',
+  '#agt-overview-progress',
   '#agt-quota',
   '#agt-quota-trigger',
   '#agt-quota-tray',

@@ -30,6 +30,16 @@ export interface MountSidebarOptions {
   generation?: number;
 }
 
+export interface SidebarTiming {
+  runningStartMs: number | null;
+  completedDurationMs: number | null;
+}
+
+export interface SidebarHandle {
+  dispose: () => void;
+  getTiming: (cascadeId: string) => SidebarTiming;
+}
+
 function readPersistedStarts(nowMs: number): Map<string, number> {
   try {
     return parsePersistedRunStarts(
@@ -105,7 +115,7 @@ function setTimerText(timerEl: HTMLSpanElement, nextText: string): void {
  * Mounts live working timers beside Antigravity's native spinner and freezes the final duration
  * beside the unread dot until the conversation is viewed.
  */
-export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}): () => void {
+export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}): SidebarHandle {
   let disposed = false;
   let store: HostReduxStore | null = null;
   let unsubscribeStore: (() => void) | null = null;
@@ -525,5 +535,11 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     startDiscoverTimer();
   }
 
-  return dispose;
+  return {
+    dispose,
+    getTiming: (cascadeId: string): SidebarTiming => ({
+      runningStartMs: activeStarts.get(cascadeId) ?? null,
+      completedDurationMs: completedRuns.get(cascadeId)?.durationMs ?? null,
+    }),
+  };
 }
