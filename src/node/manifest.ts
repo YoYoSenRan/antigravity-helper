@@ -6,7 +6,7 @@ import {
   APP_META,
   MANIFEST_FILE_NAME,
   type AppBundleFileName,
-} from '../shared/app-meta.ts';
+} from '../shared/meta.ts';
 
 export interface BundleFileMeta {
   sha256: string;

@@ -6,7 +6,6 @@ import {
 import type { ThemeConfig } from '../../shared/config.ts';
 import type { ContextSnapshot } from '../../shared/context.ts';
 import { matchActiveQuotaGroupIndex } from '../../shared/quota.ts';
-import { executeQuickAction } from '../action-runner.ts';
 import {
   findAgentStateManager,
   findCommandsService,
@@ -21,7 +20,8 @@ import {
   type AgentStateManager,
   type AgentStateProvider,
   type CommandsService,
-} from '../adapter.ts';
+} from '../host/adapter.ts';
+import { executeQuickAction } from '../host/executor.ts';
 import { createHoverController } from './hover.ts';
 import { createQuotaPoller, type SyncStatusKind } from './poller.ts';
 import {
@@ -50,10 +50,15 @@ function contextSignature(cid: string | null, ctx: ContextSnapshot | null): stri
   return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${cats}`;
 }
 
+export interface ToolbarHandle {
+  dispose: () => void;
+  closeCard: () => void;
+}
+
 /**
  * Mounts the composer toolbar pill (context + quota summary) and floating detail card.
  */
-export function mountToolbar(config: ThemeConfig, generation?: number): () => void {
+export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarHandle {
   let disposed = false;
   let cachedCommandsService: CommandsService | null = null;
   let cachedAgentMgr: AgentStateManager | null = null;
@@ -377,9 +382,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): () => vo
     const def = BUILTIN_ACTIONS.find((a) => a.id === actionId);
     if (!def) return;
     const env = buildActionEnv(currentComposerBox);
-    const state = def.evaluate(env);
+    const placement = def.placements.includes('toolbar-footer')
+      ? 'toolbar-footer'
+      : 'toolbar-context';
+    const state = def.evaluate(env, placement);
     const uiState = actionUiStates.get(actionId);
-    const variant = def.placement === 'toolbar-footer' ? 'footer' : 'inline';
+    const variant = placement === 'toolbar-footer' ? 'footer' : 'inline';
     const tmp = document.createElement('div');
     tmp.innerHTML = renderQuickActionButton({ def, state }, uiState, variant);
     const nextBtn = tmp.firstElementChild;
@@ -408,7 +416,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): () => vo
       render();
       return;
     }
-    const availability = def.evaluate(env);
+    const availability = def.evaluate(env, def.placements.includes('toolbar-footer') ? 'toolbar-footer' : 'toolbar-context');
     if (!availability.visible || !availability.enabled) {
       render();
       return;
@@ -823,5 +831,13 @@ export function mountToolbar(config: ThemeConfig, generation?: number): () => vo
     throw err;
   }
 
-  return dispose;
+  return {
+    dispose,
+    closeCard() {
+      if (disposed) return;
+      isPinned = false;
+      hover.clearAll();
+      setOpen(false);
+    },
+  };
 }

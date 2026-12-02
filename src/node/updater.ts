@@ -4,7 +4,7 @@ import {
   MANIFEST_FILE_NAME,
   type AppBundleFileName,
   type AppIdentity,
-} from '../shared/app-meta.ts';
+} from '../shared/meta.ts';
 import {
   deployFromMemoryBuffers,
   isValidManifest,

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { APP_META, type AppIdentity } from '../shared/app-meta.ts';
+import { APP_META, type AppIdentity } from '../shared/meta.ts';
 import type { ThemeConfig } from '../shared/config.ts';
 
 export interface ResolvedPaths {

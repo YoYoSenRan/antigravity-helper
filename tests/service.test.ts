@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { isEligibleAntigravityTarget } from '../src/daemon/cdp-bridge.ts';
+import { isEligibleAntigravityTarget } from '../src/node/bridge.ts';
 import {
   evaluateColdStartDecision,
   findActiveConversationWals,
@@ -11,20 +11,20 @@ import {
   generateMacLauncherScript,
   parsePosixEtimeSeconds,
   patchLinuxDesktopEntry,
-} from '../src/daemon/cdp-relaunch.ts';
+} from '../src/node/relaunch.ts';
 import {
   generateLaunchAgentPlist,
   generateSystemdUserUnit,
   generateWindowsVbsLauncher,
   LAUNCH_AGENT_LABEL,
-} from '../src/daemon/launcher.ts';
+} from '../src/node/service.ts';
 import {
   isNodeVersionSupported,
   parsePortFileContent,
   resolvePaths,
   resolveStableNodeExecPath,
-} from '../src/daemon/paths.ts';
-import { deriveAppIdentity } from '../src/shared/app-meta.ts';
+} from '../src/node/paths.ts';
+import { deriveAppIdentity } from '../src/shared/meta.ts';
 
 test('parsePortFileContent extracts valid port from DevToolsActivePort format', () => {
   assert.equal(parsePortFileContent('54321\n/devtools/browser/abc\n'), 54321);

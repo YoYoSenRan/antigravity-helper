@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { APP_META } from '../shared/app-meta.ts';
+import { APP_META } from '../shared/meta.ts';
 import { DEFAULT_CONFIG, normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import { normalizeOverrideDict, type I18nDict } from '../shared/i18n.ts';
 

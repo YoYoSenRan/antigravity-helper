@@ -12,7 +12,7 @@ fs.mkdirSync(distDir, { recursive: true });
 // Build node entrypoints first so daemon.mjs & cli.mjs are up to date.
 await Promise.all([
   esbuild.build({
-    entryPoints: [path.join(rootDir, 'src', 'daemon', 'index.ts')],
+    entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
     outfile: path.join(distDir, 'daemon.mjs'),
     bundle: true,
     format: 'esm',

@@ -1,5 +1,5 @@
-import type { ThemeConfig } from '../shared/config.ts';
-import { detectHostThemeMode } from './adapter.ts';
+import type { ThemeConfig } from '../../shared/config.ts';
+import { detectHostThemeMode } from '../host/adapter.ts';
 
 const STYLE_ID = 'agt-styles';
 const THEME_ATTR = 'data-agt-theme';

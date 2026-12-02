@@ -1,6 +1,7 @@
 import type { ContextSnapshot } from './context.ts';
 
-export type QuickActionPlacement = 'toolbar-context' | 'toolbar-footer';
+export type QuickActionPlacement = 'toolbar-context' | 'toolbar-footer' | 'context-menu';
+export type QuickActionGroup = 'session' | 'mode' | 'tool';
 export type QuickActionTone = 'subtle' | 'warn' | 'accent';
 export type QuickActionIcon = 'compact' | 'spark' | 'command';
 
@@ -25,6 +26,7 @@ export interface QuickActionAvailability {
   enabled: boolean;
   label: string;
   compactLabel?: string;
+  subLabel?: string;
   title: string;
   tone: QuickActionTone;
   confirmRequired?: boolean;
@@ -34,11 +36,12 @@ export interface QuickActionAvailability {
 export interface QuickActionDef {
   id: string;
   icon: QuickActionIcon;
-  placement: QuickActionPlacement;
+  group?: QuickActionGroup;
+  placements: readonly QuickActionPlacement[];
   kind: QuickActionKind;
   closeOnRun: boolean;
   isSupported: (env: QuickActionEnv) => boolean;
-  evaluate: (env: QuickActionEnv) => QuickActionAvailability;
+  evaluate: (env: QuickActionEnv, placement?: QuickActionPlacement) => QuickActionAvailability;
 }
 
 export interface ResolvedQuickAction {
@@ -63,21 +66,62 @@ export function matchSlashOptionText(optionText: string, command: string): boole
   return new RegExp(`^${escapeRegExp(cmd)}(?:\\s|$)`, 'i').test(cleaned);
 }
 
+function createPrefillSlashAction(options: {
+  id: string;
+  label: string;
+  command: string;
+  group: QuickActionGroup;
+  description: string;
+}): QuickActionDef {
+  const slashLabel = `/${options.command}`;
+  return {
+    id: options.id,
+    icon: 'command',
+    group: options.group,
+    placements: ['context-menu'],
+    kind: { type: 'slash-command', command: options.command, mode: 'prefill' },
+    closeOnRun: true,
+    isSupported: (env) => env.hasComposer && env.hasEditor,
+    evaluate: (env) => {
+      if (env.hasDraft) {
+        return {
+          visible: true,
+          enabled: false,
+          label: options.label,
+          subLabel: '有未发内容',
+          title: '输入框有未发内容，请先清空或发送',
+          tone: 'subtle',
+        };
+      }
+      return {
+        visible: true,
+        enabled: true,
+        label: options.label,
+        subLabel: slashLabel,
+        title: `${options.description}（写入 ${slashLabel}）`,
+        tone: 'subtle',
+      };
+    },
+  };
+}
+
 /**
- * Built-in quick action registry. New actions appended here with placement 'toolbar-footer'
- * render automatically in the floating card footer without changing UI wiring.
+ * Built-in quick action registry shared across the toolbar card and right-click menu.
  */
 export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
   {
     id: 'compact',
     icon: 'compact',
-    placement: 'toolbar-context',
+    group: 'session',
+    placements: ['toolbar-context', 'context-menu'],
     kind: { type: 'slash-command', command: 'compact', mode: 'send' },
     closeOnRun: true,
     isSupported: (env) => env.hasComposer && env.hasEditor,
-    evaluate: (env) => {
+    evaluate: (env, placement = 'toolbar-context') => {
+      const isMenu = placement === 'context-menu';
       const ctx = env.context;
-      if (!ctx) {
+
+      if (!ctx && !isMenu) {
         return {
           visible: false,
           enabled: false,
@@ -87,12 +131,13 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
         };
       }
 
-      if (ctx.compacted && ctx.pct < 70) {
+      if (ctx && ctx.compacted && ctx.pct < 70) {
         return {
-          visible: false,
+          visible: isMenu,
           enabled: false,
-          label: '压缩',
-          title: '当前上下文已压缩',
+          label: isMenu ? '压缩会话' : '压缩',
+          subLabel: '已压缩',
+          title: '当前会话上下文已压缩',
           tone: 'subtle',
         };
       }
@@ -101,7 +146,8 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
         return {
           visible: true,
           enabled: false,
-          label: '压缩',
+          label: isMenu ? '压缩会话' : '压缩',
+          subLabel: '生成中',
           title: '回答生成中，暂不可压缩',
           tone: 'subtle',
         };
@@ -111,39 +157,43 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
         return {
           visible: true,
           enabled: false,
-          label: '压缩',
+          label: isMenu ? '压缩会话' : '压缩',
+          subLabel: '有未发内容',
           title: '输入框有未发内容，请先清空或发送',
           tone: 'subtle',
         };
       }
 
-      if (ctx.level === 'low') {
+      if (ctx && ctx.level === 'low') {
         return {
           visible: true,
           enabled: true,
-          label: '压缩上下文',
+          label: '压缩会话',
           compactLabel: '压缩',
+          subLabel: '/compact',
           title: '上下文占用过高，点击执行 /compact',
           tone: 'accent',
         };
       }
 
-      if (ctx.level === 'warn') {
+      if (ctx && ctx.level === 'warn') {
         return {
           visible: true,
           enabled: true,
-          label: '压缩上下文',
+          label: '压缩会话',
           compactLabel: '压缩',
+          subLabel: '/compact',
           title: '上下文占用偏高，点击执行 /compact',
           tone: 'warn',
         };
       }
 
-      if (ctx.pct < LOW_CONTEXT_CONFIRM_THRESHOLD_PCT) {
+      if (ctx && ctx.pct < LOW_CONTEXT_CONFIRM_THRESHOLD_PCT) {
         return {
           visible: true,
           enabled: true,
-          label: '压缩',
+          label: isMenu ? '压缩会话' : '压缩',
+          subLabel: '/compact',
           title: '当前占用较低，点击两次确认执行 /compact',
           tone: 'subtle',
           confirmRequired: true,
@@ -154,12 +204,101 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
       return {
         visible: true,
         enabled: true,
-        label: '压缩',
+        label: isMenu ? '压缩会话' : '压缩',
+        subLabel: '/compact',
         title: '压缩当前会话上下文（/compact）',
         tone: 'subtle',
       };
     },
   },
+  {
+    id: 'learn',
+    icon: 'spark',
+    group: 'session',
+    placements: ['context-menu'],
+    kind: { type: 'slash-command', command: 'learn', mode: 'send' },
+    closeOnRun: true,
+    isSupported: (env) => env.hasComposer && env.hasEditor,
+    evaluate: (env) => {
+      if (env.isRunning) {
+        return {
+          visible: true,
+          enabled: false,
+          label: '提炼经验',
+          subLabel: '生成中',
+          title: '回答生成中，暂不可发送',
+          tone: 'subtle',
+        };
+      }
+      if (env.hasDraft) {
+        return {
+          visible: true,
+          enabled: false,
+          label: '提炼经验',
+          subLabel: '有未发内容',
+          title: '输入框有未发内容，请先清空或发送',
+          tone: 'subtle',
+        };
+      }
+      return {
+        visible: true,
+        enabled: true,
+        label: '提炼经验',
+        subLabel: '/learn',
+        title: '复盘本段会话并提炼为 Skill 或规则（/learn）',
+        tone: 'subtle',
+      };
+    },
+  },
+  createPrefillSlashAction({
+    id: 'plan',
+    label: '任务规划',
+    command: 'plan',
+    group: 'mode',
+    description: '动手前先制定分步计划',
+  }),
+  createPrefillSlashAction({
+    id: 'grill-me',
+    label: '需求对齐',
+    command: 'grill-me',
+    group: 'mode',
+    description: '通过连续提问对齐方案细节',
+  }),
+  createPrefillSlashAction({
+    id: 'boost',
+    label: '深度模式',
+    command: 'boost',
+    group: 'mode',
+    description: '复杂任务启用深度思考与多视角验证',
+  }),
+  createPrefillSlashAction({
+    id: 'goal',
+    label: '目标模式',
+    command: 'goal',
+    group: 'mode',
+    description: '围绕目标持续推进直至完成',
+  }),
+  createPrefillSlashAction({
+    id: 'teamwork',
+    label: '团队模式',
+    command: 'teamwork',
+    group: 'mode',
+    description: '大项目拉起多代理协同执行',
+  }),
+  createPrefillSlashAction({
+    id: 'browser',
+    label: '网页操作',
+    command: 'browser',
+    group: 'tool',
+    description: '调用浏览器代理执行网页任务',
+  }),
+  createPrefillSlashAction({
+    id: 'schedule',
+    label: '定时任务',
+    command: 'schedule',
+    group: 'tool',
+    description: '设置一次性或循环定时指令',
+  }),
 ];
 
 /**
@@ -172,9 +311,9 @@ export function resolveQuickActions(
 ): ResolvedQuickAction[] {
   const result: ResolvedQuickAction[] = [];
   for (const def of actions) {
-    if (def.placement !== placement) continue;
+    if (!def.placements.includes(placement)) continue;
     if (!def.isSupported(env)) continue;
-    const state = def.evaluate(env);
+    const state = def.evaluate(env, placement);
     if (!state.visible) continue;
     result.push({ def, state });
   }

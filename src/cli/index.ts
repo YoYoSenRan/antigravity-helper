@@ -2,16 +2,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_META } from '../shared/app-meta.ts';
+import { APP_META } from '../shared/meta.ts';
 import { normalizeConfig } from '../shared/config.ts';
-import { discoverCdpPort, listEligibleTargets } from '../daemon/cdp-bridge.ts';
+import { discoverCdpPort, listEligibleTargets } from '../node/bridge.ts';
 import {
   ensureCdpLauncher,
   probeAntigravityHostProcesses,
   relaunchAntigravitySafely,
   removeCdpLauncher,
-} from '../daemon/cdp-relaunch.ts';
-import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from '../daemon/config-store.ts';
+} from '../node/relaunch.ts';
+import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from '../node/store.ts';
 import {
   installBackgroundService,
   isDaemonRunning,
@@ -19,20 +19,20 @@ import {
   probeCdpVersion,
   restartBackgroundService,
   uninstallBackgroundService,
-} from '../daemon/launcher.ts';
+} from '../node/service.ts';
 import {
   deployFromDirectory,
   readManifest,
   rollbackBundles,
   verifyDirectoryIntegrity,
-} from '../daemon/manifest.ts';
+} from '../node/manifest.ts';
 import {
   isNodeVersionSupported,
   resolvePaths,
   resolveStableNodeExecPath,
-} from '../daemon/paths.ts';
-import { runDaemonOneShot, startDaemon } from '../daemon/runner.ts';
-import { applyReleaseUpdate, checkForUpdate } from '../daemon/updater.ts';
+} from '../node/paths.ts';
+import { runDaemonOneShot, startDaemon } from '../node/runner.ts';
+import { applyReleaseUpdate, checkForUpdate } from '../node/updater.ts';
 
 function hasFlag(argv: string[], flag: string): boolean {
   return argv.some((a) => a === flag || a.startsWith(`${flag}=`));

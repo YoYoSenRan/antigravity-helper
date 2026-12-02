@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import type { BootPayload } from '../runtime/index.ts';
 import type { ThemeConfig } from '../shared/config.ts';
+import {
+  parseRpcRequest,
+  RPC_RECV_CALLBACK,
+  RPC_SEND_BINDING,
+  type RpcHandlerMap,
+  type RpcRequestEnvelope,
+  type RpcResponseEnvelope,
+} from '../shared/rpc.ts';
 import { parsePortFileContent, type ResolvedPaths } from './paths.ts';
 
 export interface CdpTarget {
@@ -18,6 +26,46 @@ export interface CdpBridgeOptions {
   log?: (message: string) => void;
   onAttached?: () => void;
   onScanComplete?: (status: { portReachable: boolean; targetCount: number }) => void;
+  rpcHandlers?: RpcHandlerMap;
+}
+
+function extractRawRequestId(raw: string): number | null {
+  try {
+    const parsed = JSON.parse(raw) as { id?: unknown };
+    return typeof parsed?.id === 'number' && Number.isInteger(parsed.id) && parsed.id > 0
+      ? parsed.id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validates and dispatches a raw JSON RPC string from Runtime.bindingCalled to a typed handler map.
+ */
+export async function dispatchRpcPayload(
+  rawPayload: string,
+  handlers: RpcHandlerMap
+): Promise<RpcResponseEnvelope | null> {
+  const req: RpcRequestEnvelope | null = parseRpcRequest(rawPayload);
+  if (!req) {
+    const rawId = extractRawRequestId(rawPayload);
+    return rawId !== null
+      ? { id: rawId, ok: false, error: 'Invalid or unsupported RPC request' }
+      : null;
+  }
+
+  try {
+    const handler = handlers[req.method] as (params: unknown) => Promise<unknown> | unknown;
+    const data = await handler(req.params);
+    return { id: req.id, ok: true, data };
+  } catch (err) {
+    return {
+      id: req.id,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export interface CdpOneShotResult {
@@ -193,6 +241,11 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               .catch(() => {});
             entry.evalScriptId = null;
           }
+          if (options.rpcHandlers) {
+            await entry
+              .send('Runtime.removeBinding', { name: RPC_SEND_BINDING })
+              .catch(() => {});
+          }
           await entry
             .send('Runtime.evaluate', {
               expression: 'try { globalThis.__AGT_CLEANUP__?.(); } catch {}',
@@ -206,10 +259,26 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         },
       };
 
+      const handleBindingCalled = async (payload: string, contextId?: number): Promise<void> => {
+        if (!options.rpcHandlers) return;
+        const envelope = await dispatchRpcPayload(payload, options.rpcHandlers);
+        if (!envelope || ws.readyState !== WebSocket.OPEN) return;
+        const evalParams: Record<string, unknown> = {
+          expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${JSON.stringify(envelope)}); } catch {}`,
+          awaitPromise: false,
+        };
+        if (typeof contextId === 'number' && Number.isInteger(contextId)) {
+          evalParams.contextId = contextId;
+        }
+        await entry.send('Runtime.evaluate', evalParams).catch(() => {});
+      };
+
       ws.addEventListener('message', (event) => {
         try {
           const msg = JSON.parse(String(event.data)) as {
             id?: number;
+            method?: string;
+            params?: { name?: string; payload?: string; executionContextId?: number };
             error?: { message?: string };
           };
           if (typeof msg.id === 'number') {
@@ -222,6 +291,14 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
                 waiter.resolve(msg);
               }
             }
+            return;
+          }
+          if (
+            msg.method === 'Runtime.bindingCalled' &&
+            msg.params?.name === RPC_SEND_BINDING &&
+            typeof msg.params.payload === 'string'
+          ) {
+            void handleBindingCalled(msg.params.payload, msg.params.executionContextId);
           }
         } catch {
           // Ignore malformed CDP frames.
@@ -237,9 +314,18 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           return;
         }
         attached.set(target.id, entry);
+        const setupRpc = options.rpcHandlers
+          ? entry
+              .send('Runtime.enable')
+              .catch(() => {})
+              .then(() => entry.send('Runtime.addBinding', { name: RPC_SEND_BINDING }))
+              .catch(() => {})
+          : Promise.resolve();
+
         void entry
           .send('Page.enable')
           .catch(() => {})
+          .then(() => setupRpc)
           .then(() => entry.inject())
           .then(() => {
             options.onAttached?.();

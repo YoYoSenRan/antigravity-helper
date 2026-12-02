@@ -2,3 +2,12 @@
 html[data-agt-theme] ::selection {
   background: color-mix(in srgb, var(--agt-accent) 24%, transparent);
 }
+
+@keyframes agt-spin-loop {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

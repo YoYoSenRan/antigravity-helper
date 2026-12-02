@@ -80,7 +80,7 @@ Antigravity `2.33.0+` 默认关闭 `DevToolsActivePort`，需携带 `--remote-de
   state/        # 运行时状态（daemon.pid、relaunch-guard.json）
 ```
 
-如需变更默认包名或目录标识，集中修改 [src/shared/app-meta.ts](src/shared/app-meta.ts) 中的 `APP_ID` 与 `package.json` 即可同步更新目录、服务名与日志名。
+如需变更默认包名或目录标识，集中修改 [src/shared/meta.ts](src/shared/meta.ts) 中的 `APP_ID` 与 `package.json` 即可同步更新目录、服务名与日志名。
 
 ## 更新、回滚与卸载
 
@@ -120,6 +120,9 @@ node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
     "showOtherPools": true,
     "actions": true
   },
+  "menu": {
+    "enabled": true
+  },
   "cdp": {
     "portFile": "",
     "fallbackPort": 9222,
@@ -132,7 +135,8 @@ node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
 2. `theme.enabled` / `theme.mode`：主题开关与模式，可选 `auto`、`light`、`dark`。
 3. `i18n.enabled`：中文界面翻译开关，默认关闭；设为 `true` 后开启，可在 `~/.antigravity-theme/i18n.override.json` 中按 `{ "English": "中文" }` 追加或覆盖词条，保存后自动热重载。
 4. `toolbar`：输入框底栏胶囊与悬浮面板开关，可分别控制 `enabled`、`context`（当前会话上下文）、`quota`（5h / 7d 额度）、`showOtherPools`（其他模型池）与 `actions`（快捷操作，如一键 `/compact`）。
-5. `cdp.portFile` / `cdp.fallbackPort` / `cdp.autoRelaunch`：自定义 `DevToolsActivePort` 路径、回退端口与冷启动自动补参开关。
+5. `menu.enabled`：右键快捷菜单开关，默认开启（支持在底栏胶囊及对话区空白处右键快捷调用 `/compact`、`/learn`、`/plan`、`/grill-me`、`/boost`、`/goal`、`/teamwork`、`/browser`、`/schedule`，按住 `Shift + 右键` 放行原生菜单）。
+6. `cdp.portFile` / `cdp.fallbackPort` / `cdp.autoRelaunch`：自定义 `DevToolsActivePort` 路径、回退端口与冷启动自动补参开关。
 
 ## 本地开发命令
 
@@ -152,12 +156,12 @@ pnpm release             # 按提交前缀自动算版本号、校验测试并�
 ```text
 src/
   i18n/       内置简体中文静态词典 zh-CN.json
-  shared/     统一应用标识 app-meta.ts、配置归一化 config.ts、i18n.ts、context.ts、quota.ts 与 actions.ts
-  runtime/    注入渲染进程的模块：adapter.ts、action-runner.ts、theme.ts、i18n.ts 与按界面区域组织的 toolbar/
-  styles/     亮暗主题令牌 themes/、基础样式 base.css 与按区域对应的 toolbar.css
-  daemon/     路径与节点解析、产物校验部署、冷启动补参、跨平台服务、CDP 桥与在线更新
+  shared/     跨端纯逻辑与契约：meta.ts、config.ts、rpc.ts、i18n.ts、context.ts、quota.ts、actions.ts
+  runtime/    注入渲染层：入口 index.ts、宿主层 host/、独立功能 features/ 与底栏组件 toolbar/
+  styles/     入口 index.css、主题令牌 themes/ 与组件样式 components/
+  node/       Node 侧能力：bridge.ts、relaunch.ts、service.ts、store.ts、manifest.ts、updater.ts、paths.ts、runner.ts
   cli/        命令行入口（install / update / rollback / uninstall / relaunch / doctor）
-scripts/      构建脚本 build.mjs、离线 AST 抽词 extract-i18n.mjs、发布打包 pack-release.mjs、自动发版 release.mjs 与开发监听 dev.mjs
+scripts/      构建 build.mjs、抽词 extract-i18n.mjs、打包 pack.mjs、自动发版 release.mjs 与监听 dev.mjs
 install.mjs   零依赖 GitHub Release 一行引导安装脚本
 tests/        基于 node --test 的单元测试
 ```

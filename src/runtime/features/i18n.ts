@@ -1,9 +1,9 @@
-import baseZhCnDict from '../i18n/zh-CN.json' with { type: 'json' };
+import baseZhCnDict from '../../i18n/zh-CN.json' with { type: 'json' };
 import {
   createTextTranslator,
   type I18nDict,
   type TextTranslator,
-} from '../shared/i18n.ts';
+} from '../../shared/i18n.ts';
 
 export const BASE_ZH_CN_DICT: Readonly<I18nDict> = Object.freeze({ ...baseZhCnDict });
 

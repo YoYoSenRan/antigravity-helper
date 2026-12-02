@@ -322,15 +322,6 @@ html[data-agt-theme='light'] .agt-toolbar-track {
   animation: agt-spin-loop 760ms linear infinite;
 }
 
-@keyframes agt-spin-loop {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ===== Context Section ===== */
 
 .agt-ctx {

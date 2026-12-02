@@ -1,0 +1,162 @@
+import { normalizeConfig, type ThemeConfig } from './config.ts';
+
+export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
+export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
+
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends Record<string, unknown> ? DeepPartial<T[K]> : T[K];
+};
+
+export type ConfigPatch = DeepPartial<ThemeConfig>;
+
+export interface RpcUpdateCheckSummary {
+  ok: boolean;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  hashChanged: boolean;
+  releaseUrl: string;
+  error?: string;
+}
+
+export interface RpcUpdateApplySummary {
+  ok: boolean;
+  applied: boolean;
+  currentVersion: string | null;
+  version: string | null;
+  previousVersion: string | null;
+  backupCreated: boolean;
+  restarting: boolean;
+  message: string;
+  error?: string;
+}
+
+export interface RpcRollbackSummary {
+  ok: boolean;
+  restoredVersion: string | null;
+  replacedVersion: string | null;
+  restarting: boolean;
+  error?: string;
+}
+
+export interface RpcContract {
+  'config.get': {
+    req: undefined;
+    res: {
+      config: ThemeConfig;
+      version: string | null;
+      backupVersion: string | null;
+    };
+  };
+  'config.update': {
+    req: ConfigPatch;
+    res: {
+      config: ThemeConfig;
+    };
+  };
+  'update.check': {
+    req: { tag?: string } | undefined;
+    res: RpcUpdateCheckSummary;
+  };
+  'update.apply': {
+    req: { tag?: string; force?: boolean } | undefined;
+    res: RpcUpdateApplySummary;
+  };
+  'update.rollback': {
+    req: undefined;
+    res: RpcRollbackSummary;
+  };
+}
+
+export type RpcMethod = keyof RpcContract;
+
+export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
+  'config.get',
+  'config.update',
+  'update.check',
+  'update.apply',
+  'update.rollback',
+]);
+
+export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
+  'config.get': 5_000,
+  'config.update': 5_000,
+  'update.check': 15_000,
+  'update.apply': 30_000,
+  'update.rollback': 10_000,
+};
+
+export interface RpcRequestEnvelope {
+  id: number;
+  method: RpcMethod;
+  params?: unknown;
+}
+
+export interface RpcResponseEnvelope {
+  id: number;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+export type RpcHandlerMap = {
+  [M in RpcMethod]: (
+    params: RpcContract[M]['req']
+  ) => Promise<RpcContract[M]['res']> | RpcContract[M]['res'];
+};
+
+export function isRpcMethod(value: unknown): value is RpcMethod {
+  return typeof value === 'string' && RPC_METHODS.has(value as RpcMethod);
+}
+
+export function parseRpcRequest(raw: string): RpcRequestEnvelope | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (typeof parsed.id !== 'number' || !Number.isInteger(parsed.id) || parsed.id <= 0) {
+      return null;
+    }
+    if (!isRpcMethod(parsed.method)) return null;
+    return {
+      id: parsed.id,
+      method: parsed.method,
+      params: parsed.params,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function deepMergeObjects(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, val] of Object.entries(patch)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (val === undefined) continue;
+    const prev = out[key];
+    if (isPlainObject(prev) && isPlainObject(val)) {
+      out[key] = deepMergeObjects(prev, val);
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Merges a partial untrusted config patch onto an existing ThemeConfig and normalizes the result.
+ */
+export function mergeConfigPatch(current: ThemeConfig, patch: unknown): ThemeConfig {
+  if (!isPlainObject(patch)) return normalizeConfig(current);
+  const merged = deepMergeObjects(
+    current as unknown as Record<string, unknown>,
+    patch
+  );
+  return normalizeConfig(merged);
+}

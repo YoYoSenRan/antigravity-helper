@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency GitHub Release bootstrap installer for antigravity-theme.
- * Keeps APP_ID / GITHUB_OWNER / GITHUB_REPO aligned with src/shared/app-meta.ts.
+ * Keeps APP_ID / GITHUB_OWNER / GITHUB_REPO aligned with src/shared/meta.ts.
  *
  * Usage:
  *   curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { loadI18nOverrides } from '../src/daemon/config-store.ts';
-import { BASE_ZH_CN_DICT, mountI18n } from '../src/runtime/i18n.ts';
+import { loadI18nOverrides } from '../src/node/store.ts';
+import { BASE_ZH_CN_DICT, mountI18n } from '../src/runtime/features/i18n.ts';
 import {
   createTextTranslator,
   normalizeOverrideDict,

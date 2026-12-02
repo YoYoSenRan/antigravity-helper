@@ -1,8 +1,10 @@
 import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import type { I18nDict } from '../shared/i18n.ts';
-import { mountI18n } from './i18n.ts';
-import { mountTheme } from './theme.ts';
-import { mountToolbar } from './toolbar/index.ts';
+import { mountI18n } from './features/i18n.ts';
+import { mountMenu } from './features/menu.ts';
+import { mountTheme } from './features/theme.ts';
+import { mountRpc } from './host/rpc.ts';
+import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
 
 export interface BootPayload {
   config: ThemeConfig;
@@ -51,6 +53,7 @@ function main(): void {
 
   // Register cleanup immediately so partial failures never orphan earlier modules.
   globalThis.__AGT_CLEANUP__ = runCleanups;
+  cleanups.push(mountRpc());
 
   if (config.theme.enabled) {
     cleanups.push(mountTheme(config, boot.cssText || ''));
@@ -58,11 +61,21 @@ function main(): void {
   if (config.i18n.enabled) {
     cleanups.push(mountI18n({ overrides: boot.i18nOverrides }));
   }
+  let toolbarHandle: ToolbarHandle | null = null;
   if (
     config.toolbar.enabled &&
     (config.toolbar.context || config.toolbar.quota || config.toolbar.actions)
   ) {
-    cleanups.push(mountToolbar(config, gen));
+    toolbarHandle = mountToolbar(config, gen);
+    cleanups.push(toolbarHandle.dispose);
+  }
+  if (config.menu.enabled) {
+    cleanups.push(
+      mountMenu(config, {
+        generation: gen,
+        onBeforeOpen: () => toolbarHandle?.closeCard(),
+      })
+    );
   }
 }
 

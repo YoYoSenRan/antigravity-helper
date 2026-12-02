@@ -1,8 +1,8 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { APP_META, type AppIdentity } from '../shared/app-meta.ts';
-import { isPidAlive, relaunchAntigravitySafely, sleepSync } from './cdp-relaunch.ts';
+import { APP_META, type AppIdentity } from '../shared/meta.ts';
+import { isPidAlive, relaunchAntigravitySafely, sleepSync } from './relaunch.ts';
 import { resolvePaths, resolveStableNodeExecPath, type ResolvedPaths } from './paths.ts';
 
 export const LAUNCH_AGENT_LABEL = APP_META.launchAgentLabel;

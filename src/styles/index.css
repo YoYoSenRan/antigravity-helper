@@ -1,4 +1,5 @@
 @import './themes/light.css';
 @import './themes/dark.css';
-@import './base.css';
-@import './toolbar.css';
+@import './themes/base.css';
+@import './components/toolbar.css';
+@import './components/menu.css';

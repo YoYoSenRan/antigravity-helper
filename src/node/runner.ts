@@ -2,12 +2,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BootPayload } from '../runtime/index.ts';
-import { APP_META } from '../shared/app-meta.ts';
-import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './cdp-bridge.ts';
-import { createColdStartRelaunchController } from './cdp-relaunch.ts';
-import { ensureConfigFile, loadConfig, loadI18nOverrides } from './config-store.ts';
-import { removeDaemonPid, stopDaemonByPidFile, writeDaemonPid } from './launcher.ts';
-import { resolvePaths } from './paths.ts';
+import { APP_META } from '../shared/meta.ts';
+import type { ThemeConfig } from '../shared/config.ts';
+import { mergeConfigPatch, type RpcHandlerMap } from '../shared/rpc.ts';
+import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './bridge.ts';
+import { createColdStartRelaunchController } from './relaunch.ts';
+import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from './store.ts';
+import {
+  isServiceInstalled,
+  removeDaemonPid,
+  restartBackgroundService,
+  stopDaemonByPidFile,
+  writeDaemonPid,
+} from './service.ts';
+import { readManifest, rollbackBundles } from './manifest.ts';
+import { resolvePaths, type ResolvedPaths } from './paths.ts';
+import { applyReleaseUpdate, checkForUpdate, type FetchLike } from './updater.ts';
 
 function readTextSafe(filePath: string): string {
   try {
@@ -21,6 +31,111 @@ export interface StartDaemonOptions {
   once?: boolean;
   cleanupOnly?: boolean;
   distDir?: string;
+}
+
+export interface DaemonRpcContext {
+  distDir: string;
+  getConfig: () => ThemeConfig;
+  getPaths: () => ResolvedPaths;
+  onConfigUpdated: (nextConfig: ThemeConfig) => void;
+  onBundleChanged?: () => void;
+  scheduleServiceRestart?: () => boolean;
+  fetchImpl?: FetchLike;
+}
+
+/**
+ * Creates the daemon-side RPC handler map backing page-initiated settings and update actions.
+ */
+export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
+  return {
+    'config.get': () => {
+      const paths = ctx.getPaths();
+      const installed = readManifest(paths.runtimeDir) ?? readManifest(ctx.distDir);
+      const backup = readManifest(paths.backupDir);
+      return {
+        config: ctx.getConfig(),
+        version: installed?.version ?? null,
+        backupVersion: backup?.version ?? null,
+      };
+    },
+
+    'config.update': (patch) => {
+      const paths = ctx.getPaths();
+      const next = mergeConfigPatch(ctx.getConfig(), patch);
+      saveConfig(paths.configFile, next);
+      ctx.onConfigUpdated(next);
+      return { config: next };
+    },
+
+    'update.check': async (params) => {
+      const res = await checkForUpdate({
+        paths: ctx.getPaths(),
+        tag: params?.tag,
+        fetchImpl: ctx.fetchImpl,
+      });
+      return {
+        ok: res.ok,
+        currentVersion: res.currentVersion,
+        latestVersion: res.latestVersion,
+        updateAvailable: res.updateAvailable,
+        hashChanged: res.hashChanged,
+        releaseUrl: res.releaseUrl,
+        error: res.error,
+      };
+    },
+
+    'update.apply': async (params) => {
+      const res = await applyReleaseUpdate({
+        paths: ctx.getPaths(),
+        tag: params?.tag,
+        force: params?.force,
+        fetchImpl: ctx.fetchImpl,
+      });
+      let restarting = false;
+      if (res.ok && res.applied) {
+        restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
+        if (!restarting) {
+          ctx.onBundleChanged?.();
+        }
+      }
+      return {
+        ok: res.ok,
+        applied: res.applied,
+        currentVersion: res.currentVersion,
+        version: res.version,
+        previousVersion: res.previousVersion,
+        backupCreated: res.backupCreated,
+        restarting,
+        message: res.message,
+        error: res.error,
+      };
+    },
+
+    'update.rollback': () => {
+      try {
+        const paths = ctx.getPaths();
+        const res = rollbackBundles(paths.runtimeDir, paths.backupDir);
+        const restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
+        if (!restarting) {
+          ctx.onBundleChanged?.();
+        }
+        return {
+          ok: true,
+          restoredVersion: res.restoredVersion,
+          replacedVersion: res.replacedVersion,
+          restarting,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          restoredVersion: null,
+          replacedVersion: null,
+          restarting: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  };
 }
 
 export async function runDaemonOneShot(options?: {
@@ -108,6 +223,39 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   const relaunchCtrl = createColdStartRelaunchController(log);
 
+  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleReload = (_reason: string) => {};
+
+  const rpcHandlers = createDaemonRpcHandlers({
+    distDir,
+    getConfig: () => currentConfig,
+    getPaths: () => currentPaths,
+    onConfigUpdated: (nextConfig) => {
+      currentConfig = nextConfig;
+      currentPaths = resolvePaths(currentConfig);
+      scheduleReload('rpc:config.update');
+    },
+    onBundleChanged: () => {
+      if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
+        scheduleReload('rpc:bundle-changed');
+      }
+    },
+    scheduleServiceRestart: () => {
+      if (!isServiceInstalled(currentPaths)) return false;
+      if (restartTimer) clearTimeout(restartTimer);
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        log('Restarting background service after RPC update/rollback...');
+        restartBackgroundService(currentPaths, {
+          daemonPath: path.join(currentPaths.runtimeDir, 'daemon.mjs'),
+          cwd: currentPaths.runtimeDir,
+        });
+      }, 150);
+      return true;
+    },
+  });
+
   const bridge = createCdpBridge({
     getPayload: () => ({
       boot: { config: currentConfig, cssText, i18nOverrides } satisfies BootPayload,
@@ -116,6 +264,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     getPaths: () => currentPaths,
     getConfig: () => currentConfig,
     log,
+    rpcHandlers,
     onAttached: () => {
       relaunchCtrl.markCdpAttached(currentPaths.relaunchGuardFile);
     },
@@ -130,11 +279,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
   });
 
-  bridge.start();
-  log(`Daemon started (pid: ${process.pid}, config: ${currentPaths.configFile})`);
-
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-  const scheduleReload = (reason: string) => {
+  scheduleReload = (reason: string) => {
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
       reloadTimer = null;
@@ -147,6 +292,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
       void bridge.reloadAll();
     }, 120);
   };
+
+  bridge.start();
+  log(`Daemon started (pid: ${process.pid}, config: ${currentPaths.configFile})`);
 
   const watchers: fs.FSWatcher[] = [];
   const watchTarget = (targetPath: string, reason: string) => {
@@ -175,6 +323,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     if (shuttingDown) return;
     shuttingDown = true;
     if (reloadTimer) clearTimeout(reloadTimer);
+    if (restartTimer) clearTimeout(restartTimer);
     for (const w of watchers) {
       try {
         w.close();

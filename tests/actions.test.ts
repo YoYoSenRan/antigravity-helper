@@ -117,18 +117,47 @@ test('compact action enforces running and draft guards and scales tone with usag
   assert.equal(highUsage[0].state.confirmRequired, undefined);
 });
 
-test('resolveQuickActions separates placements and supports extensible toolbar-footer actions', () => {
+test('resolveQuickActions separates placements and supports context-menu and toolbar-footer actions', () => {
   assert.equal(
     resolveQuickActions(BUILTIN_ACTIONS, makeEnv(), 'toolbar-footer').length,
     0
   );
+
+  // In context-menu, compact remains visible even when context snapshot is absent or recently compacted
+  const menuNoCtx = resolveQuickActions(
+    BUILTIN_ACTIONS,
+    makeEnv({ context: null }),
+    'context-menu'
+  );
+  assert.equal(menuNoCtx.length, 1);
+  assert.equal(menuNoCtx[0].state.enabled, true);
+  assert.equal(menuNoCtx[0].state.label, '压缩上下文');
+  assert.equal(menuNoCtx[0].state.subLabel, '/compact');
+
+  const menuCompacted = resolveQuickActions(
+    BUILTIN_ACTIONS,
+    makeEnv({ context: makeContext({ pct: 12, compacted: true }) }),
+    'context-menu'
+  );
+  assert.equal(menuCompacted.length, 1);
+  assert.equal(menuCompacted[0].state.enabled, false);
+  assert.equal(menuCompacted[0].state.subLabel, '已压缩');
+
+  const menuRunning = resolveQuickActions(
+    BUILTIN_ACTIONS,
+    makeEnv({ isRunning: true }),
+    'context-menu'
+  );
+  assert.equal(menuRunning[0].state.enabled, false);
+  assert.equal(menuRunning[0].state.subLabel, '生成中');
 
   const customRegistry: QuickActionDef[] = [
     ...BUILTIN_ACTIONS,
     {
       id: 'new-chat',
       icon: 'spark',
-      placement: 'toolbar-footer',
+      group: 'conversation',
+      placements: ['toolbar-footer', 'context-menu'],
       kind: { type: 'dom-click', selectors: ['[data-testid="new-conversation-button"]'] },
       closeOnRun: true,
       isSupported: (env) => env.hasDomTarget(['[data-testid="new-conversation-button"]']),
@@ -145,6 +174,10 @@ test('resolveQuickActions separates placements and supports extensible toolbar-f
   const footerOn = resolveQuickActions(customRegistry, makeEnv(), 'toolbar-footer');
   assert.equal(footerOn.length, 1);
   assert.equal(footerOn[0].def.id, 'new-chat');
+
+  const menuMulti = resolveQuickActions(customRegistry, makeEnv(), 'context-menu');
+  assert.equal(menuMulti.length, 2);
+  assert.equal(menuMulti[1].def.id, 'new-chat');
 
   const footerUnsupported = resolveQuickActions(
     customRegistry,

@@ -30,7 +30,7 @@ await Promise.all([
     logLevel: 'info',
   }),
   esbuild.build({
-    entryPoints: [path.join(rootDir, 'src', 'daemon', 'index.ts')],
+    entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
     outfile: path.join(distDir, 'daemon.mjs'),
     bundle: true,
     format: 'esm',

@@ -1,0 +1,123 @@
+/* ===== Minimalist Native-Style Right-Click Context Menu ===== */
+
+.agt-menu {
+  position: fixed;
+  z-index: 10000;
+  box-sizing: border-box;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--card, var(--agt-surface));
+  border: 1px solid var(--card-border, var(--agt-border));
+  color: var(--foreground, var(--agt-text));
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  box-shadow:
+    0 10px 28px -8px rgba(0, 0, 0, 0.36),
+    0 2px 6px -2px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+  pointer-events: none;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  transition:
+    opacity 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-agt-theme='light'] .agt-menu {
+  box-shadow:
+    0 10px 26px -8px rgba(15, 23, 42, 0.16),
+    0 2px 6px -2px rgba(15, 23, 42, 0.08);
+}
+
+.agt-menu[data-dir='down'] {
+  transform: translate3d(0, -4px, 0);
+}
+
+.agt-menu[data-open='true'] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+.agt-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--card-border, var(--agt-border));
+}
+
+.agt-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground, var(--agt-text));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+
+.agt-menu-item:hover:not(:disabled),
+.agt-menu-item[data-active='true']:not(:disabled) {
+  background: var(--secondary, var(--agt-surface-hover));
+}
+
+.agt-menu-item:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--primary, var(--agt-accent));
+}
+
+.agt-menu-item:disabled {
+  cursor: default;
+  opacity: 0.46;
+}
+
+.agt-menu-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agt-menu-sub {
+  font-size: 11.5px;
+  color: var(--muted-foreground, var(--agt-muted));
+  white-space: nowrap;
+  flex: none;
+}
+
+.agt-menu-item[data-phase='confirm'] .agt-menu-label {
+  color: var(--agt-warn);
+  font-weight: 500;
+}
+
+.agt-menu-item[data-phase='running'] {
+  opacity: 0.72;
+}
+
+.agt-menu-item[data-phase='sent'] {
+  opacity: 1;
+}
+
+.agt-menu-item[data-phase='sent'] .agt-menu-label {
+  color: var(--agt-ok);
+}
+
+.agt-menu-item[data-phase='error'] .agt-menu-label {
+  color: var(--agt-low);
+}

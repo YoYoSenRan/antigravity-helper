@@ -1,4 +1,4 @@
-import { matchSlashOptionText, type QuickActionDef } from '../shared/actions.ts';
+import { matchSlashOptionText, type QuickActionDef } from '../../shared/actions.ts';
 import {
   findCommandsService,
   findComposerEditor,

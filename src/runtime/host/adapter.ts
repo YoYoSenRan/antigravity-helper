@@ -1,5 +1,5 @@
-import { parseContextSnapshot, type ContextSnapshot } from '../shared/context.ts';
-import { cleanModelLabel } from '../shared/quota.ts';
+import { parseContextSnapshot, type ContextSnapshot } from '../../shared/context.ts';
+import { cleanModelLabel } from '../../shared/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -261,6 +261,28 @@ export function findSendButton(composerBox?: HTMLElement | null): HTMLButtonElem
     // Ignore transient DOM errors.
   }
   return null;
+}
+
+/**
+ * Resolves the enclosing composer box for a DOM event target (preserves split-pane isolation).
+ */
+export function findComposerBoxForTarget(target: Node | null): HTMLElement | null {
+  try {
+    const el = target instanceof Element ? target : target?.parentElement ?? null;
+    if (el) {
+      const direct = el.closest<HTMLElement>(SELECTORS.composerBox);
+      if (direct && isElementVisible(direct)) return direct;
+
+      const scopedRoot =
+        el.closest<HTMLElement>('[data-cascade-id]') ??
+        el.closest<HTMLElement>(SELECTORS.conversationView);
+      const scopedBox = scopedRoot?.querySelector<HTMLElement>(SELECTORS.composerBox);
+      if (scopedBox && isElementVisible(scopedBox)) return scopedBox;
+    }
+    return findToolbarMount()?.composerBox ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

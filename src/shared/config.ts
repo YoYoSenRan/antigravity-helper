@@ -16,6 +16,9 @@ export interface ThemeConfig {
     showOtherPools: boolean;
     actions: boolean;
   };
+  menu: {
+    enabled: boolean;
+  };
   cdp: {
     portFile: string;
     fallbackPort: number;
@@ -39,6 +42,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     showOtherPools: true,
     actions: true,
   },
+  menu: {
+    enabled: true,
+  },
   cdp: {
     portFile: '',
     fallbackPort: 9222,
@@ -60,6 +66,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawTheme = isRecord(obj.theme) ? obj.theme : {};
   const rawI18n = isRecord(obj.i18n) ? obj.i18n : {};
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
+  const rawMenu = isRecord(obj.menu) ? obj.menu : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
@@ -102,6 +109,10 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawToolbar.actions === 'boolean'
           ? rawToolbar.actions
           : DEFAULT_CONFIG.toolbar.actions,
+    },
+    menu: {
+      enabled:
+        typeof rawMenu.enabled === 'boolean' ? rawMenu.enabled : DEFAULT_CONFIG.menu.enabled,
     },
     cdp: {
       portFile,

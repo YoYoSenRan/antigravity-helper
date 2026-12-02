@@ -21,6 +21,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       showOtherPools: false,
       actions: false,
     },
+    menu: { enabled: false },
     cdp: { portFile: ' /tmp/port ', fallbackPort: 9333, autoRelaunch: false },
   });
 
@@ -32,6 +33,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(cfg.toolbar.quota, false);
   assert.equal(cfg.toolbar.showOtherPools, false);
   assert.equal(cfg.toolbar.actions, false);
+  assert.equal(cfg.menu.enabled, false);
   assert.equal('quota' in cfg, false);
   assert.equal('actions' in cfg, false);
   assert.equal(cfg.cdp.portFile, '/tmp/port');
@@ -42,11 +44,13 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     theme: { mode: 'neon' },
     i18n: { enabled: 'yes' },
     toolbar: { enabled: 'yes', context: 1, quota: null, showOtherPools: 'no', actions: 0 },
+    menu: { enabled: 'nope' },
     cdp: { fallbackPort: 99999, autoRelaunch: 'yes' },
   });
   assert.equal(fallbackCfg.theme.mode, 'auto');
   assert.equal(fallbackCfg.i18n.enabled, false);
   assert.deepEqual(fallbackCfg.toolbar, DEFAULT_CONFIG.toolbar);
+  assert.equal(fallbackCfg.menu.enabled, true);
   assert.equal(fallbackCfg.cdp.fallbackPort, 9222);
   assert.equal(fallbackCfg.cdp.autoRelaunch, true);
 });

@@ -35,7 +35,7 @@
     "doctor": "node scripts/build.mjs && node dist/cli.mjs doctor",
     "typecheck": "tsc --noEmit",
     "i18n:extract": "node scripts/extract-i18n.mjs",
-    "pack:release": "node scripts/pack-release.mjs",
+    "pack:release": "node scripts/pack.mjs",
     "release": "node scripts/release.mjs",
     "prepublishOnly": "pnpm typecheck && pnpm build && pnpm test",
     "install:service": "node scripts/build.mjs && node dist/cli.mjs install",

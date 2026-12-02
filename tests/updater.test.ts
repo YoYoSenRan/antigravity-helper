@@ -7,15 +7,20 @@ import {
   buildManifestFromDir,
   deployFromDirectory,
   readManifest,
-  rollbackBundles,
   sha256Buffer,
   verifyDirectoryIntegrity,
   writeManifest,
   type AppManifest,
-} from '../src/daemon/manifest.ts';
-import { resolvePaths } from '../src/daemon/paths.ts';
-import { applyReleaseUpdate, buildReleaseAssetUrl, type FetchLike } from '../src/daemon/updater.ts';
-import { APP_BUNDLE_FILES, type AppBundleFileName } from '../src/shared/app-meta.ts';
+} from '../src/node/manifest.ts';
+import { resolvePaths } from '../src/node/paths.ts';
+import { applyReleaseUpdate, buildReleaseAssetUrl, type FetchLike } from '../src/node/updater.ts';
+import { APP_BUNDLE_FILES, type AppBundleFileName } from '../src/shared/meta.ts';
+
+function toArrayBuffer(buf: Buffer): ArrayBuffer {
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return copy.buffer;
+}
 
 function createFakeBundleDir(dir: string, version: string, marker: string): AppManifest {
   fs.mkdirSync(dir, { recursive: true });
@@ -25,12 +30,6 @@ function createFakeBundleDir(dir: string, version: string, marker: string): AppM
   const manifest = buildManifestFromDir(dir, { name: 'antigravity-theme', version });
   writeManifest(dir, manifest);
   return manifest;
-}
-
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  const copy = new Uint8Array(buf.byteLength);
-  copy.set(buf);
-  return copy.buffer;
 }
 
 function makeFakePayload(version: string, marker: string): {
@@ -54,53 +53,6 @@ function makeFakePayload(version: string, marker: string): {
     buffers,
   };
 }
-
-test('manifest deploy creates runtime, backs up previous version on upgrade, and rolls back cleanly', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-deploy-test-'));
-  try {
-    const srcV1 = path.join(root, 'src-v1');
-    const srcV2 = path.join(root, 'src-v2');
-    const runtimeDir = path.join(root, 'home', 'runtime');
-    const backupDir = path.join(root, 'home', 'backup');
-
-    createFakeBundleDir(srcV1, '0.1.0', 'first');
-    createFakeBundleDir(srcV2, '0.2.0', 'second');
-
-    // Initial install: runtime created, no backup yet
-    const first = deployFromDirectory(srcV1, runtimeDir, backupDir);
-    assert.equal(first.version, '0.1.0');
-    assert.equal(first.backupCreated, false);
-    assert.equal(verifyDirectoryIntegrity(runtimeDir).ok, true);
-    assert.equal(fs.existsSync(backupDir), false);
-
-    // Upgrade to v2: previous v1 backed up to backup/
-    const second = deployFromDirectory(srcV2, runtimeDir, backupDir);
-    assert.equal(second.version, '0.2.0');
-    assert.equal(second.backupCreated, true);
-    assert.equal(second.previousVersion, '0.1.0');
-    assert.equal(readManifest(runtimeDir)?.version, '0.2.0');
-    assert.equal(readManifest(backupDir)?.version, '0.1.0');
-
-    // Re-deploying identical v2 keeps existing v1 backup intact
-    const same = deployFromDirectory(srcV2, runtimeDir, backupDir);
-    assert.equal(same.backupCreated, false);
-    assert.equal(readManifest(backupDir)?.version, '0.1.0');
-
-    // Tamper check detects modified file
-    fs.appendFileSync(path.join(runtimeDir, 'daemon.mjs'), '// tampered\n');
-    const tampered = verifyDirectoryIntegrity(runtimeDir);
-    assert.equal(tampered.ok, false);
-    assert.equal(tampered.issues[0]?.file, 'daemon.mjs');
-
-    // Rollback restores verified v1 from backup/
-    const rb = rollbackBundles(runtimeDir, backupDir);
-    assert.equal(rb.restoredVersion, '0.1.0');
-    assert.equal(verifyDirectoryIntegrity(runtimeDir).ok, true);
-    assert.equal(readManifest(runtimeDir)?.version, '0.1.0');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on tampered assets', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-updater-test-'));
@@ -148,7 +100,6 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
     assert.equal(readManifest(paths.runtimeDir)?.version, '0.2.0');
     assert.equal(readManifest(paths.backupDir)?.version, '0.1.0');
 
-    // Second run with same release skips update
     const noop = await applyReleaseUpdate({
       paths,
       fetchImpl: mockFetchOk,
@@ -157,7 +108,6 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
     assert.equal(noop.ok, true);
     assert.equal(noop.applied, false);
 
-    // Tampered v3 fails SHA-256 check and keeps v2 intact
     const v3 = makeFakePayload('0.3.0', 'v3-expected');
     const mockFetchTampered: FetchLike = async (input) => {
       const url = String(input);

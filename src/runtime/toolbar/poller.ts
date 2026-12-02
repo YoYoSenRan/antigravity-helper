@@ -7,7 +7,7 @@ import {
   findCloudCodeService,
   tapCloudCodeService,
   type CloudCodeService,
-} from '../adapter.ts';
+} from '../host/adapter.ts';
 
 export type SyncStatusKind = 'idle' | 'loading' | 'error' | 'cooldown';
 type FetchOutcome = 'ok' | 'error' | 'skipped';
