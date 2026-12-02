@@ -32,6 +32,9 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '.xterm',
   '#agt-toolbar-btn',
   '#agt-toolbar-card',
+  '#agt-menu',
+  '#agt-settings-nav',
+  '#agt-settings-pane',
   '#agt-quota',
   '#agt-quota-trigger',
   '#agt-quota-tray',
@@ -238,11 +241,39 @@ export function mountI18n(options?: MountI18nOptions): () => void {
 
   let observer: MutationObserver | null = null;
   let disposed = false;
+  let isMutatingDom = false;
   let pending = false;
   let rafId: number | null = null;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let dclHandler: (() => void) | null = null;
   const dirtyRoots = new Set<Node>();
+  const dirtyAttrEls = new Set<Element>();
+
+  // Per-node mutation rate circuit breaker: prevents host-vs-i18n ping-pong loops.
+  const MAX_MUTATIONS_PER_WINDOW = 6;
+  const MUTATION_WINDOW_MS = 1_000;
+  const nodeChurnMap = new WeakMap<Node, { count: number; windowStart: number; tripped: boolean }>();
+
+  const allowNodeMutation = (node: Node): boolean => {
+    const now = Date.now();
+    const rec = nodeChurnMap.get(node);
+    if (!rec) {
+      nodeChurnMap.set(node, { count: 1, windowStart: now, tripped: false });
+      return true;
+    }
+    if (rec.tripped) return false;
+    if (now - rec.windowStart > MUTATION_WINDOW_MS) {
+      rec.count = 1;
+      rec.windowStart = now;
+      return true;
+    }
+    rec.count += 1;
+    if (rec.count > MAX_MUTATIONS_PER_WINDOW) {
+      rec.tripped = true;
+      return false;
+    }
+    return true;
+  };
 
   const isExcludedElement = (el: Element | null, batchSafeSet?: Set<Element>): boolean => {
     if (!el || el.nodeType !== 1) return true;
@@ -302,13 +333,24 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     const origVal = savedOrig !== null && savedLast === cur ? savedOrig : cur;
     const nextVal = resolveContextualTranslation(origVal, el, translator, true);
     if (nextVal !== null && nextVal !== cur) {
-      if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
-      if (savedLast !== nextVal) el.setAttribute(lastAttr, nextVal);
-      el.setAttribute(attrName, nextVal);
+      if (!allowNodeMutation(el)) return;
+      isMutatingDom = true;
+      try {
+        if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
+        if (savedLast !== nextVal) el.setAttribute(lastAttr, nextVal);
+        el.setAttribute(attrName, nextVal);
+      } finally {
+        isMutatingDom = false;
+      }
     } else if (nextVal === null && savedOrig !== null && savedLast === cur) {
-      el.setAttribute(attrName, savedOrig);
-      el.removeAttribute(origAttr);
-      el.removeAttribute(lastAttr);
+      isMutatingDom = true;
+      try {
+        el.setAttribute(attrName, savedOrig);
+        el.removeAttribute(origAttr);
+        el.removeAttribute(lastAttr);
+      } finally {
+        isMutatingDom = false;
+      }
     }
   };
 
@@ -327,13 +369,26 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     const origRaw = rec && rec.lastVal === cur ? rec.origRaw : cur;
     const nextVal = resolveContextualTranslation(origRaw, node.parentElement, translator, false);
     if (nextVal !== null) {
-      origTextMap.set(node, { origRaw, lastVal: nextVal });
       if (node.nodeValue !== nextVal) {
-        node.nodeValue = nextVal;
+        if (!allowNodeMutation(node)) return;
+        isMutatingDom = true;
+        try {
+          origTextMap.set(node, { origRaw, lastVal: nextVal });
+          node.nodeValue = nextVal;
+        } finally {
+          isMutatingDom = false;
+        }
+      } else {
+        origTextMap.set(node, { origRaw, lastVal: nextVal });
       }
     } else if (rec && rec.lastVal === cur) {
-      node.nodeValue = rec.origRaw;
-      origTextMap.delete(node);
+      isMutatingDom = true;
+      try {
+        node.nodeValue = rec.origRaw;
+        origTextMap.delete(node);
+      } finally {
+        isMutatingDom = false;
+      }
     }
   };
 
@@ -408,7 +463,22 @@ export function mountI18n(options?: MountI18nOptions): () => void {
 
   const flushTranslations = (): void => {
     clearScheduledFlush();
-    if (disposed || dirtyRoots.size === 0) return;
+    if (disposed || (dirtyRoots.size === 0 && dirtyAttrEls.size === 0)) return;
+
+    if (dirtyAttrEls.size > 0) {
+      const attrsBatch = Array.from(dirtyAttrEls);
+      dirtyAttrEls.clear();
+      const batchSafeSet = new Set<Element>();
+      for (let i = 0; i < attrsBatch.length; i += 1) {
+        const el = attrsBatch[i];
+        if (!el || !el.isConnected) continue;
+        if (canTranslateElementAttrs(el, batchSafeSet)) {
+          translateElementAttrs(el);
+        }
+      }
+    }
+
+    if (dirtyRoots.size === 0) return;
 
     if (dirtyRoots.size > 200) {
       dirtyRoots.clear();
@@ -450,7 +520,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     scanRoot(document.body);
 
     observer = new MutationObserver((mutations) => {
-      if (disposed) return;
+      if (disposed || isMutatingDom) return;
       const batchSafeSet = new Set<Element>();
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
@@ -462,7 +532,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
         } else if (m.type === 'attributes') {
           const target = m.target;
           if (target.nodeType === 1 && canTranslateElementAttrs(target as Element, batchSafeSet)) {
-            translateElementAttrs(target as Element);
+            dirtyAttrEls.add(target as Element);
           }
         } else if (m.type === 'childList' && m.addedNodes.length > 0) {
           if (m.target.nodeType === 1 && isExcludedElement(m.target as Element, batchSafeSet)) {
@@ -476,7 +546,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
           }
         }
       }
-      if (dirtyRoots.size > 0) {
+      if (dirtyRoots.size > 0 || dirtyAttrEls.size > 0) {
         scheduleFlush();
       }
     });
@@ -498,6 +568,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     disposed = true;
     clearScheduledFlush();
     dirtyRoots.clear();
+    dirtyAttrEls.clear();
     if (dclHandler) {
       window.removeEventListener('DOMContentLoaded', dclHandler);
       dclHandler = null;

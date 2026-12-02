@@ -5,7 +5,7 @@ const STYLE_ID = 'agt-styles';
 const THEME_ATTR = 'data-agt-theme';
 
 /**
- * Injects theme stylesheet and keeps html[data-agt-theme] synchronized with host/config mode.
+ * Injects component & theme stylesheet and keeps html[data-agt-theme] synchronized when theme sync is enabled.
  */
 export function mountTheme(config: ThemeConfig, cssText: string): () => void {
   const root = document.documentElement;
@@ -18,6 +18,14 @@ export function mountTheme(config: ThemeConfig, cssText: string): () => void {
   }
   if (styleEl.textContent !== cssText) {
     styleEl.textContent = cssText;
+  }
+
+  if (!config.theme.enabled) {
+    root.removeAttribute(THEME_ATTR);
+    return () => {
+      root.removeAttribute(THEME_ATTR);
+      document.getElementById(STYLE_ID)?.remove();
+    };
   }
 
   const syncMode = () => {

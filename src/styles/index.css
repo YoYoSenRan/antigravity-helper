@@ -3,3 +3,5 @@
 @import './themes/base.css';
 @import './components/toolbar.css';
 @import './components/menu.css';
+@import './components/sidebar.css';
+@import './components/settings.css';

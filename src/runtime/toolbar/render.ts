@@ -17,7 +17,7 @@ export const LEGACY_TOOLBAR_IDS = ['agt-quota', 'agt-quota-trigger', 'agt-quota-
 
 const MAX_VISIBLE_MODEL_CHIPS = 3;
 
-export type ActionUiPhase = 'idle' | 'confirm' | 'running' | 'sent' | 'error';
+export type ActionUiPhase = 'idle' | 'confirm' | 'running' | 'error';
 
 export interface ActionUiState {
   phase: ActionUiPhase;
@@ -88,14 +88,6 @@ function buildActionIconSvg(icon: QuickActionIcon, phase: ActionUiPhase): string
       `<svg class="agt-act-icon is-spinning" viewBox="0 0 16 16" fill="none" ` +
       `stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">` +
       `<path d="M13.5 8a5.5 5.5 0 1 1-2.1-4.32" />` +
-      `</svg>`
-    );
-  }
-  if (phase === 'sent') {
-    return (
-      `<svg class="agt-act-icon" viewBox="0 0 16 16" fill="none" ` +
-      `stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
-      `<path d="M3.5 8.5L6.5 11.5L12.5 5" />` +
       `</svg>`
     );
   }
@@ -217,7 +209,7 @@ export function renderQuickActionButton(
 ): string {
   const phase: ActionUiPhase = uiState?.phase ?? 'idle';
   const id = item.def.id;
-  const busy = phase === 'running' || phase === 'sent';
+  const busy = phase === 'running';
   const disabled = busy || (phase === 'idle' && !item.state.enabled);
 
   let labelHtml: string;
@@ -225,9 +217,6 @@ export function renderQuickActionButton(
   if (phase === 'running') {
     labelHtml = `<span>${id === 'compact' ? '压缩中…' : '执行中…'}</span>`;
     titleText = id === 'compact' ? '正在执行 /compact' : '正在执行操作';
-  } else if (phase === 'sent') {
-    labelHtml = `<span>已发送</span>`;
-    titleText = id === 'compact' ? '已提交压缩指令' : '已执行';
   } else if (phase === 'error') {
     labelHtml = `<span>${id === 'compact' ? '压缩失败' : '执行失败'}</span>`;
     titleText = uiState?.hint || '执行失败，请重试';
@@ -371,6 +360,18 @@ function renderContextSection(
     `</div>`;
 
   const summaryMeta = `${narrowMeta} · 剩余 ${formatTokenCount(context.remainingTokens)}`;
+  const syncHtml = hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '';
+  const actionsWrapHtml = inlineActionsHtml
+    ? `<div class="agt-ctx-actions">${inlineActionsHtml}</div>`
+    : '';
+  const rightSepHtml =
+    actionsWrapHtml && syncHtml
+      ? `<span class="agt-ctx-right-sep" aria-hidden="true"></span>`
+      : '';
+  const rightHtml =
+    actionsWrapHtml || syncHtml
+      ? `<div class="agt-ctx-right">${actionsWrapHtml}${rightSepHtml}${syncHtml}</div>`
+      : '';
 
   return (
     `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
@@ -379,10 +380,9 @@ function renderContextSection(
     `<span class="agt-toolbar-title">当前会话上下文</span>` +
     `<b class="agt-ctx-pct" data-level="${context.level}">${context.pct}%</b>` +
     statusChip +
-    inlineActionsHtml +
     `<span class="agt-ctx-meta">${escHtml(summaryMeta)}</span>` +
     `</div>` +
-    (hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+    rightHtml +
     `</div>` +
     `<div class="agt-toolbar-track">` +
     `<div class="agt-ctx-stack" style="width:${exactWidth.toFixed(1)}%">${stackSegs}</div>` +
@@ -507,32 +507,43 @@ function renderQuotaSection(
     `</div>`;
 
   if (others.length === 1) {
-    const other = others[0];
-    const otherLvl = getPoolLevel(other);
-    const otherMeters =
-      (other.fiveHour ? renderFluidMeter('5h 窗口', other.fiveHour, nowMs) : '') +
-      (other.weekly ? renderFluidMeter('7d 窗口', other.weekly, nowMs) : '');
+    // Keep host pool order fixed so columns never swap when switching models; only the badge moves.
+    const renderPoolCol = (group: QuotaGroup, side: 'left' | 'right', isActive: boolean): string => {
+      const lvl = getPoolLevel(group);
+      const meters =
+        (group.fiveHour ? renderFluidMeter('5h 窗口', group.fiveHour, nowMs) : '') +
+        (group.weekly ? renderFluidMeter('7d 窗口', group.weekly, nowMs) : '');
+      const headRight =
+        isActive && modelLabel
+          ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>`
+          : side === 'right' && showSyncControls
+            ? renderSyncControls(lastFetchAt, nowMs, syncStatus)
+            : '';
+      return (
+        `<div class="agt-quota-col agt-quota-col-${side}">` +
+        `<div class="agt-quota-col-head">` +
+        `<div class="agt-quota-head-left">` +
+        `<span class="agt-quota-dot" data-level="${lvl}"></span>` +
+        `<span class="agt-toolbar-title">${escHtml(group.shortLabel)}</span>` +
+        (isActive ? `<span class="agt-quota-badge">当前</span>` : '') +
+        `</div>` +
+        headRight +
+        `</div>` +
+        `<div class="agt-quota-col-body">` +
+        `<div class="agt-quota-meters">${meters}</div>` +
+        renderModelFooter(group.models) +
+        `</div>` +
+        `</div>`
+      );
+    };
 
-    const rightHeadRight = showSyncControls
-      ? renderSyncControls(lastFetchAt, nowMs, syncStatus)
-      : `<span class="agt-quota-pool-tag">其他池</span>`;
-
-    const rightCol =
-      `<div class="agt-quota-col agt-quota-col-right">` +
-      `<div class="agt-quota-col-head">` +
-      `<div class="agt-quota-head-left">` +
-      `<span class="agt-quota-dot" data-level="${otherLvl}"></span>` +
-      `<span class="agt-toolbar-title">${escHtml(other.shortLabel)}</span>` +
-      `</div>` +
-      rightHeadRight +
-      `</div>` +
-      `<div class="agt-quota-col-body">` +
-      `<div class="agt-quota-meters">${otherMeters}</div>` +
-      renderModelFooter(other.models) +
-      `</div>` +
-      `</div>`;
-
-    return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>`;
+    const [first, second] = activeIdx < groups.indexOf(others[0]) ? [active, others[0]] : [others[0], active];
+    return (
+      `<div class="agt-quota-grid">` +
+      renderPoolCol(first, 'left', first === active) +
+      renderPoolCol(second, 'right', second === active) +
+      `</div>`
+    );
   }
 
   const rightCol =

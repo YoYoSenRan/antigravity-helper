@@ -410,3 +410,109 @@ test('extract-i18n AST extractor collects UI slots and templates while filtering
   assert.equal(diff.missingCount, 3);
   assert.deepEqual(diff.stale, ['LegacyOldKey']);
 });
+
+test('mountI18n trips per-node circuit breaker when host repeatedly reverts a node', () => {
+  const obsRef: { cb: ((muts: Array<{ type: string; target: unknown }>) => void) | null } = {
+    cb: null,
+  };
+  const rafs: Array<() => void> = [];
+
+  const parentEl = {
+    nodeType: 1,
+    tagName: 'SPAN',
+    isConnected: true,
+    parentElement: null,
+    parentNode: null,
+    textContent: 'Settings',
+    matches: () => false,
+    closest: () => null,
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    querySelectorAll: () => [],
+  };
+  const textNode = {
+    nodeType: 3,
+    nodeValue: 'Settings',
+    parentElement: parentEl,
+    parentNode: parentEl,
+    isConnected: true,
+  };
+  const bodyEl = {
+    ...parentEl,
+    tagName: 'BODY',
+    querySelectorAll: () => [],
+  };
+
+  class MockObs {
+    constructor(cb: (muts: Array<{ type: string; target: unknown }>) => void) {
+      obsRef.cb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const prevDoc = globalThis.document;
+  const prevNf = globalThis.NodeFilter;
+  const prevObs = globalThis.MutationObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+
+  try {
+    (globalThis as Record<string, unknown>).NodeFilter = {
+      SHOW_ELEMENT: 1,
+      SHOW_TEXT: 4,
+      FILTER_ACCEPT: 1,
+      FILTER_REJECT: 2,
+      FILTER_SKIP: 3,
+    };
+    (globalThis as Record<string, unknown>).MutationObserver = MockObs;
+    (globalThis as Record<string, unknown>).requestAnimationFrame = (fn: () => void) => {
+      rafs.push(fn);
+      return rafs.length;
+    };
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+    (globalThis as Record<string, unknown>).document = {
+      body: bodyEl,
+      createTreeWalker() {
+        let idx = -1;
+        return {
+          currentNode: null as unknown,
+          nextNode() {
+            idx += 1;
+            if (idx === 0) {
+              this.currentNode = textNode;
+              return true;
+            }
+            return false;
+          },
+        };
+      },
+    };
+
+    const cleanup = mountI18n({ baseDict: { Settings: '系统设置' } });
+    assert.equal(textNode.nodeValue, '系统设置');
+
+    // Simulate a hostile host loop reverting the text back to English 12 times in <1s
+    let retranslations = 0;
+    for (let i = 0; i < 12; i += 1) {
+      textNode.nodeValue = 'Settings';
+      obsRef.cb?.([{ type: 'characterData', target: textNode }]);
+      const batch = rafs.splice(0, rafs.length);
+      for (const fn of batch) fn();
+      if (textNode.nodeValue === '系统设置') retranslations += 1;
+    }
+
+    // Circuit breaker must trip well before 12 iterations and leave the node alone afterward
+    assert.ok(retranslations <= 6, `expected circuit breaker to trip <= 6, got ${retranslations}`);
+    assert.equal(textNode.nodeValue, 'Settings');
+    cleanup();
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).NodeFilter = prevNf;
+    (globalThis as Record<string, unknown>).MutationObserver = prevObs;
+    (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = prevCancel;
+  }
+});

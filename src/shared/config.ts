@@ -19,6 +19,9 @@ export interface ThemeConfig {
   menu: {
     enabled: boolean;
   };
+  sidebar: {
+    enabled: boolean;
+  };
   cdp: {
     portFile: string;
     fallbackPort: number;
@@ -45,6 +48,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   menu: {
     enabled: true,
   },
+  sidebar: {
+    enabled: true,
+  },
   cdp: {
     portFile: '',
     fallbackPort: 9222,
@@ -67,6 +73,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawI18n = isRecord(obj.i18n) ? obj.i18n : {};
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
   const rawMenu = isRecord(obj.menu) ? obj.menu : {};
+  const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
@@ -113,6 +120,12 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     menu: {
       enabled:
         typeof rawMenu.enabled === 'boolean' ? rawMenu.enabled : DEFAULT_CONFIG.menu.enabled,
+    },
+    sidebar: {
+      enabled:
+        typeof rawSidebar.enabled === 'boolean'
+          ? rawSidebar.enabled
+          : DEFAULT_CONFIG.sidebar.enabled,
     },
     cdp: {
       portFile,

@@ -110,14 +110,6 @@ html[data-agt-theme='light'] .agt-menu {
   opacity: 0.72;
 }
 
-.agt-menu-item[data-phase='sent'] {
-  opacity: 1;
-}
-
-.agt-menu-item[data-phase='sent'] .agt-menu-label {
-  color: var(--agt-ok);
-}
-
 .agt-menu-item[data-phase='error'] .agt-menu-label {
   color: var(--agt-low);
 }

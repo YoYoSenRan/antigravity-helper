@@ -5,6 +5,7 @@ import {
   findDomTarget,
   findSendButton,
   hasComposerDraft,
+  isComposerCompacting,
   isComposerRunning,
   readEditorPlainText,
   type CommandsService,
@@ -67,7 +68,13 @@ function focusEditorAtEnd(editor: HTMLElement): void {
   }
 }
 
-function insertTextIntoEditor(editor: HTMLElement, text: string): boolean {
+async function insertTextIntoEditor(editor: HTMLElement, text: string): Promise<boolean> {
+  const needle = text.trim();
+  const hasInserted = () =>
+    needle.length > 0
+      ? readEditorPlainText(editor).includes(needle)
+      : (editor.textContent || '').length > 0;
+
   focusEditorAtEnd(editor);
 
   if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
@@ -89,7 +96,7 @@ function insertTextIntoEditor(editor: HTMLElement, text: string): boolean {
         data: text,
       })
     );
-    return readEditorPlainText(editor).includes(text.trim());
+    return hasInserted();
   }
 
   try {
@@ -97,11 +104,13 @@ function insertTextIntoEditor(editor: HTMLElement, text: string): boolean {
   } catch {
     // Fall through to InputEvent path below.
   }
-  if (readEditorPlainText(editor).includes(text.trim())) {
+  // Lexical commits beforeinput/insertText asynchronously in a microtask/frame; wait before checking DOM.
+  if (await waitFor(hasInserted, 120, 16)) {
     return true;
   }
 
   try {
+    focusEditorAtEnd(editor);
     editor.dispatchEvent(
       new InputEvent('beforeinput', {
         bubbles: true,
@@ -113,10 +122,10 @@ function insertTextIntoEditor(editor: HTMLElement, text: string): boolean {
   } catch {
     // Ignore synthetic beforeinput failure.
   }
-  return readEditorPlainText(editor).includes(text.trim());
+  return Boolean(await waitFor(hasInserted, 120, 16));
 }
 
-function clearInsertedText(editor: HTMLElement): void {
+async function clearInsertedText(editor: HTMLElement): Promise<void> {
   focusEditorAtEnd(editor);
   if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
     const proto =
@@ -139,21 +148,26 @@ function clearInsertedText(editor: HTMLElement): void {
         inputType: 'deleteContentBackward',
       })
     );
+    await nextFrame();
     if (readEditorPlainText(editor).length > 0) {
+      document.execCommand('selectAll', false);
       document.execCommand('delete', false);
+      await nextFrame();
     }
   } catch {
     // Best-effort cleanup on abort.
   }
 }
 
-function dispatchEnter(editor: HTMLElement): void {
+function dispatchKey(editor: HTMLElement, key: 'Enter' | 'Tab'): void {
+  const code = key;
+  const keyCode = key === 'Enter' ? 13 : 9;
   editor.dispatchEvent(
     new KeyboardEvent('keydown', {
-      key: 'Enter',
-      code: 'Enter',
-      keyCode: 13,
-      which: 13,
+      key,
+      code,
+      keyCode,
+      which: keyCode,
       bubbles: true,
       cancelable: true,
     })
@@ -205,17 +219,21 @@ async function selectSlashOption(editor: HTMLElement, option: HTMLElement): Prom
     await sleep(45);
   }
 
-  if (isOptionSelected(editor, option)) {
+  // Prefer Tab when the target option is already active (LexicalTypeaheadMenuPlugin accepts on
+  // KEY_TAB_COMMAND immediately and never submits the composer).
+  if (!isComboboxClosed(editor) && isOptionSelected(editor, option)) {
     editor.focus({ preventScroll: true });
-    dispatchEnter(editor);
-    const closedByEnter = await waitFor(() => isComboboxClosed(editor), 180, 20);
-    if (closedByEnter) return true;
+    dispatchKey(editor, 'Tab');
+    const closedByTab = await waitFor(() => isComboboxClosed(editor), 160, 20);
+    if (closedByTab) return true;
   }
 
-  // Fallback to direct click (without blurring mousedown) if Enter did not close the menu.
+  // Fallback to direct option click for host versions that bind selection on click.
   option.click();
-  const closedByClick = await waitFor(() => isComboboxClosed(editor), 180, 20);
-  return Boolean(closedByClick);
+  const closedByClick = await waitFor(() => isComboboxClosed(editor), 160, 20);
+  if (closedByClick) return true;
+
+  return false;
 }
 
 async function submitComposer(composerBox: HTMLElement, editor: HTMLElement): Promise<boolean> {
@@ -228,7 +246,7 @@ async function submitComposer(composerBox: HTMLElement, editor: HTMLElement): Pr
     sendBtn.click();
   } else {
     focusEditorAtEnd(editor);
-    dispatchEnter(editor);
+    dispatchKey(editor, 'Enter');
   }
 
   const submitted = await waitFor(
@@ -251,8 +269,11 @@ async function runSlashCommandAction(
   if (!editor) {
     return { ok: false, reason: '未找到可编辑输入区' };
   }
+  if (mode === 'send' && isComposerCompacting(composerBox)) {
+    return { ok: false, reason: '会话正在压缩，暂不可执行' };
+  }
   if (mode === 'send' && isComposerRunning(composerBox)) {
-    return { ok: false, reason: '回答生成中，暂不可执行' };
+    return { ok: false, reason: '会话运行中，暂不可执行' };
   }
   if (hasComposerDraft(composerBox, editor)) {
     return { ok: false, reason: '输入框有未发内容，请先清空或发送' };
@@ -261,16 +282,12 @@ async function runSlashCommandAction(
   editor.focus({ preventScroll: true });
   await nextFrame();
 
-  const text = mode === 'prefill' ? `/${command} ` : `/${command}`;
-  if (!insertTextIntoEditor(editor, text)) {
+  const text = `/${command}`;
+  if (!(await insertTextIntoEditor(editor, text))) {
     return { ok: false, reason: '无法向输入框写入指令' };
   }
 
-  if (mode === 'prefill') {
-    return { ok: true };
-  }
-
-  // Wait for ARIA combobox menu if the host provides slash autocomplete.
+  // Wait for ARIA combobox menu so Antigravity converts /<command> into its native command chip.
   const menuState = await waitFor(() => {
     const options = collectVisibleSlashOptions(editor);
     return options.length > 0 ? { opened: true, options } : null;
@@ -281,16 +298,27 @@ async function runSlashCommandAction(
       matchSlashOptionText(opt.innerText || opt.textContent || '', command)
     );
     if (!matched) {
-      clearInsertedText(editor);
+      await clearInsertedText(editor);
       return { ok: false, reason: `当前版本未找到 /${command} 指令` };
     }
 
     const selected = await selectSlashOption(editor, matched);
     if (!selected) {
-      clearInsertedText(editor);
+      await clearInsertedText(editor);
       return { ok: false, reason: `无法选中 /${command} 指令` };
     }
     await nextFrame();
+  } else if (mode === 'prefill') {
+    // Plain-text fallback when a host version does not open a slash combobox menu.
+    await insertTextIntoEditor(editor, ' ');
+  }
+
+  if (mode === 'prefill') {
+    focusEditorAtEnd(editor);
+    if (readEditorPlainText(editor).length === 0 && !editor.querySelector('[data-lexical-decorator="true"]')) {
+      return { ok: false, reason: '未能填入指令' };
+    }
+    return { ok: true };
   }
 
   const submitted = await submitComposer(composerBox, editor);
@@ -312,8 +340,11 @@ async function runPromptSnippetAction(
   if (!editor) {
     return { ok: false, reason: '未找到可编辑输入区' };
   }
+  if (mode === 'send' && isComposerCompacting(composerBox)) {
+    return { ok: false, reason: '会话正在压缩，暂不可发送' };
+  }
   if (mode === 'send' && isComposerRunning(composerBox)) {
-    return { ok: false, reason: '回答生成中，暂不可发送' };
+    return { ok: false, reason: '会话运行中，暂不可发送' };
   }
   if (hasComposerDraft(composerBox, editor)) {
     return { ok: false, reason: '输入框有未发内容，请先清空或发送' };
@@ -322,7 +353,7 @@ async function runPromptSnippetAction(
   editor.focus({ preventScroll: true });
   await nextFrame();
 
-  if (!insertTextIntoEditor(editor, text)) {
+  if (!(await insertTextIntoEditor(editor, text))) {
     return { ok: false, reason: '无法向输入框写入内容' };
   }
   if (mode === 'prefill') {

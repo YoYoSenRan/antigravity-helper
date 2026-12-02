@@ -2,6 +2,8 @@ import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import type { I18nDict } from '../shared/i18n.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
+import { mountSettings } from './features/settings.ts';
+import { mountSidebar } from './features/sidebar.ts';
 import { mountTheme } from './features/theme.ts';
 import { mountRpc } from './host/rpc.ts';
 import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
@@ -19,16 +21,16 @@ declare global {
 }
 
 function main(): void {
-  const gen = (globalThis.__AGT_GEN__ ?? 0) + 1;
-  globalThis.__AGT_GEN__ = gen;
-
-  // Always tear down previous instance cleanly so hot-reinjection stays idempotent.
+  // Tear down previous instance BEFORE advancing generation so its dispose() cleans up its own DOM nodes.
   try {
     globalThis.__AGT_CLEANUP__?.();
   } catch {
     // Ignore cleanup failures from stale instances.
   }
   globalThis.__AGT_CLEANUP__ = undefined;
+
+  const gen = (globalThis.__AGT_GEN__ ?? 0) + 1;
+  globalThis.__AGT_GEN__ = gen;
 
   const boot = globalThis.__AGT_BOOT__;
   if (!boot) return;
@@ -55,12 +57,11 @@ function main(): void {
   globalThis.__AGT_CLEANUP__ = runCleanups;
   cleanups.push(mountRpc());
 
-  if (config.theme.enabled) {
-    cleanups.push(mountTheme(config, boot.cssText || ''));
-  }
+  cleanups.push(mountTheme(config, boot.cssText || ''));
   if (config.i18n.enabled) {
     cleanups.push(mountI18n({ overrides: boot.i18nOverrides }));
   }
+  cleanups.push(mountSettings(config, { generation: gen }));
   let toolbarHandle: ToolbarHandle | null = null;
   if (
     config.toolbar.enabled &&
@@ -76,6 +77,9 @@ function main(): void {
         onBeforeOpen: () => toolbarHandle?.closeCard(),
       })
     );
+  }
+  if (config.sidebar.enabled) {
+    cleanups.push(mountSidebar(config, { generation: gen }));
   }
 }
 

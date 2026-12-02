@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -279,6 +280,20 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
   });
 
+  const computeReloadSignature = () =>
+    crypto
+      .createHash('sha256')
+      .update(JSON.stringify(currentConfig))
+      .update('\0')
+      .update(JSON.stringify(i18nOverrides))
+      .update('\0')
+      .update(runtimeJs)
+      .update('\0')
+      .update(cssText)
+      .digest('hex');
+
+  let lastReloadSig = computeReloadSignature();
+
   scheduleReload = (reason: string) => {
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
@@ -288,6 +303,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
       runtimeJs = readTextSafe(runtimePath) || runtimeJs;
       cssText = readTextSafe(stylesPath);
       i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
+      const nextSig = computeReloadSignature();
+      if (nextSig === lastReloadSig) {
+        return;
+      }
+      lastReloadSig = nextSig;
       log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
       void bridge.reloadAll();
     }, 120);

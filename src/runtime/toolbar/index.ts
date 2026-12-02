@@ -14,6 +14,7 @@ import {
   findToolbarMount,
   getActiveConversationId,
   hasComposerDraft,
+  isComposerCompacting,
   isComposerRunning,
   readContextFromProvider,
   readSelectedModelLabel,
@@ -40,14 +41,16 @@ const TICK_INTERVAL_MS = 30_000;
 const CONTEXT_DEBOUNCE_MS = 80;
 const NARROW_CARD_BREAKPOINT_PX = 560;
 const ACTION_CONFIRM_TIMEOUT_MS = 3_200;
-const ACTION_MIN_SPIN_MS = 220;
-const ACTION_SENT_CLOSE_MS = 450;
 const ACTION_ERROR_HINT_MS = 2_600;
 
-function contextSignature(cid: string | null, ctx: ContextSnapshot | null): string {
-  if (!ctx) return `${cid ?? ''}|none`;
+function contextSignature(
+  cid: string | null,
+  ctx: ContextSnapshot | null,
+  compacting: boolean
+): string {
+  if (!ctx) return `${cid ?? ''}|none|${compacting ? 1 : 0}`;
   const cats = ctx.categories.map((c) => `${c.key}:${c.tokens}`).join(',');
-  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${cats}`;
+  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${compacting ? 1 : 0}|${cats}`;
 }
 
 export interface ToolbarHandle {
@@ -89,6 +92,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   for (const legacyId of LEGACY_TOOLBAR_IDS) {
     document.getElementById(legacyId)?.remove();
   }
+  document.getElementById(TOOLBAR_BTN_ID)?.remove();
+  document.getElementById(TOOLBAR_CARD_ID)?.remove();
 
   const clearActionTimer = (id: string) => {
     const cur = actionUiStates.get(id);
@@ -110,7 +115,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   const hasBusyAction = (): boolean => {
     for (const state of actionUiStates.values()) {
-      if (state.phase === 'running' || state.phase === 'sent') return true;
+      if (state.phase === 'running') return true;
     }
     return false;
   };
@@ -150,7 +155,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const cid = getActiveConversationId(composerBox);
     if (!cid) {
       detachContextProvider();
-      const nextSig = contextSignature(null, null);
+      const nextSig = contextSignature(null, null, false);
       if (nextSig !== lastContextSig) {
         lastContextSig = nextSig;
         lastContext = null;
@@ -205,7 +210,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }
 
     const nextCtx = provider ? readContextFromProvider(provider) : null;
-    const nextSig = contextSignature(cid, nextCtx);
+    const nextCompacting = isComposerCompacting(composerBox, provider);
+    const nextSig = contextSignature(cid, nextCtx, nextCompacting);
     if (nextSig !== lastContextSig) {
       lastContextSig = nextSig;
       lastContext = nextCtx;
@@ -231,6 +237,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       hasEditor: Boolean(editor),
       hasDraft: hasComposerDraft(composerBox, editor),
       isRunning: isComposerRunning(composerBox),
+      isCompacting: isComposerCompacting(composerBox, subscribedProvider),
       hasDomTarget: (selectors) => Boolean(findDomTarget(selectors)),
       hasHostCommand: (commandId) => {
         const svc = resolveCommandsService();
@@ -402,7 +409,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (!def) return;
 
     const existingUi = actionUiStates.get(actionId);
-    if (existingUi && (existingUi.phase === 'running' || existingUi.phase === 'sent')) {
+    if (existingUi && existingUi.phase === 'running') {
       return;
     }
 
@@ -440,35 +447,22 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     clearActionTimer(actionId);
     actionUiStates.set(actionId, { phase: 'running', timer: null });
     patchLiveActionButton(actionId);
-    const startedAt = Date.now();
 
     const result = await executeQuickAction(def, {
       composerBox: currentComposerBox,
       getCommandsService: resolveCommandsService,
     });
-
-    const elapsed = Date.now() - startedAt;
-    if (!disposed && elapsed < ACTION_MIN_SPIN_MS) {
-      await new Promise<void>((resolve) => {
-        window.setTimeout(resolve, ACTION_MIN_SPIN_MS - elapsed);
-      });
-    }
     if (disposed) return;
 
     if (result.ok) {
-      const timer = window.setTimeout(() => {
-        if (disposed) return;
-        actionUiStates.delete(actionId);
-        if (def.closeOnRun) {
-          isPinned = false;
-          hover.clearAll();
-          setOpen(false);
-          findComposerEditor(currentComposerBox)?.focus({ preventScroll: true });
-        }
-        render();
-      }, ACTION_SENT_CLOSE_MS);
-      actionUiStates.set(actionId, { phase: 'sent', timer });
-      patchLiveActionButton(actionId);
+      actionUiStates.delete(actionId);
+      if (def.closeOnRun) {
+        isPinned = false;
+        hover.clearAll();
+        setOpen(false);
+        findComposerEditor(currentComposerBox)?.focus({ preventScroll: true });
+      }
+      render();
       return;
     }
 
@@ -594,7 +588,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         ? buildActionEnv(mount?.composerBox ?? currentComposerBox)
         : null;
       lastActionEnvSig = actionEnv
-        ? `${actionEnv.hasEditor ? 1 : 0}|${actionEnv.hasDraft ? 1 : 0}|${actionEnv.isRunning ? 1 : 0}`
+        ? `${actionEnv.hasEditor ? 1 : 0}|${actionEnv.hasDraft ? 1 : 0}|${actionEnv.isRunning ? 1 : 0}|${actionEnv.isCompacting ? 1 : 0}`
         : '';
       const inlineActions = actionEnv
         ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-context')
@@ -642,7 +636,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (isOpen && config.toolbar.actions && !hasBusyAction()) {
       const box = mount?.composerBox ?? currentComposerBox;
       const editor = findComposerEditor(box);
-      const nextSig = `${editor ? 1 : 0}|${hasComposerDraft(box, editor) ? 1 : 0}|${isComposerRunning(box) ? 1 : 0}`;
+      const nextSig = `${editor ? 1 : 0}|${hasComposerDraft(box, editor) ? 1 : 0}|${isComposerRunning(box) ? 1 : 0}|${isComposerCompacting(box, subscribedProvider) ? 1 : 0}`;
       actionEnvChanged = nextSig !== lastActionEnvSig;
     }
     if (needsRemount || ctxChanged || actionEnvChanged || (curModel && curModel !== lastModelLabel)) {

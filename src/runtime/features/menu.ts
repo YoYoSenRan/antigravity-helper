@@ -6,7 +6,6 @@ import {
   type ResolvedQuickAction,
 } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
-import type { ContextSnapshot } from '../../shared/context.ts';
 import {
   findAgentStateManager,
   findCommandsService,
@@ -15,10 +14,12 @@ import {
   findDomTarget,
   getActiveConversationId,
   hasComposerDraft,
+  isComposerCompacting,
   isComposerRunning,
   readContextFromProvider,
   SELECTORS,
   type AgentStateManager,
+  type AgentStateProvider,
   type CommandsService,
 } from '../host/adapter.ts';
 import { executeQuickAction } from '../host/executor.ts';
@@ -41,11 +42,9 @@ const NATIVE_PROTECTED_SELECTOR = [
   'audio',
 ].join(', ');
 
-const MENU_SENT_CLOSE_MS = 420;
 const MENU_ERROR_RESET_MS = 2_200;
-const MENU_MIN_RUN_MS = 200;
 
-type MenuItemPhase = 'idle' | 'confirm' | 'running' | 'sent' | 'error';
+type MenuItemPhase = 'idle' | 'confirm' | 'running' | 'error';
 
 interface MenuItemRuntimeState {
   phase: MenuItemPhase;
@@ -109,13 +108,16 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
   let resolvedActions: ResolvedQuickAction[] = [];
   let itemStates = new Map<string, MenuItemRuntimeState>();
   let transientTimer: number | null = null;
+  let ownedMenuEl: HTMLDivElement | null = null;
+
+  document.getElementById(MENU_ELEMENT_ID)?.remove();
 
   const isStaleGeneration = (): boolean =>
     opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation;
 
   const isBusy = (): boolean => {
     for (const st of itemStates.values()) {
-      if (st.phase === 'running' || st.phase === 'sent') return true;
+      if (st.phase === 'running') return true;
     }
     return false;
   };
@@ -136,13 +138,13 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     return svc;
   };
 
-  const readContextSnapshot = (composerBox: HTMLElement | null): ContextSnapshot | null => {
+  const resolveAgentProvider = (composerBox: HTMLElement | null): AgentStateProvider | null => {
     const cid = getActiveConversationId(composerBox);
     if (!cid) return null;
     if (!cachedAgentMgr) {
       cachedAgentMgr = findAgentStateManager(composerBox);
     }
-    let provider = null;
+    let provider: AgentStateProvider | null = null;
     if (cachedAgentMgr) {
       try {
         provider = cachedAgentMgr.peek(cid) ?? cachedAgentMgr.peek(cid.toLowerCase()) ?? null;
@@ -161,17 +163,19 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
         }
       }
     }
-    return provider ? readContextFromProvider(provider) : null;
+    return provider;
   };
 
   const buildEnv = (composerBox: HTMLElement | null): QuickActionEnv => {
     const editor = findComposerEditor(composerBox);
+    const provider = resolveAgentProvider(composerBox);
     return {
-      context: readContextSnapshot(composerBox),
+      context: provider ? readContextFromProvider(provider) : null,
       hasComposer: Boolean(composerBox && composerBox.isConnected),
       hasEditor: Boolean(editor),
       hasDraft: hasComposerDraft(composerBox, editor),
       isRunning: isComposerRunning(composerBox),
+      isCompacting: isComposerCompacting(composerBox, provider),
       hasDomTarget: (selectors) => Boolean(findDomTarget(selectors)),
       hasHostCommand: (commandId) => {
         const svc = resolveCommandsService();
@@ -183,30 +187,31 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
 
   const ensureMenuElement = (): HTMLDivElement | null => {
     if (!document.body) return null;
-    let menuEl = document.getElementById(MENU_ELEMENT_ID) as HTMLDivElement | null;
-    if (!menuEl) {
-      menuEl = document.createElement('div');
-      menuEl.id = MENU_ELEMENT_ID;
-      menuEl.className = 'agt-menu';
-      menuEl.setAttribute('role', 'menu');
-      menuEl.setAttribute('aria-label', '快捷菜单');
-      menuEl.setAttribute('aria-hidden', 'true');
-      menuEl.setAttribute('data-open', 'false');
-      menuEl.inert = true;
-      menuEl.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      menuEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-agt-menu-item]');
-        const itemId = btn?.getAttribute('data-agt-menu-item');
-        if (itemId && !btn?.disabled) {
-          void handleItemClick(itemId);
-        }
-      });
-      document.body.appendChild(menuEl);
-    }
+    if (ownedMenuEl && ownedMenuEl.isConnected) return ownedMenuEl;
+
+    document.getElementById(MENU_ELEMENT_ID)?.remove();
+    const menuEl = document.createElement('div');
+    menuEl.id = MENU_ELEMENT_ID;
+    menuEl.className = 'agt-menu';
+    menuEl.setAttribute('role', 'menu');
+    menuEl.setAttribute('aria-label', '快捷菜单');
+    menuEl.setAttribute('aria-hidden', 'true');
+    menuEl.setAttribute('data-open', 'false');
+    menuEl.inert = true;
+    menuEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    menuEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-agt-menu-item]');
+      const itemId = btn?.getAttribute('data-agt-menu-item');
+      if (itemId && !btn?.disabled) {
+        void handleItemClick(itemId);
+      }
+    });
+    document.body.appendChild(menuEl);
+    ownedMenuEl = menuEl;
     return menuEl;
   };
 
@@ -225,27 +230,27 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
 
       const rt = itemStates.get(item.def.id);
       const phase: MenuItemPhase = rt?.phase ?? 'idle';
-      const busy = phase === 'running' || phase === 'sent';
+      const busy = phase === 'running';
       const disabled = busy || (phase === 'idle' && !item.state.enabled);
 
       let label = item.state.label;
       let sub = item.state.subLabel || '';
       let title = item.state.title;
 
+      const isPrefill =
+        (item.def.kind.type === 'slash-command' || item.def.kind.type === 'prompt-snippet') &&
+        item.def.kind.mode === 'prefill';
+
       if (phase === 'confirm') {
         label = item.state.confirmLabel || '确认执行？';
         sub = '再点一次';
         title = '再次点击确认执行';
       } else if (phase === 'running') {
-        label = item.def.id === 'compact' ? '压缩中…' : '执行中…';
+        label = item.def.id === 'compact' ? '压缩中…' : isPrefill ? '填入中…' : '发送中…';
         sub = '';
         title = label;
-      } else if (phase === 'sent') {
-        label = '已发送';
-        sub = item.state.subLabel || '';
-        title = '已提交';
       } else if (phase === 'error') {
-        label = item.def.id === 'compact' ? '压缩失败' : '执行失败';
+        label = item.def.id === 'compact' ? '压缩失败' : isPrefill ? '填入失败' : '发送失败';
         sub = rt?.hint || '';
         title = rt?.hint || '执行失败';
       }
@@ -349,34 +354,26 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
       return;
     }
 
+    const isPrefill =
+      (def.kind.type === 'slash-command' || def.kind.type === 'prompt-snippet') &&
+      def.kind.mode === 'prefill';
+
     clearTransientTimer();
     itemStates.set(itemId, { phase: 'running' });
     renderMenuContent(menuEl);
-    const startedAt = Date.now();
 
     const targetBox = activeComposerBox;
     const result = await executeQuickAction(def, {
       composerBox: targetBox,
       getCommandsService: resolveCommandsService,
     });
-
-    const elapsed = Date.now() - startedAt;
-    if (!disposed && elapsed < MENU_MIN_RUN_MS) {
-      await new Promise<void>((r) => window.setTimeout(r, MENU_MIN_RUN_MS - elapsed));
-    }
     if (disposed || !isOpen) return;
 
     if (result.ok) {
-      itemStates.set(itemId, { phase: 'sent' });
-      renderMenuContent(menuEl);
-      transientTimer = window.setTimeout(() => {
-        transientTimer = null;
-        if (disposed) return;
-        close();
-        if (def.closeOnRun) {
-          findComposerEditor(targetBox)?.focus({ preventScroll: true });
-        }
-      }, MENU_SENT_CLOSE_MS);
+      close();
+      if (isPrefill || def.closeOnRun) {
+        findComposerEditor(targetBox)?.focus({ preventScroll: true });
+      }
       return;
     }
 
@@ -494,6 +491,8 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     window.removeEventListener('resize', onDismissEvent);
     window.removeEventListener('popstate', onDismissEvent);
     window.removeEventListener('scroll', onDismissEvent, true);
+    ownedMenuEl?.remove();
+    ownedMenuEl = null;
     if (!isStaleGeneration()) {
       document.getElementById(MENU_ELEMENT_ID)?.remove();
     }

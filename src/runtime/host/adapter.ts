@@ -11,6 +11,12 @@ export const SELECTORS = {
   composerFooter: '.agy-composer-footer',
   conversationView: '[data-testid="conversation-view"]',
   modelTrigger: '[data-testid="model-selector-trigger"]',
+  sidebarList: '[data-testid="conversation-list-sidebar"]',
+  sidebarRow: '[data-testid="conversation-row-sidebar"]',
+  sidebarRowStatus: '.agy-row-status',
+  sidebarSpinner: '[data-testid="status-loading-spinner"]',
+  sidebarUnreadDot: '[data-testid="status-unread-dot"]',
+  sidebarIdleTime: '[data-screenshot-volatile="true"]',
   composerEditors: [
     '[role="combobox"][contenteditable="true"]',
     '[aria-label="Message input"]',
@@ -26,7 +32,20 @@ export const SELECTORS = {
     'button[aria-label^="Cancel"]',
     'button[aria-label*="Stop generating" i]',
   ],
+  agentLoading: '[data-testid="agent-loading"]',
 } as const;
+
+const ACTIVE_STEP_STATUSES = new Set<unknown>([
+  1,
+  2,
+  8,
+  9,
+  'PENDING',
+  'RUNNING',
+  'GENERATING',
+  'WAITING',
+]);
+const COMPACTING_LOADING_RE = /^(?:compacting|正在压缩|压缩中)/i;
 
 export interface AgentStateProvider {
   getState(): Record<string, unknown> | null | undefined;
@@ -35,6 +54,11 @@ export interface AgentStateProvider {
 
 export interface AgentStateManager {
   peek(conversationId: string): AgentStateProvider | null | undefined;
+}
+
+export interface HostReduxStore {
+  getState(): Record<string, unknown> | null | undefined;
+  subscribe(listener: () => void): () => void;
 }
 
 export interface ToolbarMount {
@@ -120,6 +144,7 @@ interface ReactFiberNode {
     value?: Record<string, unknown> & {
       cascadeId?: unknown;
       core?: HostCore;
+      store?: unknown;
     };
     ['aria-label']?: string;
   };
@@ -240,6 +265,62 @@ export function isComposerRunning(composerBox?: HTMLElement | null): boolean {
     for (const selector of SELECTORS.cancelButtons) {
       const el = composerBox.querySelector<HTMLElement>(selector);
       if (el && isElementVisible(el)) return true;
+    }
+  } catch {
+    // Ignore transient DOM errors.
+  }
+  return false;
+}
+
+/**
+ * Detects whether the host AgentStateProvider is actively compacting the conversation.
+ */
+export function isProviderCompacting(provider: AgentStateProvider | null | undefined): boolean {
+  if (!provider) return false;
+  try {
+    const state = provider.getState();
+    if (!state || typeof state !== 'object') return false;
+
+    const activeHook = state.activeHook as { hookName?: unknown } | null | undefined;
+    if (activeHook && activeHook.hookName === 'context_summary') {
+      return true;
+    }
+
+    const trajSlice = state.trajectorySlice as { stepsInSlice?: unknown } | null | undefined;
+    const steps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : null;
+    if (steps && steps.length > 0) {
+      const last = steps[steps.length - 1] as
+        | { step?: { case?: unknown }; status?: unknown }
+        | null
+        | undefined;
+      if (last?.step?.case === 'checkpoint' && ACTIVE_STEP_STATUSES.has(last.status)) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore transient host state errors.
+  }
+  return false;
+}
+
+/**
+ * Detects whether the active conversation is currently compacting via AgentStateProvider or host loading status.
+ */
+export function isComposerCompacting(
+  composerBox?: HTMLElement | null,
+  provider?: AgentStateProvider | null
+): boolean {
+  if (isProviderCompacting(provider)) return true;
+  if (!composerBox || !composerBox.isConnected) return false;
+  try {
+    const scope =
+      composerBox.closest<HTMLElement>('[data-cascade-id]') ??
+      composerBox.closest<HTMLElement>(SELECTORS.conversationView);
+    if (!scope) return false;
+    const loadingEl = scope.querySelector<HTMLElement>(SELECTORS.agentLoading);
+    if (loadingEl && isElementVisible(loadingEl)) {
+      const text = (loadingEl.textContent || '').trim();
+      if (COMPACTING_LOADING_RE.test(text)) return true;
     }
   } catch {
     // Ignore transient DOM errors.
@@ -407,6 +488,78 @@ function isAgentStateManager(value: unknown): value is AgentStateManager {
     typeof rec._acquire === 'function' ||
     typeof rec.acquire === 'function'
   );
+}
+
+function isHostReduxStore(value: unknown): value is HostReduxStore {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.getState !== 'function' || typeof rec.subscribe !== 'function') return false;
+  try {
+    const state = (rec.getState as () => unknown)();
+    return Boolean(
+      state &&
+        typeof state === 'object' &&
+        'trajectorySummaries' in (state as Record<string, unknown>)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Locates Antigravity's in-memory Redux store containing trajectorySummaries via React Fiber contexts.
+ */
+export function findHostReduxStore(anchor?: Element | null): HostReduxStore | null {
+  try {
+    const roots: Element[] = [];
+    if (anchor) roots.push(anchor);
+    const row = document.querySelector(SELECTORS.sidebarRow);
+    if (row && row !== anchor) roots.push(row);
+    const list = document.querySelector(SELECTORS.sidebarList);
+    if (list && list !== anchor) roots.push(list);
+    const conv = document.querySelector(SELECTORS.conversationView);
+    if (conv && conv !== anchor) roots.push(conv);
+    const bodyEls = document.querySelectorAll('body *');
+    const limit = Math.min(bodyEls.length, 300);
+    for (let i = 0; i < limit; i++) {
+      const el = bodyEls[i];
+      if (el) roots.push(el);
+    }
+
+    const seen = new Set<unknown>();
+    const checkCandidate = (val: unknown): HostReduxStore | null => {
+      if (!val || typeof val !== 'object' || seen.has(val)) return null;
+      seen.add(val);
+      if (isHostReduxStore(val)) return val;
+      const storeField = (val as { store?: unknown }).store;
+      if (storeField && !seen.has(storeField)) {
+        seen.add(storeField);
+        if (isHostReduxStore(storeField)) return storeField;
+      }
+      return null;
+    };
+
+    for (const el of roots) {
+      let fiber = getReactFiber(el);
+      for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
+        const propHit = checkCandidate(fiber.memoizedProps?.value);
+        if (propHit) return propHit;
+
+        let dep = fiber.dependencies?.firstContext as
+          | { memoizedValue?: unknown; next?: unknown }
+          | null
+          | undefined;
+        for (let d = 0; dep && d < 20; d++) {
+          const depHit = checkCandidate(dep.memoizedValue);
+          if (depHit) return depHit;
+          dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+        }
+      }
+    }
+  } catch {
+    // Host DOM may still be mounting during startup.
+  }
+  return null;
 }
 
 /**

@@ -17,6 +17,7 @@ export interface QuickActionEnv {
   hasEditor: boolean;
   hasDraft: boolean;
   isRunning: boolean;
+  isCompacting: boolean;
   hasDomTarget: (selectors: readonly string[]) => boolean;
   hasHostCommand: (commandId: string) => boolean;
 }
@@ -131,6 +132,17 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
         };
       }
 
+      if (env.isCompacting) {
+        return {
+          visible: true,
+          enabled: false,
+          label: isMenu ? '压缩会话' : '压缩中',
+          subLabel: '压缩中',
+          title: '会话正在压缩，请稍候',
+          tone: 'subtle',
+        };
+      }
+
       if (ctx && ctx.compacted && ctx.pct < 70) {
         return {
           visible: isMenu,
@@ -147,8 +159,8 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
           visible: true,
           enabled: false,
           label: isMenu ? '压缩会话' : '压缩',
-          subLabel: '生成中',
-          title: '回答生成中，暂不可压缩',
+          subLabel: '运行中',
+          title: '会话运行中，暂不可压缩',
           tone: 'subtle',
         };
       }
@@ -220,13 +232,23 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
     closeOnRun: true,
     isSupported: (env) => env.hasComposer && env.hasEditor,
     evaluate: (env) => {
+      if (env.isCompacting) {
+        return {
+          visible: true,
+          enabled: false,
+          label: '提炼经验',
+          subLabel: '压缩中',
+          title: '会话正在压缩，暂不可发送',
+          tone: 'subtle',
+        };
+      }
       if (env.isRunning) {
         return {
           visible: true,
           enabled: false,
           label: '提炼经验',
-          subLabel: '生成中',
-          title: '回答生成中，暂不可发送',
+          subLabel: '运行中',
+          title: '会话运行中，暂不可发送',
           tone: 'subtle',
         };
       }
