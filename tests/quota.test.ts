@@ -3,9 +3,14 @@ import test from 'node:test';
 import { renderCardHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
+  buildQuotaBucketKey,
+  buildQuotaUsageQueryWindows,
+  classifyQuotaGroupPool,
   classifyQuotaLevel,
   cleanModelLabel,
+  computeQuotaBudgetEstimate,
   computeQuotaPacing,
+  doesModelMatchQuotaPool,
   formatQuotaCountdown,
   formatQuotaDuration,
   formatQuotaResetClock,
@@ -248,4 +253,179 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.match(html, /预计剩 83%/);
   assert.match(html, /消耗偏快 4\.4×|消耗偏快 4\.3×/);
   assert.match(html, /按当前均速约 16h 35m 后耗尽（早于重置）/);
+  // Without quotaUsage loaded, no budget sub-rows are rendered
+  assert.doesNotMatch(html, /agt-quota-budget/);
+});
+
+test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {
+  const HOUR = 3600_000;
+  const DAY = 24 * HOUR;
+  const now = 1_764_700_000_000;
+  const groups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        description: 'Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen',
+        buckets: [
+          {
+            window: '5h',
+            remaining: { case: 'remainingFraction', value: 0.9 },
+            resetTime: { seconds: Math.floor((now + HOUR) / 1000) },
+          },
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.97 }, // 3% used (<5%)
+            resetTime: { seconds: Math.floor((now + 6 * DAY) / 1000) },
+          },
+        ],
+      },
+      {
+        displayName: 'Claude and GPT Models',
+        description: 'Models within this group: Claude Opus 5.5, GPT-5',
+        buckets: [
+          { window: '5h', remaining: { case: 'remainingFraction', value: 1 } },
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.81 },
+            resetTime: { seconds: Math.floor((now + 6 * DAY) / 1000) },
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(classifyQuotaGroupPool(groups[0]), 'gemini');
+  assert.equal(classifyQuotaGroupPool(groups[1]), 'third_party');
+  assert.equal(doesModelMatchQuotaPool('gemini-4-neon', 'Gemini 4 Neon', 'gemini'), true);
+  assert.equal(doesModelMatchQuotaPool('claude-opus-5-5', 'Claude Opus 5.5', 'gemini'), false);
+  assert.equal(doesModelMatchQuotaPool('claude-opus-5-5', 'Claude Opus 5.5', 'third_party'), true);
+  assert.equal(doesModelMatchQuotaPool('gpt-5', 'GPT-5', 'third_party'), true);
+
+  const windows = buildQuotaUsageQueryWindows(groups, now);
+  // Full Claude 5h bucket is excluded; 3 active buckets remain
+  assert.equal(windows.length, 3);
+  assert.equal(windows[0]?.pool, 'gemini');
+  assert.equal(windows[0]?.key, buildQuotaBucketKey(groups[0], '5h'));
+  assert.equal(windows[0]?.endMs, now);
+  assert.equal(windows[0]?.startMs, (groups[0].fiveHour!.resetMs as number) - 5 * HOUR);
+
+  // >=5% used projects full and remaining budget
+  const est5h = computeQuotaBudgetEstimate(groups[0].fiveHour!, {
+    requestCount: 781,
+    totalTokens: 170_000_000,
+    inputTokens: 5_700_000,
+    outputTokens: 1_200_000,
+    cacheReadTokens: 163_100_000,
+    cacheWriteTokens: 0,
+    estimatedCostUsd: 94.6,
+    costSamples: 781,
+    costEstimated: true,
+    longContextRequests: 333,
+  });
+  assert.ok(est5h);
+  assert.equal(est5h.canEstimateFull, true);
+  assert.ok(Math.abs((est5h.estimatedFullUsd ?? 0) - 946) < 0.5);
+  assert.ok(Math.abs((est5h.estimatedRemainingUsd ?? 0) - 851.4) < 0.5);
+
+  // <5% used hides projected full capacity
+  const estLow = computeQuotaBudgetEstimate(groups[0].weekly!, {
+    requestCount: 140,
+    totalTokens: 34_200_000,
+    inputTokens: 1_000_000,
+    outputTokens: 200_000,
+    cacheReadTokens: 33_000_000,
+    cacheWriteTokens: 0,
+    estimatedCostUsd: 18.5,
+    costSamples: 140,
+    costEstimated: true,
+    longContextRequests: 10,
+  });
+  assert.ok(estLow);
+  assert.equal(estLow.canEstimateFull, false);
+  assert.equal(estLow.estimatedFullUsd, null);
+
+  // Render Plan A sub-rows and hover popover budget details
+  const html = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    DEFAULT_CONFIG,
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map(),
+    null,
+    undefined,
+    true,
+    {
+      buckets: {
+        [buildQuotaBucketKey(groups[0], '5h')]: {
+          requestCount: 781,
+          totalTokens: 170_000_000,
+          inputTokens: 5_700_000,
+          outputTokens: 1_200_000,
+          cacheReadTokens: 163_100_000,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 94.6,
+          costSamples: 781,
+          costEstimated: true,
+          longContextRequests: 333,
+        },
+        [buildQuotaBucketKey(groups[0], 'weekly')]: {
+          requestCount: 140,
+          totalTokens: 34_200_000,
+          inputTokens: 1_000_000,
+          outputTokens: 200_000,
+          cacheReadTokens: 33_000_000,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 18.5,
+          costSamples: 140,
+          costEstimated: true,
+          longContextRequests: 10,
+        },
+      },
+      scannedDbCount: 2,
+      updatedAtMs: now,
+    }
+  );
+  assert.match(html, /已用 <b class="agt-quota-budget-val">≈\$94\.6<\/b>.*170M/);
+  assert.match(html, /满额 <b class="agt-quota-budget-val">≈\$946<\/b>/);
+  assert.match(html, /已用 &lt;5%，暂不推算满额/);
+  assert.match(html, /本窗暂无消耗/);
+  assert.match(html, /推算满额 \/ 剩余/);
+  assert.match(html, /≈\$946（剩 ≈\$851）/);
+
+  // Overflow model chip (+N) renders a vertical popover listing all models in the pool
+  const manyModelGroups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        description:
+          'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3 Flash, Gemini 2.5 Pro',
+        buckets: [{ window: '5h', remaining: { case: 'remainingFraction', value: 0.9 } }],
+      },
+    ],
+  });
+  const modelsHtml = renderCardHtml(
+    manyModelGroups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    DEFAULT_CONFIG,
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(modelsHtml, /agt-quota-model-more-wrap/);
+  assert.match(modelsHtml, /\+3<\/span>/);
+  assert.match(modelsHtml, /共享模型 · 6/);
+  const popItems = modelsHtml.match(/agt-quota-models-pop-item/g) ?? [];
+  assert.equal(popItems.length, 6);
+  assert.match(modelsHtml, /Gemini 2\.5 Pro<\/div>/);
 });

@@ -490,6 +490,18 @@ html[data-agt-theme='light'] .agt-ctx-chip[data-kind='low'] {
   height: 100%;
   min-width: 1px;
   flex-shrink: 1;
+  transition: opacity 140ms ease;
+}
+
+.agt-ctx[data-active-cat] .agt-ctx-seg {
+  opacity: 0.28;
+}
+
+.agt-ctx[data-active-cat='chat'] .agt-ctx-seg[data-cat='chat'],
+.agt-ctx[data-active-cat='tools'] .agt-ctx-seg[data-cat='tools'],
+.agt-ctx[data-active-cat='skills'] .agt-ctx-seg[data-cat='skills'],
+.agt-ctx[data-active-cat='system'] .agt-ctx-seg[data-cat='system'] {
+  opacity: 1;
 }
 
 .agt-ctx-seg[data-cat='chat'],
@@ -536,6 +548,14 @@ html[data-agt-theme='light'] .agt-ctx-leg-dot[data-cat='skills'] {
   gap: 5px;
   font-size: 11px;
   color: var(--muted-foreground, var(--agt-muted));
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: 5px;
+  transition: background-color 140ms ease;
+}
+
+.agt-ctx-leg-item[data-cat-row]:hover {
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 6%, transparent);
 }
 
 .agt-ctx-leg-dot {
@@ -545,9 +565,95 @@ html[data-agt-theme='light'] .agt-ctx-leg-dot[data-cat='skills'] {
   flex: none;
 }
 
+.agt-ctx-leg-dot-rem {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--foreground, var(--agt-text)) 34%, transparent);
+}
+
 .agt-ctx-leg-val {
   font-weight: 600;
   color: var(--foreground, var(--agt-text));
+}
+
+.agt-ctx-leg-pct {
+  font-size: 10.5px;
+  color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.85;
+}
+
+/* Latest-step cache reuse vs fresh input breakdown bar */
+.agt-ctx-cache {
+  margin-top: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 3.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--card-border, var(--agt-border)) 80%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agt-ctx-cache-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.agt-ctx-cache-title {
+  font-weight: 500;
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-ctx-cache-total {
+  color: var(--muted-foreground, var(--agt-muted));
+  white-space: nowrap;
+}
+
+.agt-ctx-cache-track {
+  height: 6px;
+  display: flex;
+  gap: 1.5px;
+}
+
+.agt-ctx-cache-seg {
+  height: 100%;
+  min-width: 1px;
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agt-ctx-cache-seg[data-kind='hit'],
+.agt-ctx-cache-dot[data-kind='hit'] {
+  background: var(--primary, var(--agt-accent));
+}
+
+.agt-ctx-cache-seg[data-kind='fresh'],
+.agt-ctx-cache-dot[data-kind='fresh'] {
+  background: #f59e0b;
+}
+
+html[data-agt-theme='light'] .agt-ctx-cache-seg[data-kind='fresh'],
+html[data-agt-theme='light'] .agt-ctx-cache-dot[data-kind='fresh'] {
+  background: #d97706;
+}
+
+.agt-ctx-cache-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.agt-ctx-cache-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted-foreground, var(--agt-muted));
 }
 
 .agt-ctx-legend-tail {
@@ -747,6 +853,10 @@ html[data-agt-theme='light'] .agt-ctx-leg-dot[data-cat='skills'] {
   gap: 12px;
 }
 
+.agt-quota-meter {
+  position: relative;
+}
+
 .agt-quota-meter[data-disabled='true'] {
   opacity: 0.65;
 }
@@ -865,9 +975,9 @@ html[data-agt-theme='light'] .agt-quota-pace-mark {
   bottom: calc(100% + 9px);
   z-index: 20;
   width: max-content;
-  max-width: min(280px, 100%);
-  padding: 7px 10px;
-  border-radius: 9px;
+  max-width: min(312px, 100%);
+  padding: 8px 11px;
+  border-radius: 10px;
   background: var(--background, var(--agt-bg));
   color: var(--foreground, var(--agt-text));
   border: 1px solid var(--card-border, var(--agt-border));
@@ -992,13 +1102,89 @@ html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='exhaust'] {
   font-weight: 500;
 }
 
+.agt-quota-pace-budget {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.agt-quota-pace-sub + .agt-quota-pace-budget {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--card-border, var(--agt-border));
+}
+
+.agt-quota-pace-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.agt-quota-pace-rk {
+  color: var(--muted-foreground, var(--agt-muted));
+}
+
+.agt-quota-pace-rv {
+  color: var(--foreground, var(--agt-text));
+  font-weight: 500;
+}
+
+b.agt-quota-pace-rv {
+  font-weight: 600;
+}
+
+.agt-quota-pace-note {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.78;
+}
+
+.agt-quota-budget {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.agt-quota-budget-left,
+.agt-quota-budget-right {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agt-quota-budget-val {
+  color: var(--foreground, var(--agt-text));
+  font-weight: 500;
+}
+
+.agt-quota-budget-muted {
+  opacity: 0.76;
+}
+
+.agt-quota-budget-dot {
+  opacity: 0.42;
+  margin: 0 3px;
+}
+
 .agt-quota-models {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 22px;
   min-width: 0;
-  overflow: hidden;
+  max-width: 100%;
 }
 
 .agt-quota-models-empty {
@@ -1008,6 +1194,7 @@ html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='exhaust'] {
 .agt-quota-model-tag {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   max-width: 136px;
   padding: 2px 8px;
   border-radius: 9999px;
@@ -1021,9 +1208,124 @@ html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='exhaust'] {
   flex-shrink: 1;
 }
 
+.agt-quota-model-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .agt-quota-model-more {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.agt-quota-model-more-wrap:hover .agt-quota-model-more,
+.agt-quota-model-more-wrap:focus-within .agt-quota-model-more {
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 11%, transparent);
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-quota-model-more:focus-visible {
+  outline: 2px solid var(--primary, var(--agt-accent));
+  outline-offset: 1px;
+}
+
+.agt-quota-models-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 9px);
+  z-index: 25;
+  min-width: 168px;
+  max-width: min(260px, 80vw);
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--background, var(--agt-bg));
+  color: var(--foreground, var(--agt-text));
+  border: 1px solid var(--card-border, var(--agt-border));
+  box-shadow: 0 10px 26px -8px rgba(0, 0, 0, 0.44);
+  font-size: 11.5px;
+  line-height: 1.45;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(0, 4px, 0);
+  transition:
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 150ms;
+}
+
+html[data-agt-theme='light'] .agt-quota-models-pop {
+  box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.18);
+}
+
+.agt-quota-models-arrow {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 5px);
+  width: 8px;
+  height: 8px;
+  z-index: 26;
+  background: var(--background, var(--agt-bg));
+  border-right: 1px solid var(--card-border, var(--agt-border));
+  border-bottom: 1px solid var(--card-border, var(--agt-border));
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(-50%, 4px, 0) rotate(45deg);
+  transition:
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 150ms;
+}
+
+.agt-quota-model-more-wrap:hover .agt-quota-models-pop,
+.agt-quota-model-more-wrap:focus-within .agt-quota-models-pop {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.agt-quota-model-more-wrap:hover .agt-quota-models-arrow,
+.agt-quota-model-more-wrap:focus-within .agt-quota-models-arrow {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(-50%, 0, 0) rotate(45deg);
+  transition:
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.agt-quota-models-pop-head {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground, var(--agt-muted));
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--card-border, var(--agt-border));
+  white-space: nowrap;
+}
+
+.agt-quota-models-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agt-quota-models-pop-item {
+  color: var(--foreground, var(--agt-text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .agt-quota-pool-stack {
@@ -1285,6 +1587,53 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--card-border, var(--agt-border));
+}
+
+/* ===== Quota Footer Account Shortcut ===== */
+
+.agt-quota-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--card-border, var(--agt-border)) 75%, transparent);
+}
+
+.agt-quota-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  margin: -2px -5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.agt-quota-account-btn:hover {
+  background: var(--secondary, var(--agt-surface-hover));
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-quota-account-btn:focus-visible {
+  outline: 2px solid var(--primary, var(--agt-accent));
+  outline-offset: 1px;
+}
+
+.agt-quota-account-chevron {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  opacity: 0.78;
 }
 
 /* ===== Inline Update Notice Bar ===== */

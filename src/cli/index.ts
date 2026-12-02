@@ -222,7 +222,7 @@ async function runInstall(sourceDistDir: string, argv: string[]): Promise<void> 
       });
 
   let oneShot = null;
-  if (!serviceRes?.restartedInPlace) {
+  if (!serviceRes || serviceRes.method === 'unsupported') {
     oneShot = await runDaemonOneShot({ distDir: paths.runtimeDir }).catch(() => null);
   }
 
@@ -303,7 +303,7 @@ async function runUpdate(argv: string[]): Promise<void> {
     daemonPath: path.join(paths.runtimeDir, 'daemon.mjs'),
     cwd: paths.runtimeDir,
   });
-  if (restarted && !restarted.restartedInPlace) {
+  if (!restarted || restarted.method === 'unsupported') {
     const oneShot = await runDaemonOneShot({ distDir: paths.runtimeDir }).catch(() => null);
     if (oneShot?.reachable) {
       console.log(
@@ -323,7 +323,7 @@ async function runRollback(): Promise<void> {
     daemonPath: path.join(paths.runtimeDir, 'daemon.mjs'),
     cwd: paths.runtimeDir,
   });
-  if (!restarted?.restartedInPlace) {
+  if (!restarted || restarted.method === 'unsupported') {
     const oneShot = await runDaemonOneShot({ distDir: paths.runtimeDir }).catch(() => null);
     if (oneShot?.reachable) {
       console.log(

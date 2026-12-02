@@ -5,7 +5,11 @@ import {
 } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import type { ContextSnapshot } from '../../shared/context.ts';
-import { matchActiveQuotaGroupIndex } from '../../shared/quota.ts';
+import {
+  buildQuotaUsageQueryWindows,
+  matchActiveQuotaGroupIndex,
+  type QuotaUsageSnapshot,
+} from '../../shared/quota.ts';
 import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
 import {
   findAgentStateManager,
@@ -17,6 +21,7 @@ import {
   hasComposerDraft,
   isComposerCompacting,
   isComposerRunning,
+  openAccountSettingsScreen,
   readContextFromProvider,
   readSelectedModelLabel,
   type AgentStateManager,
@@ -51,6 +56,9 @@ const CONTEXT_DEBOUNCE_MS = 80;
 const NARROW_CARD_BREAKPOINT_PX = 560;
 const ACTION_CONFIRM_TIMEOUT_MS = 3_200;
 const ACTION_ERROR_HINT_MS = 2_600;
+const QUOTA_USAGE_CACHE_TTL_MS = 20_000;
+const QUOTA_USAGE_RPC_TIMEOUT_MS = 10_000;
+const QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS = 30_000;
 
 function contextSignature(
   cid: string | null,
@@ -62,7 +70,10 @@ function contextSignature(
   const perf = ctx.perf
     ? `${ctx.perf.rateSamples}:${ctx.perf.avgTps !== null ? Math.round(ctx.perf.avgTps * 10) : '-'}:${ctx.perf.latestTps !== null ? Math.round(ctx.perf.latestTps * 10) : '-'}:${ctx.perf.cacheRequests}:${ctx.perf.cacheReadTokens}/${ctx.perf.totalInputTokens}`
     : 'none';
-  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}|${compacting ? 1 : 0}|${cats}|${perf}`;
+  const latestCache = ctx.latestInputCache
+    ? `${ctx.latestInputCache.cacheReadTokens}/${ctx.latestInputCache.freshInputTokens}`
+    : 'none';
+  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}:${ctx.compactionCount ?? 0}|${compacting ? 1 : 0}|${cats}|${latestCache}|${perf}`;
 }
 
 export interface ToolbarHandle {
@@ -88,6 +99,11 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let lastContext: ContextSnapshot | null = null;
   let lastContextSig = '';
   let lastModelLabel = '';
+  let lastQuotaUsage: QuotaUsageSnapshot | null = null;
+  let lastQuotaUsageSig = '';
+  let lastQuotaUsageFetchedAt = 0;
+  let quotaUsageInFlight: Promise<void> | null = null;
+  let quotaUsageUnsupportedUntilMs = 0;
   let isOpen = false;
   let isPinned = false;
 
@@ -290,10 +306,69 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }
   };
 
+  const refreshQuotaUsage = (force = false): void => {
+    if (disposed || !config.toolbar.quota || !isDaemonRpcAvailable()) return;
+    const nowMs = Date.now();
+    if (nowMs < quotaUsageUnsupportedUntilMs) return;
+    const groups = poller?.getGroups() ?? null;
+    if (!groups || groups.length === 0) return;
+
+    const windows = buildQuotaUsageQueryWindows(groups, nowMs);
+    const sig = windows.map((w) => `${w.key}:${Math.floor(w.startMs / 60_000)}`).join('|');
+    if (windows.length === 0) {
+      if (!lastQuotaUsage || lastQuotaUsageSig !== '') {
+        lastQuotaUsage = { buckets: {}, scannedDbCount: 0, updatedAtMs: nowMs };
+        lastQuotaUsageSig = '';
+        lastQuotaUsageFetchedAt = nowMs;
+        render();
+      }
+      return;
+    }
+
+    if (
+      !force &&
+      lastQuotaUsage &&
+      sig === lastQuotaUsageSig &&
+      nowMs - lastQuotaUsageFetchedAt < QUOTA_USAGE_CACHE_TTL_MS
+    ) {
+      return;
+    }
+    if (quotaUsageInFlight) return;
+
+    const req = callDaemon('telemetry.quotaUsage', { windows }, QUOTA_USAGE_RPC_TIMEOUT_MS)
+      .then((res) => {
+        if (disposed || isStaleGeneration()) return;
+        if (res.ok && res.snapshot) {
+          lastQuotaUsage = res.snapshot;
+          lastQuotaUsageSig = sig;
+          lastQuotaUsageFetchedAt = Date.now();
+          render();
+        } else if (res.error && /unsupported|unknown method|invalid/i.test(res.error)) {
+          quotaUsageUnsupportedUntilMs = Date.now() + QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS;
+        }
+      })
+      .catch((err) => {
+        if (disposed) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/unsupported|unknown method/i.test(msg)) {
+          quotaUsageUnsupportedUntilMs = Date.now() + QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS;
+        }
+      })
+      .finally(() => {
+        if (quotaUsageInFlight === req) {
+          quotaUsageInFlight = null;
+        }
+      });
+    quotaUsageInFlight = req;
+  };
+
   const poller = config.toolbar.quota
     ? createQuotaPoller({
         isDisposed: isInactive,
-        onDataChange: () => render(),
+        onDataChange: () => {
+          render();
+          if (isOpen) refreshQuotaUsage(true);
+        },
         onLiveSyncStatus: applyLiveSyncStatus,
         onBeforeManualRefresh: () => syncContextFromHost(currentComposerBox),
       })
@@ -355,6 +430,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       if (ctxChanged || config.toolbar.actions) {
         render();
       }
+      refreshQuotaUsage(false);
     } else {
       hover.clearTransit();
       resetConfirmActions();
@@ -630,7 +706,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           ?.closest<HTMLElement>('[data-agt-toolbar-cmd]')
           ?.getAttribute('data-agt-toolbar-cmd');
         if (toolbarCmd === 'refresh') {
-          void poller?.manualRefresh();
+          void poller?.manualRefresh().finally(() => {
+            if (!disposed) refreshQuotaUsage(true);
+          });
           return;
         }
         if (toolbarCmd === 'update-dismiss') {
@@ -641,11 +719,34 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           void handleToolbarUpdateApply();
           return;
         }
+        if (toolbarCmd === 'open-account') {
+          isPinned = false;
+          hover.clearAll();
+          setOpen(false);
+          openAccountSettingsScreen();
+          return;
+        }
         const actionBtn = target?.closest<HTMLElement>('[data-agt-quick-action]');
         const actionId = actionBtn?.getAttribute('data-agt-quick-action');
         if (actionId) {
           void handleQuickActionClick(actionId);
         }
+      });
+      cardEl.addEventListener('mouseover', (e) => {
+        const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-cat-row]');
+        const ctxEl = cardEl?.querySelector<HTMLElement>('.agt-ctx');
+        if (!ctxEl) return;
+        const cat = row?.getAttribute('data-cat-row');
+        if (cat) {
+          if (ctxEl.getAttribute('data-active-cat') !== cat) {
+            ctxEl.setAttribute('data-active-cat', cat);
+          }
+        } else if (ctxEl.hasAttribute('data-active-cat')) {
+          ctxEl.removeAttribute('data-active-cat');
+        }
+      });
+      cardEl.addEventListener('mouseleave', () => {
+        cardEl?.querySelector<HTMLElement>('.agt-ctx')?.removeAttribute('data-active-cat');
       });
       document.body.appendChild(cardEl);
     }
@@ -723,7 +824,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         actionUiStates,
         updateStatus,
         updateUi,
-        isDaemonRpcAvailable()
+        isDaemonRpcAvailable(),
+        lastQuotaUsage
       );
     }
     positionCard();

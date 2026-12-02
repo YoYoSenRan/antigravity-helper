@@ -1,0 +1,278 @@
+/* ===== Custom Background Wallpaper (scoped, zero :has(), zero global backdrop-filter) ===== */
+
+#agt-wallpaper-root.agt-wp-root {
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+  user-select: none;
+  border-radius: inherit;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 160ms ease;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) #agt-wallpaper-root.agt-wp-root {
+  opacity: 1;
+  visibility: visible;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat'] #agt-wallpaper-root.agt-wp-root {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window'] #agt-wallpaper-root.agt-wp-root {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--body-background, var(--background, #141619));
+}
+
+#agt-wallpaper-root .agt-wp-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: var(--agt-wp-fit, cover);
+  object-position: center;
+  opacity: var(--agt-wp-opacity, 0.28);
+  filter: var(--agt-wp-filter, none);
+  transform: translateZ(0);
+  pointer-events: none;
+  user-select: none;
+  display: block;
+}
+
+#agt-wallpaper-root .agt-wp-tile {
+  display: none;
+  position: absolute;
+  inset: 0;
+  background-repeat: repeat;
+  background-position: center;
+  background-size: auto;
+  opacity: var(--agt-wp-opacity, 0.28);
+  filter: var(--agt-wp-filter, none);
+  transform: translateZ(0);
+  pointer-events: none;
+  user-select: none;
+}
+
+#agt-wallpaper-root[data-agt-wp-fit='tile'] .agt-wp-media {
+  display: none;
+}
+
+#agt-wallpaper-root[data-agt-wp-fit='tile'] .agt-wp-tile {
+  display: block;
+}
+
+#agt-wallpaper-root .agt-wp-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--background, var(--agt-bg, #141619));
+  opacity: var(--agt-wp-scrim, 0.45);
+}
+
+/* Suppress conflicting native plugin-theme wallpapers while our wallpaper is active */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-plugin-theme-wallpaper],
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-testid^='plugin-theme-'][data-testid$='-wallpaper'] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Chat-only mode: isolate main content card so z-index:-1 wallpaper sits right above its background */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-host='1'] {
+  isolation: isolate !important;
+  position: relative !important;
+}
+
+/* Full-window mode: transparentize outer shell layers (static fast-path + dynamic probe fallback) */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  :is(
+    .agy-shell,
+    .agy-inset-shell,
+    .agy-sheet:not([data-sheet-inset]),
+    [data-main-content-body='true'],
+    [data-agt-wp-shell='1'],
+    [class*='bg-[var(--shell-canvas)]']
+  ):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1']):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  background-color: color-mix(in srgb, var(--sidebar, #15171e) 52%, transparent) !important;
+  box-shadow: inset -0.5px 0 0 0 var(--card-edge, rgba(255, 255, 255, 0.1));
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1']):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  background-color: color-mix(in srgb, var(--sidebar, #f4f6fa) 64%, transparent) !important;
+  box-shadow: inset -0.5px 0 0 0 var(--card-edge, rgba(0, 0, 0, 0.12));
+}
+
+/* Remove opaque inner .bg-sidebar stripes (section & project folder headers) inside translucent sidebar */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1'])
+  .bg-sidebar {
+  background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1'])
+  .group\/headerbtn:hover
+  .bg-sidebar {
+  background-color: var(--muted, rgba(255, 255, 255, 0.06)) !important;
+}
+
+/* Full-window mode: flush edge-to-edge layout with top-only hairline divider (no floating rounded card frame) */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  :is(.agy-shell, .agy-inset-shell) {
+  --card-gap: 0px !important;
+  --card-radius: 0px !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  :is([data-main-content-body], [data-side-panel-body]) {
+  --card-gap-left: 0px !important;
+  --card-gap-right: 0px !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  :is([data-main-content-body], [data-side-panel-body])::after {
+  border-radius: 0 !important;
+  box-shadow: inset 0 0.5px 0 0 var(--card-edge, rgba(255, 255, 255, 0.12)) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  [data-testid='sidebar-split'] > [data-split-sash='true'] {
+  margin-left: -1px !important;
+}
+
+/* Unified native-token translucency for right Overview panels and bottom composer */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  :is(
+    [data-testid='overview-panel-host-gutter'],
+    [data-testid='overview-panel-host-sibling']
+  ) {
+  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 70%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  :is(
+    [data-testid='overview-panel-host-gutter'],
+    [data-testid='overview-panel-host-sibling']
+  ) {
+  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 78%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='overview-panel-host-overlay'] {
+  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 86%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='overview-panel-host-overlay'] {
+  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 90%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) :is(.agt-menu, .agt-toolbar-card) {
+  background-color: color-mix(in srgb, var(--card, var(--agt-surface, #1b1e23)) 80%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  :is(.agt-menu, .agt-toolbar-card) {
+  background-color: color-mix(in srgb, var(--card, var(--agt-surface, #f7f8fa)) 86%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .surface-composer {
+  --onyx-frame: color-mix(in srgb, var(--card, var(--background, #141619)) 48%, transparent);
+  background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) .surface-composer {
+  --onyx-frame: color-mix(in srgb, var(--card, var(--background, #ffffff)) 58%, transparent);
+  background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .surface-composer > .surface-composer-card {
+  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 74%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  .surface-composer
+  > .surface-composer-card {
+  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 82%, transparent) !important;
+}
+
+/* Adaptive code-block legibility lift when wallpaper is active (native --muted is ~4.3% alpha) */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-markdown-root] pre {
+  background-color: color-mix(in srgb, var(--background, #141619) 74%, transparent) !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) [data-markdown-root] pre {
+  background-color: color-mix(in srgb, var(--background, #ffffff) 78%, transparent) !important;
+}
+
+/* Replace native opaque bottom fade strip with a transparent alpha mask so no gray band covers wallpaper */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='conversation-view'] .absolute.bottom-0.pointer-events-none {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='conversation-view'] [data-testid='autoscroll-viewport'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 28px,
+    #000 calc(100% - 32px),
+    transparent
+  ) !important;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 28px,
+    #000 calc(100% - 32px),
+    transparent
+  ) !important;
+}
+
+/* Browser Hole avoidance: immediately hide wallpaper layer while native WebContentsView hole is active */
+html[data-agt-wallpaper-hole='1'] #agt-wallpaper-root.agt-wp-root,
+body[data-has-browser-hole='true'] #agt-wallpaper-root.agt-wp-root,
+body[data-has-drawer-browser-hole='true'] #agt-wallpaper-root.agt-wp-root,
+body[data-has-three-layer-browser-hole='true'] #agt-wallpaper-root.agt-wp-root {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+/* Hold-to-peek modal transparency */
+[data-agt-wp-peeking='true'] {
+  opacity: 0.06 !important;
+  transition: opacity 140ms ease !important;
+  pointer-events: none !important;
+}

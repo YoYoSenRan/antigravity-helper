@@ -11,3 +11,90 @@ html[data-agt-theme] ::selection {
     transform: rotate(360deg);
   }
 }
+
+@keyframes agt-shimmer-accent {
+  0% {
+    background-position: 100% 0;
+  }
+  70%,
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+/* Crisp accent-colored shimmer wave for active status text (Thinking / Working / Running steps) */
+html[data-agt-theme] .animate-shimmer-text,
+html[data-agt-theme] .animate-shimmer-text.text-muted-foreground {
+  --agt-shimmer-accent: var(--primary, var(--agt-accent));
+  --agt-shimmer-base: var(--muted-foreground, var(--agt-muted));
+  --agt-shimmer-peak: color-mix(in srgb, var(--agt-shimmer-accent) 55%, #ffffff);
+  color: var(--agt-shimmer-base);
+}
+
+html[data-agt-theme='light'] .animate-shimmer-text,
+html[data-agt-theme='light'] .animate-shimmer-text.text-muted-foreground {
+  --agt-shimmer-peak: var(--agt-shimmer-accent);
+}
+
+html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  mask-image: none;
+  -webkit-mask-image: none;
+  animation: none;
+  will-change: auto;
+}
+
+html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  color: inherit;
+  background-image: linear-gradient(
+    105deg,
+    var(--agt-shimmer-base) 0%,
+    var(--agt-shimmer-base) 38%,
+    var(--agt-shimmer-accent) 46%,
+    var(--agt-shimmer-peak) 50%,
+    var(--agt-shimmer-accent) 54%,
+    var(--agt-shimmer-base) 62%,
+    var(--agt-shimmer-base) 100%
+  );
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: agt-shimmer-accent 2.1s linear infinite;
+  will-change: background-position;
+}
+
+html[data-agt-theme] .animate-shimmer-text .text-muted-foreground,
+html[data-agt-theme] .animate-shimmer-text .text-foreground {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask,
+  html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+    display: contents;
+    animation: none;
+    background-image: none;
+    background-clip: border-box;
+    -webkit-background-clip: border-box;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask,
+html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+  display: contents;
+  animation: none;
+  background-image: none;
+  background-clip: border-box;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: currentColor;
+}

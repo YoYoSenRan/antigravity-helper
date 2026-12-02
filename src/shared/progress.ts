@@ -1,7 +1,12 @@
+import type { TextTranslator } from './i18n.ts';
 import { parseProtobufTimestampMs } from './sidebar.ts';
 
 export type TurnProgressPhase = 'running' | 'waiting' | 'compacting' | 'error' | 'done';
 export type ProgressStepState = 'running' | 'waiting' | 'error' | 'done';
+
+export interface ExtractTurnProgressOptions {
+  translator?: TextTranslator | null;
+}
 
 export interface ProgressStepItem {
   id: string;
@@ -118,10 +123,306 @@ function isUsefulSummary(text: string): boolean {
   return true;
 }
 
-function extractRenderInfoTitle(val: Record<string, unknown> | null): string {
+const REDUNDANT_PREFIX_VERBS: Readonly<Record<string, RegExp>> = {
+  ran: /^(?:ran|run|running)\s+/i,
+  running: /^(?:running|run)\s+/i,
+  edited: /^(?:edited|edit|editing)\s+/i,
+  editing: /^(?:editing|edit)\s+/i,
+  created: /^(?:created|create|creating)\s+/i,
+  creating: /^(?:creating|create)\s+/i,
+  read: /^(?:read|reading)\s+/i,
+  reading: /^(?:reading|read)\s+/i,
+  searched: /^(?:searched|search|searching)\s+/i,
+  searching: /^(?:searching|search)\s+/i,
+  listed: /^(?:listed|list|listing)\s+/i,
+  listing: /^(?:listing|list)\s+/i,
+};
+
+/**
+ * Fallback Chinese translations for English action verbs in task progress labels.
+ * Lookup always prefers the shared i18n dictionary (and user overrides) first; this table
+ * only supplies verb forms missing from the global UI dictionary or disambiguates noun/badge
+ * entries (such as "View" -> "视图" and "Running" -> "运行中") when used before a target object.
+ */
+const PROGRESS_ACTION_VERB_ZH: Readonly<Record<string, string>> = {
+  analyze: '分析',
+  analyzed: '已分析',
+  analyzing: '正在分析',
+  edit: '编辑',
+  edited: '已编辑',
+  editing: '正在编辑',
+  read: '读取',
+  reading: '正在读取',
+  view: '查看',
+  viewed: '已查看',
+  viewing: '正在查看',
+  create: '创建',
+  created: '已创建',
+  creating: '正在创建',
+  write: '写入',
+  wrote: '已写入',
+  writing: '正在写入',
+  run: '运行',
+  ran: '已运行',
+  running: '正在运行',
+  execute: '执行',
+  executed: '已执行',
+  executing: '正在执行',
+  search: '搜索',
+  searched: '已搜索',
+  searching: '正在搜索',
+  list: '列出',
+  listed: '已列出',
+  listing: '正在列出',
+  find: '查找',
+  found: '已找到',
+  finding: '正在查找',
+  explore: '探索',
+  explored: '已探索',
+  exploring: '正在探索',
+  delete: '删除',
+  deleted: '已删除',
+  deleting: '正在删除',
+  remove: '移除',
+  removed: '已移除',
+  removing: '正在移除',
+  update: '更新',
+  updated: '已更新',
+  updating: '正在更新',
+  check: '检查',
+  checked: '已检查',
+  checking: '正在检查',
+  verify: '验证',
+  verified: '已验证',
+  verifying: '正在验证',
+  inspect: '检查',
+  inspected: '已检查',
+  inspecting: '正在检查',
+  invoke: '调用',
+  invoked: '已调用',
+  invoking: '正在调用',
+  call: '调用',
+  called: '已调用',
+  calling: '正在调用',
+  fetch: '获取',
+  fetched: '已获取',
+  fetching: '正在获取',
+  open: '打开',
+  opened: '已打开',
+  opening: '正在打开',
+  browse: '浏览',
+  browsed: '已浏览',
+  browsing: '正在浏览',
+  navigate: '导航',
+  navigated: '已导航',
+  navigating: '正在导航',
+  build: '构建',
+  built: '已构建',
+  building: '正在构建',
+  test: '测试',
+  tested: '已测试',
+  testing: '正在测试',
+  install: '安装',
+  installed: '已安装',
+  installing: '正在安装',
+  start: '启动',
+  started: '已启动',
+  starting: '正在启动',
+  stop: '停止',
+  stopped: '已停止',
+  stopping: '正在停止',
+  restart: '重启',
+  restarted: '已重启',
+  restarting: '正在重启',
+  fix: '修复',
+  fixed: '已修复',
+  fixing: '正在修复',
+  add: '添加',
+  added: '已添加',
+  adding: '正在添加',
+  copy: '复制',
+  copied: '已复制',
+  copying: '正在复制',
+  move: '移动',
+  moved: '已移动',
+  moving: '正在移动',
+  rename: '重命名',
+  renamed: '已重命名',
+  renaming: '正在重命名',
+  download: '下载',
+  downloaded: '已下载',
+  downloading: '正在下载',
+  upload: '上传',
+  uploaded: '已上传',
+  uploading: '正在上传',
+  query: '查询',
+  queried: '已查询',
+  querying: '正在查询',
+  scan: '扫描',
+  scanned: '已扫描',
+  scanning: '正在扫描',
+  parse: '解析',
+  parsed: '已解析',
+  parsing: '正在解析',
+  compare: '对比',
+  compared: '已对比',
+  comparing: '正在对比',
+  sample: '采样',
+  sampled: '已采样',
+  sampling: '正在采样',
+};
+
+const CONTEXTUAL_PREFIX_BASE_COLLISIONS: Readonly<Record<string, string>> = {
+  running: '运行中',
+  view: '视图',
+};
+
+const PROGRESS_TOOL_LABELS_ZH: Readonly<Record<string, string>> = {
+  read_file: '读取',
+  view_file: '读取',
+  viewFile: '读取',
+  view_file_outline: '查看大纲',
+  viewFileOutline: '查看大纲',
+  view_code_item: '查看代码',
+  viewCodeItem: '查看代码',
+  read_resource: '读取资源',
+  readResource: '读取资源',
+  edit_file: '编辑',
+  editFile: '编辑',
+  replace_file_content: '编辑',
+  multi_replace_file_content: '编辑',
+  write_file: '写入',
+  write_to_file: '写入',
+  writeFile: '写入',
+  delete_file: '删除',
+  deleteFile: '删除',
+  list_dir: '列出目录',
+  listDir: '列出目录',
+  list_resources: '列出资源',
+  listResources: '列出资源',
+  grep_search: '搜索',
+  grepSearch: '搜索',
+  find_by_name: '查找文件',
+  findByName: '查找文件',
+  code_search: '代码搜索',
+  codeSearch: '代码搜索',
+  search_web: '网页搜索',
+  searchWeb: '网页搜索',
+  read_url_content: '读取网页',
+  readUrlContent: '读取网页',
+  run_command: '运行命令',
+  runCommand: '运行命令',
+  command_status: '检查命令',
+  commandStatus: '检查命令',
+  send_command_input: '发送命令输入',
+  sendCommandInput: '发送命令输入',
+  invoke_subagent: '调用子智能体',
+  define_subagent: '定义子智能体',
+  manage_subagents: '管理子智能体',
+  send_message: '发送消息',
+  manage_task: '管理任务',
+  schedule: '定时任务',
+  run_workflow: '运行工作流',
+  ask_question: '询问用户',
+  search_marketplace: '搜索插件市场',
+  list_plugin_accounts: '查看插件账号',
+  call_mcp_tool: '调用 MCP 工具',
+  mcpTool: 'MCP 工具',
+  generic: '工具调用',
+  'Tool call': '工具调用',
+};
+
+const LEADING_VERB_RE = /^([A-Za-z]+)\s+([\s\S]+)$/;
+
+function toTitleCaseWord(word: string): string {
+  if (!word) return word;
+  return word[0].toUpperCase() + word.slice(1).toLowerCase();
+}
+
+function translateActionPrefix(
+  prefix: string,
+  translator: TextTranslator | null,
+  hasBody: boolean
+): string {
+  if (!prefix || !translator) return prefix;
+  const lower = prefix.toLowerCase();
+  const exact =
+    translator.lookupExact(prefix) ??
+    translator.lookupExact(toTitleCaseWord(prefix)) ??
+    translator.translate(prefix)?.trim() ??
+    null;
+
+  if (exact) {
+    if (hasBody && CONTEXTUAL_PREFIX_BASE_COLLISIONS[lower] === exact) {
+      return PROGRESS_ACTION_VERB_ZH[lower] ?? exact;
+    }
+    return exact;
+  }
+
+  return PROGRESS_ACTION_VERB_ZH[lower] ?? prefix;
+}
+
+function localizeSummaryText(text: string, translator: TextTranslator | null): string {
+  if (!text || !translator) return text;
+  const full = translator.translate(text)?.trim();
+  if (full && full !== text) {
+    return full;
+  }
+  const m = text.match(LEADING_VERB_RE);
+  if (!m) return text;
+  const verb = m[1];
+  const rest = m[2].trim();
+  const lower = verb.toLowerCase();
+  if (!rest || !Object.prototype.hasOwnProperty.call(PROGRESS_ACTION_VERB_ZH, lower)) {
+    return text;
+  }
+  const translatedVerb = translateActionPrefix(verb, translator, true);
+  return translatedVerb && translatedVerb !== verb ? `${translatedVerb} ${rest}` : text;
+}
+
+function localizeToolName(
+  name: string,
+  translator: TextTranslator | null
+): { text: string; localized: boolean } {
+  if (!name || !translator) return { text: name, localized: false };
+  const exact = translator.lookupExact(name);
+  if (exact) return { text: exact, localized: true };
+  if (Object.prototype.hasOwnProperty.call(PROGRESS_TOOL_LABELS_ZH, name)) {
+    return { text: PROGRESS_TOOL_LABELS_ZH[name], localized: true };
+  }
+  return { text: name, localized: false };
+}
+
+function partContainsToken(parts: readonly string[], token: string): boolean {
+  const lower = token.toLowerCase();
+  for (let i = 0; i < parts.length; i += 1) {
+    const p = parts[i].toLowerCase();
+    if (
+      p === lower ||
+      p.endsWith(` ${lower}`) ||
+      p.endsWith(`/${lower}`) ||
+      p.endsWith(`:${lower}`) ||
+      p.startsWith(`${lower}:`) ||
+      p.startsWith(`${lower}#`) ||
+      p.startsWith(`${lower} `) ||
+      p.includes(`/${lower}:`) ||
+      p.includes(`/${lower}#`) ||
+      p.includes(` ${lower}:`) ||
+      p.includes(` ${lower}#`) ||
+      p.includes(` ${lower} `)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractRenderInfoParts(
+  val: Record<string, unknown> | null
+): { prefix: string; body: string; rawTitle: string } | null {
   const result = val && isRecord(val.result) ? val.result : null;
   const renderInfo = result && isRecord(result.stepRenderInfo) ? result.stepRenderInfo : null;
-  if (!renderInfo) return '';
+  if (!renderInfo) return null;
 
   const partsOut: string[] = [];
   if (Array.isArray(renderInfo.titleParts)) {
@@ -130,22 +431,60 @@ function extractRenderInfoTitle(val: Record<string, unknown> | null): string {
       const pCase = readTrimmedString(partWrap.part.case);
       const pVal = partWrap.part.value;
       if (pCase === 'text' && typeof pVal === 'string' && pVal.trim()) {
-        partsOut.push(pVal.trim());
+        const text = pVal.trim();
+        if (!partContainsToken(partsOut, text)) {
+          partsOut.push(text);
+        }
       } else if ((pCase === 'file' || pCase === 'fileDiff') && isRecord(pVal)) {
         const uri = readTrimmedString(pVal.uri);
         const base = basenameOfPath(uri);
-        if (base) partsOut.push(base);
+        if (base && !partContainsToken(partsOut, base)) {
+          partsOut.push(base);
+        }
       } else if (pCase === 'agent' && isRecord(pVal)) {
         const title = readTrimmedString(pVal.title);
-        if (title) partsOut.push(title);
+        if (title && !partContainsToken(partsOut, title)) {
+          partsOut.push(title);
+        }
       }
     }
   }
 
-  const body = partsOut.length > 0 ? partsOut.join(' ') : readTrimmedString(renderInfo.title);
+  let body = partsOut.length > 0 ? partsOut.join(' ') : readTrimmedString(renderInfo.title);
   const prefix = readTrimmedString(renderInfo.titlePrefix);
-  if (prefix && body) return `${prefix} ${body}`;
-  return body || prefix;
+  if (prefix && body) {
+    const prefixLower = prefix.toLowerCase();
+    const bodyLower = body.toLowerCase();
+    if (bodyLower === prefixLower) {
+      body = '';
+    } else if (bodyLower.startsWith(`${prefixLower} `)) {
+      body = body.slice(prefix.length).trim();
+    } else {
+      const verbRe = REDUNDANT_PREFIX_VERBS[prefixLower];
+      if (verbRe && verbRe.test(body)) {
+        body = body.replace(verbRe, '').trim();
+      }
+    }
+    const rawTitle = body ? `${prefix} ${body}` : prefix;
+    return { prefix, body, rawTitle };
+  }
+
+  const rawTitle = body || prefix;
+  return rawTitle ? { prefix, body, rawTitle } : null;
+}
+
+function formatRenderInfoTitle(
+  info: { prefix: string; body: string; rawTitle: string },
+  translator: TextTranslator | null
+): string {
+  if (!translator) return info.rawTitle;
+  if (info.prefix) {
+    const full = translator.translate(info.rawTitle)?.trim();
+    if (full && full !== info.rawTitle) return full;
+    const displayPrefix = translateActionPrefix(info.prefix, translator, info.body.length > 0);
+    return info.body ? `${displayPrefix} ${info.body}` : displayPrefix;
+  }
+  return localizeSummaryText(info.body, translator);
 }
 
 function parseToolArgs(step: Record<string, unknown>): Record<string, unknown> | null {
@@ -168,7 +507,10 @@ function firstLine(raw: string): string {
   return line.trim();
 }
 
-function extractStepLabel(step: Record<string, unknown>): { label: string; detail: string } {
+function extractStepLabel(
+  step: Record<string, unknown>,
+  translator: TextTranslator | null
+): { label: string; detail: string } {
   const meta = isRecord(step.metadata) ? step.metadata : null;
   const taskDetails = isRecord(step.taskDetails) ? step.taskDetails : null;
   const stepCase = getStepCase(step);
@@ -177,12 +519,14 @@ function extractStepLabel(step: Record<string, unknown>): { label: string; detai
 
   const summary = readTrimmedString(meta?.toolSummary);
   if (isUsefulSummary(summary)) {
-    return { label: summary, detail: toolName && toolName !== summary ? `${summary} (${toolName})` : summary };
+    const label = localizeSummaryText(summary, translator);
+    return { label, detail: toolName && toolName !== summary ? `${label} (${toolName})` : label };
   }
 
   const action = readTrimmedString(meta?.toolAction);
   if (isUsefulSummary(action)) {
-    return { label: action, detail: toolName && toolName !== action ? `${action} (${toolName})` : action };
+    const label = localizeSummaryText(action, translator);
+    return { label, detail: toolName && toolName !== action ? `${label} (${toolName})` : label };
   }
 
   const taskTitle = readTrimmedString(taskDetails?.title);
@@ -193,17 +537,17 @@ function extractStepLabel(step: Record<string, unknown>): { label: string; detai
     taskTitle !== `Task "${taskId}"` &&
     isUsefulSummary(taskTitle)
   ) {
-    return { label: taskTitle, detail: taskTitle };
+    const label = localizeSummaryText(taskTitle, translator);
+    return { label, detail: label };
   }
 
-  if (stepCase === 'generic') {
-    const renderTitle = extractRenderInfoTitle(val);
-    if (isUsefulSummary(renderTitle)) {
-      return {
-        label: renderTitle,
-        detail: toolName && !renderTitle.includes(toolName) ? `${renderTitle} (${toolName})` : renderTitle,
-      };
-    }
+  const renderInfo = extractRenderInfoParts(val);
+  if (renderInfo && isUsefulSummary(renderInfo.rawTitle)) {
+    const label = formatRenderInfoTitle(renderInfo, translator);
+    return {
+      label,
+      detail: toolName && !label.includes(toolName) ? `${label} (${toolName})` : label,
+    };
   }
 
   const args = parseToolArgs(step);
@@ -213,8 +557,15 @@ function extractStepLabel(step: Record<string, unknown>): { label: string; detai
       firstLine(readTrimmedString(val?.commandLine)) ||
       firstLine(readTrimmedString(args?.CommandLine)) ||
       firstLine(readTrimmedString(args?.commandLine));
-    if (cmd) return { label: cmd, detail: cmd };
-    return { label: 'run_command', detail: 'run_command' };
+    if (cmd) {
+      if (translator) {
+        const prefix = translateActionPrefix('Run', translator, true);
+        return { label: `${prefix} ${cmd}`, detail: cmd };
+      }
+      return { label: cmd, detail: cmd };
+    }
+    const fallback = localizeToolName('run_command', translator).text;
+    return { label: fallback, detail: fallback };
   }
 
   const filePath =
@@ -229,9 +580,11 @@ function extractStepLabel(step: Record<string, unknown>): { label: string; detai
   if (filePath) {
     const base = basenameOfPath(filePath);
     if (base) {
-      const prefix = toolName || stepCase;
-      const label = prefix ? `${prefix}: ${base}` : base;
-      return { label, detail: prefix ? `${prefix}: ${filePath}` : filePath };
+      const rawPrefix = toolName || stepCase;
+      const loc = rawPrefix ? localizeToolName(rawPrefix, translator) : { text: '', localized: false };
+      const label = loc.text ? (loc.localized ? `${loc.text} ${base}` : `${loc.text}: ${base}`) : base;
+      const detail = loc.text ? `${loc.text}: ${filePath}` : filePath;
+      return { label, detail };
     }
   }
 
@@ -242,14 +595,22 @@ function extractStepLabel(step: Record<string, unknown>): { label: string; detai
     readTrimmedString(args?.query) ||
     readTrimmedString(args?.Pattern);
   if (query) {
-    const prefix = toolName || stepCase;
-    const label = prefix ? `${prefix}: ${query}` : query;
+    const rawPrefix = toolName || stepCase;
+    const loc = rawPrefix ? localizeToolName(rawPrefix, translator) : { text: '', localized: false };
+    const label = loc.text ? (loc.localized ? `${loc.text} ${query}` : `${loc.text}: ${query}`) : query;
     return { label, detail: label };
   }
 
-  if (toolName) return { label: toolName, detail: toolName };
-  if (stepCase) return { label: stepCase, detail: stepCase };
-  return { label: 'Tool call', detail: 'Tool call' };
+  if (toolName) {
+    const loc = localizeToolName(toolName, translator);
+    return { label: loc.text, detail: loc.localized ? `${loc.text} (${toolName})` : toolName };
+  }
+  if (stepCase) {
+    const loc = localizeToolName(stepCase, translator);
+    return { label: loc.text, detail: loc.localized ? `${loc.text} (${stepCase})` : stepCase };
+  }
+  const fallback = localizeToolName('Tool call', translator).text;
+  return { label: fallback, detail: fallback };
 }
 
 function isToolStep(step: Record<string, unknown>): boolean {
@@ -326,20 +687,21 @@ function computeTurnElapsedMs(
 
 function extractLatestFocusSubtitle(
   state: Record<string, unknown>,
-  turnSteps: readonly Record<string, unknown>[]
+  turnSteps: readonly Record<string, unknown>[],
+  translator: TextTranslator | null
 ): string {
   const directFocus = readTrimmedString(state.activeFocus);
-  if (directFocus) return directFocus;
+  if (directFocus) return localizeSummaryText(directFocus, translator);
 
   for (let i = turnSteps.length - 1; i >= 0; i -= 1) {
     const step = turnSteps[i];
     if (getToolName(step) !== 'update_focus') continue;
     const val = getStepValue(step);
-    const title = extractRenderInfoTitle(val);
-    if (title) return title;
+    const info = extractRenderInfoParts(val);
+    if (info) return formatRenderInfoTitle(info, translator);
     const args = parseToolArgs(step);
     const focusArg = readTrimmedString(args?.focus);
-    if (focusArg) return focusArg;
+    if (focusArg) return localizeSummaryText(focusArg, translator);
   }
   return '';
 }
@@ -409,9 +771,11 @@ function isCanceledOrInterruptedStatus(status: unknown): boolean {
  */
 export function extractTurnProgressSnapshot(
   rawState: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  opts?: ExtractTurnProgressOptions
 ): TurnProgressSnapshot | null {
   if (!isRecord(rawState)) return null;
+  const translator = opts?.translator ?? null;
   const trajSlice = isRecord(rawState.trajectorySlice) ? rawState.trajectorySlice : null;
   const rawSteps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : null;
   if (!rawSteps || rawSteps.length === 0) return null;
@@ -458,7 +822,7 @@ export function extractTurnProgressSnapshot(
       state = 'done';
     }
 
-    const { label, detail } = extractStepLabel(step);
+    const { label, detail } = extractStepLabel(step, translator);
     if (state === 'waiting') waitingStepLabel = label;
     if (state === 'running') runningStepLabel = label;
 
@@ -529,7 +893,7 @@ export function extractTurnProgressSnapshot(
     subtitle = waitingStepLabel || '等待确认操作';
   } else if (phase === 'running') {
     statusTitle = '执行中';
-    subtitle = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps);
+    subtitle = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
   } else if (phase === 'error') {
     statusTitle = isCanceledOrInterruptedStatus(lastTurnStep?.status) ? '已中止' : '执行失败';
     subtitle = failedCount > 0 ? `${failedCount} 个步骤失败` : '';

@@ -12,6 +12,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   const cfg = normalizeConfig({
     enabled: false,
     theme: { enabled: true, mode: 'DARK' },
+    wallpaper: { enabled: true, scope: 'WINDOW', fit: 'CONTAIN', opacity: 0.6, blurPx: 6, scrim: 0.3 },
     i18n: { enabled: true },
     quota: { enabled: false, style: 'compact' },
     toolbar: {
@@ -23,12 +24,21 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     },
     menu: { enabled: false },
     sidebar: { enabled: false, overviewStats: false, hoverStats: false },
+    overview: { progress: false },
     updates: { checkInterval: '6H' },
     cdp: { portFile: ' /tmp/port ', fallbackPort: 9333, autoRelaunch: false },
   });
 
   assert.equal(cfg.enabled, false);
   assert.equal(cfg.theme.mode, 'dark');
+  assert.deepEqual(cfg.wallpaper, {
+    enabled: true,
+    scope: 'window',
+    fit: 'contain',
+    opacity: 0.6,
+    blurPx: 6,
+    scrim: 0.3,
+  });
   assert.equal(cfg.i18n.enabled, true);
   assert.equal(cfg.toolbar.enabled, false);
   assert.equal(cfg.toolbar.context, false);
@@ -39,6 +49,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(cfg.sidebar.enabled, false);
   assert.equal(cfg.sidebar.overviewStats, false);
   assert.equal(cfg.sidebar.hoverStats, false);
+  assert.equal(cfg.overview.progress, false);
   assert.equal(cfg.updates.checkInterval, '6h');
   assert.equal('quota' in cfg, false);
   assert.equal('actions' in cfg, false);
@@ -48,20 +59,31 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
 
   const fallbackCfg = normalizeConfig({
     theme: { mode: 'neon' },
+    wallpaper: { enabled: 'yes', scope: 'bad', fit: 'stretch', opacity: 9, blurPx: -5, scrim: 'x' },
     i18n: { enabled: 'yes' },
     toolbar: { enabled: 'yes', context: 1, quota: null, showOtherPools: 'no', actions: 0 },
     menu: { enabled: 'nope' },
     sidebar: { enabled: 'nope', overviewStats: 1, hoverStats: 'no' },
+    overview: { progress: 'nope' },
     updates: { checkInterval: '1m' },
     cdp: { fallbackPort: 99999, autoRelaunch: 'yes' },
   });
   assert.equal(fallbackCfg.theme.mode, 'auto');
+  assert.deepEqual(fallbackCfg.wallpaper, {
+    enabled: false,
+    scope: 'chat',
+    fit: 'cover',
+    opacity: 0.85,
+    blurPx: 0,
+    scrim: 0.45,
+  });
   assert.equal(fallbackCfg.i18n.enabled, false);
   assert.deepEqual(fallbackCfg.toolbar, DEFAULT_CONFIG.toolbar);
   assert.equal(fallbackCfg.menu.enabled, true);
   assert.equal(fallbackCfg.sidebar.enabled, true);
   assert.equal(fallbackCfg.sidebar.overviewStats, true);
   assert.equal(fallbackCfg.sidebar.hoverStats, true);
+  assert.equal(fallbackCfg.overview.progress, true);
   assert.equal(fallbackCfg.updates.checkInterval, '24h');
   assert.equal(fallbackCfg.cdp.fallbackPort, 9222);
   assert.equal(fallbackCfg.cdp.autoRelaunch, true);

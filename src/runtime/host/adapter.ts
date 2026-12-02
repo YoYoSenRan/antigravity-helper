@@ -22,8 +22,7 @@ export const SELECTORS = {
   sidebarUnreadDot: '[data-testid="status-unread-dot"]',
   sidebarIdleTime: '[data-screenshot-volatile="true"]',
   overviewPanelHost: '[data-testid="overview-panel-host"]',
-  overviewPanelCard:
-    '[data-testid="overview-panel-host-gutter"], [data-testid="overview-panel-host-sibling"], [data-testid="overview-panel-host-overlay"]',
+  overviewCustomizeTrigger: '[data-testid="overview-panel-customize-trigger"]',
   hoverCardPopup: '[data-hover-card-popup]',
   composerEditors: [
     '[role="combobox"][contenteditable="true"]',
@@ -68,6 +67,7 @@ export interface AgentStateManager {
 export interface HostReduxStore {
   getState(): Record<string, unknown> | null | undefined;
   subscribe(listener: () => void): () => void;
+  dispatch?(action: { type: string; payload?: unknown }): unknown;
 }
 
 export interface ToolbarMount {
@@ -494,9 +494,9 @@ function isAgentStateManager(value: unknown): value is AgentStateManager {
   const rec = value as Record<string, unknown>;
   if (typeof rec.peek !== 'function') return false;
   return (
-    typeof rec.dispose === 'function' ||
     typeof rec._acquire === 'function' ||
-    typeof rec.acquire === 'function'
+    typeof rec.acquire === 'function' ||
+    typeof rec.getAgentStates === 'function'
   );
 }
 
@@ -587,7 +587,10 @@ export function findCascadeIdFromElement(el: Element | null | undefined): string
 
     let fiber = getReactFiber(el);
     for (let i = 0; fiber && i < 60; i++, fiber = fiber.return ?? null) {
-      const cid = fiber.memoizedProps?.cascadeId ?? fiber.memoizedProps?.value?.cascadeId;
+      const cid =
+        fiber.memoizedProps?.cascadeId ??
+        fiber.memoizedProps?.panelScope?.cascadeId ??
+        fiber.memoizedProps?.value?.cascadeId;
       if (typeof cid === 'string' && UUID_RE.test(cid.trim())) {
         return cid.trim().toLowerCase();
       }
@@ -640,30 +643,10 @@ export function getActiveConversationId(composerBox?: HTMLElement | null): strin
  * Resolves the conversation UUID bound to a specific Overview panel element.
  */
 export function getOverviewConversationId(panelEl?: Element | null): string | null {
-  try {
-    if (panelEl) {
-      const domAttr = panelEl.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim();
-      if (domAttr && UUID_RE.test(domAttr)) return domAttr;
-
-      let fiber = getReactFiber(panelEl);
-      for (let i = 0; fiber && i < 100; i++, fiber = fiber.return ?? null) {
-        const props = fiber.memoizedProps;
-        const candidates = [
-          props?.cascadeId,
-          props?.panelScope?.cascadeId,
-          props?.value?.cascadeId,
-        ];
-        for (const candidate of candidates) {
-          if (typeof candidate === 'string' && UUID_RE.test(candidate.trim())) {
-            return candidate.trim();
-          }
-        }
-      }
-    }
-  } catch {
-    // Ignore transient DOM/fiber states during route switches.
-  }
-  return getActiveConversationId(findToolbarMount()?.composerBox ?? null);
+  return (
+    findCascadeIdFromElement(panelEl) ??
+    getActiveConversationId(findToolbarMount()?.composerBox ?? null)
+  );
 }
 
 /**
@@ -736,9 +719,56 @@ export function readContextFromProvider(provider: AgentStateProvider): ContextSn
     }
 
     const perf = parseSessionPerfSnapshot(steps);
-    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf);
+    const compactionCount = Array.isArray(state.compactedAtStepIndices)
+      ? state.compactedAtStepIndices.length
+      : 0;
+    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf, compactionCount);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Opens Antigravity's native Account & Quota settings screen via host Redux & commandsService.
+ */
+export function openAccountSettingsScreen(): boolean {
+  try {
+    const store = findHostReduxStore();
+    const cmds = findCommandsService();
+    const dispatchAccount = () => {
+      if (store && typeof store.dispatch === 'function') {
+        store.dispatch({ type: 'settingsScreen/setActiveScreen', payload: 'Account' });
+      }
+    };
+    if (cmds && typeof cmds.executeCommand === 'function') {
+      dispatchAccount();
+      cmds.executeCommand('settings.open');
+      // Re-assert Account tab on next tick in case settings.open initializes to General.
+      window.setTimeout(() => {
+        try {
+          dispatchAccount();
+        } catch {
+          // Ignore transient host state errors.
+        }
+      }, 0);
+      return true;
+    }
+    const settingsBtn = document.querySelector<HTMLElement>('[data-testid="settings-button"]');
+    if (settingsBtn) {
+      dispatchAccount();
+      settingsBtn.click();
+      window.setTimeout(() => {
+        try {
+          dispatchAccount();
+        } catch {
+          // Ignore transient host state errors.
+        }
+      }, 0);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -778,4 +808,60 @@ export function detectHostThemeMode(): 'light' | 'dark' {
     return 'dark';
   }
   return 'light';
+}
+
+export const OVERVIEW_SECTION_ATTR = 'data-agt-overview-section';
+export type OverviewSectionSlot = 'progress' | 'stats';
+
+/**
+ * Resolves the scrollable section container inside Antigravity's native Overview panel.
+ */
+export function findOverviewScrollContainer(panel: HTMLElement): HTMLElement {
+  for (const child of Array.from(panel.children)) {
+    if (child instanceof HTMLElement && child.classList.contains('overflow-y-auto')) {
+      return child;
+    }
+  }
+  const last = panel.lastElementChild;
+  return last instanceof HTMLElement ? last : panel;
+}
+
+/**
+ * Places an injected Overview section in deterministic bottom order:
+ * native sections -> progress -> stats.
+ * Returns true only when the DOM was actually modified.
+ */
+export function placeOverviewSection(
+  container: HTMLElement,
+  node: HTMLElement,
+  slot: OverviewSectionSlot
+): boolean {
+  if (node.getAttribute(OVERVIEW_SECTION_ATTR) !== slot) {
+    node.setAttribute(OVERVIEW_SECTION_ATTR, slot);
+  }
+  if (slot === 'progress') {
+    let statsAnchor: HTMLElement | null = null;
+    for (const child of Array.from(container.children)) {
+      if (
+        child instanceof HTMLElement &&
+        child !== node &&
+        child.getAttribute(OVERVIEW_SECTION_ATTR) === 'stats'
+      ) {
+        statsAnchor = child;
+        break;
+      }
+    }
+    if (statsAnchor) {
+      if (node.parentElement === container && node.nextElementSibling === statsAnchor) {
+        return false;
+      }
+      container.insertBefore(node, statsAnchor);
+      return true;
+    }
+  }
+  if (node.parentElement === container && container.lastElementChild === node) {
+    return false;
+  }
+  container.appendChild(node);
+  return true;
 }

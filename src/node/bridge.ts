@@ -3,14 +3,19 @@ import type { BootPayload } from '../runtime/index.ts';
 import type { ThemeConfig } from '../shared/config.ts';
 import {
   parseRpcRequest,
+  RPC_MAX_CHUNK_COUNT,
+  RPC_MAX_REASSEMBLED_CHARS,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
+  RPC_WALLPAPER_EVENT_CALLBACK,
+  type RpcChunkEnvelope,
   type RpcHandlerMap,
   type RpcRequestEnvelope,
   type RpcResponseEnvelope,
   type UpdateStatusSnapshot,
 } from '../shared/rpc.ts';
+import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { parsePortFileContent, type ResolvedPaths } from './paths.ts';
 
 export interface CdpTarget {
@@ -40,6 +45,108 @@ function extractRawRequestId(raw: string): number | null {
   } catch {
     return null;
   }
+}
+
+const CHUNK_PREFIX = '{"__agtChunk":true,';
+const CHUNK_STALE_MS = 30_000;
+
+export interface RpcPayloadReassembler {
+  push: (rawPayload: string, nowMs?: number) => { status: 'complete'; payload: string } | { status: 'pending' } | { status: 'invalid'; id: number | null; error: string };
+  clear: () => void;
+}
+
+/**
+ * Reassembles chunked Runtime.bindingCalled RPC payloads while bounding memory and rejecting malformed frames.
+ */
+export function createRpcPayloadReassembler(): RpcPayloadReassembler {
+  const buckets = new Map<
+    number,
+    { total: number; parts: Array<string | undefined>; received: number; chars: number; updatedAt: number }
+  >();
+
+  const prune = (nowMs: number) => {
+    for (const [id, bucket] of buckets) {
+      if (nowMs - bucket.updatedAt > CHUNK_STALE_MS) {
+        buckets.delete(id);
+      }
+    }
+  };
+
+  return {
+    push(rawPayload: string, nowMs = Date.now()) {
+      if (!rawPayload.startsWith(CHUNK_PREFIX)) {
+        return { status: 'complete', payload: rawPayload };
+      }
+      prune(nowMs);
+      let parsed: Partial<RpcChunkEnvelope> | null = null;
+      try {
+        parsed = JSON.parse(rawPayload) as Partial<RpcChunkEnvelope>;
+      } catch {
+        return { status: 'invalid', id: null, error: 'Malformed RPC chunk envelope' };
+      }
+      if (
+        !parsed ||
+        parsed.__agtChunk !== true ||
+        typeof parsed.id !== 'number' ||
+        !Number.isInteger(parsed.id) ||
+        parsed.id <= 0 ||
+        typeof parsed.total !== 'number' ||
+        !Number.isInteger(parsed.total) ||
+        parsed.total < 1 ||
+        parsed.total > RPC_MAX_CHUNK_COUNT ||
+        typeof parsed.seq !== 'number' ||
+        !Number.isInteger(parsed.seq) ||
+        parsed.seq < 0 ||
+        parsed.seq >= parsed.total ||
+        typeof parsed.data !== 'string'
+      ) {
+        const id =
+          parsed && typeof parsed.id === 'number' && Number.isInteger(parsed.id) && parsed.id > 0
+            ? parsed.id
+            : null;
+        if (id !== null) buckets.delete(id);
+        return { status: 'invalid', id, error: 'Invalid RPC chunk metadata' };
+      }
+
+      let bucket = buckets.get(parsed.id);
+      if (!bucket) {
+        bucket = {
+          total: parsed.total,
+          parts: new Array<string | undefined>(parsed.total),
+          received: 0,
+          chars: 0,
+          updatedAt: nowMs,
+        };
+        buckets.set(parsed.id, bucket);
+      } else if (bucket.total !== parsed.total) {
+        buckets.delete(parsed.id);
+        return { status: 'invalid', id: parsed.id, error: 'Mismatched RPC chunk total' };
+      }
+
+      const prevPart = bucket.parts[parsed.seq];
+      const nextChars = bucket.chars - (prevPart?.length ?? 0) + parsed.data.length;
+      if (nextChars > RPC_MAX_REASSEMBLED_CHARS) {
+        buckets.delete(parsed.id);
+        return { status: 'invalid', id: parsed.id, error: 'RPC payload exceeds size limit' };
+      }
+
+      if (prevPart === undefined) {
+        bucket.received += 1;
+      }
+      bucket.parts[parsed.seq] = parsed.data;
+      bucket.chars = nextChars;
+      bucket.updatedAt = nowMs;
+
+      if (bucket.received === bucket.total) {
+        buckets.delete(parsed.id);
+        return { status: 'complete', payload: bucket.parts.join('') };
+      }
+      return { status: 'pending' };
+    },
+    clear() {
+      buckets.clear();
+    },
+  };
 }
 
 /**
@@ -80,19 +187,106 @@ export interface CdpOneShotResult {
 export interface CdpBridge {
   start: () => void;
   reloadAll: () => Promise<void>;
+  refreshNewDocumentScripts: () => Promise<void>;
   broadcastUpdateStatus: (status: UpdateStatusSnapshot | null) => Promise<void>;
+  broadcastWallpaperState: (snapshot: WallpaperStateSnapshot) => Promise<void>;
   stop: () => Promise<void>;
   attachedCount: () => number;
+}
+
+type CdpSendFn = (
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number
+) => Promise<unknown>;
+
+export interface TargetRpcProbeResult {
+  hasSend: boolean;
+  rpcAvailable: boolean | null;
+}
+
+/**
+ * Probes whether the page still holds the live RPC send binding and daemon boot flag.
+ */
+export async function probeTargetRpcState(
+  send: CdpSendFn,
+  bindingName = RPC_SEND_BINDING
+): Promise<TargetRpcProbeResult | null> {
+  try {
+    const res = (await send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => ({ hasSend: typeof globalThis[${JSON.stringify(bindingName)}] === 'function', rpcAvailable: typeof globalThis.__AGT_BOOT__?.rpcAvailable === 'boolean' ? globalThis.__AGT_BOOT__.rpcAvailable : null }))()`,
+        returnByValue: true,
+      },
+      3000
+    )) as { result?: { result?: { value?: unknown } } } | null;
+    const val = res?.result?.result?.value;
+    if (!val || typeof val !== 'object') return null;
+    const rec = val as { hasSend?: unknown; rpcAvailable?: unknown };
+    return {
+      hasSend: rec.hasSend === true,
+      rpcAvailable: typeof rec.rpcAvailable === 'boolean' ? rec.rpcAvailable : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures CDP Runtime.addBinding is active on the target. When the global property was deleted
+ * in-page (e.g. by a one-shot inject or cleanup), Chromium requires removeBinding before addBinding
+ * to re-expose the function on globalThis.
+ */
+export async function ensureTargetRpcBinding(
+  send: CdpSendFn,
+  options?: { bindingName?: string; rebindIfMissing?: boolean; forceRebind?: boolean }
+): Promise<{ ok: boolean; rebound: boolean; error?: string }> {
+  const bindingName = options?.bindingName ?? RPC_SEND_BINDING;
+  const forceRebind = options?.forceRebind === true;
+  const rebindIfMissing = options?.rebindIfMissing === true;
+
+  try {
+    if (rebindIfMissing && !forceRebind) {
+      const probe = await probeTargetRpcState(send, bindingName);
+      if (probe?.hasSend) {
+        return { ok: true, rebound: false };
+      }
+    }
+
+    await send('Runtime.enable').catch(() => {});
+    if (forceRebind || rebindIfMissing) {
+      await send('Runtime.removeBinding', { name: bindingName }).catch(() => {});
+    }
+    await send('Runtime.addBinding', { name: bindingName });
+
+    if (forceRebind || rebindIfMissing) {
+      const verify = await probeTargetRpcState(send, bindingName);
+      if (verify && !verify.hasSend) {
+        return { ok: false, rebound: true, error: `Binding ${bindingName} remained missing after rebind` };
+      }
+    }
+    return { ok: true, rebound: true };
+  } catch (err) {
+    return {
+      ok: false,
+      rebound: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 interface AttachedTarget {
   id: string;
   ws: WebSocket;
   evalScriptId: string | null;
+  healing: boolean;
   pending: Map<number, { resolve: (res: unknown) => void; reject: (err: Error) => void }>;
   nextId: number;
-  send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  send: CdpSendFn;
+  updateNewDocumentScript: () => Promise<string>;
   inject: () => Promise<void>;
+  healRpcIfNeeded: () => Promise<void>;
   cleanupAndClose: () => Promise<void>;
 }
 
@@ -192,9 +386,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         id: target.id,
         ws,
         evalScriptId: null,
+        healing: false,
         pending,
         nextId: 1,
-        send(method, params = {}) {
+        send(method, params = {}, timeoutMs = 10000) {
           if (ws.readyState !== WebSocket.OPEN) {
             return Promise.reject(new Error(`WebSocket is not open for ${method}`));
           }
@@ -204,7 +399,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               if (pending.delete(id)) {
                 reject(new Error(`CDP timeout: ${method}`));
               }
-            }, 8000);
+            }, timeoutMs);
             pending.set(id, {
               resolve: (val) => {
                 clearTimeout(timeout);
@@ -218,7 +413,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             ws.send(JSON.stringify({ id, method, params }));
           });
         },
-        async inject() {
+        async updateNewDocumentScript() {
           const source = buildEffectiveScript(options.getPayload());
           if (entry.evalScriptId) {
             await entry
@@ -232,10 +427,51 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           if (addRes?.result?.identifier) {
             entry.evalScriptId = addRes.result.identifier;
           }
+          return source;
+        },
+        async inject() {
+          if (options.rpcHandlers) {
+            const bindRes = await ensureTargetRpcBinding(entry.send, { rebindIfMissing: true });
+            if (!bindRes.ok) {
+              log(`RPC binding check failed on ${target.id}: ${bindRes.error || 'unknown error'}`);
+            } else if (bindRes.rebound) {
+              log(`Restored missing RPC binding on target ${target.id} before reload`);
+            }
+          }
+          const source = await entry.updateNewDocumentScript();
           await entry.send('Runtime.evaluate', {
             expression: source,
             awaitPromise: false,
           });
+        },
+        async healRpcIfNeeded() {
+          if (!options.rpcHandlers || entry.healing || ws.readyState !== WebSocket.OPEN) return;
+          const probe = await probeTargetRpcState(entry.send);
+          if (!probe || (probe.hasSend && probe.rpcAvailable !== false)) return;
+
+          entry.healing = true;
+          try {
+            log(
+              `RPC bridge interrupted on target ${target.id} (hasSend=${probe.hasSend}, rpcAvailable=${String(probe.rpcAvailable)}); healing...`
+            );
+            if (!probe.hasSend) {
+              const rebind = await ensureTargetRpcBinding(entry.send, { forceRebind: true });
+              if (!rebind.ok) {
+                log(`Failed to restore RPC binding on ${target.id}: ${rebind.error || 'unknown error'}`);
+                return;
+              }
+            }
+            const source = await entry.updateNewDocumentScript();
+            await entry.send('Runtime.evaluate', {
+              expression: source,
+              awaitPromise: false,
+            });
+            log(`Restored live RPC bridge on target ${target.id}`);
+          } catch (err) {
+            log(`Failed to heal RPC bridge on ${target.id}: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            entry.healing = false;
+          }
         },
         async cleanupAndClose() {
           if (entry.evalScriptId) {
@@ -249,9 +485,12 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               .send('Runtime.removeBinding', { name: RPC_SEND_BINDING })
               .catch(() => {});
           }
+          const cleanupExpr = options.rpcHandlers
+            ? `try { globalThis.__AGT_CLEANUP__?.(); } catch {} try { delete globalThis.${RPC_SEND_BINDING}; } catch {}`
+            : 'try { globalThis.__AGT_CLEANUP__?.(); } catch {}';
           await entry
             .send('Runtime.evaluate', {
-              expression: 'try { globalThis.__AGT_CLEANUP__?.(); } catch {}',
+              expression: cleanupExpr,
             })
             .catch(() => {});
           try {
@@ -262,10 +501,13 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         },
       };
 
-      const handleBindingCalled = async (payload: string, contextId?: number): Promise<void> => {
-        if (!options.rpcHandlers) return;
-        const envelope = await dispatchRpcPayload(payload, options.rpcHandlers);
-        if (!envelope || ws.readyState !== WebSocket.OPEN) return;
+      const reassembler = createRpcPayloadReassembler();
+
+      const sendRpcEnvelope = async (
+        envelope: RpcResponseEnvelope,
+        contextId?: number
+      ): Promise<void> => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         const evalParams: Record<string, unknown> = {
           expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${JSON.stringify(envelope)}); } catch {}`,
           awaitPromise: false,
@@ -273,7 +515,22 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         if (typeof contextId === 'number' && Number.isInteger(contextId)) {
           evalParams.contextId = contextId;
         }
-        await entry.send('Runtime.evaluate', evalParams).catch(() => {});
+        await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+      };
+
+      const handleBindingCalled = async (payload: string, contextId?: number): Promise<void> => {
+        if (!options.rpcHandlers) return;
+        const assembled = reassembler.push(payload);
+        if (assembled.status === 'pending') return;
+        if (assembled.status === 'invalid') {
+          if (assembled.id !== null) {
+            await sendRpcEnvelope({ id: assembled.id, ok: false, error: assembled.error }, contextId);
+          }
+          return;
+        }
+        const envelope = await dispatchRpcPayload(assembled.payload, options.rpcHandlers);
+        if (!envelope) return;
+        await sendRpcEnvelope(envelope, contextId);
       };
 
       ws.addEventListener('message', (event) => {
@@ -318,11 +575,11 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         }
         attached.set(target.id, entry);
         const setupRpc = options.rpcHandlers
-          ? entry
-              .send('Runtime.enable')
-              .catch(() => {})
-              .then(() => entry.send('Runtime.addBinding', { name: RPC_SEND_BINDING }))
-              .catch(() => {})
+          ? ensureTargetRpcBinding(entry.send, { forceRebind: true }).then((res) => {
+              if (!res.ok) {
+                log(`Initial RPC binding failed on ${target.id}: ${res.error || 'unknown error'}`);
+              }
+            })
           : Promise.resolve();
 
         void entry
@@ -340,16 +597,24 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           .finally(done);
       });
 
-      ws.addEventListener('close', () => {
-        attached.delete(target.id);
+      ws.addEventListener('close', (event) => {
+        const wasAttached = attached.delete(target.id);
+        reassembler.clear();
         for (const [, waiter] of pending) {
           waiter.reject(new Error('CDP socket closed'));
         }
         pending.clear();
+        if (wasAttached && !stopped) {
+          const code = typeof (event as { code?: unknown })?.code === 'number' ? (event as { code: number }).code : 0;
+          log(`CDP target disconnected (${target.id}, code=${code}); will reattach on next scan`);
+        }
         done();
       });
 
       ws.addEventListener('error', () => {
+        if (!stopped && attached.has(target.id)) {
+          log(`CDP socket error on target ${target.id}`);
+        }
         done();
       });
     });
@@ -381,8 +646,11 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       }
 
       for (const target of targets) {
-        if (!attached.has(target.id)) {
+        const existing = attached.get(target.id);
+        if (!existing) {
           await attachTarget(target);
+        } else {
+          await existing.healRpcIfNeeded();
         }
       }
     } finally {
@@ -408,8 +676,27 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         });
       }
     },
+    async refreshNewDocumentScripts() {
+      await Promise.all(
+        Array.from(attached.values()).map((entry) =>
+          entry.ws.readyState === WebSocket.OPEN
+            ? entry.updateNewDocumentScript().catch(() => {})
+            : Promise.resolve()
+        )
+      );
+    },
     async broadcastUpdateStatus(status) {
       const expr = `try { globalThis.${RPC_UPDATE_EVENT_CALLBACK}?.(${JSON.stringify(status)}); } catch {}`;
+      await Promise.all(
+        Array.from(attached.values()).map((entry) =>
+          entry.ws.readyState === WebSocket.OPEN
+            ? entry.send('Runtime.evaluate', { expression: expr, awaitPromise: false }).catch(() => {})
+            : Promise.resolve()
+        )
+      );
+    },
+    async broadcastWallpaperState(snapshot) {
+      const expr = `try { globalThis.${RPC_WALLPAPER_EVENT_CALLBACK}?.(${JSON.stringify(snapshot)}); } catch {}`;
       await Promise.all(
         Array.from(attached.values()).map((entry) =>
           entry.ws.readyState === WebSocket.OPEN

@@ -67,9 +67,12 @@ const RE_MODEL_NAMED_LIMIT = /^(.+?)\s+(Weekly|Daily|Monthly)\s+limit$/i;
 const RE_RESETS_IN = /^Resets in\s+(.+)$/i;
 const RE_FILES_CHANGED = /^(\d+)\s+files?\s+changed$/i;
 const RE_STEPS_CHIP = /^(\d+(?:\/\d+)?)\s+steps?$/i;
+const RE_STEPS_OF_DONE = /^(\d+)\s+of\s+(\d+)\s+steps?\s+done$/i;
 const RE_DAYS_COUNT = /^(\d+)\s+days?$/i;
 const RE_SECONDS_COUNT = /^(\d+)\s+seconds?$/i;
 const RE_TOOLS_COUNT = /^(\d+)\s+tools?$/i;
+const RE_TOOLS_STATE = /^(\d+)\s+tools?\s+(enabled|disabled)$/i;
+const RE_DRAFTS_COUNT = /^(\d+)\s+drafts?$/i;
 const RE_UPDATES_COUNT = /^(\d+)\s+updates?$/i;
 const RE_PROJECTS_COUNT = /^(\d+)\s+projects?$/i;
 const RE_ACTIVE_CONVS = /^(\d+)\s+active\s+conversations?$/i;
@@ -81,6 +84,7 @@ const RE_PLUS_MORE = /^\+(\d+)\s+more$/i;
 const RE_SEE_ALL = /^See all\s*\((\d+)\)$/i;
 const RE_SEE_MORE_COUNT = /^See\s+(\d+)\s+more$/i;
 const RE_SHOW_MORE_SUBAGENTS = /^Show\s+(\d+)\s+more\s+subagents?$/i;
+const RE_SHOW_EARLIER_STEPS = /^Show\s+(\d+)\s+earlier\s+steps?$/i;
 const RE_SHOW_BREAKDOWNS = /^Show\s+(\d+)\s+breakdowns?$/i;
 const RE_SEARCH_GOOGLE = /^Search Google for "(.+)"$/;
 const RE_SYSTEM_DEFAULT_APP = /^System default\s*\((.+)\)$/i;
@@ -101,7 +105,10 @@ const RE_MORE_ACTIONS_FOR = /^More actions for\s+(.+)$/i;
 const RE_MORE_OPTIONS_FOR = /^More options for\s+(.+)$/i;
 const RE_MOVE_TO_GROUP = /^Move to Group:\s*(.+)$/i;
 const RE_REMOVE_FROM_RECENT = /^Remove\s+(.+?)\s+from\s+Recent$/i;
+const RE_REVOKE_ALL = /^Revoke\s+all:\s*(.+)$/i;
 const RE_OPEN_SUBAGENT = /^Open Subagent:\s*(.+)$/i;
+const RE_OPEN_SKILL = /^Open\s+(.+?)\s+skill$/i;
+const RE_ARTIFACT_IMAGE = /^Artifact\s+image\s+(\d+)$/i;
 const RE_VERSION = /^Version\s+([\d.]+(?:\s*·\s*\S+)?)$/i;
 const RE_UNFOLD_LINES = /^Unfold lines\s+(\d+)\s*-\s*(\d+)$/i;
 const RE_UPDATED_AT =
@@ -177,8 +184,8 @@ function formatEphemeralObjectZh(count: string | undefined, noun: string): strin
     const map: Record<string, string> = {
       file: '个文件',
       files: '个文件',
-      artifact: '个交付工件',
-      artifacts: '个交付工件',
+      artifact: '个产物',
+      artifacts: '个产物',
       command: '条命令',
       commands: '条命令',
     };
@@ -187,8 +194,8 @@ function formatEphemeralObjectZh(count: string | undefined, noun: string): strin
   const bare: Record<string, string> = {
     file: '文件',
     files: '文件',
-    artifact: '交付工件',
-    artifacts: '交付工件',
+    artifact: '产物',
+    artifacts: '产物',
     command: '命令',
     commands: '命令',
   };
@@ -277,10 +284,19 @@ export function createTextTranslator(
       if (mFiles) return replaceTrimmed(raw, trimmed, `${mFiles[1]} 个文件变更`);
       const mSteps = trimmed.match(RE_STEPS_CHIP);
       if (mSteps) return replaceTrimmed(raw, trimmed, `${mSteps[1]} 步`);
+      const mStepsDone = trimmed.match(RE_STEPS_OF_DONE);
+      if (mStepsDone) return replaceTrimmed(raw, trimmed, `已完成 ${mStepsDone[1]}/${mStepsDone[2]} 步`);
       const mUpd = trimmed.match(RE_UPDATES_COUNT);
       if (mUpd) return replaceTrimmed(raw, trimmed, `${mUpd[1]} 条进展`);
+      const mToolsState = trimmed.match(RE_TOOLS_STATE);
+      if (mToolsState) {
+        const stateLabel = mToolsState[2].toLowerCase() === 'enabled' ? '已启用' : '已禁用';
+        return replaceTrimmed(raw, trimmed, `${mToolsState[1]} 个工具${stateLabel}`);
+      }
       const mTools = trimmed.match(RE_TOOLS_COUNT);
       if (mTools) return replaceTrimmed(raw, trimmed, `${mTools[1]} 个工具`);
+      const mDrafts = trimmed.match(RE_DRAFTS_COUNT);
+      if (mDrafts) return replaceTrimmed(raw, trimmed, `${mDrafts[1]} 份草稿`);
       const mDays = trimmed.match(RE_DAYS_COUNT);
       if (mDays) return replaceTrimmed(raw, trimmed, `${mDays[1]} 天`);
       const mSecs = trimmed.match(RE_SECONDS_COUNT);
@@ -312,7 +328,9 @@ export function createTextTranslator(
       const mSeeMore = trimmed.match(RE_SEE_MORE_COUNT);
       if (mSeeMore) return replaceTrimmed(raw, trimmed, `查看更多 (${mSeeMore[1]})`);
       const mMoreSub = trimmed.match(RE_SHOW_MORE_SUBAGENTS);
-      if (mMoreSub) return replaceTrimmed(raw, trimmed, `显示另外 ${mMoreSub[1]} 个子智能体`);
+      if (mMoreSub) return replaceTrimmed(raw, trimmed, `显示另外 ${mMoreSub[1]} 个子 Agent`);
+      const mEarlier = trimmed.match(RE_SHOW_EARLIER_STEPS);
+      if (mEarlier) return replaceTrimmed(raw, trimmed, `显示更早的 ${mEarlier[1]} 步`);
       const mBreak = trimmed.match(RE_SHOW_BREAKDOWNS);
       if (mBreak) return replaceTrimmed(raw, trimmed, `展开明细 (${mBreak[1]} 项)`);
       const mGoogle = trimmed.match(RE_SEARCH_GOOGLE);
@@ -340,9 +358,9 @@ export function createTextTranslator(
       }
       if (firstUpper === 'W') {
         const mWU = trimmed.match(RE_WORKED_FOR_UPDATES);
-        if (mWU) return replaceTrimmed(raw, trimmed, `已工作 ${mWU[1].trim()} · ${mWU[2]} 条进展`);
+        if (mWU) return replaceTrimmed(raw, trimmed, `已执行 ${mWU[1].trim()} · ${mWU[2]} 条进展`);
         const mW = trimmed.match(RE_WORKED_FOR);
-        if (mW) return replaceTrimmed(raw, trimmed, `已工作 ${mW[1]}`);
+        if (mW) return replaceTrimmed(raw, trimmed, `已执行 ${mW[1]}`);
       }
     } else if (firstUpper === 'R') {
       const mRun = trimmed.match(RE_RUNNING_FOR);
@@ -353,6 +371,8 @@ export function createTextTranslator(
       if (mRest) return replaceTrimmed(raw, trimmed, `已重启“${mRest[1]}”。`);
       const mRem = trimmed.match(RE_REMOVE_FROM_RECENT);
       if (mRem) return replaceTrimmed(raw, trimmed, `从最近记录移除 ${mRem[1].trim()}`);
+      const mRevoke = trimmed.match(RE_REVOKE_ALL);
+      if (mRevoke) return replaceTrimmed(raw, trimmed, `全部撤销：${mRevoke[1].trim()}`);
       if (RE_EPHEMERAL_SUMMARY.test(trimmed)) {
         return replaceTrimmed(
           raw,
@@ -387,7 +407,9 @@ export function createTextTranslator(
       if (mSave) return replaceTrimmed(raw, trimmed, `保存项目失败：${mSave[1].trim()}`);
     } else if (firstUpper === 'O') {
       const mSub = trimmed.match(RE_OPEN_SUBAGENT);
-      if (mSub) return replaceTrimmed(raw, trimmed, `打开子智能体：${mSub[1].trim()}`);
+      if (mSub) return replaceTrimmed(raw, trimmed, `打开子 Agent：${mSub[1].trim()}`);
+      const mSkill = trimmed.match(RE_OPEN_SKILL);
+      if (mSkill) return replaceTrimmed(raw, trimmed, `打开 ${mSkill[1].trim()} 技能`);
     } else if (firstUpper === 'V') {
       const mVer = trimmed.match(RE_VERSION);
       if (mVer) return replaceTrimmed(raw, trimmed, `版本 ${mVer[1].trim()}`);
@@ -453,6 +475,8 @@ export function createTextTranslator(
     } else if (firstUpper === 'A') {
       const mCred = trimmed.match(RE_AVAILABLE_CREDITS);
       if (mCred) return replaceTrimmed(raw, trimmed, `可用 AI 点数：${mCred[1].trim()}`);
+      const mArtImg = trimmed.match(RE_ARTIFACT_IMAGE);
+      if (mArtImg) return replaceTrimmed(raw, trimmed, `产物图片 ${mArtImg[1]}`);
     }
 
     // Trailing suffix fallbacks: "(default)", "(experimental)", "(Disabled)", "(Remote)", "... Weekly limit"

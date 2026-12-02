@@ -1,5 +1,6 @@
 import { APP_META } from './meta.ts';
 import type { ThemeConfig, ThemeMode, UpdateCheckInterval } from './config.ts';
+import type { WallpaperErrorCode, WallpaperFit, WallpaperScope } from './wallpaper.ts';
 
 export type SettingsLocale = 'en' | 'zh';
 
@@ -21,6 +22,34 @@ export interface SettingsStrings {
   i18nEnabledLabel: string;
   i18nEnabledDesc: string;
 
+  secWallpaper: string;
+  wallpaperEnabledLabel: string;
+  wallpaperEnabledDesc: string;
+  wallpaperHoleBadge: string;
+  wallpaperDropTitle: string;
+  wallpaperDropHint: string;
+  wallpaperDropActive: string;
+  wallpaperUploadingHint: string;
+  wallpaperPreviewBadge: string;
+  wallpaperPeekBtn: string;
+  wallpaperPreviewBubble: string;
+  wallpaperPreviewProse: string;
+  wallpaperReplaceBtn: string;
+  wallpaperClearBtn: string;
+  wallpaperScopeLabel: string;
+  wallpaperScopes: Record<WallpaperScope, string>;
+  wallpaperScopeDescs: Record<WallpaperScope, string>;
+  wallpaperFitLabel: string;
+  wallpaperFits: Record<WallpaperFit, string>;
+  wallpaperFitDescs: Record<WallpaperFit, string>;
+  wallpaperOpacityLabel: string;
+  wallpaperBlurLabel: string;
+  wallpaperScrimLabel: string;
+  wallpaperSliderHint: string;
+  wallpaperResetBtn: string;
+  wallpaperPreviewingHint: string;
+  wallpaperErrors: Record<WallpaperErrorCode, string>;
+
   secToolbarMenu: string;
   toolbarEnabledLabel: string;
   toolbarEnabledDesc: string;
@@ -36,8 +65,14 @@ export interface SettingsStrings {
   menuEnabledDesc: string;
   sidebarEnabledLabel: string;
   sidebarEnabledDesc: string;
+  sidebarOverviewStatsLabel: string;
+  sidebarOverviewStatsDesc: string;
+  sidebarHoverStatsLabel: string;
+  sidebarHoverStatsDesc: string;
   overviewProgressLabel: string;
   overviewProgressDesc: string;
+  homeEnabledLabel: string;
+  homeEnabledDesc: string;
 
   secUpdates: string;
   versionLabel: string;
@@ -100,6 +135,63 @@ const EN_STRINGS: SettingsStrings = {
   i18nEnabledDesc:
     'Translate Antigravity UI into Simplified Chinese locally. Supports overrides in i18n.override.json.',
 
+  secWallpaper: 'Background Image',
+  wallpaperEnabledLabel: 'Custom background image',
+  wallpaperEnabledDesc:
+    'Store a local static image inside the config folder and render it with zero overhead when off.',
+  wallpaperHoleBadge: 'Paused for browser view',
+  wallpaperDropTitle: 'Click to choose an image, or drag and drop here',
+  wallpaperDropHint: 'Supports JPG / PNG / WebP / GIF / AVIF up to 10 MB (GIF up to 8 MB).',
+  wallpaperDropActive: 'Release to apply background image',
+  wallpaperUploadingHint: 'Processing and saving image…',
+  wallpaperPreviewBadge: 'Readability preview',
+  wallpaperPeekBtn: 'Hold to peek',
+  wallpaperPreviewBubble: 'Check chat & code legibility',
+  wallpaperPreviewProse: 'Adaptive scrim keeps prose and code blocks clear.',
+  wallpaperReplaceBtn: 'Replace',
+  wallpaperClearBtn: 'Clear',
+  wallpaperScopeLabel: 'Display area',
+  wallpaperScopes: {
+    chat: 'Conversation',
+    window: 'Full window',
+  },
+  wallpaperScopeDescs: {
+    chat: 'Render inside the main conversation card while keeping the sidebar solid.',
+    window: 'Span the entire window with a translucent sidebar overlay.',
+  },
+  wallpaperFitLabel: 'Image fit',
+  wallpaperFits: {
+    cover: 'Cover',
+    contain: 'Contain',
+    fill: 'Stretch',
+    tile: 'Tile',
+    none: 'Center',
+  },
+  wallpaperFitDescs: {
+    cover: 'Scale proportionally to fill the area and crop excess edges.',
+    contain: 'Fit the whole image inside the area using the theme background around it.',
+    fill: 'Stretch the image to fill the entire area without preserving aspect ratio.',
+    tile: 'Repeat the image at its original size across the area (ideal for textures).',
+    none: 'Display the image centered at its original pixel size without scaling.',
+  },
+  wallpaperOpacityLabel: 'Image opacity',
+  wallpaperBlurLabel: 'Background blur',
+  wallpaperScrimLabel: 'Readability scrim',
+  wallpaperSliderHint: 'Updates live while dragging; saves automatically on release.',
+  wallpaperResetBtn: 'Reset defaults',
+  wallpaperPreviewingHint: 'Previewing',
+  wallpaperErrors: {
+    'unsupported-format':
+      'Unsupported file format. Only JPG, PNG, WebP, GIF, and AVIF images are allowed.',
+    'file-too-large': 'Image exceeds the maximum size limit (10 MB; 8 MB for GIF).',
+    'invalid-magic-bytes': 'File signature does not match the image format.',
+    'empty-file': 'Selected image file is empty.',
+    'decode-failed': 'Failed to decode image. The file may be corrupted.',
+    'io-failed': 'Failed to save or read the wallpaper file.',
+    'no-media': 'No wallpaper image is currently saved.',
+    'symlink-blocked': 'Symbolic links are not allowed for wallpaper storage.',
+  },
+
   secToolbarMenu: 'Toolbar & Context Menu',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the compact status capsule and hover details card beside the composer.',
@@ -116,9 +208,18 @@ const EN_STRINGS: SettingsStrings = {
   sidebarEnabledLabel: 'Sidebar working timer',
   sidebarEnabledDesc:
     'Show live elapsed time (MM:SS) beside the working spinner and keep it frozen beside the unread dot until viewed.',
+  sidebarOverviewStatsLabel: 'Overview session stats',
+  sidebarOverviewStatsDesc:
+    'Show current session telemetry at the bottom of the right Overview panel (tokens, cache hit, cost, speed, and model). Can also be toggled in Customize Sections.',
+  sidebarHoverStatsLabel: 'Sidebar hover card stats',
+  sidebarHoverStatsDesc:
+    'Append session telemetry, live status, and latest prompt preview to the native sidebar hover card.',
   overviewProgressLabel: 'Overview task progress',
   overviewProgressDesc:
-    'Show current-turn tool calls, per-step durations, and turn elapsed time at the bottom of the Overview panel.',
+    'Show current-turn tool calls, per-step durations, and turn elapsed time inside the Overview panel. Can also be toggled in Customize Sections.',
+  homeEnabledLabel: 'Home intensity panel',
+  homeEnabledDesc:
+    'Show recent local work intensity, 26-week calendar and hourly heatmaps, and model breakdown on the Home screen.',
 
   secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
@@ -194,6 +295,61 @@ const ZH_STRINGS: SettingsStrings = {
   i18nEnabledLabel: '中文界面翻译',
   i18nEnabledDesc: '在本地将 Antigravity 主界面翻译为简体中文，支持 i18n.override.json 自定义覆写。',
 
+  secWallpaper: '自定义背景图',
+  wallpaperEnabledLabel: '启用背景图',
+  wallpaperEnabledDesc: '纯本机读取静态图片并存管至配置目录，关闭时零渲染开销。',
+  wallpaperHoleBadge: '内置浏览器避让中',
+  wallpaperDropTitle: '点击选择图片，或直接将图片拖到此处',
+  wallpaperDropHint: '支持 JPG / PNG / WebP / GIF / AVIF，单张上限 10 MB（GIF 上限 8 MB）。',
+  wallpaperDropActive: '松开即可应用背景图',
+  wallpaperUploadingHint: '正在处理并保存图片…',
+  wallpaperPreviewBadge: '可读性预览',
+  wallpaperPeekBtn: '按住看实景',
+  wallpaperPreviewBubble: '对比正文与代码块是否清晰',
+  wallpaperPreviewProse: '开启护眼遮罩后正文与代码块保持高对比度。',
+  wallpaperReplaceBtn: '更换图片',
+  wallpaperClearBtn: '清除',
+  wallpaperScopeLabel: '显示位置',
+  wallpaperScopes: {
+    chat: '仅会话区',
+    window: '全窗口',
+  },
+  wallpaperScopeDescs: {
+    chat: '仅铺在右侧会话卡片内，左侧导航栏保持原生纯色。',
+    window: '铺满整个客户端窗口，左侧栏自动叠加半透明底色。',
+  },
+  wallpaperFitLabel: '填充方式',
+  wallpaperFits: {
+    cover: '铺满',
+    contain: '完整',
+    fill: '拉伸',
+    tile: '平铺',
+    none: '原寸',
+  },
+  wallpaperFitDescs: {
+    cover: '等比缩放铺满区域，自动裁切多余边缘。',
+    contain: '等比完整展示整张图片，留白处透出主题底色。',
+    fill: '不保留宽高比，直接拉伸填满整个区域。',
+    tile: '按原图尺寸重复平铺，适合无缝纹理或小图案。',
+    none: '不做缩放，按原图像素尺寸居中显示。',
+  },
+  wallpaperOpacityLabel: '图片透明度',
+  wallpaperBlurLabel: '背景模糊',
+  wallpaperScrimLabel: '护眼遮罩',
+  wallpaperSliderHint: '拖动实时生效，松手自动静默保存。',
+  wallpaperResetBtn: '恢复默认',
+  wallpaperPreviewingHint: '实时预览中',
+  wallpaperErrors: {
+    'unsupported-format': '不支持的文件格式：仅允许 JPG / PNG / WebP / GIF / AVIF 图片。',
+    'file-too-large': '图片体积超出上限（单张上限 10 MB，GIF 上限 8 MB）。',
+    'invalid-magic-bytes': '文件头校验未通过，文件实际内容与格式不匹配。',
+    'empty-file': '所选图片文件为空。',
+    'decode-failed': '图片解码失败，文件可能已损坏。',
+    'io-failed': '保存或读取背景图文件失败，请检查目录权限。',
+    'no-media': '当前未保存背景图。',
+    'symlink-blocked': '出于安全限制，不允许通过符号链接读写背景图。',
+  },
+
   secToolbarMenu: '底栏与快捷菜单',
   toolbarEnabledLabel: '输入框底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡片。',
@@ -210,9 +366,18 @@ const ZH_STRINGS: SettingsStrings = {
   sidebarEnabledLabel: '侧边栏工作时长',
   sidebarEnabledDesc:
     '在工作动画旁实时计时（如 03:12），完成后在未读圆点旁定格显示，查看已读或悬停时自动隐藏。',
+  sidebarOverviewStatsLabel: '概览面板会话统计',
+  sidebarOverviewStatsDesc:
+    '在右侧概览面板底部展示当前会话的累计 Token、缓存命中、估算费用、速度与模型信息，也可在「自定义显示模块」中切换。',
+  sidebarHoverStatsLabel: '侧边栏悬停卡片增强',
+  sidebarHoverStatsDesc:
+    '在侧边栏原生悬停卡片底部追加会话运行状态、统计指标与最后一条用户消息预览。',
   overviewProgressLabel: '概览面板任务进度',
   overviewProgressDesc:
-    '在右侧概览面板底部展示本轮工具调用步骤、单步耗时与总用时。',
+    '在右侧概览面板内展示本轮工具调用步骤、单步耗时与总用时，也可在「自定义显示模块」中切换。',
+  homeEnabledLabel: '首页工作强度面板',
+  homeEnabledDesc:
+    '在新建会话首页展示近期本地工作强度、26 周日历与分时热力图及模型分布。',
 
   secUpdates: '版本与更新',
   versionLabel: '当前版本',

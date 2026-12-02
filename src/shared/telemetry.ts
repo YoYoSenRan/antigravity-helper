@@ -1,15 +1,21 @@
 import { parseProtobufTimestampMs, RUNNING_STATUS_CODE } from './sidebar.ts';
 
-export interface ModelPricing {
+export interface ModelPricingTier {
   inputPerM: number;
   outputPerM: number;
   cacheReadPerM: number;
   cacheWritePerM: number;
+}
+
+export interface ModelPricing extends ModelPricingTier {
   estimated: boolean;
+  /** Optional long-context pricing tier applied when a single request exceeds thresholdTokens prompt input. */
+  longContext?: ModelPricingTier & { thresholdTokens: number };
 }
 
 export interface ParsedGenMetadataRow {
   idx: number;
+  maxStepIdx: number;
   modelNum: number;
   modelId: string;
   modelLabel: string;
@@ -24,10 +30,44 @@ export interface ParsedGenMetadataRow {
   dedupKey: string | null;
 }
 
+export interface ParsedTrajectoryMetadata {
+  createdAtMs: number | null;
+  projectId: string;
+  parentCascadeId: string;
+  rootCascadeId: string;
+  subagentKind: number;
+}
+
+export interface ParsedParentReference {
+  refCascadeId: string;
+  forkStepIdx: number;
+}
+
+export interface SpeedSample {
+  seq: number;
+  tps: number;
+  modelId: string;
+  timestampMs: number | null;
+}
+
+export interface TimeIntervalMs {
+  startMs: number;
+  endMs: number;
+}
+
+export interface StepTimingFields {
+  createdAtMs: number | null;
+  finishedGeneratingAtMs: number | null;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+}
+
 export interface ConversationTelemetrySnapshot {
   cascadeId: string;
   source: 'sqlite' | 'memory';
   requestCount: number;
+  turnCount?: number;
+  stepCount?: number;
   totalTokens: number;
   inputTokens: number;
   outputTokens: number;
@@ -38,9 +78,15 @@ export interface ConversationTelemetrySnapshot {
   cacheHitRate: number | null;
   cacheWarn: boolean;
   avgTps: number | null;
+  peakTps?: number | null;
+  latestTps?: number | null;
+  speedHistory?: SpeedSample[];
   avgTtftSec: number | null;
+  modelTimeSec?: number;
+  toolTimeSec?: number;
   estimatedCostUsd: number | null;
   costEstimated: boolean;
+  longContextRequests: number;
   modelId: string;
   modelLabel: string;
   startedAtMs: number | null;
@@ -77,19 +123,28 @@ export interface TelemetryAccumulator {
   cacheWriteTokens: number;
   sumRateOutput: number;
   sumRateStreamSec: number;
+  rateSamples: number;
+  peakTps: number | null;
+  latestTps: number | null;
+  speedHistory: SpeedSample[];
   sumTtftSec: number;
   ttftSamples: number;
+  modelTimeSec: number;
   costUsd: number;
   costSamples: number;
   costEstimated: boolean;
+  longContextRequests: number;
   modelId: string;
   modelLabel: string;
   maxGenIdx: number;
 }
 
-const MIN_RATE_STREAM_SEC = 0.3;
+const MIN_RATE_STREAM_SEC = 1;
 const MAX_SANE_TPS = 5_000;
 const MAX_SANE_TTFT_SEC = 600;
+const MAX_SANE_STREAM_SEC = 3_600;
+const MAX_TOOL_INTERVAL_MS = 30 * 60 * 1_000;
+const MAX_SPEED_HISTORY = 32;
 const CACHE_WARN_MIN_INPUT_TOKENS = 20_000;
 const CACHE_WARN_THRESHOLD = 0.5;
 const MAX_MESSAGE_PREVIEW_CHARS = 160;
@@ -268,6 +323,73 @@ function parseUsageSubmessage(bytes: Uint8Array): ParsedUsageFields | null {
   return hasTokenField ? out : null;
 }
 
+function decodePackedMaxVarint(bytes: Uint8Array): number {
+  let i = 0;
+  let maxVal = -1;
+  while (i < bytes.length) {
+    const val = decodeVarint(bytes, i);
+    if (!val) break;
+    const n = toSafeNonNegInt(val[0]);
+    if (n > maxVal) maxVal = n;
+    i = val[1];
+  }
+  return maxVal;
+}
+
+function parseLastStepIndexMapEntry(bytes: Uint8Array): number | null {
+  let key = '';
+  let val = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) return null;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (wt === 2 && (fn === 1 || fn === 2)) {
+      const len = decodeVarint(bytes, i);
+      if (!len) return null;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length || n > 64) return null;
+      const s = decodeUtf8(bytes.subarray(len[1], end)).trim();
+      if (fn === 1) key = s;
+      else val = s;
+      i = end;
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) return null;
+      i = next;
+    }
+  }
+  if (key !== 'last_step_index' || !val) return null;
+  const parsed = Number(val);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parsePlannerModelFallback(bytes: Uint8Array): string {
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) return '';
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (fn === 28 && wt === 2) {
+      const len = decodeVarint(bytes, i);
+      if (!len) return '';
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length || n > 200) return '';
+      return decodeUtf8(bytes.subarray(len[1], end)).trim();
+    }
+    const next = skipWireValue(bytes, wt, i);
+    if (next === null) return '';
+    i = next;
+  }
+  return '';
+}
+
 /**
  * Shallow-scans an Antigravity gen_metadata protobuf blob in O(fields) time,
  * skipping large prompt/config payloads without allocating them.
@@ -276,6 +398,8 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
   if (!bytes || bytes.length === 0) return null;
 
   let chatModelSlice: Uint8Array | null = null;
+  let plannerSlice: Uint8Array | null = null;
+  let maxStepIdx = -1;
   let i = 0;
   while (i < bytes.length) {
     const tag = decodeVarint(bytes, i);
@@ -290,6 +414,29 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
       const end = len[1] + n;
       if (end > bytes.length) return null;
       chatModelSlice = bytes.subarray(len[1], end);
+      i = end;
+    } else if (fn === 2 && wt === 0) {
+      const val = decodeVarint(bytes, i);
+      if (!val) return null;
+      const n = toSafeNonNegInt(val[0]);
+      if (n > maxStepIdx) maxStepIdx = n;
+      i = val[1];
+    } else if (fn === 2 && wt === 2) {
+      const len = decodeVarint(bytes, i);
+      if (!len) return null;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) return null;
+      const packedMax = decodePackedMaxVarint(bytes.subarray(len[1], end));
+      if (packedMax > maxStepIdx) maxStepIdx = packedMax;
+      i = end;
+    } else if (fn === 3 && wt === 2) {
+      const len = decodeVarint(bytes, i);
+      if (!len) return null;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) return null;
+      plannerSlice = bytes.subarray(len[1], end);
       i = end;
     } else {
       const next = skipWireValue(bytes, wt, i);
@@ -306,6 +453,7 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
   let usage: ParsedUsageFields | null = null;
   let ttftSec: number | null = null;
   let streamSec: number | null = null;
+  let lastStepIndex: number | null = null;
 
   let j = 0;
   while (j < chatModelSlice.length) {
@@ -320,7 +468,7 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
       if (!val) return null;
       modelNum = toSafeNonNegInt(val[0]);
       j = val[1];
-    } else if (wt === 2 && (fn === 4 || fn === 11 || fn === 12 || fn === 19 || fn === 21)) {
+    } else if (wt === 2 && (fn === 4 || fn === 11 || fn === 12 || fn === 19 || fn === 20 || fn === 21)) {
       const len = decodeVarint(chatModelSlice, j);
       if (!len) return null;
       const n = toSafeNonNegInt(len[0]);
@@ -333,7 +481,10 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
       else if (fn === 11) ttftSec = parseProtoDurationSec(slice);
       else if (fn === 12) streamSec = parseProtoDurationSec(slice);
       else if (fn === 19 && n <= 200) modelId = decodeUtf8(slice).trim();
-      else if (fn === 21 && n <= 200) modelLabel = decodeUtf8(slice).trim();
+      else if (fn === 20 && n <= 128 && lastStepIndex === null) {
+        const parsedStepIdx = parseLastStepIndexMapEntry(slice);
+        if (parsedStepIdx !== null) lastStepIndex = parsedStepIdx;
+      } else if (fn === 21 && n <= 200) modelLabel = decodeUtf8(slice).trim();
     } else {
       const next = skipWireValue(chatModelSlice, wt, j);
       if (next === null) return null;
@@ -342,6 +493,11 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
   }
 
   if (!usage) return null;
+
+  if (!modelLabel && !modelId && plannerSlice) {
+    const fallback = parsePlannerModelFallback(plannerSlice);
+    if (fallback) modelLabel = fallback;
+  }
 
   const resolvedOut =
     usage.outputTokens > 0
@@ -360,6 +516,7 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
 
   return {
     idx,
+    maxStepIdx: maxStepIdx >= 0 ? maxStepIdx : (lastStepIndex ?? -1),
     modelNum: modelNum || usage.modelNum,
     modelId,
     modelLabel,
@@ -494,7 +651,192 @@ export function parseStepMetadataTimestampMs(bytes: Uint8Array): number | null {
 }
 
 /**
+ * Extracts timing timestamps from a step metadata protobuf blob
+ * (f1=createdAt, f7=finishedGeneratingAt, f8=completedAt, f32=startedAt).
+ */
+export function parseStepMetadataTiming(bytes: Uint8Array): StepTimingFields | null {
+  if (!bytes || bytes.length === 0) return null;
+  let createdAtMs: number | null = null;
+  let finishedGeneratingAtMs: number | null = null;
+  let startedAtMs: number | null = null;
+  let completedAtMs: number | null = null;
+  let foundAny = false;
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) return foundAny ? { createdAtMs, finishedGeneratingAtMs, startedAtMs, completedAtMs } : null;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (wt === 2 && (fn === 1 || fn === 7 || fn === 8 || fn === 32)) {
+      const len = decodeVarint(bytes, i);
+      if (!len) break;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) break;
+      const ts = parseProtoTimestampMs(bytes.subarray(len[1], end));
+      i = end;
+      if (ts !== null) {
+        foundAny = true;
+        if (fn === 1) createdAtMs = ts;
+        else if (fn === 7) finishedGeneratingAtMs = ts;
+        else if (fn === 8) completedAtMs = ts;
+        else if (fn === 32) startedAtMs = ts;
+      }
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) break;
+      i = next;
+    }
+  }
+  return foundAny ? { createdAtMs, finishedGeneratingAtMs, startedAtMs, completedAtMs } : null;
+}
+
+/**
+ * Extracts a validated tool execution interval from step timing fields (null if incomplete or out of bounds).
+ */
+export function resolveToolExecutionInterval(timing: StepTimingFields | null): TimeIntervalMs | null {
+  if (!timing || timing.completedAtMs === null) return null;
+  const startMs = timing.startedAtMs ?? timing.finishedGeneratingAtMs ?? timing.createdAtMs;
+  if (startMs === null) return null;
+  const span = timing.completedAtMs - startMs;
+  if (span <= 0 || span > MAX_TOOL_INTERVAL_MS) return null;
+  return { startMs, endMs: timing.completedAtMs };
+}
+
+/**
+ * Merges overlapping wall-clock intervals so parallel tool invocations are never double-counted.
+ */
+export function mergeTimeIntervalsMs(intervals: readonly TimeIntervalMs[]): TimeIntervalMs[] {
+  if (intervals.length <= 1) {
+    return intervals
+      .filter((iv) => Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs) && iv.endMs > iv.startMs)
+      .map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs }));
+  }
+  const sorted = intervals
+    .filter((iv) => Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs) && iv.endMs > iv.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+  if (sorted.length === 0) return [];
+
+  const merged: TimeIntervalMs[] = [{ startMs: sorted[0].startMs, endMs: sorted[0].endMs }];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cur = sorted[i];
+    const last = merged[merged.length - 1];
+    if (cur.startMs <= last.endMs) {
+      if (cur.endMs > last.endMs) last.endMs = cur.endMs;
+    } else {
+      merged.push({ startMs: cur.startMs, endMs: cur.endMs });
+    }
+  }
+  return merged;
+}
+
+export function sumTimeIntervalsSec(intervals: readonly TimeIntervalMs[]): number {
+  let totalMs = 0;
+  for (let i = 0; i < intervals.length; i += 1) {
+    const span = intervals[i].endMs - intervals[i].startMs;
+    if (span > 0) totalMs += span;
+  }
+  return totalMs / 1000;
+}
+
+const PARENT_REF_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Shallow-scans trajectory_metadata_blob to extract creation timestamp, project ID, and subagent lineage.
+ */
+export function parseTrajectoryMetadataBlob(bytes: Uint8Array): ParsedTrajectoryMetadata {
+  const out: ParsedTrajectoryMetadata = {
+    createdAtMs: null,
+    projectId: '',
+    parentCascadeId: '',
+    rootCascadeId: '',
+    subagentKind: 0,
+  };
+  if (!bytes || bytes.length === 0) return out;
+
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) break;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (fn === 17 && wt === 0) {
+      const val = decodeVarint(bytes, i);
+      if (!val) break;
+      out.subagentKind = toSafeNonNegInt(val[0]);
+      i = val[1];
+    } else if (wt === 2 && (fn === 2 || fn === 5 || fn === 6 || fn === 18)) {
+      const len = decodeVarint(bytes, i);
+      if (!len) break;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) break;
+      const slice = bytes.subarray(len[1], end);
+      i = end;
+      if (fn === 2) {
+        out.createdAtMs = parseProtoTimestampMs(slice);
+      } else if (n <= 256) {
+        const str = decodeUtf8(slice).trim();
+        if (fn === 5) out.parentCascadeId = str.toLowerCase();
+        else if (fn === 6) out.rootCascadeId = str.toLowerCase();
+        else if (fn === 18) out.projectId = str;
+      }
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) break;
+      i = next;
+    }
+  }
+  return out;
+}
+
+/**
+ * Shallow-scans a parent_references row protobuf blob for fork deduplication.
+ * Protobuf omits scalar zero, so a missing field 2 represents a fork at step index 0.
+ */
+export function parseParentReferenceBlob(bytes: Uint8Array): ParsedParentReference | null {
+  if (!bytes || bytes.length === 0) return null;
+  let refCascadeId = '';
+  let forkStepIdx = 0;
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) break;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (fn === 2 && wt === 0) {
+      const val = decodeVarint(bytes, i);
+      if (!val) break;
+      forkStepIdx = toSafeNonNegInt(val[0]);
+      i = val[1];
+    } else if (fn === 6 && wt === 2) {
+      const len = decodeVarint(bytes, i);
+      if (!len) break;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) break;
+      if (n <= 128) {
+        refCascadeId = decodeUtf8(bytes.subarray(len[1], end)).trim().toLowerCase();
+      }
+      i = end;
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) break;
+      i = next;
+    }
+  }
+  if (!PARENT_REF_UUID_RE.test(refCascadeId)) return null;
+  return { refCascadeId, forkStepIdx };
+}
+
+const GEMINI_LONG_CONTEXT_THRESHOLD = 200_000;
+
+/**
  * Maps a model identifier or display label to per-1M-token USD reference rates.
+ * Gemini Pro family includes the official >200K long-context pricing tier.
  * Internal/preview codenames (e.g. Neon/Hydrogen/Carbon) are mapped to closest public tier
  * and flagged with estimated=true.
  */
@@ -528,13 +870,68 @@ export function resolveModelPricing(modelId: string, modelLabel: string): ModelP
     if (key.includes('flash')) {
       return { inputPerM: 0.3, outputPerM: 2.5, cacheReadPerM: 0.03, cacheWritePerM: 0.075, estimated: false };
     }
+    if (/2[.\-_]5/.test(key) && key.includes('pro')) {
+      return {
+        inputPerM: 1.25,
+        outputPerM: 10.0,
+        cacheReadPerM: 0.125,
+        cacheWritePerM: 0.3125,
+        estimated: false,
+        longContext: {
+          thresholdTokens: GEMINI_LONG_CONTEXT_THRESHOLD,
+          inputPerM: 2.5,
+          outputPerM: 15.0,
+          cacheReadPerM: 0.25,
+          cacheWritePerM: 0.625,
+        },
+      };
+    }
     if (key.includes('neon') || key.includes('carbon')) {
-      return { inputPerM: 2.0, outputPerM: 12.0, cacheReadPerM: 0.2, cacheWritePerM: 0.5, estimated: true };
+      return {
+        inputPerM: 2.0,
+        outputPerM: 12.0,
+        cacheReadPerM: 0.2,
+        cacheWritePerM: 0.5,
+        estimated: true,
+        longContext: {
+          thresholdTokens: GEMINI_LONG_CONTEXT_THRESHOLD,
+          inputPerM: 4.0,
+          outputPerM: 18.0,
+          cacheReadPerM: 0.4,
+          cacheWritePerM: 1.0,
+        },
+      };
     }
     if (key.includes('pro')) {
-      return { inputPerM: 2.0, outputPerM: 12.0, cacheReadPerM: 0.2, cacheWritePerM: 0.5, estimated: false };
+      return {
+        inputPerM: 2.0,
+        outputPerM: 12.0,
+        cacheReadPerM: 0.2,
+        cacheWritePerM: 0.5,
+        estimated: false,
+        longContext: {
+          thresholdTokens: GEMINI_LONG_CONTEXT_THRESHOLD,
+          inputPerM: 4.0,
+          outputPerM: 18.0,
+          cacheReadPerM: 0.4,
+          cacheWritePerM: 1.0,
+        },
+      };
     }
-    return { inputPerM: 1.25, outputPerM: 10.0, cacheReadPerM: 0.125, cacheWritePerM: 0.3, estimated: true };
+    return {
+      inputPerM: 1.25,
+      outputPerM: 10.0,
+      cacheReadPerM: 0.125,
+      cacheWritePerM: 0.3,
+      estimated: true,
+      longContext: {
+        thresholdTokens: GEMINI_LONG_CONTEXT_THRESHOLD,
+        inputPerM: 2.5,
+        outputPerM: 15.0,
+        cacheReadPerM: 0.25,
+        cacheWritePerM: 0.6,
+      },
+    };
   }
 
   // OpenAI GPT / o-series
@@ -553,16 +950,22 @@ export function estimateRowCostUsd(
     ParsedGenMetadataRow,
     'modelId' | 'modelLabel' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'
   >
-): { costUsd: number; estimated: boolean } | null {
+): { costUsd: number; estimated: boolean; longContext: boolean } | null {
   const pricing = resolveModelPricing(row.modelId, row.modelLabel);
   if (!pricing) return null;
+  const promptInputTokens = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+  const longContext = Boolean(
+    pricing.longContext && promptInputTokens > pricing.longContext.thresholdTokens
+  );
+  const tier: ModelPricingTier =
+    longContext && pricing.longContext ? pricing.longContext : pricing;
   const costUsd =
-    (row.inputTokens * pricing.inputPerM +
-      row.outputTokens * pricing.outputPerM +
-      row.cacheReadTokens * pricing.cacheReadPerM +
-      row.cacheWriteTokens * pricing.cacheWritePerM) /
+    (row.inputTokens * tier.inputPerM +
+      row.outputTokens * tier.outputPerM +
+      row.cacheReadTokens * tier.cacheReadPerM +
+      row.cacheWriteTokens * tier.cacheWritePerM) /
     1_000_000;
-  return { costUsd, estimated: pricing.estimated };
+  return { costUsd, estimated: pricing.estimated, longContext };
 }
 
 export function createTelemetryAccumulator(): TelemetryAccumulator {
@@ -577,11 +980,17 @@ export function createTelemetryAccumulator(): TelemetryAccumulator {
     cacheWriteTokens: 0,
     sumRateOutput: 0,
     sumRateStreamSec: 0,
+    rateSamples: 0,
+    peakTps: null,
+    latestTps: null,
+    speedHistory: [],
     sumTtftSec: 0,
     ttftSamples: 0,
+    modelTimeSec: 0,
     costUsd: 0,
     costSamples: 0,
     costEstimated: false,
+    longContextRequests: 0,
     modelId: '',
     modelLabel: '',
     maxGenIdx: -1,
@@ -600,18 +1009,28 @@ export function cloneTelemetryAccumulator(src: TelemetryAccumulator): TelemetryA
     cacheWriteTokens: src.cacheWriteTokens,
     sumRateOutput: src.sumRateOutput,
     sumRateStreamSec: src.sumRateStreamSec,
+    rateSamples: src.rateSamples,
+    peakTps: src.peakTps,
+    latestTps: src.latestTps,
+    speedHistory: src.speedHistory.slice(),
     sumTtftSec: src.sumTtftSec,
     ttftSamples: src.ttftSamples,
+    modelTimeSec: src.modelTimeSec,
     costUsd: src.costUsd,
     costSamples: src.costSamples,
     costEstimated: src.costEstimated,
+    longContextRequests: src.longContextRequests,
     modelId: src.modelId,
     modelLabel: src.modelLabel,
     maxGenIdx: src.maxGenIdx,
   };
 }
 
-export function ingestGenMetadataRow(acc: TelemetryAccumulator, row: ParsedGenMetadataRow): boolean {
+export function ingestGenMetadataRow(
+  acc: TelemetryAccumulator,
+  row: ParsedGenMetadataRow,
+  timestampMs: number | null = null
+): boolean {
   if (row.idx > acc.maxGenIdx) {
     acc.maxGenIdx = row.idx;
   }
@@ -631,6 +1050,10 @@ export function ingestGenMetadataRow(acc: TelemetryAccumulator, row: ParsedGenMe
   if (row.modelId) acc.modelId = row.modelId;
   if (row.modelLabel) acc.modelLabel = row.modelLabel;
 
+  if (row.streamSec !== null && row.streamSec >= 0 && row.streamSec <= MAX_SANE_STREAM_SEC) {
+    acc.modelTimeSec += row.streamSec;
+  }
+
   if (
     row.outputTokens > 0 &&
     row.streamSec !== null &&
@@ -640,12 +1063,30 @@ export function ingestGenMetadataRow(acc: TelemetryAccumulator, row: ParsedGenMe
     if (Number.isFinite(tps) && tps > 0 && tps <= MAX_SANE_TPS) {
       acc.sumRateOutput += row.outputTokens;
       acc.sumRateStreamSec += row.streamSec;
+      acc.rateSamples += 1;
+      acc.latestTps = tps;
+      if (acc.peakTps === null || tps > acc.peakTps) {
+        acc.peakTps = tps;
+      }
+      acc.speedHistory.push({
+        seq: acc.rateSamples,
+        tps: Math.round(tps * 10) / 10,
+        modelId: row.modelId || row.modelLabel || '',
+        timestampMs:
+          timestampMs !== null && Number.isFinite(timestampMs) && timestampMs > 0
+            ? Math.round(timestampMs)
+            : null,
+      });
+      if (acc.speedHistory.length > MAX_SPEED_HISTORY) {
+        acc.speedHistory.splice(0, acc.speedHistory.length - MAX_SPEED_HISTORY);
+      }
     }
   }
 
   if (row.ttftSec !== null && row.ttftSec >= 0 && row.ttftSec <= MAX_SANE_TTFT_SEC) {
     acc.sumTtftSec += row.ttftSec;
     acc.ttftSamples += 1;
+    acc.modelTimeSec += row.ttftSec;
   }
 
   const cost = estimateRowCostUsd(row);
@@ -653,6 +1094,7 @@ export function ingestGenMetadataRow(acc: TelemetryAccumulator, row: ParsedGenMe
     acc.costUsd += cost.costUsd;
     acc.costSamples += 1;
     if (cost.estimated) acc.costEstimated = true;
+    if (cost.longContext) acc.longContextRequests += 1;
   }
 
   return true;
@@ -666,6 +1108,9 @@ export function finalizeTelemetrySnapshot(
     startedAtMs: number | null;
     lastUserInputMs: number | null;
     lastUserMessage: string;
+    turnCount?: number;
+    stepCount?: number;
+    toolTimeSec?: number;
     nowMs?: number;
   }
 ): ConversationTelemetrySnapshot {
@@ -683,6 +1128,8 @@ export function finalizeTelemetrySnapshot(
     cascadeId: meta.cascadeId,
     source: meta.source,
     requestCount: acc.requestCount,
+    turnCount: meta.turnCount ?? 0,
+    stepCount: meta.stepCount ?? 0,
     totalTokens,
     inputTokens: acc.inputTokens,
     outputTokens: acc.outputTokens,
@@ -693,9 +1140,18 @@ export function finalizeTelemetrySnapshot(
     cacheHitRate,
     cacheWarn,
     avgTps,
+    peakTps: acc.peakTps,
+    latestTps: acc.latestTps,
+    speedHistory: acc.speedHistory.slice(),
     avgTtftSec,
+    modelTimeSec: Math.round(acc.modelTimeSec * 10) / 10,
+    toolTimeSec:
+      meta.toolTimeSec !== undefined && Number.isFinite(meta.toolTimeSec) && meta.toolTimeSec >= 0
+        ? Math.round(meta.toolTimeSec * 10) / 10
+        : 0,
     estimatedCostUsd: acc.costSamples > 0 ? acc.costUsd : null,
     costEstimated: acc.costEstimated,
+    longContextRequests: acc.longContextRequests,
     modelId: acc.modelId,
     modelLabel: acc.modelLabel,
     startedAtMs: meta.startedAtMs,
@@ -715,6 +1171,15 @@ function parseStepTimestampSec(value: unknown): number | null {
   return ms !== null ? ms / 1000 : null;
 }
 
+const NON_TOOL_MEMORY_CASES = new Set<string>([
+  'userInput',
+  'plannerResponse',
+  'systemMessage',
+  'ephemeralMessage',
+  'errorMessage',
+  'checkpoint',
+]);
+
 /**
  * Fallback builder from in-memory AgentStateProvider trajectorySlice.stepsInSlice
  * (used when daemon RPC is unavailable, e.g. --once mode, or before SQLite flushes).
@@ -722,22 +1187,47 @@ function parseStepTimestampSec(value: unknown): number | null {
 export function buildTelemetryFromMemorySteps(
   cascadeId: string,
   rawSteps: unknown,
-  modelLabelFallback = ''
+  modelLabelFallback = '',
+  extra?: { turnCount?: number; stepCount?: number }
 ): ConversationTelemetrySnapshot | null {
   if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
   const acc = createTelemetryAccumulator();
   let startedAtMs: number | null = null;
   let lastUserInputMs: number | null = null;
+  let inferredTurns = 0;
+  const toolIntervals: TimeIntervalMs[] = [];
 
   for (let i = 0; i < rawSteps.length; i += 1) {
     const step = rawSteps[i];
     if (!isRecord(step)) continue;
+    const stepCase =
+      isRecord(step.step) && typeof step.step.case === 'string' ? step.step.case : '';
     const metadata = isRecord(step.metadata) ? step.metadata : null;
     if (!metadata) continue;
 
     const createSec = parseStepTimestampSec(metadata.createdAt);
     if (createSec !== null && startedAtMs === null) {
       startedAtMs = Math.round(createSec * 1000);
+    }
+
+    if (stepCase === 'userInput') {
+      inferredTurns += 1;
+      if (createSec !== null) lastUserInputMs = Math.round(createSec * 1000);
+    } else if (stepCase && !NON_TOOL_MEMORY_CASES.has(stepCase)) {
+      const startSec =
+        parseStepTimestampSec(metadata.startedAt) ??
+        parseStepTimestampSec(metadata.finishedGeneratingAt) ??
+        createSec;
+      const compSec = parseStepTimestampSec(metadata.completedAt);
+      if (startSec !== null && compSec !== null) {
+        const iv = resolveToolExecutionInterval({
+          createdAtMs: createSec !== null ? Math.round(createSec * 1000) : null,
+          finishedGeneratingAtMs: null,
+          startedAtMs: Math.round(startSec * 1000),
+          completedAtMs: Math.round(compSec * 1000),
+        });
+        if (iv) toolIntervals.push(iv);
+      }
     }
 
     const usage = isRecord(metadata.modelUsage) ? metadata.modelUsage : null;
@@ -773,30 +1263,40 @@ export function buildTelemetryFromMemorySteps(
         ? metadata.modelLabel.trim()
         : modelLabelFallback;
 
-    ingestGenMetadataRow(acc, {
-      idx: i,
-      modelNum: parseNonNegIntUnknown(usage.model) ?? 0,
-      modelId: typeof metadata.generatorModel === 'string' ? metadata.generatorModel : '',
-      modelLabel,
-      inputTokens,
-      outputTokens,
-      responseOutputTokens: respOut || Math.max(0, outputTokens - thinkOut),
-      thinkingOutputTokens: thinkOut,
-      cacheReadTokens,
-      cacheWriteTokens,
-      ttftSec,
-      streamSec,
-      dedupKey,
-    });
+    const tsSec = finishSec ?? viewSec ?? createSec;
+    ingestGenMetadataRow(
+      acc,
+      {
+        idx: i,
+        maxStepIdx: i,
+        modelNum: parseNonNegIntUnknown(usage.model) ?? 0,
+        modelId: typeof metadata.generatorModel === 'string' ? metadata.generatorModel : '',
+        modelLabel,
+        inputTokens,
+        outputTokens,
+        responseOutputTokens: respOut || Math.max(0, outputTokens - thinkOut),
+        thinkingOutputTokens: thinkOut,
+        cacheReadTokens,
+        cacheWriteTokens,
+        ttftSec,
+        streamSec,
+        dedupKey,
+      },
+      tsSec !== null ? Math.round(tsSec * 1000) : null
+    );
   }
 
   if (acc.requestCount === 0) return null;
+  const mergedTools = mergeTimeIntervalsMs(toolIntervals);
   return finalizeTelemetrySnapshot(acc, {
     cascadeId,
     source: 'memory',
     startedAtMs,
     lastUserInputMs,
     lastUserMessage: '',
+    turnCount: extra?.turnCount ?? inferredTurns,
+    stepCount: extra?.stepCount ?? rawSteps.length,
+    toolTimeSec: sumTimeIntervalsSec(mergedTools),
   });
 }
 
@@ -931,4 +1431,25 @@ export function formatElapsedVerbose(ms: number): string {
   if (hours > 0) return `${hours} 小时 ${mins} 分 ${secs} 秒`;
   if (mins > 0) return `${mins} 分 ${secs} 秒`;
   return `${secs} 秒`;
+}
+
+/**
+ * Formats cumulative model/tool/TTFT durations concisely for narrow 3-column stat strips.
+ */
+export function formatCompactDurationSec(sec: number | null | undefined, isZh: boolean): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec <= 0) return '--';
+  if (sec < 10) {
+    return isZh ? `${sec.toFixed(1)}秒` : `${sec.toFixed(1)}s`;
+  }
+  const rounded = Math.round(sec);
+  const hours = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) {
+    return isZh ? `${hours}时${pad2(mins)}分` : `${hours}h ${pad2(mins)}m`;
+  }
+  if (mins > 0) {
+    return isZh ? `${mins}分${pad2(secs)}秒` : `${mins}m ${pad2(secs)}s`;
+  }
+  return isZh ? `${secs}秒` : `${secs}s`;
 }

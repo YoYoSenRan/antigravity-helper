@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { dispatchRpcPayload } from '../src/node/bridge.ts';
+import {
+  createRpcPayloadReassembler,
+  dispatchRpcPayload,
+  ensureTargetRpcBinding,
+  probeTargetRpcState,
+} from '../src/node/bridge.ts';
 import { ensureConfigFile, loadConfig } from '../src/node/store.ts';
 import {
   buildManifestFromDir,
@@ -28,6 +33,7 @@ import {
   hasPendingUpdate,
   mergeConfigPatch,
   parseRpcRequest,
+  RPC_MAX_BINDING_CHUNK_CHARS,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
@@ -224,6 +230,23 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     unsub();
     coordinator.stop();
 
+    // 4b. telemetry.get round-trip (missing DB returns ok with null snapshot)
+    const telRes = await callDaemon('telemetry.get', {
+      cascadeId: '97a891b8-dec1-449a-ad48-0c20045ae822',
+    });
+    assert.equal(telRes.ok, true);
+    assert.equal(telRes.snapshot, null);
+
+    // 4c. telemetry.quotaUsage round-trip (empty directory returns ok with zeroed buckets)
+    const nowMs = Date.now();
+    const quRes = await callDaemon('telemetry.quotaUsage', {
+      windows: [
+        { key: 'gemini:gemini:5h', pool: 'gemini', startMs: nowMs - 3600_000, endMs: nowMs },
+      ],
+    });
+    assert.equal(quRes.ok, true);
+    assert.equal(quRes.snapshot?.buckets['gemini:gemini:5h']?.requestCount, 0);
+
     // 5. Unsupported method returns error envelope instead of throwing
     const invalidRes = await dispatchRpcPayload(
       JSON.stringify({ id: 99, method: 'unknown.method' }),
@@ -248,6 +271,14 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     await assert.rejects(() => inflight, /disposed/);
     assert.equal(g[RPC_RECV_CALLBACK], undefined);
     assert.equal(g[RPC_UPDATE_EVENT_CALLBACK], undefined);
+
+    // 8. One-shot boot (rpcAvailable=false) clears any zombie binding left by a prior daemon
+    g[RPC_SEND_BINDING] = () => {};
+    disposeRpc = mountRpc(null, null, false);
+    assert.equal(isDaemonRpcAvailable(), false);
+    assert.equal(g[RPC_SEND_BINDING], undefined);
+    disposeRpc();
+    disposeRpc = null;
   } finally {
     disposeRpc?.();
     delete g[RPC_SEND_BINDING];
@@ -255,4 +286,127 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     delete g[RPC_UPDATE_EVENT_CALLBACK];
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('chunked RPC transport splits payloads above 512 KB and reassembles cleanly', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const reassembler = createRpcPayloadReassembler();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-rpc-chunk-'));
+  let disposeRpc: (() => void) | null = null;
+  try {
+    const paths = resolvePaths(undefined, {
+      homeDir: root,
+      baseDir: path.join(root, '.antigravity-theme'),
+      platform: 'darwin',
+    });
+    let activeConfig: ThemeConfig = ensureConfigFile(paths.configFile);
+    const handlers = createDaemonRpcHandlers({
+      distDir: root,
+      getConfig: () => activeConfig,
+      getPaths: () => paths,
+      onConfigUpdated: (next) => {
+        activeConfig = next;
+      },
+      onWallpaperUpdated: (next) => {
+        activeConfig = next;
+      },
+    });
+
+    disposeRpc = mountRpc(null, null, true);
+    const sentFrames: string[] = [];
+    g[RPC_SEND_BINDING] = (rawPayload: string) => {
+      sentFrames.push(rawPayload);
+      const assembled = reassembler.push(rawPayload);
+      if (assembled.status === 'complete') {
+        void dispatchRpcPayload(assembled.payload, handlers).then((envelope) => {
+          if (!envelope) return;
+          const recv = g[RPC_RECV_CALLBACK] as ((res: RpcResponseEnvelope) => void) | undefined;
+          recv?.(envelope);
+        });
+      }
+    };
+
+    // Build a >1.2 MB valid PNG buffer (PNG magic header + padded payload -> ~1.6 MB base64 -> 4 chunks)
+    const bigPng = Buffer.alloc(1_200_000, 0x42);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bigPng, 0);
+    const res = await callDaemon('wallpaper.upload', {
+      filename: 'huge.png',
+      mimeType: 'image/png',
+      width: 2560,
+      height: 1440,
+      base64: bigPng.toString('base64'),
+    });
+    assert.equal(res.ok, true);
+    assert.ok(sentFrames.length >= 3, `expected >=3 chunks, got ${sentFrames.length}`);
+    for (const frame of sentFrames) {
+      assert.ok(frame.length <= RPC_MAX_BINDING_CHUNK_CHARS + 256);
+    }
+
+    // Reject malformed chunk total cleanly
+    const bad = reassembler.push(
+      JSON.stringify({ __agtChunk: true, id: 77, seq: 0, total: 999, data: 'x' })
+    );
+    assert.equal(bad.status, 'invalid');
+  } finally {
+    disposeRpc?.();
+    delete g[RPC_SEND_BINDING];
+    delete g[RPC_RECV_CALLBACK];
+    delete g[RPC_UPDATE_EVENT_CALLBACK];
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ensureTargetRpcBinding heals deleted bindings via removeBinding before addBinding', async () => {
+  const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  let bindingInstalled = true;
+
+  const mockSend = async (method: string, params?: Record<string, unknown>) => {
+    calls.push({ method, params });
+    if (method === 'Runtime.evaluate') {
+      return {
+        result: {
+          result: {
+            value: { hasSend: bindingInstalled, rpcAvailable: bindingInstalled },
+          },
+        },
+      };
+    }
+    if (method === 'Runtime.removeBinding') {
+      bindingInstalled = false;
+      return { result: {} };
+    }
+    if (method === 'Runtime.addBinding') {
+      bindingInstalled = true;
+      return { result: {} };
+    }
+    return { result: {} };
+  };
+
+  // 1. Healthy binding skips rebind completely
+  const noopRes = await ensureTargetRpcBinding(mockSend, { rebindIfMissing: true });
+  assert.deepEqual(noopRes, { ok: true, rebound: false });
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ['Runtime.evaluate']
+  );
+
+  // 2. Deleted binding triggers Runtime.enable -> removeBinding -> addBinding -> verify
+  calls.length = 0;
+  bindingInstalled = false;
+  const healRes = await ensureTargetRpcBinding(mockSend, { rebindIfMissing: true });
+  assert.deepEqual(healRes, { ok: true, rebound: true });
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    [
+      'Runtime.evaluate',
+      'Runtime.enable',
+      'Runtime.removeBinding',
+      'Runtime.addBinding',
+      'Runtime.evaluate',
+    ]
+  );
+
+  // 3. probeTargetRpcState returns structured health snapshot
+  const probe = await probeTargetRpcState(mockSend);
+  assert.deepEqual(probe, { hasSend: true, rpcAvailable: true });
 });

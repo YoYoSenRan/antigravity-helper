@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,31 +7,129 @@ import esbuild from 'esbuild';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
+const daemonEntry = path.join(distDir, 'daemon.mjs');
 
 fs.mkdirSync(distDir, { recursive: true });
 
-// Build node entrypoints first so daemon.mjs & cli.mjs are up to date.
-await Promise.all([
-  esbuild.build({
-    entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
-    outfile: path.join(distDir, 'daemon.mjs'),
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node22',
-    packages: 'external',
-  }),
-  esbuild.build({
-    entryPoints: [path.join(rootDir, 'src', 'cli', 'index.ts')],
-    outfile: path.join(distDir, 'cli.mjs'),
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node22',
-    packages: 'external',
-    banner: { js: '#!/usr/bin/env node' },
-  }),
-]);
+function hashFileSafe(filePath) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+let shuttingDown = false;
+let daemon = null;
+let lastDaemonHash = '';
+let restartChain = Promise.resolve();
+
+function stopChildDaemon(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      resolve();
+    };
+    child.once('exit', finish);
+    try {
+      child.kill('SIGINT');
+    } catch {
+      finish();
+      return;
+    }
+    const killTimer = setTimeout(() => {
+      if (!settled) {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        finish();
+      }
+    }, 3000);
+  });
+}
+
+function spawnDaemonProcess() {
+  const child = spawn(process.execPath, [daemonEntry], {
+    stdio: 'inherit',
+  });
+  daemon = child;
+  child.on('exit', (code, signal) => {
+    // Ignore exits from an older daemon replaced by a rebuild restart.
+    if (daemon !== child || shuttingDown) return;
+    daemon = null;
+    const detail = signal ? `signal=${signal}` : `code=${code ?? 0}`;
+    console.log(
+      `[dev] daemon exited unexpectedly (${detail}); another daemon/install command may have replaced it.`
+    );
+    void shutdown(code ?? 0);
+  });
+  return child;
+}
+
+function scheduleDaemonRestart() {
+  restartChain = restartChain
+    .then(async () => {
+      if (shuttingDown) return;
+      const prev = daemon;
+      daemon = null;
+      await stopChildDaemon(prev);
+      if (shuttingDown) return;
+      spawnDaemonProcess();
+    })
+    .catch((err) => {
+      console.error('[dev] failed to restart daemon:', err instanceof Error ? err.message : String(err));
+    });
+}
+
+// Build cli.mjs once at startup so CLI commands stay current.
+await esbuild.build({
+  entryPoints: [path.join(rootDir, 'src', 'cli', 'index.ts')],
+  outfile: path.join(distDir, 'cli.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node22',
+  packages: 'external',
+  banner: { js: '#!/usr/bin/env node' },
+});
+
+const daemonCtx = await esbuild.context({
+  entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
+  outfile: daemonEntry,
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node22',
+  packages: 'external',
+  logLevel: 'info',
+  plugins: [
+    {
+      name: 'agt-dev-daemon-restart',
+      setup(build) {
+        build.onEnd((result) => {
+          if (result.errors.length > 0 || shuttingDown) return;
+          const nextHash = hashFileSafe(daemonEntry);
+          if (!nextHash) return;
+          if (!lastDaemonHash) {
+            lastDaemonHash = nextHash;
+            return;
+          }
+          if (nextHash !== lastDaemonHash) {
+            lastDaemonHash = nextHash;
+            console.log('[dev] daemon.mjs updated; restarting background daemon...');
+            scheduleDaemonRestart();
+          }
+        });
+      },
+    },
+  ],
+});
 
 const runtimeCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'runtime', 'index.ts')],
@@ -49,22 +148,25 @@ const stylesCtx = await esbuild.context({
   logLevel: 'info',
 });
 
-await Promise.all([runtimeCtx.rebuild(), stylesCtx.rebuild()]);
-await Promise.all([runtimeCtx.watch(), stylesCtx.watch()]);
+await Promise.all([daemonCtx.rebuild(), runtimeCtx.rebuild(), stylesCtx.rebuild()]);
+lastDaemonHash = hashFileSafe(daemonEntry);
+await Promise.all([daemonCtx.watch(), runtimeCtx.watch(), stylesCtx.watch()]);
 
-const daemon = spawn(process.execPath, [path.join(distDir, 'daemon.mjs')], {
-  stdio: 'inherit',
-});
+spawnDaemonProcess();
 
-const shutdown = async () => {
-  await Promise.all([runtimeCtx.dispose(), stylesCtx.dispose()]);
-  if (!daemon.killed) daemon.kill('SIGINT');
-};
+async function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const activeDaemon = daemon;
+  daemon = null;
+  await Promise.all([
+    daemonCtx.dispose().catch(() => {}),
+    runtimeCtx.dispose().catch(() => {}),
+    stylesCtx.dispose().catch(() => {}),
+    stopChildDaemon(activeDaemon),
+  ]);
+  process.exit(exitCode);
+}
 
-process.on('SIGINT', () => void shutdown());
-process.on('SIGTERM', () => void shutdown());
-daemon.on('exit', (code) => {
-  void Promise.all([runtimeCtx.dispose(), stylesCtx.dispose()]).finally(() => {
-    process.exit(code ?? 0);
-  });
-});
+process.on('SIGINT', () => void shutdown(0));
+process.on('SIGTERM', () => void shutdown(0));

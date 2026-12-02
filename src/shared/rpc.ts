@@ -1,9 +1,33 @@
 import { normalizeConfig, type ThemeConfig } from './config.ts';
+import type { HomeAnalyticsRequest, HomeAnalyticsResponse } from './home.ts';
+import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from './quota.ts';
 import type { ConversationTelemetrySnapshot } from './telemetry.ts';
+import type {
+  WallpaperConfig,
+  WallpaperErrorCode,
+  WallpaperMeta,
+  WallpaperStateSnapshot,
+} from './wallpaper.ts';
 
 export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
 export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
 export const RPC_UPDATE_EVENT_CALLBACK = '__AGT_UPDATE_RECV__';
+export const RPC_WALLPAPER_EVENT_CALLBACK = '__AGT_WALLPAPER_RECV__';
+
+/**
+ * Chromium caps single CDP Runtime.bindingCalled frames at ~4 MB; chunk above 512 KB for headroom.
+ */
+export const RPC_MAX_BINDING_CHUNK_CHARS = 512 * 1024;
+export const RPC_MAX_REASSEMBLED_CHARS = 20 * 1024 * 1024;
+export const RPC_MAX_CHUNK_COUNT = 64;
+
+export interface RpcChunkEnvelope {
+  __agtChunk: true;
+  id: number;
+  seq: number;
+  total: number;
+  data: string;
+}
 
 export type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends Record<string, unknown> ? DeepPartial<T[K]> : T[K];
@@ -66,6 +90,39 @@ export interface RpcRollbackSummary {
   error?: string;
 }
 
+export interface RpcWallpaperUploadRequest {
+  filename: string;
+  mimeType?: string;
+  width?: number | null;
+  height?: number | null;
+  base64: string;
+}
+
+export type RpcWallpaperUploadResult =
+  | {
+      ok: true;
+      snapshot: WallpaperStateSnapshot;
+    }
+  | {
+      ok: false;
+      code: WallpaperErrorCode;
+      error: string;
+    };
+
+export type RpcWallpaperGetMediaResult =
+  | {
+      ok: true;
+      unchanged?: boolean;
+      mimeType?: string;
+      hash?: string;
+      base64?: string;
+    }
+  | {
+      ok: false;
+      code: WallpaperErrorCode;
+      error: string;
+    };
+
 export interface RpcContract {
   'config.get': {
     req: undefined;
@@ -74,6 +131,7 @@ export interface RpcContract {
       version: string | null;
       backupVersion: string | null;
       updateStatus: UpdateStatusSnapshot | null;
+      wallpaperMedia: WallpaperMeta | null;
     };
   };
   'config.update': {
@@ -81,6 +139,22 @@ export interface RpcContract {
     res: {
       config: ThemeConfig;
     };
+  };
+  'wallpaper.update': {
+    req: Partial<WallpaperConfig>;
+    res: WallpaperStateSnapshot;
+  };
+  'wallpaper.upload': {
+    req: RpcWallpaperUploadRequest;
+    res: RpcWallpaperUploadResult;
+  };
+  'wallpaper.clear': {
+    req: undefined;
+    res: WallpaperStateSnapshot;
+  };
+  'wallpaper.getMedia': {
+    req: { expectedHash?: string } | undefined;
+    res: RpcWallpaperGetMediaResult;
   };
   'update.check': {
     req: { tag?: string } | undefined;
@@ -108,6 +182,18 @@ export interface RpcContract {
       error?: string;
     };
   };
+  'telemetry.quotaUsage': {
+    req: { windows: QuotaUsageQueryWindow[] };
+    res: {
+      ok: boolean;
+      snapshot: QuotaUsageSnapshot | null;
+      error?: string;
+    };
+  };
+  'analytics.getHome': {
+    req: HomeAnalyticsRequest | undefined;
+    res: HomeAnalyticsResponse;
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -115,21 +201,33 @@ export type RpcMethod = keyof RpcContract;
 export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'config.get',
   'config.update',
+  'wallpaper.update',
+  'wallpaper.upload',
+  'wallpaper.clear',
+  'wallpaper.getMedia',
   'update.check',
   'update.apply',
   'update.rollback',
   'update.dismiss',
   'telemetry.get',
+  'telemetry.quotaUsage',
+  'analytics.getHome',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'config.get': 5_000,
   'config.update': 5_000,
+  'wallpaper.update': 5_000,
+  'wallpaper.upload': 15_000,
+  'wallpaper.clear': 5_000,
+  'wallpaper.getMedia': 15_000,
   'update.check': 15_000,
   'update.apply': 30_000,
   'update.rollback': 10_000,
   'update.dismiss': 5_000,
   'telemetry.get': 5_000,
+  'telemetry.quotaUsage': 10_000,
+  'analytics.getHome': 15_000,
 };
 
 export interface RpcRequestEnvelope {

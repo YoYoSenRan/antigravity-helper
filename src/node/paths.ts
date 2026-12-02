@@ -15,6 +15,9 @@ export interface ResolvedPaths {
   pidFile: string;
   relaunchGuardFile: string;
   updateStateFile: string;
+  homeAnalyticsCacheFile: string;
+  wallpaperDir: string;
+  wallpaperMetaFile: string;
   conversationsDir: string;
   defaultPortFile: string;
   portFile: string;
@@ -132,6 +135,9 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
   const pidFile = path.join(stateDir, 'daemon.pid');
   const relaunchGuardFile = path.join(stateDir, 'relaunch-guard.json');
   const updateStateFile = path.join(stateDir, 'update-state.json');
+  const homeAnalyticsCacheFile = path.join(stateDir, 'home-analytics-cache.json');
+  const wallpaperDir = path.join(configDir, 'wallpaper');
+  const wallpaperMetaFile = path.join(wallpaperDir, 'meta.json');
   const conversationsDir = path.join(home, '.gemini', 'antigravity', 'conversations');
 
   let defaultPortFile: string;
@@ -174,6 +180,9 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
     pidFile,
     relaunchGuardFile,
     updateStateFile,
+    homeAnalyticsCacheFile,
+    wallpaperDir,
+    wallpaperMetaFile,
     conversationsDir,
     defaultPortFile,
     portFile,

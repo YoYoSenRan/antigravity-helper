@@ -1,6 +1,48 @@
 export type QuotaWindow = '5h' | 'weekly';
 export type QuotaLevel = 'ok' | 'warn' | 'low' | 'disabled';
 export type QuotaPaceStatus = 'idle' | 'ok' | 'tight' | 'exhaust';
+export type QuotaPoolKind = 'gemini' | 'claude' | 'openai' | 'third_party' | 'other';
+
+export interface QuotaUsageQueryWindow {
+  key: string;
+  pool: QuotaPoolKind;
+  startMs: number;
+  endMs: number;
+}
+
+export interface QuotaUsageBucketStats {
+  requestCount: number;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedCostUsd: number;
+  costSamples: number;
+  costEstimated: boolean;
+  longContextRequests: number;
+}
+
+export interface QuotaUsageSnapshot {
+  buckets: Record<string, QuotaUsageBucketStats>;
+  scannedDbCount: number;
+  updatedAtMs: number;
+}
+
+export interface QuotaBudgetEstimate {
+  spentUsd: number;
+  spentTokens: number;
+  requestCount: number;
+  usedPct: number;
+  costEstimated: boolean;
+  longContextRequests: number;
+  canEstimateFull: boolean;
+  estimatedFullUsd: number | null;
+  estimatedRemainingUsd: number | null;
+  estimatedFullTokens: number | null;
+}
+
+export const QUOTA_BUDGET_MIN_USED_FRACTION = 0.05;
 
 export interface QuotaPacing {
   timeLeftPct: number;
@@ -213,10 +255,10 @@ export function cleanModelLabel(raw: string): string {
     .trim();
   s = s
     .replace(/\.\s+(?:Applies\s+to|Model\s+cannot|Cannot\s+be|Disabled|Locked)[\s\S]*$/i, '')
-    .replace(/[。.]\s*(?:适用于|智能体运行期间|会话中途无法)[\s\S]*$/, '')
+    .replace(/[。.]\s*(?:适用于|(?:Agent\s*|智能体)运行期间|会话中途无法)[\s\S]*$/i, '')
     .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
     .replace(
-      /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体运行期间无法切换模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
+      /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|(?:Agent\s*|智能体)运行期间无法切换模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
       ''
     )
     .trim();
@@ -489,4 +531,128 @@ export function formatQuotaResetClock(
   if (sameDay) return hhmm;
   const weekday = WEEKDAY_LABELS[target.getDay()] ?? '';
   return weekday ? `${weekday} ${hhmm}` : hhmm;
+}
+
+/**
+ * Classifies a quota group into a model-pool family so local SQLite generation rows
+ * can be attributed accurately to each quota pool.
+ */
+export function classifyQuotaGroupPool(group: Pick<QuotaGroup, 'displayName' | 'models' | 'description'>): QuotaPoolKind {
+  const haystack = `${group.displayName || ''} ${(group.models || []).join(' ')} ${group.description || ''}`.toLowerCase();
+  const hasGemini = /\bgemini\b|neon|hydrogen|carbon/.test(haystack);
+  const hasClaude = /\bclaude\b|opus|sonnet|haiku|anthropic/.test(haystack);
+  const hasOpenAi = /\bgpt\b|openai|\bo[134]\b/.test(haystack);
+
+  if (hasClaude && hasOpenAi) return 'third_party';
+  if (hasClaude) return 'claude';
+  if (hasOpenAi) return 'openai';
+  if (hasGemini) return 'gemini';
+  return 'other';
+}
+
+/**
+ * Matches a generation row's modelId/modelLabel against a quota pool family.
+ */
+export function doesModelMatchQuotaPool(
+  modelId: string,
+  modelLabel: string,
+  pool: QuotaPoolKind
+): boolean {
+  const key = `${modelId || ''} ${modelLabel || ''}`.toLowerCase();
+  if (!key.trim()) return pool === 'other';
+  const isGemini = /gemini|neon|hydrogen|carbon/.test(key);
+  const isClaude = /claude|opus|sonnet|haiku|anthropic/.test(key);
+  const isOpenAi = /gpt|openai|\bo[134]\b/.test(key);
+
+  if (pool === 'gemini') return isGemini && !isClaude && !isOpenAi;
+  if (pool === 'claude') return isClaude;
+  if (pool === 'openai') return isOpenAi;
+  if (pool === 'third_party') return isClaude || isOpenAi;
+  return !isGemini && !isClaude && !isOpenAi;
+}
+
+/**
+ * Builds a deterministic lookup key for a group's 5h or weekly bucket.
+ */
+export function buildQuotaBucketKey(
+  group: Pick<QuotaGroup, 'displayName' | 'models' | 'description'>,
+  window: QuotaWindow
+): string {
+  const pool = classifyQuotaGroupPool(group);
+  const normName = String(group.displayName || pool)
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return `${pool}:${normName}:${window}`;
+}
+
+/**
+ * Derives exact [startMs, endMs] query windows for all active non-full quota buckets.
+ */
+export function buildQuotaUsageQueryWindows(
+  groups: readonly QuotaGroup[],
+  nowMs: number
+): QuotaUsageQueryWindow[] {
+  if (groups.length === 0 || !Number.isFinite(nowMs)) return [];
+  const out: QuotaUsageQueryWindow[] = [];
+  const seen = new Set<string>();
+
+  for (const group of groups) {
+    const pool = classifyQuotaGroupPool(group);
+    const buckets: Array<QuotaBucket | null> = [group.fiveHour, group.weekly];
+    for (const bucket of buckets) {
+      if (!bucket || bucket.disabled || bucket.resetMs === null) continue;
+      if (!Number.isFinite(bucket.resetMs) || bucket.remainingFraction >= 0.995) continue;
+      const spanMs = QUOTA_WINDOW_SPAN_MS[bucket.window];
+      const startMs = bucket.resetMs - spanMs;
+      const endMs = Math.max(startMs, Math.min(nowMs, bucket.resetMs));
+      if (endMs <= startMs) continue;
+      const key = buildQuotaBucketKey(group, bucket.window);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ key, pool, startMs, endMs });
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes observed window consumption and inferred full/remaining capacity from a quota bucket
+ * and its aggregated local SQLite usage. Enforces a 5% minimum used fraction before projecting full capacity.
+ */
+export function computeQuotaBudgetEstimate(
+  bucket: QuotaBucket,
+  usage: QuotaUsageBucketStats | null | undefined
+): QuotaBudgetEstimate | null {
+  if (bucket.disabled || !usage) return null;
+  if (!Number.isFinite(bucket.remainingFraction)) return null;
+  const usedFraction = Math.max(0, Math.min(1, 1 - bucket.remainingFraction));
+  const usedPct = Math.round(usedFraction * 100);
+  if (usage.requestCount <= 0) return null;
+
+  const spentUsd = Math.max(0, Number(usage.estimatedCostUsd) || 0);
+  const spentTokens = Math.max(0, Math.round(Number(usage.totalTokens) || 0));
+  const canEstimateFull =
+    usedFraction >= QUOTA_BUDGET_MIN_USED_FRACTION &&
+    usage.costSamples > 0 &&
+    spentUsd > 0;
+
+  const estimatedFullUsd = canEstimateFull ? spentUsd / usedFraction : null;
+  const estimatedRemainingUsd =
+    estimatedFullUsd !== null ? Math.max(0, estimatedFullUsd - spentUsd) : null;
+  const estimatedFullTokens =
+    canEstimateFull && spentTokens > 0 ? spentTokens / usedFraction : null;
+
+  return {
+    spentUsd,
+    spentTokens,
+    requestCount: usage.requestCount,
+    usedPct,
+    costEstimated: Boolean(usage.costEstimated),
+    longContextRequests: Math.max(0, Math.round(Number(usage.longContextRequests) || 0)),
+    canEstimateFull,
+    estimatedFullUsd,
+    estimatedRemainingUsd,
+    estimatedFullTokens,
+  };
 }

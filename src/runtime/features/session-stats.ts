@@ -5,17 +5,24 @@ import {
   buildTelemetryFromMemorySteps,
   extractLiveConversationStatus,
   formatClockHms,
+  formatCompactDurationSec,
   formatCostUsd,
   formatElapsedVerbose,
   formatTelemetryTokens,
+  resolveModelPricing,
   type ConversationTelemetrySnapshot,
   type LiveConversationStatus,
+  type SpeedSample,
 } from '../../shared/telemetry.ts';
 import {
   findAgentStateManager,
   findCascadeIdFromElement,
   findHostReduxStore,
+  findOverviewScrollContainer,
   getActiveConversationId,
+  getOverviewConversationId,
+  OVERVIEW_SECTION_ATTR,
+  placeOverviewSection,
   readSelectedModelLabel,
   SELECTORS,
   type AgentStateManager,
@@ -26,22 +33,92 @@ import type { SidebarTiming } from './sidebar.ts';
 
 export const OVERVIEW_STATS_ATTR = 'data-agt-overview-stats';
 export const HOVER_STATS_ATTR = 'data-agt-hover-stats';
+export const HOVER_SCROLL_ATTR = 'data-agt-hc-scroll';
 const OVERVIEW_STATS_SELECTOR = `[${OVERVIEW_STATS_ATTR}="true"]`;
 const HOVER_STATS_SELECTOR = `[${HOVER_STATS_ATTR}="true"]`;
 
-const CARD_GAP_PX = 8;
-const CARD_BOTTOM_INSET_PX = 8;
-const MIN_AVAILABLE_HEIGHT_PX = 96;
+const HOVER_VIEWPORT_MARGIN_PX = 12;
+
+export interface HoverPopupViewportFit {
+  shiftY: number;
+  scrollable: boolean;
+}
+
+/**
+ * Computes a minimal vertical viewport clamp for a native hover popup without assuming any
+ * fixed host alignOffset. Returns shiftY = 0 whenever the popup already fits inside the viewport.
+ */
+export function computeHoverPopupViewportFit(input: {
+  nativeTop: number;
+  height: number;
+  viewportHeight: number;
+  marginPx?: number;
+}): HoverPopupViewportFit {
+  const margin = input.marginPx ?? HOVER_VIEWPORT_MARGIN_PX;
+  const { nativeTop, height, viewportHeight } = input;
+  if (
+    !Number.isFinite(nativeTop) ||
+    !Number.isFinite(height) ||
+    !Number.isFinite(viewportHeight) ||
+    height <= 0 ||
+    viewportHeight <= margin * 2
+  ) {
+    return { shiftY: 0, scrollable: false };
+  }
+
+  const maxAvail = viewportHeight - margin * 2;
+  if (height > maxAvail) {
+    const shift = Math.round(margin - nativeTop);
+    return {
+      shiftY: Math.abs(shift) < 1 ? 0 : shift,
+      scrollable: true,
+    };
+  }
+
+  let shiftY = 0;
+  const nativeBottom = nativeTop + height;
+  if (nativeBottom > viewportHeight - margin) {
+    shiftY = viewportHeight - margin - nativeBottom;
+  }
+  if (nativeTop + shiftY < margin) {
+    shiftY = margin - nativeTop;
+  }
+
+  const rounded = Math.round(shiftY);
+  return {
+    shiftY: Math.abs(rounded) < 1 ? 0 : rounded,
+    scrollable: false,
+  };
+}
 const IDLE_CACHE_TTL_MS = 15_000;
 const RUNNING_CACHE_TTL_MS = 4_000;
+const FAILED_CACHE_TTL_MS = 2_000;
+const TELEMETRY_RPC_TIMEOUT_MS = 5_000;
 const RPC_UNSUPPORTED_COOLDOWN_MS = 30_000;
+const MAX_EMPTY_RETRIES = 4;
 const DISCOVER_INTERVAL_MS = 1_000;
 const TICK_INTERVAL_MS = 1_000;
 const MAX_CLIENT_CACHE = 48;
 
+/**
+ * Distinguishes a legacy daemon missing `telemetry.get` from transient RPC failures (timeout/busy/dispose).
+ */
+export function classifyTelemetryRpcError(message: string): 'unsupported' | 'transient' {
+  if (/unsupported|unknown\s+method|not\s+implemented/i.test(message)) {
+    return 'unsupported';
+  }
+  return 'transient';
+}
+
 export interface MountSessionStatsOptions {
   generation?: number;
   getSidebarTiming?: (cascadeId: string) => SidebarTiming;
+}
+
+export interface SessionStatsHandle {
+  dispose: () => void;
+  setOverviewEnabled: (enabled: boolean) => void;
+  isOverviewEnabled: () => boolean;
 }
 
 interface TelemetryCacheEntry {
@@ -49,6 +126,9 @@ interface TelemetryCacheEntry {
   fetchedAtMs: number;
   stepCount: number;
   lastModifiedMs: number | null;
+  lastFetchOk: boolean;
+  viaRpc: boolean;
+  consecutiveMisses: number;
   inFlight: Promise<ConversationTelemetrySnapshot | null> | null;
 }
 
@@ -59,16 +139,23 @@ interface LiveElapsedBinding {
   textNode: Text;
 }
 
-interface OverviewHostBinding {
-  hostEl: HTMLElement;
-  hostObserver: MutationObserver;
-  nativeCard: HTMLElement | null;
-  nativeAttrObserver: MutationObserver | null;
-  resizeObserver: ResizeObserver | null;
-  cardEl: HTMLDivElement | null;
+interface OverviewPanelBinding {
+  panelEl: HTMLElement;
+  scrollContainer: HTMLElement;
+  scrollObserver: MutationObserver | null;
+  layoutObserver: MutationObserver | null;
+  sectionEl: HTMLElement;
+  headerBtn: HTMLButtonElement;
+  badgeSlotEl: HTMLSpanElement;
+  bodyEl: HTMLDivElement;
+  onHeaderClick: () => void;
+  onBodyPointerMove: (e: MouseEvent) => void;
+  onBodyMouseLeave: () => void;
   cascadeId: string | null;
+  collapsed: boolean;
   lastRenderKey: string;
   liveElapsed: LiveElapsedBinding[];
+  isSyncingDom: boolean;
 }
 
 interface HoverPopupBinding {
@@ -77,6 +164,12 @@ interface HoverPopupBinding {
   cascadeId: string;
   lastRenderKey: string;
   liveElapsed: LiveElapsedBinding[];
+  appliedShiftY: number;
+  appliedTranslate: string;
+  fitRafId: number | null;
+  resizeObserver: ResizeObserver | null;
+  positionerObserver: MutationObserver | null;
+  onAnimationEnd: () => void;
 }
 
 interface UiLabels {
@@ -89,9 +182,17 @@ interface UiLabels {
   cacheWriteShort: string;
   estCost: string;
   requestsSuffix: string;
+  recentOnlyShort: string;
   avgSpeed: string;
+  latestSpeed: string;
+  avgShort: string;
+  peakShort: string;
+  modelTime: string;
+  toolTime: string;
+  ttftLabel: string;
   thinkShort: string;
   replyShort: string;
+  outputLabel: string;
   statusRunning: string;
   statusWaiting: (n: number) => string;
   statusBackground: (n: number) => string;
@@ -101,6 +202,7 @@ interface UiLabels {
   completedDurationPrefix: string;
   startedAtPrefix: string;
   stepsCount: (n: number) => string;
+  turnsStepsCount: (turns: number, steps: number) => string;
   emptyHint: string;
   loadingHint: string;
   costEstimateTitle: string;
@@ -117,9 +219,17 @@ const ZH_LABELS: UiLabels = {
   cacheWriteShort: '写',
   estCost: '估算费用',
   requestsSuffix: '次请求',
+  recentOnlyShort: '仅近期',
   avgSpeed: '平均速度',
-  thinkShort: '思',
-  replyShort: '答',
+  latestSpeed: '最近速度',
+  avgShort: '均',
+  peakShort: '峰',
+  modelTime: '模型用时',
+  toolTime: '工具用时',
+  ttftLabel: '首字延迟',
+  thinkShort: '思考',
+  replyShort: '回答',
+  outputLabel: '输出',
   statusRunning: '运行中',
   statusWaiting: (n) => (n > 0 ? `待确认 (${n})` : '待确认'),
   statusBackground: (n) => (n > 0 ? `后台任务 (${n})` : '后台任务'),
@@ -129,6 +239,7 @@ const ZH_LABELS: UiLabels = {
   completedDurationPrefix: '本次耗时 ',
   startedAtPrefix: '开始于 ',
   stepsCount: (n) => `共 ${n} 步`,
+  turnsStepsCount: (turns, steps) => `${turns} 轮 / ${steps} 步`,
   emptyHint: '暂无模型生成记录',
   loadingHint: '正在统计会话数据…',
   costEstimateTitle: '按模型参考单价估算，非官方账单',
@@ -145,9 +256,17 @@ const EN_LABELS: UiLabels = {
   cacheWriteShort: 'W',
   estCost: 'Est. Cost',
   requestsSuffix: 'reqs',
+  recentOnlyShort: 'recent',
   avgSpeed: 'Avg Speed',
+  latestSpeed: 'Latest Speed',
+  avgShort: 'Avg',
+  peakShort: 'Peak',
+  modelTime: 'Model',
+  toolTime: 'Tools',
+  ttftLabel: 'TTFT',
   thinkShort: 'Think',
   replyShort: 'Reply',
+  outputLabel: 'Out',
   statusRunning: 'Running',
   statusWaiting: (n) => (n > 0 ? `Waiting (${n})` : 'Waiting'),
   statusBackground: (n) => (n > 0 ? `Background (${n})` : 'Background'),
@@ -157,6 +276,7 @@ const EN_LABELS: UiLabels = {
   completedDurationPrefix: 'Last run ',
   startedAtPrefix: 'Started ',
   stepsCount: (n) => `${n} steps`,
+  turnsStepsCount: (turns, steps) => `${turns}t / ${steps} steps`,
   emptyHint: 'No generation metrics yet',
   loadingHint: 'Loading session stats…',
   costEstimateTitle: 'Estimated from reference model rates, not an official bill',
@@ -176,11 +296,86 @@ function formatLiveText(mode: 'clock' | 'verbose', elapsedMs: number, isZh: bool
   return formatElapsedClock(elapsedMs);
 }
 
+function findNearestPositionedAncestor(el: HTMLElement, maxDepth = 3): HTMLElement | null {
+  let cur: HTMLElement | null = el.parentElement;
+  for (let depth = 0; cur && depth < maxDepth; depth += 1, cur = cur.parentElement) {
+    if (cur === document.body || cur === document.documentElement) break;
+    try {
+      const pos = window.getComputedStyle(cur).position;
+      if (pos === 'fixed' || pos === 'absolute') return cur;
+    } catch {
+      break;
+    }
+  }
+  return null;
+}
+
+function removeOverviewInjected(): void {
+  const nodes = document.querySelectorAll(OVERVIEW_STATS_SELECTOR);
+  for (let i = 0; i < nodes.length; i += 1) {
+    nodes[i]?.remove();
+  }
+}
+
 function removeAllInjected(): void {
   const nodes = document.querySelectorAll(`${OVERVIEW_STATS_SELECTOR}, ${HOVER_STATS_SELECTOR}`);
   for (let i = 0; i < nodes.length; i += 1) {
     nodes[i]?.remove();
   }
+  const scrolledPopups = document.querySelectorAll<HTMLElement>(`[${HOVER_SCROLL_ATTR}="true"]`);
+  for (let i = 0; i < scrolledPopups.length; i += 1) {
+    scrolledPopups[i]?.removeAttribute(HOVER_SCROLL_ATTR);
+  }
+}
+
+function createOverviewSectionDom(title: string): {
+  sectionEl: HTMLElement;
+  headerBtn: HTMLButtonElement;
+  badgeSlotEl: HTMLSpanElement;
+  bodyEl: HTMLDivElement;
+} {
+  const sectionEl = document.createElement('section');
+  sectionEl.className = 'agt-ov-stats';
+  sectionEl.setAttribute(OVERVIEW_STATS_ATTR, 'true');
+  sectionEl.setAttribute(OVERVIEW_SECTION_ATTR, 'stats');
+  sectionEl.setAttribute('data-agt-i18n-ignore', 'true');
+  sectionEl.setAttribute('data-collapsed', 'false');
+  sectionEl.setAttribute('aria-label', title);
+
+  const headerBtn = document.createElement('button');
+  headerBtn.type = 'button';
+  headerBtn.className = 'agt-ov-stats-head';
+  headerBtn.setAttribute('aria-expanded', 'true');
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'agt-ov-stats-title text-sm font-medium select-none';
+  titleEl.textContent = title;
+
+  const chevronNs = 'http://www.w3.org/2000/svg';
+  const chevronEl = document.createElementNS(chevronNs, 'svg');
+  chevronEl.setAttribute('class', 'agt-ov-stats-chevron');
+  chevronEl.setAttribute('width', '16');
+  chevronEl.setAttribute('height', '16');
+  chevronEl.setAttribute('viewBox', '0 -960 960 960');
+  chevronEl.setAttribute('fill', 'currentColor');
+  chevronEl.setAttribute('aria-hidden', 'true');
+  const chevronPath = document.createElementNS(chevronNs, 'path');
+  chevronPath.setAttribute(
+    'd',
+    'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z'
+  );
+  chevronEl.appendChild(chevronPath);
+
+  const badgeSlotEl = document.createElement('span');
+  badgeSlotEl.className = 'agt-ov-stats-badge-slot';
+
+  headerBtn.append(titleEl, chevronEl, badgeSlotEl);
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'agt-ov-stats-body';
+
+  sectionEl.append(headerBtn, bodyEl);
+  return { sectionEl, headerBtn, badgeSlotEl, bodyEl };
 }
 
 function buildStatusBadge(
@@ -232,10 +427,56 @@ function buildStatusBadge(
   };
 }
 
+function formatRatePerM(usdPerM: number): string {
+  const s = Number.isInteger(usdPerM) ? String(usdPerM) : usdPerM.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  return `$${s}`;
+}
+
+export function buildCostTileTooltip(snap: ConversationTelemetrySnapshot, isZh: boolean): string {
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const pricing = resolveModelPricing(snap.modelId, snap.modelLabel);
+  const parts: string[] = [];
+
+  if (pricing) {
+    const baseRates = isZh
+      ? `参考单价（每百万 Token）：入 ${formatRatePerM(pricing.inputPerM)} / 出 ${formatRatePerM(pricing.outputPerM)} / 缓存 ${formatRatePerM(pricing.cacheReadPerM)}`
+      : `Ref rates (per 1M): In ${formatRatePerM(pricing.inputPerM)} / Out ${formatRatePerM(pricing.outputPerM)} / Cache ${formatRatePerM(pricing.cacheReadPerM)}`;
+    parts.push(baseRates);
+
+    if (pricing.longContext) {
+      const lc = pricing.longContext;
+      const thK = Math.round(lc.thresholdTokens / 1000);
+      const lcRates = isZh
+        ? `入 ${formatRatePerM(lc.inputPerM)} / 出 ${formatRatePerM(lc.outputPerM)} / 缓存 ${formatRatePerM(lc.cacheReadPerM)}`
+        : `In ${formatRatePerM(lc.inputPerM)} / Out ${formatRatePerM(lc.outputPerM)} / Cache ${formatRatePerM(lc.cacheReadPerM)}`;
+      if (snap.longContextRequests > 0) {
+        parts.push(
+          isZh
+            ? `>${thK}K 阶梯价（${lcRates}）命中 ${snap.longContextRequests}/${snap.requestCount} 次`
+            : `>${thK}K tier (${lcRates}) hit ${snap.longContextRequests}/${snap.requestCount} reqs`
+        );
+      } else {
+        parts.push(
+          isZh
+            ? `单次输入 >${thK}K 自动按阶梯价（${lcRates}）计算`
+            : `>${thK}K tier (${lcRates}) applies above ${thK}K input`
+        );
+      }
+    }
+  }
+
+  if (snap.source === 'memory') {
+    parts.push(labels.memorySliceHint);
+  }
+  parts.push(labels.costEstimateTitle);
+  return parts.join(isZh ? '；' : '; ');
+}
+
 function buildGridHtml(
   snap: ConversationTelemetrySnapshot,
   labels: UiLabels,
-  compact: boolean
+  compact: boolean,
+  isZh: boolean
 ): string {
   const totalTok = formatTelemetryTokens(snap.totalTokens);
   const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)} · ${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
@@ -254,16 +495,46 @@ function buildGridHtml(
 
   const rawCost = formatCostUsd(snap.estimatedCostUsd);
   const costVal = rawCost !== '--' && snap.costEstimated ? `≈ ${rawCost}` : rawCost;
-  const costSub = `${snap.requestCount} ${labels.requestsSuffix}`;
+  const reqBase = `${snap.requestCount} ${labels.requestsSuffix}`;
+  const costSub =
+    snap.source === 'memory' ? `${reqBase} · ${labels.recentOnlyShort}` : reqBase;
 
-  const speedVal = snap.avgTps !== null ? `${formatTps(snap.avgTps)} tok/s` : '--';
-  const speedLevel = snap.avgTps !== null && snap.avgTps >= 80 ? 'ok' : 'neutral';
-  const ttftSub =
-    snap.avgTtftSec !== null ? `TTFT ${formatDurationSec(snap.avgTtftSec)}` : 'TTFT --';
+  const hasLatestPeak =
+    snap.latestTps !== null &&
+    snap.latestTps !== undefined &&
+    snap.peakTps !== null &&
+    snap.peakTps !== undefined;
+  const primarySpeed = hasLatestPeak ? snap.latestTps! : snap.avgTps;
+  const speedLbl = hasLatestPeak ? labels.latestSpeed : labels.avgSpeed;
+  const speedVal = primarySpeed !== null ? `${formatTps(primarySpeed)} tok/s` : '--';
+  const speedLevel = primarySpeed !== null && primarySpeed >= 80 ? 'ok' : 'neutral';
+  let speedSub: string;
+  if (hasLatestPeak && snap.avgTps !== null) {
+    speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)} · ${labels.peakShort} ${formatTps(snap.peakTps!)}`;
+  } else if (snap.peakTps !== null && snap.peakTps !== undefined) {
+    speedSub = `${labels.peakShort} ${formatTps(snap.peakTps)} tok/s`;
+  } else {
+    speedSub = snap.avgTtftSec !== null ? `TTFT ${formatDurationSec(snap.avgTtftSec)}` : 'TTFT --';
+  }
+  const speedTipParts: string[] = [];
+  if (snap.latestTps !== null && snap.latestTps !== undefined) {
+    speedTipParts.push(`${labels.latestSpeed} ${snap.latestTps.toFixed(1)} tok/s`);
+  }
+  if (snap.avgTps !== null) {
+    speedTipParts.push(`${labels.avgSpeed} ${snap.avgTps.toFixed(1)} tok/s`);
+  }
+  if (snap.peakTps !== null && snap.peakTps !== undefined) {
+    speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
+  }
+  if (snap.avgTtftSec !== null) {
+    speedTipParts.push(`TTFT ${formatDurationSec(snap.avgTtftSec)}`);
+  }
+  const speedTitleAttr =
+    speedTipParts.length > 0 ? ` title="${escHtml(speedTipParts.join(' · '))}"` : '';
 
   const gridClass = compact ? 'agt-stats-grid agt-stats-grid-compact' : 'agt-stats-grid';
   const costTitleAttr =
-    rawCost !== '--' ? ` title="${escHtml(labels.costEstimateTitle)}"` : '';
+    rawCost !== '--' ? ` title="${escHtml(buildCostTileTooltip(snap, isZh))}"` : '';
 
   return (
     `<div class="${gridClass}">` +
@@ -282,13 +553,184 @@ function buildGridHtml(
     `<div class="agt-stats-tile-val">${escHtml(costVal)}</div>` +
     `<div class="agt-stats-tile-sub" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
     `</div>` +
-    `<div class="agt-stats-tile">` +
-    `<div class="agt-stats-tile-lbl">${escHtml(labels.avgSpeed)}</div>` +
+    `<div class="agt-stats-tile"${speedTitleAttr}>` +
+    `<div class="agt-stats-tile-lbl">${escHtml(speedLbl)}</div>` +
     `<div class="agt-stats-tile-val" data-level="${speedLevel}">${escHtml(speedVal)}</div>` +
-    `<div class="agt-stats-tile-sub">${escHtml(ttftSub)}</div>` +
+    `<div class="agt-stats-tile-sub" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
     `</div>` +
     `</div>`
   );
+}
+
+let sparkUidSeq = 0;
+
+function formatSparkMeta(sample: SpeedSample): string {
+  const parts: string[] = [];
+  if (sample.modelId) parts.push(sample.modelId);
+  if (sample.timestampMs !== null && sample.timestampMs > 0) {
+    const hms = formatClockHms(sample.timestampMs);
+    if (hms) parts.push(hms);
+  }
+  return parts.join(' ');
+}
+
+function formatSparkVal(sample: SpeedSample): string {
+  return `#${sample.seq} · ${sample.tps.toFixed(1)} tok/s`;
+}
+
+/**
+ * Renders a lightweight interactive inline SVG sparkline of per-step output throughput.
+ * Returns empty string when fewer than 2 valid samples exist.
+ */
+export function buildSpeedSparklineHtml(
+  samples: readonly SpeedSample[] | undefined,
+  gradSuffix?: string
+): string {
+  if (!samples || samples.length < 2) return '';
+  const W = 240;
+  const H = 52;
+  const padX = 6;
+  const padTop = 8;
+  const padBottom = 6;
+
+  let minV = samples[0].tps;
+  let maxV = samples[0].tps;
+  for (let i = 1; i < samples.length; i += 1) {
+    if (samples[i].tps < minV) minV = samples[i].tps;
+    if (samples[i].tps > maxV) maxV = samples[i].tps;
+  }
+  const low = minV * 0.86;
+  const high = maxV * 1.08;
+  const span = Math.max(1, high - low);
+
+  const pts = samples.map((s, i) => {
+    const x = padX + (i / (samples.length - 1)) * (W - padX * 2);
+    const y = padTop + (1 - (s.tps - low) / span) * (H - padTop - padBottom);
+    return { x, y, sample: s };
+  });
+
+  let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = Math.max(2, Math.min(H - 2, p1.y + (p2.y - p0.y) / 6));
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = Math.max(2, Math.min(H - 2, p2.y - (p3.y - p1.y) / 6));
+    lineD += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+
+  const lastPt = pts[pts.length - 1];
+  const areaD = `${lineD} L ${lastPt.x.toFixed(1)} ${H} L ${pts[0].x.toFixed(1)} ${H} Z`;
+  const gradId = `agt-spark-grad-${gradSuffix ?? ++sparkUidSeq}`;
+  const defaultVal = formatSparkVal(lastPt.sample);
+  const defaultMeta = formatSparkMeta(lastPt.sample);
+  const segW = (W - padX * 2) / (pts.length - 1);
+
+  const hitRects = pts
+    .map((p, idx) => {
+      const rx = Math.max(0, p.x - segW / 2);
+      const rw = Math.min(W - rx, segW);
+      return (
+        `<rect class="agt-stats-spark-hit" x="${rx.toFixed(1)}" y="0" width="${rw.toFixed(1)}" height="${H}" ` +
+        `data-agt-spark-idx="${idx}" data-x="${p.x.toFixed(1)}" data-y="${p.y.toFixed(1)}" ` +
+        `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(formatSparkMeta(p.sample))}" />`
+      );
+    })
+    .join('');
+
+  return (
+    `<div class="agt-stats-spark" data-def-x="${lastPt.x.toFixed(1)}" data-def-y="${lastPt.y.toFixed(1)}" ` +
+    `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}">` +
+    `<div class="agt-stats-spark-head">` +
+    `<span class="agt-stats-spark-val">${escHtml(defaultVal)}</span>` +
+    `<span class="agt-stats-spark-meta" title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
+    `</div>` +
+    `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">` +
+    `<defs>` +
+    `<linearGradient id="${escHtml(gradId)}" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.24" />` +
+    `<stop offset="100%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.01" />` +
+    `</linearGradient>` +
+    `</defs>` +
+    `<line class="agt-stats-spark-base" x1="${padX}" y1="${H - padBottom}" x2="${W - padX}" y2="${H - padBottom}" />` +
+    `<path class="agt-stats-spark-area" d="${areaD}" fill="url(#${escHtml(gradId)})" />` +
+    `<path class="agt-stats-spark-line" d="${lineD}" />` +
+    `<line class="agt-stats-spark-guide" x1="${lastPt.x.toFixed(1)}" y1="${padTop - 2}" x2="${lastPt.x.toFixed(1)}" y2="${H - padBottom}" />` +
+    `<circle class="agt-stats-spark-halo" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4.5" />` +
+    `<circle class="agt-stats-spark-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="2.5" />` +
+    hitRects +
+    `</svg>` +
+    `</div>`
+  );
+}
+
+/**
+ * Renders the 3-column model time / tool time / TTFT breakdown strip for Overview.
+ */
+export function buildDurationStripHtml(
+  snap: ConversationTelemetrySnapshot,
+  isZh: boolean
+): string {
+  const modelSec = snap.modelTimeSec ?? 0;
+  const toolSec = snap.toolTimeSec ?? 0;
+  const ttftSec = snap.avgTtftSec;
+  if (modelSec <= 0 && toolSec <= 0 && ttftSec === null) return '';
+
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const modelText = formatCompactDurationSec(modelSec, isZh);
+  const toolText = formatCompactDurationSec(toolSec, isZh);
+  const ttftText = formatCompactDurationSec(ttftSec, isZh);
+
+  return (
+    `<div class="agt-stats-durations">` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.modelTime)}</div>` +
+    `<div class="agt-stats-dur-val">${escHtml(modelText)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.toolTime)}</div>` +
+    `<div class="agt-stats-dur-val">${escHtml(toolText)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.ttftLabel)}</div>` +
+    `<div class="agt-stats-dur-val">${escHtml(ttftText)}</div>` +
+    `</div>` +
+    `</div>`
+  );
+}
+
+function applySparklinePoint(
+  sparkEl: HTMLElement,
+  x: string,
+  y: string,
+  val: string,
+  meta: string
+): void {
+  const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
+  const metaEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-meta');
+  const guideEl = sparkEl.querySelector<SVGLineElement>('.agt-stats-spark-guide');
+  const haloEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-halo');
+  const dotEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-dot');
+  if (valEl && valEl.textContent !== val) valEl.textContent = val;
+  if (metaEl && metaEl.textContent !== meta) {
+    metaEl.textContent = meta;
+    metaEl.title = meta;
+  }
+  if (guideEl) {
+    guideEl.setAttribute('x1', x);
+    guideEl.setAttribute('x2', x);
+  }
+  if (haloEl) {
+    haloEl.setAttribute('cx', x);
+    haloEl.setAttribute('cy', y);
+  }
+  if (dotEl) {
+    dotEl.setAttribute('cx', x);
+    dotEl.setAttribute('cy', y);
+  }
 }
 
 function buildOutputBreakdownText(snap: ConversationTelemetrySnapshot, labels: UiLabels): string {
@@ -296,9 +738,98 @@ function buildOutputBreakdownText(snap: ConversationTelemetrySnapshot, labels: U
     return `${labels.thinkShort} ${formatTelemetryTokens(snap.thinkingOutputTokens)} · ${labels.replyShort} ${formatTelemetryTokens(snap.responseOutputTokens)}`;
   }
   if (snap.outputTokens > 0) {
-    return `${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
+    return `${labels.outputLabel} ${formatTelemetryTokens(snap.outputTokens)}`;
   }
   return '';
+}
+
+export function buildStatsMetaHtml(input: {
+  snap: ConversationTelemetrySnapshot;
+  live: LiveConversationStatus;
+  nowMs: number;
+  isZh: boolean;
+  mode: 'overview' | 'hover';
+}): string {
+  const { snap, live, nowMs, isZh, mode } = input;
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const startMs =
+    live.runningStartMs ??
+    snap.lastUserInputMs ??
+    live.lastUserInputMs ??
+    snap.startedAtMs ??
+    live.createdAtMs;
+  const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
+  const outputSplit = buildOutputBreakdownText(snap, labels);
+  const modelDisplay = snap.modelLabel || snap.modelId || '';
+  const outputSplitSpan = outputSplit
+    ? `<span class="agt-stats-meta-muted" title="${escHtml(outputSplit)}">${escHtml(outputSplit)}</span>`
+    : '';
+
+  const totalSteps = Math.max(live.stepCount || 0, snap.stepCount || 0);
+  const totalTurns = snap.turnCount ?? 0;
+  const stepsLabelText =
+    totalSteps > 0
+      ? totalTurns > 0
+        ? labels.turnsStepsCount(totalTurns, totalSteps)
+        : labels.stepsCount(totalSteps)
+      : '';
+  const stepsSpan = stepsLabelText
+    ? `<span class="agt-stats-meta-muted">${escHtml(stepsLabelText)}</span>`
+    : '';
+
+  let row1RightHtml = '';
+  let row2RightHtml = '';
+
+  if (mode === 'overview') {
+    if (live.isRunning && live.runningStartMs !== null) {
+      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
+      row1RightHtml =
+        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
+        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
+      if (live.waitingCount > 0) {
+        row2RightHtml = `<span class="agt-stats-meta-warn">${escHtml(labels.statusWaiting(live.waitingCount))}</span>`;
+      } else if (live.backgroundTaskCount > 0) {
+        row2RightHtml = `<span class="agt-stats-meta-accent">${escHtml(labels.statusBackground(live.backgroundTaskCount))}</span>`;
+      } else {
+        row2RightHtml = outputSplitSpan || stepsSpan;
+      }
+    } else if (live.completedDurationMs !== null) {
+      row1RightHtml = `<span class="agt-stats-meta-strong">${escHtml(`${labels.completedDurationPrefix}${formatLiveText('verbose', live.completedDurationMs, isZh)}`)}</span>`;
+      row2RightHtml = outputSplitSpan;
+    } else {
+      row1RightHtml = outputSplitSpan || stepsSpan;
+      row2RightHtml = outputSplit ? stepsSpan : '';
+    }
+  } else {
+    if (live.isRunning && live.runningStartMs !== null) {
+      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
+      row1RightHtml =
+        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
+        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
+      row2RightHtml = outputSplitSpan;
+    } else {
+      row1RightHtml = outputSplitSpan;
+      row2RightHtml = stepsSpan;
+    }
+  }
+
+  const row1Html =
+    startClock || row1RightHtml
+      ? `<div class="agt-stats-meta-row">` +
+        `<div class="agt-stats-meta-left">${escHtml(startClock)}</div>` +
+        `<div class="agt-stats-meta-right">${row1RightHtml}</div>` +
+        `</div>`
+      : '';
+  const modelTitleAttr = modelDisplay ? ` title="${escHtml(modelDisplay)}"` : '';
+  const row2Html =
+    modelDisplay || row2RightHtml
+      ? `<div class="agt-stats-meta-row">` +
+        `<div class="agt-stats-meta-left agt-stats-model"${modelTitleAttr}>${escHtml(modelDisplay)}</div>` +
+        `<div class="agt-stats-meta-right">${row2RightHtml}</div>` +
+        `</div>`
+      : '';
+
+  return row1Html || row2Html ? `<div class="agt-stats-meta">${row1Html}${row2Html}</div>` : '';
 }
 
 function bindLiveElapsedNodes(
@@ -328,21 +859,21 @@ function bindLiveElapsedNodes(
 }
 
 /**
- * Mounts both the right-side synchronized Overview companion telemetry card and the
+ * Mounts both the right-side Overview bottom telemetry section and the
  * left-side native Hover Card telemetry enhancement.
  */
 export function mountSessionStats(
   config: ThemeConfig,
   opts: MountSessionStatsOptions = {}
-): () => void {
-  const enableOverview = config.sidebar.overviewStats;
+): SessionStatsHandle {
+  let overviewEnabled = config.sidebar.overviewStats;
   const enableHover = config.sidebar.hoverStats;
-  if (!enableOverview && !enableHover) return () => {};
 
   const isZh = config.i18n.enabled;
   const labels = isZh ? ZH_LABELS : EN_LABELS;
 
   let disposed = false;
+  let visibilityBound = false;
   let store: HostReduxStore | null = null;
   let unsubscribeStore: (() => void) | null = null;
   let agentMgr: AgentStateManager | null = null;
@@ -359,7 +890,7 @@ export function mountSessionStats(
   let lastLayoutRef: unknown = undefined;
 
   const cache = new Map<string, TelemetryCacheEntry>();
-  const overviewHosts = new Map<HTMLElement, OverviewHostBinding>();
+  const overviewPanels = new Map<HTMLElement, OverviewPanelBinding>();
   const hoverPopups = new Map<HTMLElement, HoverPopupBinding>();
 
   const isStale = (): boolean =>
@@ -411,8 +942,14 @@ export function mountSessionStats(
       const state = provider?.getState();
       const trajSlice = state?.trajectorySlice as Record<string, unknown> | undefined;
       const steps = trajSlice?.stepsInSlice;
+      const turnCount = Array.isArray(state?.turns) ? state.turns.length : undefined;
+      const stepCount =
+        typeof trajSlice?.totalStepsLength === 'number' ? trajSlice.totalStepsLength : undefined;
       const fallbackModel = readSelectedModelLabel();
-      return buildTelemetryFromMemorySteps(cascadeId, steps, fallbackModel);
+      return buildTelemetryFromMemorySteps(cascadeId, steps, fallbackModel, {
+        turnCount,
+        stepCount,
+      });
     } catch {
       return null;
     }
@@ -431,17 +968,20 @@ export function mountSessionStats(
     if (isStale() || !cascadeId) return;
     const nowMs = Date.now();
     const existing = cache.get(cascadeId);
-    const ttlMs = live.isRunning || live.kind === 'background' ? RUNNING_CACHE_TTL_MS : IDLE_CACHE_TTL_MS;
+    const canCallRpc = isDaemonRpcAvailable() && nowMs >= rpcUnsupportedUntilMs;
     const metaChanged =
       existing &&
       (existing.stepCount !== live.stepCount || existing.lastModifiedMs !== live.lastModifiedMs);
+    const rpcJustRecovered = Boolean(existing && !existing.viaRpc && canCallRpc);
+    const baseTtlMs =
+      live.isRunning || live.kind === 'background' ? RUNNING_CACHE_TTL_MS : IDLE_CACHE_TTL_MS;
+    const ttlMs = existing && !existing.lastFetchOk ? FAILED_CACHE_TTL_MS : baseTtlMs;
 
     if (existing) {
       if (existing.inFlight) return;
-      if (!metaChanged && nowMs - existing.fetchedAtMs < ttlMs) return;
+      if (!metaChanged && !rpcJustRecovered && nowMs - existing.fetchedAtMs < ttlMs) return;
     }
 
-    const canCallRpc = isDaemonRpcAvailable() && nowMs >= rpcUnsupportedUntilMs;
     if (!canCallRpc) {
       const memSnap = readMemoryFallback(cascadeId);
       const nextEntry: TelemetryCacheEntry = {
@@ -449,6 +989,9 @@ export function mountSessionStats(
         fetchedAtMs: nowMs,
         stepCount: live.stepCount,
         lastModifiedMs: live.lastModifiedMs,
+        lastFetchOk: Boolean(memSnap && memSnap.requestCount > 0),
+        viaRpc: false,
+        consecutiveMisses: memSnap && memSnap.requestCount > 0 ? 0 : (existing?.consecutiveMisses ?? 0) + 1,
         inFlight: null,
       };
       touchCacheEntry(cascadeId, nextEntry);
@@ -457,35 +1000,51 @@ export function mountSessionStats(
     }
 
     const entry: TelemetryCacheEntry = existing ?? {
-      snapshot: null,
+      snapshot: readMemoryFallback(cascadeId),
       fetchedAtMs: 0,
       stepCount: live.stepCount,
       lastModifiedMs: live.lastModifiedMs,
+      lastFetchOk: false,
+      viaRpc: false,
+      consecutiveMisses: 0,
       inFlight: null,
     };
 
-    const reqPromise = callDaemon('telemetry.get', { cascadeId })
-      .then((res) => {
-        if (isStale()) return null;
+    const reqPromise = callDaemon('telemetry.get', { cascadeId }, TELEMETRY_RPC_TIMEOUT_MS)
+      .then((res): { snap: ConversationTelemetrySnapshot | null; ok: boolean } => {
+        if (isStale()) return { snap: null, ok: false };
         if (res.ok && res.snapshot) {
-          return res.snapshot;
+          if (res.snapshot.requestCount > 0) {
+            return { snap: res.snapshot, ok: true };
+          }
+          const memSnap = readMemoryFallback(cascadeId);
+          if (memSnap && memSnap.requestCount > 0) {
+            return { snap: memSnap, ok: false };
+          }
+          // SQLite DB exists with 0 gen_metadata rows; keep retrying briefly if conversation has activity.
+          const expectsData = live.isRunning || live.kind === 'background' || live.stepCount > 0;
+          return { snap: res.snapshot, ok: !expectsData };
         }
-        return readMemoryFallback(cascadeId);
+        return { snap: readMemoryFallback(cascadeId), ok: false };
       })
-      .catch((err) => {
+      .catch((err): { snap: ConversationTelemetrySnapshot | null; ok: boolean } => {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/unsupported|invalid/i.test(msg)) {
+        if (classifyTelemetryRpcError(msg) === 'unsupported') {
           rpcUnsupportedUntilMs = Date.now() + RPC_UNSUPPORTED_COOLDOWN_MS;
         }
-        return readMemoryFallback(cascadeId);
+        return { snap: readMemoryFallback(cascadeId), ok: false };
       })
-      .then((snap) => {
+      .then(({ snap, ok }) => {
         if (isStale()) return null;
         entry.inFlight = null;
         entry.fetchedAtMs = Date.now();
         entry.stepCount = live.stepCount;
         entry.lastModifiedMs = live.lastModifiedMs;
-        if (snap) {
+        entry.viaRpc = true;
+        const hasMetrics = Boolean(snap && snap.requestCount > 0);
+        entry.lastFetchOk = ok && hasMetrics;
+        entry.consecutiveMisses = hasMetrics ? 0 : metaChanged ? 1 : entry.consecutiveMisses + 1;
+        if (snap && (snap.requestCount > 0 || !entry.snapshot || entry.snapshot.requestCount === 0)) {
           entry.snapshot = snap;
         } else if (entry.snapshot === null) {
           entry.snapshot = null;
@@ -499,12 +1058,27 @@ export function mountSessionStats(
     touchCacheEntry(cascadeId, entry);
   };
 
+  const needsTelemetryRetry = (cascadeId: string): boolean => {
+    if (!cascadeId || !isDaemonRpcAvailable() || Date.now() < rpcUnsupportedUntilMs) return false;
+    const live = getLiveStatus(cascadeId);
+    if (live.isRunning || live.kind === 'background') return true;
+    if (live.stepCount <= 0) return false;
+    const entry = cache.get(cascadeId);
+    if (!entry) return true;
+    if (entry.snapshot && entry.snapshot.requestCount > 0) return false;
+    return !entry.lastFetchOk && entry.consecutiveMisses < MAX_EMPTY_RETRIES;
+  };
+
   const hasActiveLiveTickers = (): boolean => {
-    for (const binding of overviewHosts.values()) {
-      if (binding.cardEl?.isConnected && binding.liveElapsed.length > 0) return true;
+    for (const binding of overviewPanels.values()) {
+      if (!binding.sectionEl.isConnected) continue;
+      if (binding.liveElapsed.length > 0) return true;
+      if (binding.cascadeId && needsTelemetryRetry(binding.cascadeId)) return true;
     }
     for (const binding of hoverPopups.values()) {
-      if (binding.popupEl.isConnected && binding.liveElapsed.length > 0) return true;
+      if (!binding.popupEl.isConnected) continue;
+      if (binding.liveElapsed.length > 0) return true;
+      if (needsTelemetryRetry(binding.cascadeId)) return true;
     }
     return false;
   };
@@ -525,23 +1099,21 @@ export function mountSessionStats(
           return;
         }
         const nowMs = Date.now();
-        for (const binding of overviewHosts.values()) {
-          if (!binding.cardEl?.isConnected) continue;
+        for (const binding of overviewPanels.values()) {
+          if (!binding.sectionEl.isConnected) continue;
           for (const item of binding.liveElapsed) {
             const nextText = `${item.prefix}${formatLiveText(item.mode, nowMs - item.startMs, isZh)}`;
             if (item.textNode.nodeValue !== nextText) {
               item.textNode.nodeValue = nextText;
             }
           }
-          if (binding.cascadeId) {
-            const live = getLiveStatus(binding.cascadeId);
-            if (live.isRunning || live.kind === 'background') {
-              requestTelemetry(binding.cascadeId, live);
-            }
+          if (binding.cascadeId && needsTelemetryRetry(binding.cascadeId)) {
+            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
           }
         }
         for (const binding of hoverPopups.values()) {
           if (!binding.popupEl.isConnected) {
+            teardownHoverPopupBinding(binding, false);
             hoverPopups.delete(binding.popupEl);
             continue;
           }
@@ -551,15 +1123,18 @@ export function mountSessionStats(
               item.textNode.nodeValue = nextText;
             }
           }
+          if (needsTelemetryRetry(binding.cascadeId)) {
+            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
+          }
         }
       }, TICK_INTERVAL_MS);
     }
   };
 
-  const renderOverviewCard = (binding: OverviewHostBinding) => {
-    const cardEl = binding.cardEl;
+  const renderOverviewSection = (binding: OverviewPanelBinding) => {
+    const { sectionEl, headerBtn, badgeSlotEl, bodyEl } = binding;
     const cid = binding.cascadeId;
-    if (!cardEl || !cardEl.isConnected || !cid) return;
+    if (!sectionEl.isConnected || !cid) return;
 
     const live = getLiveStatus(cid);
     requestTelemetry(cid, live);
@@ -571,8 +1146,18 @@ export function mountSessionStats(
 
     const renderKey = [
       cid,
+      binding.collapsed ? 1 : 0,
+      snap?.source ?? '',
       snap?.updatedAtMs ?? 0,
       snap?.requestCount ?? -1,
+      snap?.turnCount ?? 0,
+      snap?.stepCount ?? 0,
+      snap?.longContextRequests ?? 0,
+      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
+      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+      snap?.modelTimeSec ?? 0,
+      snap?.toolTimeSec ?? 0,
+      snap?.speedHistory?.length ?? 0,
       loading ? 1 : 0,
       live.kind,
       live.waitingCount,
@@ -588,97 +1173,64 @@ export function mountSessionStats(
     }
     binding.lastRenderKey = renderKey;
 
+    const collapsedStr = binding.collapsed ? 'true' : 'false';
+    if (sectionEl.getAttribute('data-collapsed') !== collapsedStr) {
+      sectionEl.setAttribute('data-collapsed', collapsedStr);
+    }
+    const expandedStr = binding.collapsed ? 'false' : 'true';
+    if (headerBtn.getAttribute('aria-expanded') !== expandedStr) {
+      headerBtn.setAttribute('aria-expanded', expandedStr);
+    }
+    if (bodyEl.hidden !== binding.collapsed) {
+      bodyEl.hidden = binding.collapsed;
+    }
+
+    const totalSteps = Math.max(live.stepCount || 0, snap?.stepCount || 0);
+    const totalTurns = snap?.turnCount ?? 0;
+    const turnsPillHtml =
+      totalTurns > 0 && totalSteps > 0
+        ? `<span class="agt-stats-turns" title="${escHtml(labels.turnsStepsCount(totalTurns, totalSteps))}">${escHtml(labels.turnsStepsCount(totalTurns, totalSteps))}</span>`
+        : '';
+
     const badge = buildStatusBadge(live, labels, nowMs);
     const badgeTextHtml = badge.hasLiveClock
       ? `<span data-agt-live-elapsed="clock" data-agt-live-prefix="${escHtml(`${labels.statusRunning} `)}">${escHtml(badge.text)}</span>`
       : escHtml(badge.text);
 
-    const headerHtml =
-      `<div class="agt-ov-stats-header">` +
-      `<div class="agt-ov-stats-header-inner">` +
-      `<span class="agt-ov-stats-title text-sm font-medium select-none">${escHtml(labels.cardTitle)}</span>` +
+    badgeSlotEl.innerHTML =
+      turnsPillHtml +
       `<span class="agt-stats-badge" data-kind="${badge.kind}">` +
       (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
       badgeTextHtml +
-      `</span>` +
-      `</div>` +
-      `</div>`;
+      `</span>`;
 
-    let bodyHtml: string;
-    if (snap && snap.requestCount > 0) {
-      const startMs =
-        live.runningStartMs ?? snap.lastUserInputMs ?? live.lastUserInputMs ?? snap.startedAtMs ?? live.createdAtMs;
-      const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
-      const outputSplit = buildOutputBreakdownText(snap, labels);
-      const modelDisplay = snap.modelLabel || snap.modelId || '';
-
-      let row1LeftHtml = '';
-      let row2LeftHtml = '';
-
-      if (live.isRunning && live.runningStartMs !== null) {
-        const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
-        row1LeftHtml =
-          `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
-          `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
-        if (live.waitingCount > 0) {
-          row2LeftHtml = `<span class="agt-stats-meta-warn">${escHtml(labels.statusWaiting(live.waitingCount))}</span>`;
-        } else if (live.backgroundTaskCount > 0) {
-          row2LeftHtml = `<span class="agt-stats-meta-accent">${escHtml(labels.statusBackground(live.backgroundTaskCount))}</span>`;
-        } else {
-          row2LeftHtml = outputSplit
-            ? `<span class="agt-stats-meta-muted">${escHtml(outputSplit)}</span>`
-            : live.stepCount > 0
-              ? `<span class="agt-stats-meta-muted">${escHtml(labels.stepsCount(live.stepCount))}</span>`
-              : '';
+    if (!binding.collapsed) {
+      if (snap && snap.requestCount > 0) {
+        const nextTitle = snap.source === 'memory' ? labels.memorySliceHint : '';
+        if (bodyEl.title !== nextTitle) {
+          bodyEl.title = nextTitle;
         }
-      } else if (live.completedDurationMs !== null) {
-        row1LeftHtml = `<span class="agt-stats-meta-strong">${escHtml(`${labels.completedDurationPrefix}${formatLiveText('verbose', live.completedDurationMs, isZh)}`)}</span>`;
-        row2LeftHtml = outputSplit
-          ? `<span class="agt-stats-meta-muted">${escHtml(outputSplit)}</span>`
-          : '';
+        const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory);
+        const durationHtml = buildDurationStripHtml(snap, isZh);
+        const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
+        bodyEl.innerHTML =
+          buildGridHtml(snap, labels, false, isZh) + sparkHtml + durationHtml + metaHtml;
       } else {
-        row1LeftHtml = outputSplit
-          ? `<span class="agt-stats-meta-muted">${escHtml(outputSplit)}</span>`
-          : live.stepCount > 0
-            ? `<span class="agt-stats-meta-muted">${escHtml(labels.stepsCount(live.stepCount))}</span>`
-            : '';
-        row2LeftHtml =
-          live.stepCount > 0 && outputSplit
-            ? `<span class="agt-stats-meta-muted">${escHtml(labels.stepsCount(live.stepCount))}</span>`
-            : '';
+        if (bodyEl.title !== '') {
+          bodyEl.title = '';
+        }
+        bodyEl.innerHTML =
+          `<div class="agt-ov-stats-empty">` +
+          escHtml(loading ? labels.loadingHint : labels.emptyHint) +
+          `</div>`;
       }
-
-      const sliceHintAttr =
-        snap.source === 'memory' ? ` title="${escHtml(labels.memorySliceHint)}"` : '';
-      const row1Html =
-        row1LeftHtml || startClock
-          ? `<div class="agt-stats-meta-row">` +
-            `<div class="agt-stats-meta-left">${row1LeftHtml}</div>` +
-            `<div class="agt-stats-meta-right">${escHtml(startClock)}</div>` +
-            `</div>`
-          : '';
-      const row2Html =
-        row2LeftHtml || modelDisplay
-          ? `<div class="agt-stats-meta-row">` +
-            `<div class="agt-stats-meta-left">${row2LeftHtml}</div>` +
-            `<div class="agt-stats-meta-right agt-stats-model" title="${escHtml(modelDisplay)}">${escHtml(modelDisplay)}</div>` +
-            `</div>`
-          : '';
-
-      bodyHtml =
-        `<div class="agt-ov-stats-body"${sliceHintAttr}>` +
-        buildGridHtml(snap, labels, false) +
-        (row1Html || row2Html ? `<div class="agt-stats-meta">${row1Html}${row2Html}</div>` : '') +
-        `</div>`;
-    } else {
-      bodyHtml =
-        `<div class="agt-ov-stats-empty">` +
-        escHtml(loading ? labels.loadingHint : labels.emptyHint) +
-        `</div>`;
     }
 
-    cardEl.innerHTML = headerHtml + bodyHtml;
-    binding.liveElapsed = bindLiveElapsedNodes(cardEl, live.isRunning ? live.runningStartMs : null, isZh);
+    binding.liveElapsed = bindLiveElapsedNodes(
+      sectionEl,
+      live.isRunning ? live.runningStartMs : null,
+      isZh
+    );
     syncTickLifecycle();
   };
 
@@ -696,14 +1248,21 @@ export function mountSessionStats(
 
     const renderKey = [
       cascadeId,
+      snap?.source ?? '',
       snap?.updatedAtMs ?? 0,
       snap?.requestCount ?? -1,
+      snap?.turnCount ?? 0,
+      snap?.stepCount ?? 0,
+      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
+      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+      snap?.longContextRequests ?? 0,
       loading ? 1 : 0,
       live.kind,
       live.waitingCount,
       live.backgroundTaskCount,
       live.runningStartMs ?? 0,
       live.completedDurationMs ?? 0,
+      live.stepCount,
       snap?.lastUserMessage ?? '',
     ].join('|');
 
@@ -718,6 +1277,7 @@ export function mountSessionStats(
       sectionEl.setAttribute('data-agt-empty', 'true');
       sectionEl.innerHTML = '';
       binding.liveElapsed = [];
+      resetHoverPopupViewportFit(binding);
       syncTickLifecycle();
       return;
     }
@@ -753,43 +1313,11 @@ export function mountSessionStats(
     }
 
     if (snap && snap.requestCount > 0) {
-      parts.push(buildGridHtml(snap, labels, true));
+      parts.push(buildGridHtml(snap, labels, true, isZh));
 
-      const outputSplit = buildOutputBreakdownText(snap, labels);
-      const startMs =
-        live.runningStartMs ?? snap.lastUserInputMs ?? live.lastUserInputMs ?? snap.startedAtMs ?? live.createdAtMs;
-      const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
-      const modelDisplay = snap.modelLabel || snap.modelId || '';
-
-      const metaRows: string[] = [];
-      if (live.isRunning && live.runningStartMs !== null) {
-        const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
-        metaRows.push(
-          `<div class="agt-stats-meta-row">` +
-            `<div class="agt-stats-meta-left"><span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span></div>` +
-            `<div class="agt-stats-meta-right">${escHtml(startClock)}</div>` +
-            `</div>`
-        );
-      } else if (startClock || outputSplit) {
-        metaRows.push(
-          `<div class="agt-stats-meta-row">` +
-            `<div class="agt-stats-meta-left"><span class="agt-stats-meta-muted">${escHtml(outputSplit || startClock)}</span></div>` +
-            `<div class="agt-stats-meta-right">${escHtml(outputSplit ? startClock : '')}</div>` +
-            `</div>`
-        );
-      }
-
-      if (modelDisplay || (live.isRunning && outputSplit)) {
-        metaRows.push(
-          `<div class="agt-stats-meta-row">` +
-            `<div class="agt-stats-meta-left"><span class="agt-stats-meta-muted">${escHtml(live.isRunning ? outputSplit : live.stepCount > 0 ? labels.stepsCount(live.stepCount) : '')}</span></div>` +
-            `<div class="agt-stats-meta-right agt-stats-model" title="${escHtml(modelDisplay)}">${escHtml(modelDisplay)}</div>` +
-            `</div>`
-        );
-      }
-
-      if (metaRows.length > 0) {
-        parts.push(`<div class="agt-stats-meta">${metaRows.join('')}</div>`);
+      const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'hover' });
+      if (metaHtml) {
+        parts.push(metaHtml);
       }
 
       if (snap.lastUserMessage) {
@@ -807,14 +1335,15 @@ export function mountSessionStats(
       live.isRunning ? live.runningStartMs : null,
       isZh
     );
+    scheduleHoverPopupViewportFit(binding);
     syncTickLifecycle();
   };
 
   const scheduleRenderForCascade = (cascadeId: string) => {
     if (isStale()) return;
-    for (const binding of overviewHosts.values()) {
-      if (binding.cascadeId === cascadeId && binding.cardEl?.isConnected) {
-        renderOverviewCard(binding);
+    for (const binding of overviewPanels.values()) {
+      if (binding.cascadeId === cascadeId && binding.sectionEl.isConnected) {
+        renderOverviewSection(binding);
       }
     }
     for (const binding of hoverPopups.values()) {
@@ -824,209 +1353,290 @@ export function mountSessionStats(
     }
   };
 
-  const syncOverviewGeometry = (binding: OverviewHostBinding) => {
-    const { hostEl, nativeCard, cardEl } = binding;
-    if (!nativeCard || !cardEl || !nativeCard.isConnected || !cardEl.isConnected) return;
-
-    const testid = nativeCard.getAttribute('data-testid') || '';
-    const isOverlay = testid === 'overview-panel-host-overlay';
-    const mode = isOverlay
-      ? 'overlay'
-      : testid === 'overview-panel-host-sibling'
-        ? 'sibling'
-        : 'gutter';
-
-    if (cardEl.getAttribute('data-agt-mode') !== mode) {
-      cardEl.setAttribute('data-agt-mode', mode);
-    }
-    // Keep narrow overlay open if user clicks/selects text inside our companion card.
-    if (isOverlay) {
-      if (!cardEl.hasAttribute('data-base-ui-portal')) {
-        cardEl.setAttribute('data-base-ui-portal', '');
-      }
-    } else if (cardEl.hasAttribute('data-base-ui-portal')) {
-      cardEl.removeAttribute('data-base-ui-portal');
-    }
-
-    // Mirror host enter/exit transition attributes for 1:1 synchronized 400ms animation.
-    for (const attr of ['data-starting-style', 'data-ending-style', 'data-instant']) {
-      if (nativeCard.hasAttribute(attr)) {
-        if (!cardEl.hasAttribute(attr)) cardEl.setAttribute(attr, nativeCard.getAttribute(attr) ?? '');
-      } else if (cardEl.hasAttribute(attr)) {
-        cardEl.removeAttribute(attr);
-      }
-    }
-
-    const width = nativeCard.offsetWidth;
-    const top = nativeCard.offsetTop + nativeCard.offsetHeight + CARD_GAP_PX;
-    const availHeight = hostEl.clientHeight - top - CARD_BOTTOM_INSET_PX;
-
-    if (width <= 0 || availHeight < MIN_AVAILABLE_HEIGHT_PX) {
-      cardEl.setAttribute('data-agt-tight', 'true');
-      return;
-    }
-
-    cardEl.removeAttribute('data-agt-tight');
-    cardEl.style.width = `${width}px`;
-    cardEl.style.maxWidth = 'calc(100% - 16px)';
-    cardEl.style.top = `${top}px`;
-    cardEl.style.maxHeight = `${Math.floor(availHeight)}px`;
-
-    const nativeMarginRight = nativeCard.style.marginRight;
-    if (cardEl.style.marginRight !== nativeMarginRight) {
-      cardEl.style.marginRight = nativeMarginRight;
+  const syncOverviewLayoutAttr = (binding: OverviewPanelBinding) => {
+    const layout = binding.panelEl.getAttribute('data-layout') === 'cards' ? 'cards' : 'single';
+    if (binding.sectionEl.getAttribute('data-layout') !== layout) {
+      binding.sectionEl.setAttribute('data-layout', layout);
     }
   };
 
-  const detachOverviewCard = (binding: OverviewHostBinding) => {
-    binding.nativeAttrObserver?.disconnect();
-    binding.nativeAttrObserver = null;
-    binding.resizeObserver?.disconnect();
-    binding.resizeObserver = null;
-    binding.cardEl?.remove();
-    binding.cardEl = null;
-    binding.nativeCard = null;
+  const attachSectionToContainer = (binding: OverviewPanelBinding) => {
+    syncOverviewLayoutAttr(binding);
+    binding.isSyncingDom = true;
+    try {
+      placeOverviewSection(binding.scrollContainer, binding.sectionEl, 'stats');
+    } finally {
+      binding.scrollObserver?.takeRecords();
+      binding.isSyncingDom = false;
+    }
+  };
+
+  const detachOverviewSectionDom = (binding: OverviewPanelBinding) => {
+    if (!binding.sectionEl.parentElement) return;
+    binding.isSyncingDom = true;
+    try {
+      binding.sectionEl.remove();
+    } finally {
+      binding.scrollObserver?.takeRecords();
+      binding.isSyncingDom = false;
+    }
+  };
+
+  const teardownOverviewPanelBinding = (binding: OverviewPanelBinding) => {
+    binding.scrollObserver?.disconnect();
+    binding.scrollObserver = null;
+    binding.layoutObserver?.disconnect();
+    binding.layoutObserver = null;
+    binding.headerBtn.removeEventListener('click', binding.onHeaderClick);
+    binding.bodyEl.removeEventListener('mousemove', binding.onBodyPointerMove);
+    binding.bodyEl.removeEventListener('click', binding.onBodyPointerMove);
+    binding.bodyEl.removeEventListener('mouseleave', binding.onBodyMouseLeave);
+    detachOverviewSectionDom(binding);
     binding.cascadeId = null;
     binding.lastRenderKey = '';
     binding.liveElapsed = [];
-    syncTickLifecycle();
   };
 
-  const findDirectNativeOverviewCard = (hostEl: HTMLElement): HTMLElement | null => {
-    for (let i = 0; i < hostEl.children.length; i += 1) {
-      const child = hostEl.children[i];
-      if (child instanceof HTMLElement && child.matches(SELECTORS.overviewPanelCard)) {
-        return child;
+  const bindScrollObserver = (binding: OverviewPanelBinding) => {
+    binding.scrollObserver?.disconnect();
+    binding.scrollObserver = null;
+    if (typeof MutationObserver !== 'function') return;
+    const obs = new MutationObserver(() => {
+      if (isStale() || !overviewEnabled || binding.isSyncingDom) return;
+      if (!binding.panelEl.isConnected || !binding.scrollContainer.isConnected) {
+        scheduleFullSync();
+        return;
       }
-    }
-    return null;
+      if (binding.cascadeId && binding.scrollContainer.lastElementChild !== binding.sectionEl) {
+        attachSectionToContainer(binding);
+      }
+    });
+    obs.observe(binding.scrollContainer, { childList: true });
+    binding.scrollObserver = obs;
   };
 
-  const syncOverviewHost = (binding: OverviewHostBinding) => {
-    if (isStale() || !binding.hostEl.isConnected) {
-      detachOverviewCard(binding);
-      binding.hostObserver.disconnect();
-      overviewHosts.delete(binding.hostEl);
+  const syncOverviewPanel = (binding: OverviewPanelBinding) => {
+    if (isStale() || !overviewEnabled || !binding.panelEl.isConnected) {
+      teardownOverviewPanelBinding(binding);
+      overviewPanels.delete(binding.panelEl);
+      syncTickLifecycle();
       return;
     }
 
-    const nativeCard = findDirectNativeOverviewCard(binding.hostEl);
-    if (!nativeCard) {
-      if (binding.cardEl || binding.nativeCard) {
-        detachOverviewCard(binding);
-      }
-      return;
+    const nextContainer = findOverviewScrollContainer(binding.panelEl);
+    if (nextContainer !== binding.scrollContainer) {
+      binding.scrollContainer = nextContainer;
+      bindScrollObserver(binding);
     }
 
     const cid =
-      findCascadeIdFromElement(nativeCard) ??
-      findCascadeIdFromElement(binding.hostEl) ??
+      getOverviewConversationId(binding.panelEl) ??
+      findCascadeIdFromElement(binding.panelEl) ??
       getActiveConversationId();
     if (!cid) {
-      if (binding.cardEl) detachOverviewCard(binding);
+      binding.cascadeId = null;
+      binding.lastRenderKey = '';
+      binding.liveElapsed = [];
+      detachOverviewSectionDom(binding);
+      syncTickLifecycle();
       return;
     }
 
-    const nativeChanged = binding.nativeCard !== nativeCard;
-    if (nativeChanged || !binding.cardEl || !binding.cardEl.isConnected) {
-      detachOverviewCard(binding);
-      binding.nativeCard = nativeCard;
-
-      const cardEl = document.createElement('div');
-      cardEl.className =
-        'agt-ov-stats animate-overview-panel origin-top-right absolute right-2 flex flex-col overflow-hidden rounded-xl border border-border bg-card';
-      cardEl.setAttribute(OVERVIEW_STATS_ATTR, 'true');
-      cardEl.setAttribute('data-agt-i18n-ignore', 'true');
-      binding.cardEl = cardEl;
-
-      binding.hostEl.insertBefore(cardEl, nativeCard.nextSibling);
-
-      const attrObs = new MutationObserver(() => {
-        if (isStale()) return;
-        syncOverviewGeometry(binding);
-      });
-      attrObs.observe(nativeCard, {
-        attributes: true,
-        attributeFilter: [
-          'data-starting-style',
-          'data-ending-style',
-          'data-instant',
-          'data-testid',
-          'style',
-        ],
-      });
-      binding.nativeAttrObserver = attrObs;
-
-      if (typeof ResizeObserver === 'function') {
-        const ro = new ResizeObserver(() => {
-          if (isStale()) return;
-          syncOverviewGeometry(binding);
-        });
-        ro.observe(nativeCard);
-        ro.observe(binding.hostEl);
-        binding.resizeObserver = ro;
-      }
-    }
-
     binding.cascadeId = cid;
-    syncOverviewGeometry(binding);
-    renderOverviewCard(binding);
+    attachSectionToContainer(binding);
+    renderOverviewSection(binding);
   };
 
-  const scanOverviewHosts = () => {
-    if (!enableOverview || isStale()) return;
-    const found = document.querySelectorAll<HTMLElement>(SELECTORS.overviewPanelHost);
+  const scanOverviewPanels = () => {
+    if (!overviewEnabled || isStale()) return;
+    const found = document.querySelectorAll<HTMLElement>(SELECTORS.overviewPanel);
     const activeSet = new Set<HTMLElement>();
 
     for (let i = 0; i < found.length; i += 1) {
-      const hostEl = found[i];
-      if (!hostEl) continue;
-      activeSet.add(hostEl);
-      let binding = overviewHosts.get(hostEl);
+      const panelEl = found[i];
+      if (!panelEl) continue;
+      activeSet.add(panelEl);
+      let binding = overviewPanels.get(panelEl);
       if (!binding) {
-        const hostObserver = new MutationObserver((mutations) => {
-          if (isStale()) return;
-          // Ignore mutations caused solely by inserting/removing our own card.
-          let relevant = false;
-          for (const m of mutations) {
-            for (const n of m.addedNodes) {
-              if (n instanceof HTMLElement && !n.hasAttribute(OVERVIEW_STATS_ATTR)) relevant = true;
-            }
-            for (const n of m.removedNodes) {
-              if (n instanceof HTMLElement && !n.hasAttribute(OVERVIEW_STATS_ATTR)) relevant = true;
-            }
+        const scrollContainer = findOverviewScrollContainer(panelEl);
+        const dom = createOverviewSectionDom(labels.cardTitle);
+        const onBodyPointerMove = (e: MouseEvent) => {
+          const hit = (e.target as Element | null)?.closest<SVGElement>('[data-agt-spark-idx]');
+          if (!hit) return;
+          const sparkEl = hit.closest<HTMLElement>('.agt-stats-spark');
+          if (!sparkEl) return;
+          const x = hit.getAttribute('data-x');
+          const y = hit.getAttribute('data-y');
+          const val = hit.getAttribute('data-val');
+          const meta = hit.getAttribute('data-meta') ?? '';
+          if (x && y && val) {
+            applySparklinePoint(sparkEl, x, y, val, meta);
           }
-          if (relevant) syncOverviewHost(binding!);
-        });
-        hostObserver.observe(hostEl, { childList: true });
-        binding = {
-          hostEl,
-          hostObserver,
-          nativeCard: null,
-          nativeAttrObserver: null,
-          resizeObserver: null,
-          cardEl: null,
+        };
+        const onBodyMouseLeave = () => {
+          const sparkEl = dom.bodyEl.querySelector<HTMLElement>('.agt-stats-spark');
+          if (!sparkEl) return;
+          const x = sparkEl.getAttribute('data-def-x');
+          const y = sparkEl.getAttribute('data-def-y');
+          const val = sparkEl.getAttribute('data-def-val');
+          const meta = sparkEl.getAttribute('data-def-meta') ?? '';
+          if (x && y && val) {
+            applySparklinePoint(sparkEl, x, y, val, meta);
+          }
+        };
+        const nextBinding: OverviewPanelBinding = {
+          panelEl,
+          scrollContainer,
+          scrollObserver: null,
+          layoutObserver: null,
+          sectionEl: dom.sectionEl,
+          headerBtn: dom.headerBtn,
+          badgeSlotEl: dom.badgeSlotEl,
+          bodyEl: dom.bodyEl,
+          onHeaderClick: () => {
+            nextBinding.collapsed = !nextBinding.collapsed;
+            renderOverviewSection(nextBinding);
+          },
+          onBodyPointerMove,
+          onBodyMouseLeave,
           cascadeId: null,
+          collapsed: false,
           lastRenderKey: '',
           liveElapsed: [],
+          isSyncingDom: false,
         };
-        overviewHosts.set(hostEl, binding);
+        dom.headerBtn.addEventListener('click', nextBinding.onHeaderClick);
+        dom.bodyEl.addEventListener('mousemove', nextBinding.onBodyPointerMove);
+        dom.bodyEl.addEventListener('click', nextBinding.onBodyPointerMove);
+        dom.bodyEl.addEventListener('mouseleave', nextBinding.onBodyMouseLeave);
+        bindScrollObserver(nextBinding);
+        if (typeof MutationObserver === 'function') {
+          const layoutObs = new MutationObserver(() => {
+            if (isStale() || !overviewEnabled) return;
+            syncOverviewLayoutAttr(nextBinding);
+          });
+          layoutObs.observe(panelEl, { attributes: true, attributeFilter: ['data-layout'] });
+          nextBinding.layoutObserver = layoutObs;
+        }
+        binding = nextBinding;
+        overviewPanels.set(panelEl, binding);
       }
-      syncOverviewHost(binding);
+      syncOverviewPanel(binding);
     }
 
-    for (const [hostEl, binding] of overviewHosts) {
-      if (!activeSet.has(hostEl) || !hostEl.isConnected) {
-        detachOverviewCard(binding);
-        binding.hostObserver.disconnect();
-        overviewHosts.delete(hostEl);
+    let removed = false;
+    for (const [panelEl, binding] of overviewPanels) {
+      if (!activeSet.has(panelEl) || !panelEl.isConnected) {
+        teardownOverviewPanelBinding(binding);
+        overviewPanels.delete(panelEl);
+        removed = true;
       }
+    }
+    if (removed) syncTickLifecycle();
+  };
+
+  const resetHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    const { popupEl } = binding;
+    if (binding.fitRafId !== null) {
+      window.cancelAnimationFrame(binding.fitRafId);
+      binding.fitRafId = null;
+    }
+    try {
+      // Only clear inline translate if it still matches what we wrote (never clobber host styles).
+      if (binding.appliedTranslate && popupEl.style.translate === binding.appliedTranslate) {
+        popupEl.style.translate = '';
+      }
+      if (popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+        popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+      }
+    } catch {
+      // Ignore detached or restricted style errors.
+    }
+    binding.appliedShiftY = 0;
+    binding.appliedTranslate = '';
+  };
+
+  const syncHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    if (isStale()) return;
+    const { popupEl, sectionEl } = binding;
+    if (!popupEl.isConnected || !sectionEl.isConnected) return;
+    if (sectionEl.getAttribute('data-agt-empty') === 'true') {
+      resetHoverPopupViewportFit(binding);
+      return;
+    }
+
+    const viewportHeight = window.innerHeight;
+    if (!Number.isFinite(viewportHeight) || viewportHeight <= HOVER_VIEWPORT_MARGIN_PX * 2) return;
+
+    const currentTranslate = popupEl.style.translate || '';
+    // Back off immediately if a future host update owns inline `style.translate` on the popup.
+    if (currentTranslate !== '' && currentTranslate !== binding.appliedTranslate) {
+      binding.appliedShiftY = 0;
+      binding.appliedTranslate = '';
+      return;
+    }
+
+    const activeShiftY = currentTranslate === binding.appliedTranslate ? binding.appliedShiftY : 0;
+    const rect = popupEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const layoutHeight = popupEl.offsetHeight > 0 ? popupEl.offsetHeight : rect.height;
+    const nativeTop = rect.top - activeShiftY;
+    const fit = computeHoverPopupViewportFit({
+      nativeTop,
+      height: layoutHeight,
+      viewportHeight,
+      marginPx: HOVER_VIEWPORT_MARGIN_PX,
+    });
+
+    if (fit.shiftY === 0) {
+      if (currentTranslate !== '') {
+        popupEl.style.translate = '';
+      }
+      binding.appliedShiftY = 0;
+      binding.appliedTranslate = '';
+    } else if (fit.shiftY !== activeShiftY || currentTranslate === '') {
+      popupEl.style.translate = `0px ${fit.shiftY}px`;
+      binding.appliedShiftY = fit.shiftY;
+      binding.appliedTranslate = popupEl.style.translate;
+    }
+
+    if (fit.scrollable) {
+      if (!popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+        popupEl.setAttribute(HOVER_SCROLL_ATTR, 'true');
+      }
+    } else if (popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+      popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+    }
+  };
+
+  const scheduleHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    if (isStale() || !binding.popupEl.isConnected) return;
+    if (binding.fitRafId !== null) return;
+    binding.fitRafId = window.requestAnimationFrame(() => {
+      binding.fitRafId = null;
+      if (isStale()) return;
+      syncHoverPopupViewportFit(binding);
+    });
+  };
+
+  const teardownHoverPopupBinding = (binding: HoverPopupBinding, removeSection: boolean) => {
+    resetHoverPopupViewportFit(binding);
+    binding.resizeObserver?.disconnect();
+    binding.resizeObserver = null;
+    binding.positionerObserver?.disconnect();
+    binding.positionerObserver = null;
+    binding.popupEl.removeEventListener('animationend', binding.onAnimationEnd);
+    if (removeSection) {
+      binding.sectionEl.remove();
     }
   };
 
   const attachHoverPopup = (popupEl: HTMLElement) => {
     if (!enableHover || isStale() || !popupEl.isConnected) return;
-    const cid = findCascadeIdFromElement(popupEl);
+    const cid =
+      findCascadeIdFromElement(popupEl) ??
+      findCascadeIdFromElement(popupEl.firstElementChild);
     if (!cid) return;
 
     const existing = hoverPopups.get(popupEl);
@@ -1036,6 +1646,7 @@ export function mountSessionStats(
         existing.lastRenderKey = '';
       }
       renderHoverSection(existing);
+      scheduleHoverPopupViewportFit(existing);
       return;
     }
 
@@ -1054,9 +1665,40 @@ export function mountSessionStats(
       cascadeId: cid,
       lastRenderKey: '',
       liveElapsed: [],
+      appliedShiftY: 0,
+      appliedTranslate: '',
+      fitRafId: null,
+      resizeObserver: null,
+      positionerObserver: null,
+      onAnimationEnd: () => scheduleHoverPopupViewportFit(binding),
     };
+
+    // Re-measure cleanly after entrance animations (e.g. animate-slideIn) settle.
+    popupEl.addEventListener('animationend', binding.onAnimationEnd);
+
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (isStale()) return;
+        scheduleHoverPopupViewportFit(binding);
+      });
+      ro.observe(popupEl);
+      binding.resizeObserver = ro;
+    }
+
+    // Track host repositioning when the same popup node is reused across sidebar rows.
+    const positioner = findNearestPositionedAncestor(popupEl);
+    if (positioner && typeof MutationObserver === 'function') {
+      const po = new MutationObserver(() => {
+        if (isStale()) return;
+        scheduleHoverPopupViewportFit(binding);
+      });
+      po.observe(positioner, { attributes: true, attributeFilter: ['style'] });
+      binding.positionerObserver = po;
+    }
+
     hoverPopups.set(popupEl, binding);
     renderHoverSection(binding);
+    scheduleHoverPopupViewportFit(binding);
   };
 
   const scanHoverPopupsInNode = (node: Node) => {
@@ -1075,8 +1717,9 @@ export function mountSessionStats(
 
   const pruneDisconnectedHoverPopups = () => {
     let removed = false;
-    for (const [popupEl] of hoverPopups) {
+    for (const [popupEl, binding] of hoverPopups) {
       if (!popupEl.isConnected) {
+        teardownHoverPopupBinding(binding, false);
         hoverPopups.delete(popupEl);
         removed = true;
       }
@@ -1085,11 +1728,11 @@ export function mountSessionStats(
   };
 
   const scheduleFullSync = () => {
-    if (isStale() || syncRafId !== null) return;
+    if (isStale() || (!overviewEnabled && !enableHover) || syncRafId !== null) return;
     syncRafId = window.requestAnimationFrame(() => {
       syncRafId = null;
       if (isStale()) return;
-      if (enableOverview) scanOverviewHosts();
+      if (overviewEnabled) scanOverviewPanels();
       if (enableHover) {
         pruneDisconnectedHoverPopups();
         const popups = document.querySelectorAll<HTMLElement>(SELECTORS.hoverCardPopup);
@@ -1150,6 +1793,15 @@ export function mountSessionStats(
     }
   };
 
+  const onWindowResize = () => {
+    if (isStale()) return;
+    for (const binding of hoverPopups.values()) {
+      if (binding.popupEl.isConnected) {
+        scheduleHoverPopupViewportFit(binding);
+      }
+    }
+  };
+
   const onVisibilityChange = () => {
     if (isStale()) {
       dispose();
@@ -1166,8 +1818,8 @@ export function mountSessionStats(
   const startBodyObserver = () => {
     if (!document.body || bodyObserver) return;
     bodyObserver = new MutationObserver((mutations) => {
-      if (isStale()) return;
-      let sawOverviewHost = false;
+      if (isStale() || (!overviewEnabled && !enableHover)) return;
+      let sawOverviewPanel = false;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (!m) continue;
@@ -1180,27 +1832,32 @@ export function mountSessionStats(
         }
         for (let j = 0; j < m.addedNodes.length; j += 1) {
           const added = m.addedNodes[j];
-          if (!(added instanceof HTMLElement) || added.tagName !== 'DIV') continue;
-          if (added.hasAttribute(OVERVIEW_STATS_ATTR) || added.hasAttribute(HOVER_STATS_ATTR)) {
+          if (!(added instanceof HTMLElement)) continue;
+          if (
+            added.hasAttribute(OVERVIEW_STATS_ATTR) ||
+            added.hasAttribute(HOVER_STATS_ATTR) ||
+            added.hasAttribute(OVERVIEW_SECTION_ATTR)
+          ) {
             continue;
           }
-          if (enableHover) {
+          if (enableHover && added.tagName === 'DIV') {
             scanHoverPopupsInNode(added);
           }
           if (
-            enableOverview &&
-            !sawOverviewHost &&
-            (added.matches(SELECTORS.overviewPanelHost) ||
-              (added.childElementCount > 0 && Boolean(added.querySelector(SELECTORS.overviewPanelHost))))
+            overviewEnabled &&
+            !sawOverviewPanel &&
+            (added.matches(SELECTORS.overviewPanel) ||
+              added.matches(SELECTORS.overviewPanelHost) ||
+              (added.childElementCount > 0 && Boolean(added.querySelector(SELECTORS.overviewPanel))))
           ) {
-            sawOverviewHost = true;
+            sawOverviewPanel = true;
           }
         }
         if (enableHover && m.removedNodes.length > 0 && hoverPopups.size > 0) {
           pruneDisconnectedHoverPopups();
         }
       }
-      if (sawOverviewHost) {
+      if (sawOverviewPanel) {
         scheduleFullSync();
       }
     });
@@ -1208,22 +1865,79 @@ export function mountSessionStats(
     bodyObserver.observe(document.body, { childList: true, subtree: true });
   };
 
+  const stopIdleWatchersIfInactive = () => {
+    if (overviewEnabled || enableHover) return;
+    stopDiscoverTimer();
+    stopTickTimer();
+    cancelSyncRaf();
+    if (bodyObserver) {
+      bodyObserver.disconnect();
+      bodyObserver = null;
+    }
+    if (unsubscribeStore) {
+      try {
+        unsubscribeStore();
+      } catch {
+        // Ignore teardown errors.
+      }
+      unsubscribeStore = null;
+    }
+    store = null;
+  };
+
+  const ensureVisibilityBound = () => {
+    if (visibilityBound) return;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    visibilityBound = true;
+  };
+
   const tryBootstrap = () => {
     if (isStale()) {
       dispose();
       return;
     }
+    if (!overviewEnabled && !enableHover) {
+      stopIdleWatchersIfInactive();
+      return;
+    }
+    ensureVisibilityBound();
     const hasStore = ensureStoreAttached();
     startBodyObserver();
+    if (overviewEnabled) {
+      scanOverviewPanels();
+    }
     scheduleFullSync();
-    if (hasStore && (!enableOverview || overviewHosts.size > 0)) {
+    if (hasStore && (!overviewEnabled || overviewPanels.size > 0)) {
       stopDiscoverTimer();
+    }
+  };
+
+  const setOverviewEnabled = (next: boolean) => {
+    if (isStale() || overviewEnabled === next) return;
+    overviewEnabled = next;
+    if (!overviewEnabled) {
+      for (const binding of overviewPanels.values()) {
+        teardownOverviewPanelBinding(binding);
+      }
+      overviewPanels.clear();
+      removeOverviewInjected();
+      syncTickLifecycle();
+      stopIdleWatchersIfInactive();
+      return;
+    }
+    removeOverviewInjected();
+    tryBootstrap();
+    if (!store || overviewPanels.size === 0) {
+      if (discoverTimer === null) {
+        discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
+      }
     }
   };
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    overviewEnabled = false;
     stopDiscoverTimer();
     stopTickTimer();
     cancelSyncRaf();
@@ -1232,14 +1946,13 @@ export function mountSessionStats(
       bodyObserver.disconnect();
       bodyObserver = null;
     }
-    for (const binding of overviewHosts.values()) {
-      detachOverviewCard(binding);
-      binding.hostObserver.disconnect();
+    for (const binding of overviewPanels.values()) {
+      teardownOverviewPanelBinding(binding);
     }
-    overviewHosts.clear();
+    overviewPanels.clear();
 
     for (const binding of hoverPopups.values()) {
-      binding.sectionEl.remove();
+      teardownHoverPopupBinding(binding, true);
     }
     hoverPopups.clear();
 
@@ -1255,8 +1968,14 @@ export function mountSessionStats(
     agentMgr = null;
     cache.clear();
 
-    document.removeEventListener('pointerover', onPointerOver, true);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (enableHover) {
+      document.removeEventListener('pointerover', onPointerOver, true);
+      window.removeEventListener('resize', onWindowResize);
+    }
+    if (visibilityBound) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      visibilityBound = false;
+    }
     if (opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation) {
       removeAllInjected();
     }
@@ -1265,12 +1984,18 @@ export function mountSessionStats(
   removeAllInjected();
   if (enableHover) {
     document.addEventListener('pointerover', onPointerOver, true);
+    window.addEventListener('resize', onWindowResize, { passive: true });
   }
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  tryBootstrap();
-  if (!store || (enableOverview && overviewHosts.size === 0)) {
-    discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
+  if (overviewEnabled || enableHover) {
+    tryBootstrap();
+    if (!store || (overviewEnabled && overviewPanels.size === 0)) {
+      discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
+    }
   }
 
-  return dispose;
+  return {
+    dispose,
+    setOverviewEnabled,
+    isOverviewEnabled: () => overviewEnabled,
+  };
 }

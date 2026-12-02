@@ -1,13 +1,17 @@
 import {
   RPC_DEFAULT_TIMEOUT_MS,
+  RPC_MAX_BINDING_CHUNK_CHARS,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
+  RPC_WALLPAPER_EVENT_CALLBACK,
+  type RpcChunkEnvelope,
   type RpcContract,
   type RpcMethod,
   type RpcResponseEnvelope,
   type UpdateStatusSnapshot,
 } from '../../shared/rpc.ts';
+import type { WallpaperStateSnapshot } from '../../shared/wallpaper.ts';
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -18,25 +22,42 @@ interface PendingRpc {
 type BridgeSendFn = (payload: string) => void;
 type BridgeRecvFn = (envelope: RpcResponseEnvelope) => void;
 type UpdateEventRecvFn = (status: UpdateStatusSnapshot | null) => void;
+type WallpaperEventRecvFn = (snapshot: WallpaperStateSnapshot) => void;
 
 type GlobalWithRpc = typeof globalThis & {
   [RPC_SEND_BINDING]?: BridgeSendFn;
   [RPC_RECV_CALLBACK]?: BridgeRecvFn;
   [RPC_UPDATE_EVENT_CALLBACK]?: UpdateEventRecvFn;
+  [RPC_WALLPAPER_EVENT_CALLBACK]?: WallpaperEventRecvFn;
 };
 
 const pending = new Map<number, PendingRpc>();
 const updateListeners = new Set<(status: UpdateStatusSnapshot | null) => void>();
+const wallpaperListeners = new Set<(snapshot: WallpaperStateSnapshot) => void>();
 let nextRequestId = 1;
 let activeReceiver: BridgeRecvFn | null = null;
 let activeUpdateReceiver: UpdateEventRecvFn | null = null;
+let activeWallpaperReceiver: WallpaperEventRecvFn | null = null;
 let latestUpdateStatus: UpdateStatusSnapshot | null = null;
+let latestWallpaperState: WallpaperStateSnapshot | null = null;
+let bootRpcAvailable: boolean | null = null;
 
 function notifyUpdateListeners(status: UpdateStatusSnapshot | null): void {
   latestUpdateStatus = status;
   for (const listener of Array.from(updateListeners)) {
     try {
       listener(status);
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+function notifyWallpaperListeners(snapshot: WallpaperStateSnapshot): void {
+  latestWallpaperState = snapshot;
+  for (const listener of Array.from(wallpaperListeners)) {
+    try {
+      listener(snapshot);
     } catch {
       // Isolate listener errors.
     }
@@ -60,6 +81,23 @@ export function subscribeUpdateStatus(
   };
 }
 
+export function getLatestWallpaperState(): WallpaperStateSnapshot | null {
+  return latestWallpaperState;
+}
+
+export function emitLocalWallpaperState(snapshot: WallpaperStateSnapshot): void {
+  notifyWallpaperListeners(snapshot);
+}
+
+export function subscribeWallpaperState(
+  listener: (snapshot: WallpaperStateSnapshot) => void
+): () => void {
+  wallpaperListeners.add(listener);
+  return () => {
+    wallpaperListeners.delete(listener);
+  };
+}
+
 function handleResponse(envelope: RpcResponseEnvelope): void {
   if (!envelope || typeof envelope.id !== 'number') return;
   const waiter = pending.get(envelope.id);
@@ -74,6 +112,7 @@ function handleResponse(envelope: RpcResponseEnvelope): void {
 }
 
 export function isDaemonRpcAvailable(): boolean {
+  if (bootRpcAvailable === false) return false;
   const g = globalThis as GlobalWithRpc;
   return typeof g[RPC_SEND_BINDING] === 'function';
 }
@@ -81,27 +120,49 @@ export function isDaemonRpcAvailable(): boolean {
 /**
  * Registers the response receiver on globalThis and returns a cleanup that aborts in-flight calls.
  */
-export function mountRpc(initialUpdateStatus: UpdateStatusSnapshot | null = null): () => void {
+export function mountRpc(
+  initialUpdateStatus: UpdateStatusSnapshot | null = null,
+  initialWallpaperState: WallpaperStateSnapshot | null = null,
+  rpcAvailable?: boolean
+): () => void {
   const g = globalThis as GlobalWithRpc;
+  bootRpcAvailable = typeof rpcAvailable === 'boolean' ? rpcAvailable : null;
+  if (bootRpcAvailable === false) {
+    try {
+      delete g[RPC_SEND_BINDING];
+    } catch {
+      // Ignore deletion failures in restricted environments.
+    }
+  }
   latestUpdateStatus = initialUpdateStatus;
+  latestWallpaperState = initialWallpaperState;
   const receiver: BridgeRecvFn = (envelope) => {
     handleResponse(envelope);
   };
   const updateReceiver: UpdateEventRecvFn = (status) => {
     notifyUpdateListeners(status ?? null);
   };
+  const wallpaperReceiver: WallpaperEventRecvFn = (snapshot) => {
+    if (snapshot && typeof snapshot === 'object') {
+      notifyWallpaperListeners(snapshot);
+    }
+  };
   activeReceiver = receiver;
   activeUpdateReceiver = updateReceiver;
+  activeWallpaperReceiver = wallpaperReceiver;
   g[RPC_RECV_CALLBACK] = receiver;
   g[RPC_UPDATE_EVENT_CALLBACK] = updateReceiver;
+  g[RPC_WALLPAPER_EVENT_CALLBACK] = wallpaperReceiver;
 
   return () => {
+    bootRpcAvailable = null;
     for (const [id, waiter] of pending) {
       pending.delete(id);
       clearTimeout(waiter.timer);
       waiter.reject(new Error('Daemon RPC client disposed'));
     }
     updateListeners.clear();
+    wallpaperListeners.clear();
     if (activeReceiver === receiver) {
       activeReceiver = null;
       if (g[RPC_RECV_CALLBACK] === receiver) {
@@ -112,6 +173,12 @@ export function mountRpc(initialUpdateStatus: UpdateStatusSnapshot | null = null
       activeUpdateReceiver = null;
       if (g[RPC_UPDATE_EVENT_CALLBACK] === updateReceiver) {
         delete g[RPC_UPDATE_EVENT_CALLBACK];
+      }
+    }
+    if (activeWallpaperReceiver === wallpaperReceiver) {
+      activeWallpaperReceiver = null;
+      if (g[RPC_WALLPAPER_EVENT_CALLBACK] === wallpaperReceiver) {
+        delete g[RPC_WALLPAPER_EVENT_CALLBACK];
       }
     }
   };
@@ -160,7 +227,25 @@ export function callDaemon<M extends RpcMethod>(
     });
 
     try {
-      send(JSON.stringify({ id, method, params }));
+      const serialized = JSON.stringify({ id, method, params });
+      if (serialized.length <= RPC_MAX_BINDING_CHUNK_CHARS) {
+        send(serialized);
+      } else {
+        const total = Math.ceil(serialized.length / RPC_MAX_BINDING_CHUNK_CHARS);
+        for (let seq = 0; seq < total; seq += 1) {
+          const chunk: RpcChunkEnvelope = {
+            __agtChunk: true,
+            id,
+            seq,
+            total,
+            data: serialized.slice(
+              seq * RPC_MAX_BINDING_CHUNK_CHARS,
+              (seq + 1) * RPC_MAX_BINDING_CHUNK_CHARS
+            ),
+          };
+          send(JSON.stringify(chunk));
+        }
+      }
     } catch (err) {
       if (pending.delete(id)) {
         clearTimeout(timer);

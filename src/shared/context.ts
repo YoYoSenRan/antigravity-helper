@@ -28,14 +28,25 @@ export interface SessionPerfSnapshot {
   cacheWarn: boolean;
 }
 
+export interface LatestInputCacheBreakdown {
+  cacheReadTokens: number;
+  freshInputTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  cacheHitPct: number;
+}
+
 export interface ContextSnapshot {
   usedTokens: number;
   maxTokens: number;
   remainingTokens: number;
   pct: number;
+  pctExact?: number;
   level: ContextLevel;
   compacted: boolean;
+  compactionCount?: number;
   categories: ContextCategoryBucket[];
+  latestInputCache?: LatestInputCacheBreakdown | null;
   perf?: SessionPerfSnapshot | null;
 }
 
@@ -103,6 +114,15 @@ export function formatTokenCount(tokens: number): string {
     return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
   }
   return String(n);
+}
+
+/**
+ * Formats a context percentage cleanly with 1 decimal place (integer at 0% and 100%).
+ */
+export function formatContextPct(pctExact: number): string {
+  if (!Number.isFinite(pctExact) || pctExact <= 0) return '0%';
+  if (pctExact >= 100) return '100%';
+  return `${pctExact.toFixed(1)}%`;
 }
 
 /**
@@ -404,12 +424,37 @@ export function aggregateTokenGroups(rawGroups: unknown): ContextCategoryBucket[
 }
 
 /**
+ * Extracts single-step cache reuse vs newly added input tokens from the latest modelUsage record.
+ */
+export function parseLatestInputCache(rawUsage: unknown): LatestInputCacheBreakdown | null {
+  if (!isRecord(rawUsage)) return null;
+  const input = parseNonNegInt(rawUsage.inputTokens);
+  const read =
+    rawUsage.cacheReadTokens === undefined ? 0 : parseNonNegInt(rawUsage.cacheReadTokens);
+  const write =
+    rawUsage.cacheWriteTokens === undefined ? 0 : parseNonNegInt(rawUsage.cacheWriteTokens);
+  if (input === null || read === null || write === null) return null;
+  const totalTokens = input + read + write;
+  if (totalTokens <= 0) return null;
+  const freshInputTokens = input + write;
+  const cacheHitPct = Math.max(0, Math.min(100, Math.round((read / totalTokens) * 1000) / 10));
+  return {
+    cacheReadTokens: read,
+    freshInputTokens,
+    cacheWriteTokens: write,
+    totalTokens,
+    cacheHitPct,
+  };
+}
+
+/**
  * Parses host AgentState.contextWindowUsage (optionally calibrated with latest modelUsage) into ContextSnapshot.
  */
 export function parseContextSnapshot(
   rawContextWindowUsage: unknown,
   latestModelUsage?: unknown,
-  perf: SessionPerfSnapshot | null = null
+  perf: SessionPerfSnapshot | null = null,
+  rawCompactionCount?: unknown
 ): ContextSnapshot | null {
   if (!isRecord(rawContextWindowUsage)) return null;
   const estUsed = parseNonNegInt(rawContextWindowUsage.estimatedTokensUsed);
@@ -417,24 +462,32 @@ export function parseContextSnapshot(
   if (estUsed === null || maxTokens === null || maxTokens <= 0) return null;
 
   const compacted = rawContextWindowUsage.estimatedAfterCompaction === true;
+  const parsedCompactionCount = parseNonNegInt(rawCompactionCount) ?? 0;
+  const compactionCount = Math.max(compacted ? 1 : 0, parsedCompactionCount);
   const calibrated = !compacted ? computeModelUsageContextTokens(latestModelUsage) : null;
   const cappedCalibrated = calibrated !== null ? Math.min(calibrated, maxTokens) : null;
   const usedTokens =
     cappedCalibrated !== null ? Math.max(estUsed, cappedCalibrated) : estUsed;
 
   const remainingTokens = Math.max(0, maxTokens - usedTokens);
-  const pct = Math.min(100, Math.round((usedTokens / maxTokens) * 100));
+  const ratioPct = Math.min(100, (usedTokens / maxTokens) * 100);
+  const pct = Math.min(100, Math.round(ratioPct));
+  const pctExact = Math.min(100, Math.round(ratioPct * 10) / 10);
   const level = classifyContextLevel(pct);
   const categories = aggregateTokenGroups(rawContextWindowUsage.tokenGroups);
+  const latestInputCache = !compacted ? parseLatestInputCache(latestModelUsage) : null;
 
   return {
     usedTokens,
     maxTokens,
     remainingTokens,
     pct,
+    pctExact,
     level,
     compacted,
+    compactionCount,
     categories,
+    latestInputCache,
     perf,
   };
 }

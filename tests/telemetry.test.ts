@@ -11,14 +11,19 @@ import {
   extractLiveConversationStatus,
   finalizeTelemetrySnapshot,
   formatClockHms,
+  formatCompactDurationSec,
   formatCostUsd,
   formatElapsedVerbose,
   formatTelemetryTokens,
   ingestGenMetadataRow,
+  mergeTimeIntervalsMs,
   parseGenMetadataBlob,
   parseStepMetadataTimestampMs,
+  parseStepMetadataTiming,
   parseUserStepPayload,
   resolveModelPricing,
+  resolveToolExecutionInterval,
+  sumTimeIntervalsSec,
 } from '../src/shared/telemetry.ts';
 
 function encodeVarint(value: number | bigint): number[] {
@@ -74,6 +79,7 @@ function makeGenMetadataBlob(opts: {
   ttftSec?: number;
   streamSec?: number;
   giantPromptBytes?: number;
+  lastStepIndex?: number;
 }): Uint8Array {
   const usageParts: Uint8Array[] = [
     pbVarintField(1, opts.modelNum ?? 1535),
@@ -109,6 +115,14 @@ function makeGenMetadataBlob(opts: {
     chatModelParts.push(pbBytesField(12, concatBytes(pbVarintField(1, sec), pbVarintField(2, nanos))));
   }
   chatModelParts.push(pbStringField(19, opts.modelId));
+  if (opts.lastStepIndex !== undefined) {
+    chatModelParts.push(
+      pbBytesField(
+        20,
+        concatBytes(pbStringField(1, 'last_step_index'), pbStringField(2, String(opts.lastStepIndex)))
+      )
+    );
+  }
   chatModelParts.push(pbStringField(21, opts.modelLabel));
 
   return pbBytesField(1, concatBytes(...chatModelParts));
@@ -222,13 +236,29 @@ test('accumulator deduplicates responses, filters sub-threshold stream durations
   assert.equal(snap.avgTps, 200);
   assert.equal(snap.avgTtftSec, 5);
   assert.equal(snap.costEstimated, true);
-  // 0.11M * $2 + 0.99M * $0.2 + 0.0021M * $12 = 0.22 + 0.198 + 0.0252 = 0.4432
-  assert.ok(Math.abs((snap.estimatedCostUsd ?? 0) - 0.4432) < 1e-4);
+  assert.equal(snap.longContextRequests, 1);
+  // r1 (1.0M total input > 200K -> $4/$18/$0.4): 0.1*4 + 0.9*0.4 + 0.002*18 = 0.796
+  // r2Tiny (100K total input <= 200K -> $2/$12/$0.2): 0.01*2 + 0.09*0.2 + 0.0001*12 = 0.0392
+  assert.ok(Math.abs((snap.estimatedCostUsd ?? 0) - 0.8352) < 1e-4);
 });
 
-test('resolveModelPricing covers Gemini, Claude, GPT, and returns null for unknown models', () => {
-  assert.equal(resolveModelPricing('gemini-4-neon', 'Gemini 4 Neon (XHigh)')?.inputPerM, 2.0);
-  assert.equal(resolveModelPricing('gemini-4-hydrogen', 'Gemini 4 Hydrogen (High)')?.inputPerM, 0.5);
+test('resolveModelPricing covers Gemini (>200K tiers), Claude, GPT, and returns null for unknown models', () => {
+  const neon = resolveModelPricing('gemini-4-neon', 'Gemini 4 Neon (XHigh)');
+  assert.equal(neon?.inputPerM, 2.0);
+  assert.equal(neon?.longContext?.thresholdTokens, 200_000);
+  assert.equal(neon?.longContext?.inputPerM, 4.0);
+  assert.equal(neon?.longContext?.outputPerM, 18.0);
+  assert.equal(neon?.longContext?.cacheReadPerM, 0.4);
+
+  const pro25 = resolveModelPricing('gemini-2.5-pro', 'Gemini 2.5 Pro');
+  assert.equal(pro25?.inputPerM, 1.25);
+  assert.equal(pro25?.longContext?.inputPerM, 2.5);
+  assert.equal(pro25?.longContext?.outputPerM, 15.0);
+
+  const hydro = resolveModelPricing('gemini-4-hydrogen', 'Gemini 4 Hydrogen (High)');
+  assert.equal(hydro?.inputPerM, 0.5);
+  assert.equal(hydro?.longContext, undefined);
+
   assert.equal(resolveModelPricing('claude-opus-5-5-high', 'Claude Opus 5.5 (High)')?.inputPerM, 5.0);
   assert.equal(resolveModelPricing('claude-sonnet-4-5', 'Claude Sonnet 4.5')?.inputPerM, 3.0);
   assert.equal(resolveModelPricing('unknown-model-xyz', ''), null);
@@ -424,6 +454,278 @@ test('createConversationTelemetryReader reads SQLite incrementally and validates
     assert.equal(second.snapshot.cacheReadTokens, 47000);
     assert.equal(second.snapshot.outputTokens, 2000);
     assert.equal(second.snapshot.lastUserMessage, '最新一条用户输入');
+  } finally {
+    reader.clear();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createConversationTelemetryReader aggregates multi-DB quota usage by time window and model pool', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-quota-usage-test-'));
+  const reader = createConversationTelemetryReader();
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nowMs = nowSec * 1000;
+    const cidA = '11111111-1111-4111-8111-111111111111';
+    const cidB = '22222222-2222-4222-8222-222222222222';
+    const dbAPath = path.join(dir, `${cidA}.db`);
+    const dbBPath = path.join(dir, `${cidB}.db`);
+
+    const initDb = (p: string) => {
+      const db = new DatabaseSync(p);
+      db.exec(`
+        CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);
+        CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      `);
+      return db;
+    };
+
+    const tsMeta = (sec: number) =>
+      pbBytesField(1, concatBytes(pbVarintField(1, sec), pbVarintField(2, 0)));
+
+    // DB A: 1 old Gemini row (10h ago), 1 recent Gemini row (1h ago, >200K), 1 recent Claude row (30m ago)
+    const dbA = initDb(dbAPath);
+    dbA.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(0, 14, tsMeta(nowSec - 10 * 3600));
+    dbA.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(1, 14, tsMeta(nowSec - 3600));
+    dbA.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(2, 14, tsMeta(nowSec - 1800));
+
+    const oldGem = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon (XHigh)',
+      inputTokens: 50_000,
+      outputTokens: 1_000,
+      cacheReadTokens: 50_000,
+      responseId: 'a-old',
+      lastStepIndex: 0,
+    });
+    const recentGem = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon (XHigh)',
+      inputTokens: 50_000,
+      outputTokens: 2_000,
+      cacheReadTokens: 250_000, // 300K total input -> >200K tier!
+      responseId: 'a-gem',
+      lastStepIndex: 1,
+    });
+    const recentClaude = makeGenMetadataBlob({
+      modelId: 'claude-opus-5-5-high',
+      modelLabel: 'Claude Opus 5.5 (High)',
+      inputTokens: 100_000,
+      outputTokens: 2_000,
+      cacheReadTokens: 100_000,
+      responseId: 'a-cla',
+      lastStepIndex: 2,
+    });
+    dbA.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, oldGem, oldGem.length);
+    dbA.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(1, recentGem, recentGem.length);
+    dbA.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(2, recentClaude, recentClaude.length);
+    dbA.close();
+
+    // DB B: 1 recent Gemini Hydrogen row (2h ago)
+    const dbB = initDb(dbBPath);
+    dbB.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(0, 14, tsMeta(nowSec - 2 * 3600));
+    const hydro = makeGenMetadataBlob({
+      modelId: 'gemini-4-hydrogen',
+      modelLabel: 'Gemini 4 Hydrogen (High)',
+      inputTokens: 20_000,
+      outputTokens: 1_000,
+      cacheReadTokens: 80_000,
+      responseId: 'b-hydro',
+      lastStepIndex: 0,
+    });
+    dbB.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, hydro, hydro.length);
+    dbB.close();
+
+    const windows = [
+      { key: 'gem-5h', pool: 'gemini' as const, startMs: nowMs - 5 * 3600_000, endMs: nowMs + 60_000 },
+      { key: 'gem-7d', pool: 'gemini' as const, startMs: nowMs - 7 * 86400_000, endMs: nowMs + 60_000 },
+      { key: 'cla-7d', pool: 'third_party' as const, startMs: nowMs - 7 * 86400_000, endMs: nowMs + 60_000 },
+    ];
+
+    const res1 = await reader.readQuotaUsage(windows, dir);
+    assert.equal(res1.ok, true);
+    assert.ok(res1.snapshot);
+    assert.equal(res1.snapshot.scannedDbCount, 2);
+
+    // gem-5h excludes oldGem (10h ago), includes recentGem + hydro
+    const g5 = res1.snapshot.buckets['gem-5h'];
+    assert.equal(g5.requestCount, 2);
+    assert.equal(g5.longContextRequests, 1);
+    assert.equal(g5.totalTokens, 403_000);
+    // recentGem (>200K: 0.05*4 + 0.25*0.4 + 0.002*18 = 0.336) + hydro (0.02*0.5 + 0.08*0.05 + 0.001*3 = 0.017) = 0.353
+    assert.ok(Math.abs(g5.estimatedCostUsd - 0.353) < 1e-4);
+
+    // gem-7d includes all 3 Gemini rows
+    assert.equal(res1.snapshot.buckets['gem-7d'].requestCount, 3);
+
+    // cla-7d includes only Claude row
+    const c7 = res1.snapshot.buckets['cla-7d'];
+    assert.equal(c7.requestCount, 1);
+    // 0.1*5 + 0.1*0.5 + 0.002*25 = 0.60
+    assert.ok(Math.abs(c7.estimatedCostUsd - 0.6) < 1e-4);
+
+    // Warm cache hit returns identical totals
+    const res2 = await reader.readQuotaUsage(windows, dir);
+    assert.equal(res2.ok, true);
+    assert.equal(res2.snapshot?.buckets['gem-5h'].requestCount, 2);
+
+    // Invalid empty windows rejected cleanly
+    const bad = await reader.readQuotaUsage([], dir);
+    assert.equal(bad.ok, false);
+  } finally {
+    reader.clear();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('telemetry timing helpers merge parallel tool intervals and format compact durations', () => {
+  const pbTs = (sec: number, nanos = 0) =>
+    concatBytes(pbVarintField(1, sec), pbVarintField(2, nanos));
+  const stepMeta = concatBytes(
+    pbBytesField(1, pbTs(1796200000, 0)),
+    pbBytesField(7, pbTs(1796200001, 0)),
+    pbBytesField(32, pbTs(1796200002, 0)),
+    pbBytesField(8, pbTs(1796200007, 500_000_000))
+  );
+  const timing = parseStepMetadataTiming(stepMeta);
+  assert.ok(timing);
+  assert.equal(timing.createdAtMs, 1796200000000);
+  assert.equal(timing.startedAtMs, 1796200002000);
+  assert.equal(timing.completedAtMs, 1796200007500);
+
+  const iv = resolveToolExecutionInterval(timing);
+  assert.deepEqual(iv, { startMs: 1796200002000, endMs: 1796200007500 });
+
+  // Overlapping parallel tool calls [1000..6000] and [3000..8000] merge to [1000..8000] (7s), plus [10000..12000] (2s) = 9s
+  const merged = mergeTimeIntervalsMs([
+    { startMs: 3000, endMs: 8000 },
+    { startMs: 10000, endMs: 12000 },
+    { startMs: 1000, endMs: 6000 },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(sumTimeIntervalsSec(merged), 9);
+
+  assert.equal(formatCompactDurationSec(1.24, true), '1.2秒');
+  assert.equal(formatCompactDurationSec(45.2, true), '45秒');
+  assert.equal(formatCompactDurationSec(252, true), '4分12秒');
+  assert.equal(formatCompactDurationSec(68, true), '1分08秒');
+  assert.equal(formatCompactDurationSec(252, false), '4m 12s');
+  assert.equal(formatCompactDurationSec(0, true), '--');
+});
+
+test('SQLite telemetry reader computes turnCount, stepCount, peak/latest TPS, speedHistory, modelTimeSec, and merged toolTimeSec', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-telemetry-rich-'));
+  const reader = createConversationTelemetryReader();
+  const cid = '33333333-3333-4333-8333-333333333333';
+  const dbPath = path.join(dir, `${cid}.db`);
+
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+    `);
+
+    const pbTs = (sec: number) => concatBytes(pbVarintField(1, sec), pbVarintField(2, 0));
+    const userMeta = (sec: number) => pbBytesField(1, pbTs(sec));
+    const toolMeta = (startSec: number, endSec?: number) => {
+      const parts = [pbBytesField(1, pbTs(startSec)), pbBytesField(32, pbTs(startSec))];
+      if (endSec !== undefined) parts.push(pbBytesField(8, pbTs(endSec)));
+      return concatBytes(...parts);
+    };
+
+    // 2 user turns, 2 planner steps, 3 tool steps (two overlapping [1010..1015] & [1012..1018] => 8s, plus 1 pending tool)
+    db.prepare('INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)').run(
+      0,
+      14,
+      userMeta(1796201000),
+      pbBytesField(19, pbStringField(2, '第一轮'))
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(
+      1,
+      15,
+      userMeta(1796201008)
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(
+      2,
+      132,
+      toolMeta(1796201010, 1796201015)
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(
+      3,
+      132,
+      toolMeta(1796201012, 1796201018)
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)').run(
+      4,
+      14,
+      userMeta(1796201020),
+      pbBytesField(19, pbStringField(2, '第二轮'))
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(
+      5,
+      15,
+      userMeta(1796201032)
+    );
+    // In-flight tool step without completedAt yet
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(
+      6,
+      132,
+      toolMeta(1796201033)
+    );
+
+    const g0 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon (XHigh)',
+      inputTokens: 1000,
+      outputTokens: 600,
+      cacheReadTokens: 9000,
+      responseId: 'rich-0',
+      ttftSec: 2,
+      streamSec: 5, // 120 tok/s
+      lastStepIndex: 1,
+    });
+    const g1 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon (XHigh)',
+      inputTokens: 1000,
+      outputTokens: 800,
+      cacheReadTokens: 19000,
+      responseId: 'rich-1',
+      ttftSec: 3,
+      streamSec: 10, // 80 tok/s
+      lastStepIndex: 5,
+    });
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, g0, g0.length);
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(1, g1, g1.length);
+
+    const r1 = await reader.read(cid, dir);
+    assert.equal(r1.ok, true);
+    assert.ok(r1.snapshot);
+    assert.equal(r1.snapshot.turnCount, 2);
+    assert.equal(r1.snapshot.stepCount, 7);
+    assert.equal(r1.snapshot.peakTps, 120);
+    assert.equal(r1.snapshot.latestTps, 80);
+    assert.equal(r1.snapshot.modelTimeSec, 20); // (2+5) + (3+10)
+    assert.equal(r1.snapshot.toolTimeSec, 8); // merged [10..15] + [12..18]
+    assert.equal(r1.snapshot.speedHistory?.length, 2);
+    assert.equal(r1.snapshot.speedHistory?.[0]?.seq, 1);
+    assert.equal(r1.snapshot.speedHistory?.[0]?.tps, 120);
+    assert.equal(r1.snapshot.speedHistory?.[0]?.timestampMs, 1796201008000);
+    assert.equal(r1.snapshot.speedHistory?.[1]?.tps, 80);
+
+    // Complete pending tool step #6 (4 seconds duration) and verify incremental re-check picks it up
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 6').run(toolMeta(1796201033, 1796201037));
+    db.close();
+    const future = new Date(Date.now() + 3000);
+    fs.utimesSync(dbPath, future, future);
+
+    const r2 = await reader.read(cid, dir);
+    assert.equal(r2.ok, true);
+    assert.equal(r2.snapshot?.toolTimeSec, 12); // 8s + 4s
+    assert.equal(r2.snapshot?.turnCount, 2);
+    assert.equal(r2.snapshot?.stepCount, 7);
   } finally {
     reader.clear();
     fs.rmSync(dir, { recursive: true, force: true });

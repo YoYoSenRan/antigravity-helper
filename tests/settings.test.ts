@@ -31,6 +31,12 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(en.navGroupTitle, 'Plugins');
   assert.equal(en.navItemLabel, 'Antigravity Theme');
   assert.equal(en.themeModes.auto, 'Auto');
+  assert.equal(en.wallpaperScopes.chat, 'Conversation');
+  assert.equal(en.wallpaperFits.cover, 'Cover');
+  assert.equal(en.wallpaperFits.fill, 'Stretch');
+  assert.equal(en.wallpaperFits.tile, 'Tile');
+  assert.equal(en.wallpaperFits.none, 'Center');
+  assert.ok(en.wallpaperErrors['unsupported-format'].length > 0);
   assert.equal(en.updateCheckIntervals['24h'], 'Daily');
   assert.ok(en.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(en.statusUpToDate('0.2.0').includes('0.2.0'));
@@ -41,6 +47,12 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.navGroupTitle, '插件');
   assert.equal(zh.navItemLabel, 'Antigravity 主题');
   assert.equal(zh.themeModes.auto, '自动');
+  assert.equal(zh.wallpaperScopes.chat, '仅会话区');
+  assert.equal(zh.wallpaperFits.cover, '铺满');
+  assert.equal(zh.wallpaperFits.fill, '拉伸');
+  assert.equal(zh.wallpaperFits.tile, '平铺');
+  assert.equal(zh.wallpaperFits.none, '原寸');
+  assert.ok(zh.wallpaperErrors['unsupported-format'].length > 0);
   assert.equal(zh.updateCheckIntervals['24h'], '每天');
   assert.ok(zh.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(zh.statusUpToDate('0.2.0').includes('0.2.0'));

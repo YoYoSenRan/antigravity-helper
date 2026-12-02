@@ -18,12 +18,34 @@ import {
   type SettingsStrings,
 } from '../../shared/settings.ts';
 import {
+  DEFAULT_WALLPAPER_CONFIG,
+  formatWallpaperBytes,
+  getMaxWallpaperBytesForExt,
+  isDefaultWallpaperVisualParams,
+  normalizeWallpaperConfig,
+  resolveAllowedWallpaperExt,
+  WALLPAPER_ACCEPT_ATTR,
+  WALLPAPER_FITS,
+  WALLPAPER_LIMITS,
+  WALLPAPER_MIME_BY_EXT,
+  WALLPAPER_SCOPES,
+  type WallpaperConfig,
+  type WallpaperErrorCode,
+  type WallpaperFit,
+  type WallpaperMeta,
+  type WallpaperScope,
+} from '../../shared/wallpaper.ts';
+import {
   callDaemon,
   emitLocalUpdateStatus,
+  emitLocalWallpaperState,
   getLatestUpdateStatus,
+  getLatestWallpaperState,
   isDaemonRpcAvailable,
   subscribeUpdateStatus,
+  subscribeWallpaperState,
 } from '../host/rpc.ts';
+import { seedWallpaperBlobCache, type WallpaperHandle } from './wallpaper.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
 export const SETTINGS_NAV_BTN_ID = 'agt-settings-nav-btn';
@@ -41,6 +63,7 @@ declare global {
 
 export interface MountSettingsOptions {
   generation?: number;
+  wallpaper?: WallpaperHandle | null;
 }
 
 type UpdateBusyPhase = 'idle' | 'checking' | 'applying' | 'rollingBack';
@@ -51,15 +74,191 @@ interface SettingsRuntimeState {
   backupVersion: string | null;
   metaLoadState: 'idle' | 'loading' | 'loaded' | 'failed';
   saving: boolean;
-  saveIndicator: 'idle' | 'saving' | 'saved';
+  saveIndicator: 'idle' | 'preview' | 'saving' | 'saved';
   errorBanner: string;
   updatePhase: UpdateBusyPhase;
   updateStatus: UpdateStatusSnapshot | null;
   updateStatusText: string;
   updateStatusTone: 'neutral' | 'ok' | 'warn' | 'error';
+  wallpaperMedia: WallpaperMeta | null;
+  wallpaperPreviewUrl: string;
+  wallpaperTone: 'light' | 'dark';
+  wallpaperHole: boolean;
+  wallpaperUploading: boolean;
+  wallpaperError: string;
   advancedOpen: boolean;
   cdpPortDraft: string;
   cdpPathDraft: string;
+}
+
+interface PreparedWallpaperUpload {
+  filename: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  base64: string;
+  localBlobUrl: string;
+  dataUrl?: string;
+}
+
+function isAnimatedWebpHeader(buf: Uint8Array): boolean {
+  if (buf.length < 30) return false;
+  // RIFF....WEBP + VP8X chunk with animation flag (bit 1 of byte 20) or ANIM chunk inside first 128 bytes.
+  const ascii = (start: number, len: number) => {
+    let s = '';
+    for (let i = 0; i < len && start + i < buf.length; i += 1) {
+      s += String.fromCharCode(buf[start + i]);
+    }
+    return s;
+  };
+  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WEBP') return false;
+  if (ascii(12, 4) === 'VP8X' && (buf[20] & 0x02) !== 0) return true;
+  const limit = Math.min(buf.length - 4, 128);
+  for (let i = 12; i <= limit; i += 1) {
+    if (buf[i] === 0x41 && buf[i + 1] === 0x4e && buf[i + 2] === 0x49 && buf[i + 3] === 0x4d) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      if (comma < 0) {
+        reject(new Error('Failed to read image data'));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function loadImageDimensions(url: string): Promise<{ img: HTMLImageElement; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        reject(new Error('Invalid image dimensions'));
+        return;
+      }
+      resolve({ img, width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => reject(new Error('Image decode failed'));
+    img.src = url;
+  });
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function prepareWallpaperUpload(
+  file: File
+): Promise<{ ok: true; data: PreparedWallpaperUpload } | { ok: false; code: WallpaperErrorCode }> {
+  const ext = resolveAllowedWallpaperExt(file.name, file.type);
+  if (!ext) {
+    return { ok: false, code: 'unsupported-format' };
+  }
+  if (!file.size || file.size <= 0) {
+    return { ok: false, code: 'empty-file' };
+  }
+  const maxBytes = getMaxWallpaperBytesForExt(ext);
+  if (file.size > maxBytes) {
+    return { ok: false, code: 'file-too-large' };
+  }
+
+  let isAnimated = ext === '.gif';
+  if (ext === '.webp') {
+    try {
+      const headBuf = new Uint8Array(await file.slice(0, 128).arrayBuffer());
+      isAnimated = isAnimatedWebpHeader(headBuf);
+    } catch {
+      // Ignore probe error and treat as static WebP.
+    }
+  }
+
+  let rawUrl = '';
+  try {
+    rawUrl = URL.createObjectURL(file);
+    const { img, width, height } = await loadImageDimensions(rawUrl);
+
+    let finalBlob: Blob = file;
+    let finalWidth = width;
+    let finalHeight = height;
+    let finalFilename = file.name;
+    let finalMime = WALLPAPER_MIME_BY_EXT[ext];
+    let finalBlobUrl = rawUrl;
+
+    // Downsample oversized static images on canvas to cap GPU texture memory & speed up RPC transfer.
+    const maxEdge = Math.max(width, height);
+    if (!isAnimated && maxEdge > WALLPAPER_LIMITS.maxStaticEdgePx) {
+      const scale = WALLPAPER_LIMITS.maxStaticEdgePx / maxEdge;
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const preferredMime = ext === '.png' ? 'image/webp' : finalMime;
+        let scaledBlob = await canvasToBlob(canvas, preferredMime, 0.9);
+        if (!scaledBlob && preferredMime !== 'image/png') {
+          scaledBlob = await canvasToBlob(canvas, 'image/png');
+        }
+        if (scaledBlob && scaledBlob.size > 0 && scaledBlob.size <= WALLPAPER_LIMITS.maxBytes) {
+          finalBlob = scaledBlob;
+          finalWidth = targetW;
+          finalHeight = targetH;
+          finalMime = scaledBlob.type || 'image/webp';
+          const baseNoExt = file.name.replace(/\.[^.]+$/, '') || 'wallpaper';
+          const nextExt = finalMime === 'image/png' ? '.png' : finalMime === 'image/jpeg' ? '.jpg' : '.webp';
+          finalFilename = `${baseNoExt}${nextExt}`;
+          URL.revokeObjectURL(rawUrl);
+          rawUrl = '';
+          finalBlobUrl = URL.createObjectURL(finalBlob);
+        }
+      }
+    }
+
+    const base64 = await blobToBase64(finalBlob);
+    const dataUrl =
+      finalBlob.size <= 4 * 1024 * 1024 ? `data:${finalMime};base64,${base64}` : undefined;
+
+    return {
+      ok: true,
+      data: {
+        filename: finalFilename,
+        mimeType: finalMime,
+        width: finalWidth,
+        height: finalHeight,
+        base64,
+        localBlobUrl: finalBlobUrl,
+        dataUrl,
+      },
+    };
+  } catch {
+    if (rawUrl) {
+      try {
+        URL.revokeObjectURL(rawUrl);
+      } catch {}
+    }
+    return { ok: false, code: 'decode-failed' };
+  }
 }
 
 function escHtml(value: string): string {
@@ -142,8 +341,16 @@ function renderSwitchRowHtml(opts: {
 export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOptions = {}): () => void {
   const persisted = globalThis.__AGT_SETTINGS_UI_STATE__;
   const initialUpdateStatus = getLatestUpdateStatus();
+  const initialWpSnap = opts.wallpaper?.getSnapshot() ?? null;
+  const initialRpcWp = getLatestWallpaperState();
+  const seededConfig = structuredClone(initialConfig);
+  if (initialWpSnap?.config) {
+    seededConfig.wallpaper = normalizeWallpaperConfig(initialWpSnap.config);
+  } else if (initialRpcWp?.config) {
+    seededConfig.wallpaper = normalizeWallpaperConfig(initialRpcWp.config);
+  }
   const state: SettingsRuntimeState = {
-    config: structuredClone(initialConfig),
+    config: seededConfig,
     version: initialUpdateStatus?.currentVersion ?? null,
     backupVersion: null,
     metaLoadState: 'idle',
@@ -154,6 +361,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     updateStatus: initialUpdateStatus,
     updateStatusText: '',
     updateStatusTone: 'neutral',
+    wallpaperMedia: initialWpSnap?.media ?? initialRpcWp?.media ?? null,
+    wallpaperPreviewUrl: initialWpSnap?.previewUrl ?? '',
+    wallpaperTone: initialWpSnap?.tone ?? 'dark',
+    wallpaperHole: initialWpSnap?.holeActive ?? false,
+    wallpaperUploading: false,
+    wallpaperError: '',
     advancedOpen: Boolean(persisted?.advancedOpen),
     cdpPortDraft: String(initialConfig.cdp.fallbackPort),
     cdpPathDraft: initialConfig.cdp.portFile,
@@ -161,6 +374,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
   let disposed = false;
   let isActive = false;
+  let isDraggingWallpaperSlider = false;
+  let configOpSeq = 0;
+  let wallpaperOpSeq = 0;
+  let wallpaperPendingOps = 0;
+  let wallpaperSliderTimer: ReturnType<typeof setTimeout> | null = null;
+  let wpFileInput: HTMLInputElement | null = null;
   let currentSidebar: HTMLElement | null = null;
   let currentRightCol: HTMLElement | null = null;
   let currentSearchInput: HTMLInputElement | null = null;
@@ -302,11 +521,175 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.updatePhase === 'rollingBack' ? s.rollingBackBtn : s.rollbackBtn;
 
     const savePillText =
-      state.saveIndicator === 'saving'
-        ? s.savingHint
-        : state.saveIndicator === 'saved'
-          ? s.savedHint
-          : '';
+      state.saveIndicator === 'preview'
+        ? s.wallpaperPreviewingHint
+        : state.saveIndicator === 'saving'
+          ? s.savingHint
+          : state.saveIndicator === 'saved'
+            ? s.savedHint
+            : '';
+
+    const wpCfg = cfg.wallpaper;
+    const wpMedia = state.wallpaperMedia;
+    const wpSubDisabled = controlsDisabled || state.wallpaperUploading || !wpMedia;
+    const wpOpacityPct = Math.round(wpCfg.opacity * 100);
+    const wpScrimPct = Math.round(wpCfg.scrim * 100);
+    const wpPreviewStyle =
+      `--agt-wp-opacity:${wpCfg.opacity};` +
+      `--agt-wp-filter:${wpCfg.blurPx > 0 ? `blur(${wpCfg.blurPx}px)` : 'none'};` +
+      `--agt-wp-fit:${wpCfg.fit === 'tile' ? 'cover' : wpCfg.fit};` +
+      `--agt-wp-scrim:${wpCfg.scrim};`;
+    const wpPreviewTileStyle =
+      wpCfg.fit === 'tile' && state.wallpaperPreviewUrl
+        ? `background-image:url('${escHtml(state.wallpaperPreviewUrl.replace(/['\\]/g, '\\$&'))}');`
+        : '';
+    const wpCanPeek = Boolean(opts.wallpaper?.canPeekModal(paneEl));
+    const wpIsDefault = isDefaultWallpaperVisualParams(wpCfg);
+    const wpMetaSummary = wpMedia
+      ? [
+          wpMedia.width && wpMedia.height ? `${wpMedia.width} × ${wpMedia.height}` : '',
+          formatWallpaperBytes(wpMedia.bytes),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
+
+    const wpScopeButtons = WALLPAPER_SCOPES.map((scope) => {
+      const selected = wpCfg.scope === scope;
+      return (
+        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-scope="${scope}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
+        `${escHtml(s.wallpaperScopes[scope])}</button>`
+      );
+    }).join('');
+
+    const wpFitButtons = WALLPAPER_FITS.map((fit) => {
+      const selected = wpCfg.fit === fit;
+      return (
+        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-fit="${fit}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
+        `${escHtml(s.wallpaperFits[fit])}</button>`
+      );
+    }).join('');
+
+    const wpHolePillHtml =
+      wpCfg.enabled && wpMedia && state.wallpaperHole
+        ? `<span class="agt-s-update-pill" data-tone="warn">${escHtml(s.wallpaperHoleBadge)}</span>`
+        : '';
+
+    const wpBodyHtml = wpCfg.enabled
+      ? `<div class="agt-s-wp-block">` +
+        (wpMedia
+          ? `<div class="agt-s-wp-preview agt-s-wp-drop-target" data-tone="${state.wallpaperTone}" data-fit="${wpCfg.fit}" data-drag="false" style="${wpPreviewStyle}">` +
+            (state.wallpaperPreviewUrl
+              ? `<img class="agt-s-wp-preview-img" src="${escHtml(state.wallpaperPreviewUrl)}" alt="" draggable="false" />` +
+                `<div class="agt-s-wp-preview-tile" aria-hidden="true"${
+                  wpPreviewTileStyle ? ` style="${wpPreviewTileStyle}"` : ''
+                }></div>`
+              : '') +
+            `<div class="agt-s-wp-preview-scrim" aria-hidden="true"></div>` +
+            `<div class="agt-s-wp-preview-content">` +
+            `<div class="agt-s-wp-preview-top">` +
+            `<span class="agt-s-wp-preview-badge">${escHtml(s.wallpaperPreviewBadge)}</span>` +
+            (wpCanPeek
+              ? `<button type="button" class="agt-s-btn agt-s-wp-peek-btn" data-agt-cmd="wp-peek">${escHtml(
+                  s.wallpaperPeekBtn
+                )}</button>`
+              : '') +
+            `</div>` +
+            `<div class="agt-s-wp-preview-mock">` +
+            `<div class="agt-s-wp-mock-bubble-row"><span class="agt-s-wp-mock-bubble">${escHtml(
+              s.wallpaperPreviewBubble
+            )}</span></div>` +
+            `<div class="agt-s-wp-mock-prose">${escHtml(s.wallpaperPreviewProse)}</div>` +
+            `<div class="agt-s-wp-mock-code">const opacity = ${wpCfg.opacity.toFixed(2)};</div>` +
+            `</div>` +
+            `</div>` +
+            `</div>` +
+            `<div class="agt-s-wp-filebar">` +
+            `<div class="agt-s-wp-filemeta">` +
+            `<span class="agt-s-wp-filename">${escHtml(wpMedia.filename)}</span>` +
+            `<span class="agt-s-wp-filesub">${escHtml(
+              state.wallpaperUploading ? s.wallpaperUploadingHint : wpMetaSummary
+            )}</span>` +
+            `</div>` +
+            `<div class="agt-s-row-control">` +
+            `<button type="button" class="agt-s-btn" data-agt-cmd="wp-pick"${
+              controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
+            }>${escHtml(s.wallpaperReplaceBtn)}</button>` +
+            `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-clear"${
+              controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
+            }>${escHtml(s.wallpaperClearBtn)}</button>` +
+            `</div>` +
+            `</div>`
+          : `<div class="agt-s-wp-dropzone agt-s-wp-drop-target" data-agt-cmd="wp-pick" data-drag="false" role="button" tabindex="0"${
+              controlsDisabled || state.wallpaperUploading ? ' data-disabled="true"' : ''
+            }>` +
+            `<span class="agt-s-wp-drop-title">${escHtml(
+              state.wallpaperUploading ? s.wallpaperUploadingHint : s.wallpaperDropTitle
+            )}</span>` +
+            `<span class="agt-s-wp-drop-hint" data-default-hint="${escHtml(s.wallpaperDropHint)}" data-drag-hint="${escHtml(
+              s.wallpaperDropActive
+            )}">${escHtml(s.wallpaperDropHint)}</span>` +
+            `</div>`) +
+        (state.wallpaperError
+          ? `<div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div>`
+          : '') +
+        `</div>` +
+        `<div class="agt-s-row"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-wp-scope">${escHtml(s.wallpaperScopeLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.wallpaperScopeDescs[wpCfg.scope])}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-scope">${wpScopeButtons}</div></div>` +
+        `</div>` +
+        `<div class="agt-s-row agt-s-row-wrap"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-wp-fit">${escHtml(s.wallpaperFitLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.wallpaperFitDescs[wpCfg.fit])}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-fit">${wpFitButtons}</div></div>` +
+        `</div>` +
+        `<div class="agt-s-wp-sliders"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-wp-slider-item">` +
+        `<div class="agt-s-wp-slider-head">` +
+        `<label class="agt-s-row-label" for="agt-s-wp-opacity">${escHtml(s.wallpaperOpacityLabel)}</label>` +
+        `<span class="agt-s-wp-slider-val" data-agt-wp-val="opacity">${wpOpacityPct}%</span>` +
+        `</div>` +
+        `<input id="agt-s-wp-opacity" class="agt-s-range" type="range" data-agt-wp-slider="opacity" min="${Math.round(
+          WALLPAPER_LIMITS.opacityMin * 100
+        )}" max="${Math.round(WALLPAPER_LIMITS.opacityMax * 100)}" step="1" value="${wpOpacityPct}"${
+          wpSubDisabled ? ' disabled' : ''
+        } />` +
+        `</div>` +
+        `<div class="agt-s-wp-slider-item">` +
+        `<div class="agt-s-wp-slider-head">` +
+        `<label class="agt-s-row-label" for="agt-s-wp-blur">${escHtml(s.wallpaperBlurLabel)}</label>` +
+        `<span class="agt-s-wp-slider-val" data-agt-wp-val="blurPx">${wpCfg.blurPx}px</span>` +
+        `</div>` +
+        `<input id="agt-s-wp-blur" class="agt-s-range" type="range" data-agt-wp-slider="blurPx" min="${WALLPAPER_LIMITS.blurMin}" max="${WALLPAPER_LIMITS.blurMax}" step="1" value="${wpCfg.blurPx}"${
+          wpSubDisabled ? ' disabled' : ''
+        } />` +
+        `</div>` +
+        `<div class="agt-s-wp-slider-item">` +
+        `<div class="agt-s-wp-slider-head">` +
+        `<label class="agt-s-row-label" for="agt-s-wp-scrim">${escHtml(s.wallpaperScrimLabel)}</label>` +
+        `<span class="agt-s-wp-slider-val" data-agt-wp-val="scrim">${wpScrimPct}%</span>` +
+        `</div>` +
+        `<input id="agt-s-wp-scrim" class="agt-s-range" type="range" data-agt-wp-slider="scrim" min="${Math.round(
+          WALLPAPER_LIMITS.scrimMin * 100
+        )}" max="${Math.round(WALLPAPER_LIMITS.scrimMax * 100)}" step="1" value="${wpScrimPct}"${
+          wpSubDisabled ? ' disabled' : ''
+        } />` +
+        `</div>` +
+        `<div class="agt-s-wp-slider-footer">` +
+        `<span class="agt-s-row-desc">${escHtml(s.wallpaperSliderHint)}</span>` +
+        `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-reset"${
+          wpSubDisabled || wpIsDefault ? ' disabled' : ''
+        }>${escHtml(s.wallpaperResetBtn)}</button>` +
+        `</div>` +
+        `</div>`
+      : '';
 
     paneEl.innerHTML =
       `<div class="agt-s-container">` +
@@ -346,6 +729,26 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         checked: cfg.i18n.enabled,
         disabled: controlsDisabled,
       }) +
+      `</div>` +
+      `</section>` +
+      // Section 2: Custom Background Image
+      `<section class="agt-s-section">` +
+      `<div class="agt-s-section-head">` +
+      `<h3 class="agt-s-section-title">${escHtml(s.secWallpaper)}</h3>` +
+      wpHolePillHtml +
+      `</div>` +
+      `<div class="agt-s-card">` +
+      renderSwitchRowHtml({
+        key: 'wallpaper.enabled',
+        label: s.wallpaperEnabledLabel,
+        desc: s.wallpaperEnabledDesc,
+        checked: wpCfg.enabled,
+        disabled: controlsDisabled || state.wallpaperUploading,
+      }) +
+      wpBodyHtml +
+      (!wpCfg.enabled && state.wallpaperError
+        ? `<div class="agt-s-wp-error-row"><div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div></div>`
+        : '') +
       `</div>` +
       `</section>` +
       // Section 2: Toolbar & Menu
@@ -403,6 +806,34 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         label: s.sidebarEnabledLabel,
         desc: s.sidebarEnabledDesc,
         checked: cfg.sidebar.enabled,
+        disabled: controlsDisabled,
+      }) +
+      renderSwitchRowHtml({
+        key: 'overview.progress',
+        label: s.overviewProgressLabel,
+        desc: s.overviewProgressDesc,
+        checked: cfg.overview.progress,
+        disabled: controlsDisabled,
+      }) +
+      renderSwitchRowHtml({
+        key: 'home.enabled',
+        label: s.homeEnabledLabel,
+        desc: s.homeEnabledDesc,
+        checked: cfg.home.enabled,
+        disabled: controlsDisabled,
+      }) +
+      renderSwitchRowHtml({
+        key: 'sidebar.overviewStats',
+        label: s.sidebarOverviewStatsLabel,
+        desc: s.sidebarOverviewStatsDesc,
+        checked: cfg.sidebar.overviewStats,
+        disabled: controlsDisabled,
+      }) +
+      renderSwitchRowHtml({
+        key: 'sidebar.hoverStats',
+        label: s.sidebarHoverStatsLabel,
+        desc: s.sidebarHoverStatsDesc,
+        checked: cfg.sidebar.hoverStats,
         disabled: controlsDisabled,
       }) +
       `</div>` +
@@ -540,18 +971,36 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (!isDaemonRpcAvailable()) return;
     if (state.metaLoadState === 'loading' || state.metaLoadState === 'loaded') return;
     if (state.metaLoadState === 'failed' && !allowRetry) return;
+    const startConfigSeq = configOpSeq;
+    const startWpSeq = wallpaperOpSeq;
     state.metaLoadState = 'loading';
     try {
       const res = await callDaemon('config.get');
       if (isStale()) return;
       state.metaLoadState = 'loaded';
-      state.config = normalizeConfig(res.config);
+      const remoteCfg = normalizeConfig(res.config);
+      const canSyncCore = configOpSeq === startConfigSeq && !state.saving;
+      const canSyncWp =
+        wallpaperOpSeq === startWpSeq && wallpaperPendingOps === 0 && !state.wallpaperUploading;
+      if (canSyncCore) {
+        const preservedWp = canSyncWp ? remoteCfg.wallpaper : state.config.wallpaper;
+        state.config = { ...remoteCfg, wallpaper: preservedWp };
+        state.cdpPortDraft = String(state.config.cdp.fallbackPort);
+        state.cdpPathDraft = state.config.cdp.portFile;
+      } else if (canSyncWp) {
+        state.config.wallpaper = remoteCfg.wallpaper;
+      }
       state.version = res.version;
       state.backupVersion = res.backupVersion;
       state.updateStatus = res.updateStatus;
-      state.cdpPortDraft = String(state.config.cdp.fallbackPort);
-      state.cdpPathDraft = state.config.cdp.portFile;
       emitLocalUpdateStatus(res.updateStatus);
+      if (canSyncWp) {
+        state.wallpaperMedia = res.wallpaperMedia ?? null;
+        emitLocalWallpaperState({
+          config: state.config.wallpaper,
+          media: state.wallpaperMedia,
+        });
+      }
       renderNav();
       renderPane();
     } catch {
@@ -568,15 +1017,257 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const s = getStrings();
     pill.setAttribute('data-state', state.saveIndicator);
     pill.textContent =
-      state.saveIndicator === 'saving'
-        ? s.savingHint
-        : state.saveIndicator === 'saved'
-          ? s.savedHint
-          : '';
+      state.saveIndicator === 'preview'
+        ? s.wallpaperPreviewingHint
+        : state.saveIndicator === 'saving'
+          ? s.savingHint
+          : state.saveIndicator === 'saved'
+            ? s.savedHint
+            : '';
+  };
+
+  const scheduleSavedPillClear = () => {
+    clearSavedPillTimer();
+    savedPillTimer = setTimeout(() => {
+      savedPillTimer = null;
+      if (isStale()) return;
+      state.saveIndicator = 'idle';
+      updateSavePillOnly();
+    }, 1500);
+  };
+
+  const updateWallpaperMiniPreviewInPlace = () => {
+    if (!paneEl) return;
+    const wp = state.config.wallpaper;
+    const opacityPct = Math.round(wp.opacity * 100);
+    const scrimPct = Math.round(wp.scrim * 100);
+
+    const previewEl = paneEl.querySelector<HTMLElement>('.agt-s-wp-preview');
+    if (previewEl) {
+      previewEl.setAttribute('data-fit', wp.fit);
+      previewEl.style.setProperty('--agt-wp-opacity', String(wp.opacity));
+      previewEl.style.setProperty('--agt-wp-filter', wp.blurPx > 0 ? `blur(${wp.blurPx}px)` : 'none');
+      previewEl.style.setProperty('--agt-wp-fit', wp.fit === 'tile' ? 'cover' : wp.fit);
+      previewEl.style.setProperty('--agt-wp-scrim', String(wp.scrim));
+      const tileEl = previewEl.querySelector<HTMLElement>('.agt-s-wp-preview-tile');
+      if (tileEl) {
+        tileEl.style.backgroundImage =
+          wp.fit === 'tile' && state.wallpaperPreviewUrl
+            ? `url("${state.wallpaperPreviewUrl.replace(/["\\]/g, '\\$&')}")`
+            : '';
+      }
+    }
+    const opVal = paneEl.querySelector<HTMLElement>('[data-agt-wp-val="opacity"]');
+    if (opVal) opVal.textContent = `${opacityPct}%`;
+    const blurVal = paneEl.querySelector<HTMLElement>('[data-agt-wp-val="blurPx"]');
+    if (blurVal) blurVal.textContent = `${wp.blurPx}px`;
+    const scrimVal = paneEl.querySelector<HTMLElement>('[data-agt-wp-val="scrim"]');
+    if (scrimVal) scrimVal.textContent = `${scrimPct}%`;
+    const codeMock = paneEl.querySelector<HTMLElement>('.agt-s-wp-mock-code');
+    if (codeMock) codeMock.textContent = `const opacity = ${wp.opacity.toFixed(2)};`;
+
+    const resetBtn = paneEl.querySelector<HTMLButtonElement>('[data-agt-cmd="wp-reset"]');
+    if (resetBtn) {
+      resetBtn.disabled =
+        !isDaemonRpcAvailable() ||
+        state.saving ||
+        state.wallpaperUploading ||
+        !state.wallpaperMedia ||
+        isDefaultWallpaperVisualParams(wp);
+    }
+  };
+
+  const submitWallpaperPatch = async (
+    patch: Partial<WallpaperConfig>,
+    options: { silentRerender?: boolean } = {}
+  ) => {
+    if (!isDaemonRpcAvailable()) return;
+    const seq = ++wallpaperOpSeq;
+    wallpaperPendingOps += 1;
+    const prevWp = { ...state.config.wallpaper };
+    state.config.wallpaper = normalizeWallpaperConfig({ ...state.config.wallpaper, ...patch });
+    state.wallpaperError = '';
+    state.saveIndicator = 'saving';
+    clearSavedPillTimer();
+    opts.wallpaper?.preview(state.config.wallpaper);
+
+    if (options.silentRerender) {
+      updateSavePillOnly();
+      updateWallpaperMiniPreviewInPlace();
+    } else {
+      renderPane();
+    }
+
+    try {
+      const snapshot = await callDaemon('wallpaper.update', patch);
+      if (isStale() || seq !== wallpaperOpSeq) return;
+      state.config.wallpaper = normalizeWallpaperConfig(snapshot.config);
+      state.wallpaperMedia = snapshot.media;
+      opts.wallpaper?.applySnapshot(snapshot);
+      state.saveIndicator = 'saved';
+      if (options.silentRerender) {
+        updateSavePillOnly();
+        updateWallpaperMiniPreviewInPlace();
+      } else {
+        renderPane();
+      }
+      scheduleSavedPillClear();
+    } catch (err) {
+      if (isStale() || seq !== wallpaperOpSeq) return;
+      state.config.wallpaper = prevWp;
+      opts.wallpaper?.preview(prevWp);
+      state.saveIndicator = 'idle';
+      state.wallpaperError = err instanceof Error ? err.message : String(err);
+      renderPane();
+    } finally {
+      wallpaperPendingOps = Math.max(0, wallpaperPendingOps - 1);
+    }
+  };
+
+  const handleWallpaperFile = async (file: File) => {
+    if (!isDaemonRpcAvailable() || state.wallpaperUploading) return;
+    const s = getStrings();
+    const seq = ++wallpaperOpSeq;
+    wallpaperPendingOps += 1;
+    state.wallpaperUploading = true;
+    state.wallpaperError = '';
+    state.saveIndicator = 'saving';
+    clearSavedPillTimer();
+    renderPane();
+
+    let localBlobUrl = '';
+    try {
+      const prepared = await prepareWallpaperUpload(file);
+      if (isStale() || seq !== wallpaperOpSeq) {
+        if (prepared.ok) URL.revokeObjectURL(prepared.data.localBlobUrl);
+        return;
+      }
+      if (!prepared.ok) {
+        state.wallpaperUploading = false;
+        state.saveIndicator = 'idle';
+        state.wallpaperError = s.wallpaperErrors[prepared.code] || s.wallpaperErrors['decode-failed'];
+        renderPane();
+        return;
+      }
+      localBlobUrl = prepared.data.localBlobUrl;
+
+      const res = await callDaemon('wallpaper.upload', {
+        filename: prepared.data.filename,
+        mimeType: prepared.data.mimeType,
+        width: prepared.data.width,
+        height: prepared.data.height,
+        base64: prepared.data.base64,
+      });
+      if (isStale() || seq !== wallpaperOpSeq) {
+        URL.revokeObjectURL(localBlobUrl);
+        return;
+      }
+      state.wallpaperUploading = false;
+      if (!res.ok) {
+        URL.revokeObjectURL(localBlobUrl);
+        state.saveIndicator = 'idle';
+        state.wallpaperError = s.wallpaperErrors[res.code] || res.error || s.wallpaperErrors['io-failed'];
+        renderPane();
+        return;
+      }
+
+      if (res.snapshot.media) {
+        seedWallpaperBlobCache(
+          res.snapshot.media.hash,
+          localBlobUrl,
+          res.snapshot.media.mimeType,
+          prepared.data.dataUrl
+        );
+        state.wallpaperPreviewUrl = localBlobUrl;
+      } else {
+        URL.revokeObjectURL(localBlobUrl);
+      }
+      localBlobUrl = '';
+
+      state.config.wallpaper = normalizeWallpaperConfig(res.snapshot.config);
+      state.wallpaperMedia = res.snapshot.media;
+      state.wallpaperError = '';
+      opts.wallpaper?.applySnapshot(res.snapshot);
+      state.saveIndicator = 'saved';
+      renderPane();
+      scheduleSavedPillClear();
+    } catch (err) {
+      if (localBlobUrl) {
+        try {
+          URL.revokeObjectURL(localBlobUrl);
+        } catch {}
+      }
+      if (isStale() || seq !== wallpaperOpSeq) return;
+      state.wallpaperUploading = false;
+      state.saveIndicator = 'idle';
+      state.wallpaperError = err instanceof Error ? err.message : s.wallpaperErrors['io-failed'];
+      renderPane();
+    } finally {
+      wallpaperPendingOps = Math.max(0, wallpaperPendingOps - 1);
+    }
+  };
+
+  const handleWallpaperClear = async () => {
+    if (!isDaemonRpcAvailable() || state.wallpaperUploading) return;
+    const seq = ++wallpaperOpSeq;
+    wallpaperPendingOps += 1;
+    state.wallpaperUploading = true;
+    state.wallpaperError = '';
+    state.saveIndicator = 'saving';
+    clearSavedPillTimer();
+    renderPane();
+
+    try {
+      const snapshot = await callDaemon('wallpaper.clear');
+      if (isStale() || seq !== wallpaperOpSeq) return;
+      state.wallpaperUploading = false;
+      state.config.wallpaper = normalizeWallpaperConfig(snapshot.config);
+      state.wallpaperMedia = null;
+      state.wallpaperPreviewUrl = '';
+      opts.wallpaper?.applySnapshot(snapshot);
+      state.saveIndicator = 'saved';
+      renderPane();
+      scheduleSavedPillClear();
+    } catch (err) {
+      if (isStale() || seq !== wallpaperOpSeq) return;
+      state.wallpaperUploading = false;
+      state.saveIndicator = 'idle';
+      state.wallpaperError = err instanceof Error ? err.message : String(err);
+      renderPane();
+    } finally {
+      wallpaperPendingOps = Math.max(0, wallpaperPendingOps - 1);
+    }
+  };
+
+  const openWallpaperFilePicker = () => {
+    if (!isDaemonRpcAvailable() || state.wallpaperUploading || isStale()) return;
+    if (!wpFileInput || !wpFileInput.isConnected) {
+      document.getElementById('agt-wp-file-input')?.remove();
+      const input = document.createElement('input');
+      input.id = 'agt-wp-file-input';
+      input.type = 'file';
+      input.className = 'agt-s-wp-file-input';
+      input.accept = WALLPAPER_ACCEPT_ATTR;
+      input.tabIndex = -1;
+      input.setAttribute('aria-hidden', 'true');
+      input.setAttribute('data-agt-i18n-ignore', 'true');
+      input.addEventListener('change', () => {
+        if (isStale()) return;
+        const file = input.files?.[0];
+        if (file) {
+          void handleWallpaperFile(file);
+        }
+      });
+      document.body?.appendChild(input);
+      wpFileInput = input;
+    }
+    wpFileInput.value = '';
+    wpFileInput.click();
   };
 
   const submitConfigPatch = async (patch: ConfigPatch) => {
     if (state.saving || !isDaemonRpcAvailable()) return;
+    configOpSeq += 1;
     const prevConfig = structuredClone(state.config);
     state.saving = true;
     state.saveIndicator = 'saving';
@@ -618,6 +1309,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.theme.enabled = !cfg.theme.enabled;
         void submitConfigPatch({ theme: { enabled: cfg.theme.enabled } });
         return;
+      case 'wallpaper.enabled':
+        void submitWallpaperPatch({ enabled: !cfg.wallpaper.enabled });
+        return;
       case 'i18n.enabled':
         cfg.i18n.enabled = !cfg.i18n.enabled;
         void submitConfigPatch({ i18n: { enabled: cfg.i18n.enabled } });
@@ -649,6 +1343,22 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       case 'sidebar.enabled':
         cfg.sidebar.enabled = !cfg.sidebar.enabled;
         void submitConfigPatch({ sidebar: { enabled: cfg.sidebar.enabled } });
+        return;
+      case 'overview.progress':
+        cfg.overview.progress = !cfg.overview.progress;
+        void submitConfigPatch({ overview: { progress: cfg.overview.progress } });
+        return;
+      case 'home.enabled':
+        cfg.home.enabled = !cfg.home.enabled;
+        void submitConfigPatch({ home: { enabled: cfg.home.enabled } });
+        return;
+      case 'sidebar.overviewStats':
+        cfg.sidebar.overviewStats = !cfg.sidebar.overviewStats;
+        void submitConfigPatch({ sidebar: { overviewStats: cfg.sidebar.overviewStats } });
+        return;
+      case 'sidebar.hoverStats':
+        cfg.sidebar.hoverStats = !cfg.sidebar.hoverStats;
+        void submitConfigPatch({ sidebar: { hoverStats: cfg.sidebar.hoverStats } });
         return;
       case 'cdp.autoRelaunch':
         cfg.cdp.autoRelaunch = !cfg.cdp.autoRelaunch;
@@ -808,9 +1518,44 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       }
 
-      const cmdBtn = target.closest<HTMLButtonElement>('[data-agt-cmd]');
-      if (cmdBtn && !cmdBtn.disabled) {
+      const wpScopeBtn = target.closest<HTMLButtonElement>('[data-agt-wp-scope]');
+      if (wpScopeBtn && !wpScopeBtn.disabled) {
+        const scope = wpScopeBtn.getAttribute('data-agt-wp-scope') as WallpaperScope;
+        if ((WALLPAPER_SCOPES as readonly string[]).includes(scope) && scope !== state.config.wallpaper.scope) {
+          void submitWallpaperPatch({ scope });
+        }
+        return;
+      }
+
+      const wpFitBtn = target.closest<HTMLButtonElement>('[data-agt-wp-fit]');
+      if (wpFitBtn && !wpFitBtn.disabled) {
+        const fit = wpFitBtn.getAttribute('data-agt-wp-fit') as WallpaperFit;
+        if ((WALLPAPER_FITS as readonly string[]).includes(fit) && fit !== state.config.wallpaper.fit) {
+          void submitWallpaperPatch({ fit });
+        }
+        return;
+      }
+
+      const cmdBtn = target.closest<HTMLElement>('[data-agt-cmd]');
+      if (cmdBtn && !(cmdBtn as HTMLButtonElement).disabled && cmdBtn.getAttribute('data-disabled') !== 'true') {
         const cmd = cmdBtn.getAttribute('data-agt-cmd');
+        if (cmd === 'wp-pick') {
+          openWallpaperFilePicker();
+          return;
+        }
+        if (cmd === 'wp-clear') {
+          void handleWallpaperClear();
+          return;
+        }
+        if (cmd === 'wp-reset') {
+          void submitWallpaperPatch({
+            fit: DEFAULT_WALLPAPER_CONFIG.fit,
+            opacity: DEFAULT_WALLPAPER_CONFIG.opacity,
+            blurPx: DEFAULT_WALLPAPER_CONFIG.blurPx,
+            scrim: DEFAULT_WALLPAPER_CONFIG.scrim,
+          });
+          return;
+        }
         if (cmd === 'toggle-advanced') {
           state.advancedOpen = !state.advancedOpen;
           persistUiState();
@@ -830,9 +1575,52 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
     });
 
+    el.addEventListener('pointerdown', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      const peekBtn = target.closest<HTMLButtonElement>('[data-agt-cmd="wp-peek"]');
+      if (peekBtn && !peekBtn.disabled) {
+        e.preventDefault();
+        e.stopPropagation();
+        opts.wallpaper?.setModalPeek(true, paneEl);
+        return;
+      }
+      if (target.closest('[data-agt-wp-slider]')) {
+        isDraggingWallpaperSlider = true;
+      }
+    });
+
+    el.addEventListener('keydown', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      if ((e.key === 'Enter' || e.key === ' ') && target.matches('.agt-s-wp-dropzone')) {
+        e.preventDefault();
+        openWallpaperFilePicker();
+      }
+    });
+
     el.addEventListener('input', (e) => {
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
+      const sliderKey = target.getAttribute('data-agt-wp-slider');
+      if (sliderKey === 'opacity' || sliderKey === 'blurPx' || sliderKey === 'scrim') {
+        const raw = Number(target.value);
+        if (!Number.isFinite(raw)) return;
+        const patch: Partial<WallpaperConfig> =
+          sliderKey === 'blurPx'
+            ? { blurPx: Math.round(raw) }
+            : sliderKey === 'opacity'
+              ? { opacity: Math.round(raw) / 100 }
+              : { scrim: Math.round(raw) / 100 };
+        state.config.wallpaper = normalizeWallpaperConfig({ ...state.config.wallpaper, ...patch });
+        state.saveIndicator = 'preview';
+        clearSavedPillTimer();
+        updateSavePillOnly();
+        updateWallpaperMiniPreviewInPlace();
+        opts.wallpaper?.preview(patch);
+        return;
+      }
+
       if (target.id === 'agt-s-cdp-port') {
         state.cdpPortDraft = target.value;
       } else if (target.id === 'agt-s-cdp-path') {
@@ -847,6 +1635,67 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (errEl) errEl.textContent = check.ok ? '' : s.invalidPortError;
       if (saveBtn) {
         saveBtn.disabled = !isDaemonRpcAvailable() || state.saving || !check.ok || !check.dirty;
+      }
+    });
+
+    el.addEventListener('change', (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      const sliderKey = target.getAttribute('data-agt-wp-slider');
+      if (sliderKey === 'opacity' || sliderKey === 'blurPx' || sliderKey === 'scrim') {
+        isDraggingWallpaperSlider = false;
+        if (wallpaperSliderTimer !== null) clearTimeout(wallpaperSliderTimer);
+        wallpaperSliderTimer = setTimeout(() => {
+          wallpaperSliderTimer = null;
+          if (isStale()) return;
+          const wp = state.config.wallpaper;
+          void submitWallpaperPatch(
+            { opacity: wp.opacity, blurPx: wp.blurPx, scrim: wp.scrim },
+            { silentRerender: true }
+          );
+        }, 120);
+      }
+    });
+
+    const setDropHighlight = (zone: HTMLElement | null, active: boolean) => {
+      if (!zone) return;
+      zone.setAttribute('data-drag', active ? 'true' : 'false');
+      const hint = zone.querySelector<HTMLElement>('.agt-s-wp-drop-hint');
+      if (hint) {
+        const nextText = active
+          ? hint.getAttribute('data-drag-hint')
+          : hint.getAttribute('data-default-hint');
+        if (nextText) hint.textContent = nextText;
+      }
+    };
+
+    el.addEventListener('dragover', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const zone = target?.closest<HTMLElement>('.agt-s-wp-drop-target') ?? null;
+      if (!zone) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setDropHighlight(zone, true);
+    });
+
+    el.addEventListener('dragleave', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const zone = target?.closest<HTMLElement>('.agt-s-wp-drop-target') ?? null;
+      if (!zone) return;
+      const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (related && zone.contains(related)) return;
+      setDropHighlight(zone, false);
+    });
+
+    el.addEventListener('drop', (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const zone = target?.closest<HTMLElement>('.agt-s-wp-drop-target') ?? null;
+      if (!zone) return;
+      e.preventDefault();
+      setDropHighlight(zone, false);
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        void handleWallpaperFile(file);
       }
     });
 
@@ -876,6 +1725,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   };
 
   const detachFromModal = () => {
+    opts.wallpaper?.setModalPeek(false);
+    isDraggingWallpaperSlider = false;
     if (sidebarObserver) {
       sidebarObserver.disconnect();
       sidebarObserver = null;
@@ -1073,10 +1924,51 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.updateStatusTone = 'neutral';
     }
     renderNav();
-    if (isActive) {
+    if (isActive && !isDraggingWallpaperSlider) {
       renderPane();
     }
   });
+
+  const unsubscribeWallpaper = opts.wallpaper
+    ? opts.wallpaper.subscribe((snap) => {
+        if (isStale()) return;
+        state.wallpaperTone = snap.tone;
+        state.wallpaperHole = snap.holeActive;
+        if (snap.renderError) {
+          const s = getStrings();
+          state.wallpaperError = s.wallpaperErrors[snap.renderError] || s.wallpaperErrors['decode-failed'];
+        }
+        if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
+        state.wallpaperMedia = snap.media;
+        state.wallpaperPreviewUrl = snap.previewUrl;
+        if (!isDraggingWallpaperSlider) {
+          state.config.wallpaper = normalizeWallpaperConfig(snap.config);
+          if (isActive) {
+            renderPane();
+          }
+        }
+      })
+    : subscribeWallpaperState((snap) => {
+        if (isStale()) return;
+        if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
+        state.wallpaperMedia = snap.media;
+        if (!isDraggingWallpaperSlider) {
+          state.config.wallpaper = normalizeWallpaperConfig(snap.config);
+          if (isActive) {
+            renderPane();
+          }
+        }
+      });
+
+  const onWindowPointerRelease = () => {
+    isDraggingWallpaperSlider = false;
+  };
+  try {
+    window.addEventListener?.('pointerup', onWindowPointerRelease);
+    window.addEventListener?.('pointercancel', onWindowPointerRelease);
+  } catch {
+    // Ignore in mocked test environments.
+  }
 
   if (document.body) {
     checkAndSyncModal();
@@ -1108,7 +2000,22 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     persistUiState();
     disposed = true;
     unsubscribeUpdate();
+    unsubscribeWallpaper();
     clearSavedPillTimer();
+    if (wallpaperSliderTimer !== null) {
+      clearTimeout(wallpaperSliderTimer);
+      wallpaperSliderTimer = null;
+    }
+    if (wpFileInput) {
+      wpFileInput.remove();
+      wpFileInput = null;
+    }
+    try {
+      window.removeEventListener?.('pointerup', onWindowPointerRelease);
+      window.removeEventListener?.('pointercancel', onWindowPointerRelease);
+    } catch {
+      // Ignore in mocked test environments.
+    }
     if (syncTimer !== null) {
       clearTimeout(syncTimer);
       syncTimer = null;

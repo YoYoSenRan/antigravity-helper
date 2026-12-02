@@ -1,0 +1,572 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  OVERVIEW_MENU_ITEM_ATTR,
+  findCustomizeMenuGroups,
+  mountOverviewMenu,
+  type OverviewMenuSectionKey,
+} from '../src/runtime/features/overview-menu.ts';
+import {
+  buildCostTileTooltip,
+  buildDurationStripHtml,
+  buildSpeedSparklineHtml,
+  buildStatsMetaHtml,
+  classifyTelemetryRpcError,
+  computeHoverPopupViewportFit,
+} from '../src/runtime/features/session-stats.ts';
+import {
+  OVERVIEW_SECTION_ATTR,
+  placeOverviewSection,
+} from '../src/runtime/host/adapter.ts';
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import type { ConfigPatch } from '../src/shared/rpc.ts';
+import type {
+  ConversationTelemetrySnapshot,
+  LiveConversationStatus,
+} from '../src/shared/telemetry.ts';
+import { formatClockHms } from '../src/shared/telemetry.ts';
+
+test('computeHoverPopupViewportFit stays passive (shiftY=0) when popup already fits inside viewport', () => {
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 48, height: 320, viewportHeight: 900 }),
+    { shiftY: 0, scrollable: false }
+  );
+  // Boundary: bottom exactly at viewportHeight - margin (900 - 12 = 888)
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 568, height: 320, viewportHeight: 900 }),
+    { shiftY: 0, scrollable: false }
+  );
+});
+
+test('computeHoverPopupViewportFit lifts bottom-overflowing hover popups cleanly into viewport', () => {
+  // Popup starts near bottom sidebar row: 720 + 320 = 1040 > 900 - 12 (888) -> shiftY = -152
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 720, height: 320, viewportHeight: 900 }),
+    { shiftY: -152, scrollable: false }
+  );
+});
+
+test('computeHoverPopupViewportFit clamps top-overflowing popups down to safe margin', () => {
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: -4, height: 260, viewportHeight: 900 }),
+    { shiftY: 16, scrollable: false }
+  );
+});
+
+test('computeHoverPopupViewportFit pins top and enables scroll when popup exceeds viewport height', () => {
+  // Viewport 360px, safe height 336px, popup 420px starting at 180px -> pin top to 12px (shiftY = -168)
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 180, height: 420, viewportHeight: 360 }),
+    { shiftY: -168, scrollable: true }
+  );
+});
+
+test('computeHoverPopupViewportFit degrades safely on invalid or degenerate dimensions', () => {
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 100, height: 0, viewportHeight: 900 }),
+    { shiftY: 0, scrollable: false }
+  );
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: Number.NaN, height: 300, viewportHeight: 900 }),
+    { shiftY: 0, scrollable: false }
+  );
+  assert.deepEqual(
+    computeHoverPopupViewportFit({ nativeTop: 50, height: 200, viewportHeight: 20 }),
+    { shiftY: 0, scrollable: false }
+  );
+});
+
+function makeSnap(overrides: Partial<ConversationTelemetrySnapshot> = {}): ConversationTelemetrySnapshot {
+  return {
+    cascadeId: 'cid-1',
+    source: 'sqlite',
+    requestCount: 10,
+    totalTokens: 500_000,
+    inputTokens: 480_000,
+    outputTokens: 20_300,
+    responseOutputTokens: 13_400,
+    thinkingOutputTokens: 6_900,
+    cacheReadTokens: 420_000,
+    cacheWriteTokens: 0,
+    cacheHitRate: 0.875,
+    cacheWarn: false,
+    avgTps: 120,
+    avgTtftSec: 1.5,
+    estimatedCostUsd: 0.42,
+    costEstimated: true,
+    longContextRequests: 0,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon Extra High',
+    startedAtMs: 1_764_687_692_000,
+    lastUserInputMs: 1_764_687_692_000,
+    lastUserMessage: 'hi',
+    maxGenIdx: 9,
+    updatedAtMs: 1_764_687_700_000,
+    ...overrides,
+  };
+}
+
+function makeLive(overrides: Partial<LiveConversationStatus> = {}): LiveConversationStatus {
+  return {
+    kind: 'idle',
+    isRunning: false,
+    waitingCount: 0,
+    backgroundTaskCount: 0,
+    hasRunningSubagents: false,
+    stepCount: 1441,
+    runningStartMs: null,
+    completedDurationMs: null,
+    createdAtMs: 1_764_687_692_000,
+    lastUserInputMs: 1_764_687_692_000,
+    lastModifiedMs: 1_764_687_700_000,
+    ...overrides,
+  };
+}
+
+test('buildStatsMetaHtml places start time & model on left, thinking/reply & steps on right', () => {
+  const snap = makeSnap();
+  const live = makeLive();
+  const expectedClock = `开始于 ${formatClockHms(snap.startedAtMs!)}`;
+  const html = buildStatsMetaHtml({ snap, live, nowMs: 1_764_687_720_000, isZh: true, mode: 'overview' });
+
+  const rows = [...html.matchAll(/<div class="agt-stats-meta-left[^"]*"[^>]*>(.*?)<\/div><div class="agt-stats-meta-right">(.*?)<\/div>/g)];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]?.[1], expectedClock);
+  assert.match(rows[0]?.[2] ?? '', /思考 6\.9K · 回答 13\.4K/);
+  assert.equal(rows[1]?.[1], 'Gemini 4 Neon Extra High');
+  assert.match(rows[1]?.[2] ?? '', /共 1441 步/);
+});
+
+test('buildStatsMetaHtml keeps running elapsed & breakdown on right and falls back to 输出 when no thinking tokens', () => {
+  const startMs = 1_764_687_692_000;
+  const snap = makeSnap({ thinkingOutputTokens: 0, outputTokens: 13_400, responseOutputTokens: 13_400 });
+  const live = makeLive({ kind: 'running', isRunning: true, runningStartMs: startMs });
+  const html = buildStatsMetaHtml({ snap, live, nowMs: startMs + 18_000, isZh: true, mode: 'hover' });
+
+  const rows = [...html.matchAll(/<div class="agt-stats-meta-left[^"]*"[^>]*>(.*?)<\/div><div class="agt-stats-meta-right">(.*?)<\/div>/g)];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]?.[1], `开始于 ${formatClockHms(startMs)}`);
+  assert.match(rows[0]?.[2] ?? '', /已执行 18 秒/);
+  assert.equal(rows[1]?.[1], 'Gemini 4 Neon Extra High');
+  assert.match(rows[1]?.[2] ?? '', /输出 13\.4K/);
+});
+
+test('classifyTelemetryRpcError separates legacy unsupported daemons from transient timeouts', () => {
+  assert.equal(classifyTelemetryRpcError('Invalid or unsupported RPC request'), 'unsupported');
+  assert.equal(classifyTelemetryRpcError('Unknown method telemetry.get'), 'unsupported');
+  assert.equal(classifyTelemetryRpcError('Daemon RPC timeout (5000ms): telemetry.get'), 'transient');
+  assert.equal(classifyTelemetryRpcError('Daemon RPC bridge is unavailable for "telemetry.get"'), 'transient');
+  assert.equal(classifyTelemetryRpcError('SQLITE_BUSY: database is locked'), 'transient');
+});
+
+test('buildCostTileTooltip details base rates, >200K tier hits, and memory-slice fallback', () => {
+  const tieredZh = buildCostTileTooltip(
+    makeSnap({ requestCount: 595, longContextRequests: 374, source: 'sqlite' }),
+    true
+  );
+  assert.match(tieredZh, /入 \$2 \/ 出 \$12 \/ 缓存 \$0\.2/);
+  assert.match(tieredZh, />200K 阶梯价（入 \$4 \/ 出 \$18 \/ 缓存 \$0\.4）命中 374\/595 次/);
+  assert.doesNotMatch(tieredZh, /内存切片/);
+
+  const memEn = buildCostTileTooltip(
+    makeSnap({ requestCount: 22, longContextRequests: 0, source: 'memory' }),
+    false
+  );
+  assert.match(memEn, /In \$2 \/ Out \$12 \/ Cache \$0\.2/);
+  assert.match(memEn, />200K tier \(In \$4 \/ Out \$18 \/ Cache \$0\.4\) applies/);
+  assert.match(memEn, /in-memory slice only/);
+});
+
+test('buildSpeedSparklineHtml, buildDurationStripHtml, and buildStatsMetaHtml render new Plan A metrics', () => {
+  // Fewer than 2 speed samples omits sparkline cleanly
+  assert.equal(buildSpeedSparklineHtml([]), '');
+  assert.equal(
+    buildSpeedSparklineHtml([{ seq: 1, tps: 60, modelId: 'gemini-4-neon', timestampMs: 1_764_687_692_000 }]),
+    ''
+  );
+
+  const spark = buildSpeedSparklineHtml(
+    [
+      { seq: 1, tps: 52.4, modelId: 'gemini-4-neon', timestampMs: 1_764_687_692_000 },
+      { seq: 2, tps: 112.6, modelId: 'gemini-4-neon', timestampMs: 1_764_687_712_000 },
+      { seq: 3, tps: 63.2, modelId: 'gemini-4-neon', timestampMs: 1_764_687_732_000 },
+    ],
+    't1'
+  );
+  assert.match(spark, /agt-stats-spark/);
+  assert.match(spark, /#3 · 63\.2 tok\/s/);
+  assert.match(spark, /gemini-4-neon/);
+  assert.match(spark, /data-agt-spark-idx="1"[^>]*data-val="#2 · 112\.6 tok\/s"/);
+
+  const durHtml = buildDurationStripHtml(
+    makeSnap({ modelTimeSec: 252, toolTimeSec: 68, avgTtftSec: 1.2 }),
+    true
+  );
+  assert.match(durHtml, /模型用时/);
+  assert.match(durHtml, /4分12秒/);
+  assert.match(durHtml, /工具用时/);
+  assert.match(durHtml, /1分08秒/);
+  assert.match(durHtml, /首字延迟/);
+  assert.match(durHtml, /1\.2秒/);
+
+  assert.equal(
+    buildDurationStripHtml(makeSnap({ modelTimeSec: 0, toolTimeSec: 0, avgTtftSec: null }), true),
+    ''
+  );
+
+  const metaWithTurns = buildStatsMetaHtml({
+    snap: makeSnap({ turnCount: 12, stepCount: 86 }),
+    live: makeLive({ stepCount: 86 }),
+    nowMs: 1_764_687_720_000,
+    isZh: true,
+    mode: 'hover',
+  });
+  assert.match(metaWithTurns, /12 轮 \/ 86 步/);
+});
+
+class MockDomNode {
+  tagName: string;
+  id = '';
+  className = '';
+  parentElement: MockDomNode | null = null;
+  children: MockDomNode[] = [];
+  attrs = new Map<string, string>();
+  listeners = new Map<string, Array<(ev: unknown) => void>>();
+  textContent = '';
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  get childElementCount(): number {
+    return this.children.length;
+  }
+
+  get isConnected(): boolean {
+    let cur: MockDomNode | null = this;
+    while (cur) {
+      if (cur.tagName === 'BODY') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  get lastElementChild(): MockDomNode | null {
+    return this.children.length > 0 ? this.children[this.children.length - 1] : null;
+  }
+
+  get nextElementSibling(): MockDomNode | null {
+    if (!this.parentElement) return null;
+    const idx = this.parentElement.children.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentElement.children.length
+      ? this.parentElement.children[idx + 1]
+      : null;
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+    if (name === 'id') this.id = String(value);
+    if (name === 'class') this.className = String(value);
+  }
+
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+
+  append(...nodes: MockDomNode[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  appendChild(child: MockDomNode): MockDomNode {
+    if (child.parentElement) child.remove();
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertBefore(child: MockDomNode, ref: MockDomNode | null): MockDomNode {
+    if (!ref) return this.appendChild(child);
+    if (child.parentElement) child.remove();
+    const idx = this.children.indexOf(ref);
+    child.parentElement = this;
+    if (idx >= 0) {
+      this.children.splice(idx, 0, child);
+    } else {
+      this.children.push(child);
+    }
+    return child;
+  }
+
+  remove(): void {
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+  }
+
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    const event = {
+      preventDefault() {},
+      stopPropagation() {},
+      ...ev,
+    };
+    for (const fn of [...(this.listeners.get(type) ?? [])]) {
+      fn(event);
+    }
+  }
+
+  focus(): void {}
+  blur(): void {}
+
+  matchesSelector(sel: string): boolean {
+    const trimmed = sel.trim();
+    const attrEq = trimmed.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+    if (attrEq) {
+      return this.getAttribute(attrEq[1]!) === attrEq[2];
+    }
+    const attrPresence = trimmed.match(/^\[([^=\]]+)\]$/);
+    if (attrPresence) {
+      return this.hasAttribute(attrPresence[1]!);
+    }
+    return false;
+  }
+
+  querySelectorAll(selector: string): MockDomNode[] {
+    const out: MockDomNode[] = [];
+    const walk = (node: MockDomNode) => {
+      for (const c of node.children) {
+        if (matchesCompound(c, selector)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector: string): MockDomNode | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  closest(selector: string): MockDomNode | null {
+    let cur: MockDomNode | null = this;
+    while (cur) {
+      if (matchesCompound(cur, selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+}
+
+function matchesCompound(node: MockDomNode, selector: string): boolean {
+  const parts = selector.trim().split(/\s+/);
+  if (parts.length === 1) {
+    return node.matchesSelector(parts[0]!);
+  }
+  if (!node.matchesSelector(parts[parts.length - 1]!)) return false;
+  let cur = node.parentElement;
+  let idx = parts.length - 2;
+  while (cur && idx >= 0) {
+    if (cur.matchesSelector(parts[idx]!)) idx -= 1;
+    cur = cur.parentElement;
+  }
+  return idx < 0;
+}
+
+test('placeOverviewSection keeps deterministic bottom order: native -> progress -> stats', () => {
+  const origHTMLElement = globalThis.HTMLElement;
+  Object.assign(globalThis, { HTMLElement: MockDomNode });
+  try {
+    const container = new MockDomNode('div');
+    const native1 = new MockDomNode('section');
+    const native2 = new MockDomNode('section');
+    const progress = new MockDomNode('section');
+    const stats = new MockDomNode('section');
+    container.append(native1);
+
+    // Stats mounts first, then progress inserts directly before stats.
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, stats as unknown as HTMLElement, 'stats'), true);
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, progress as unknown as HTMLElement, 'progress'), true);
+    assert.deepEqual(container.children, [native1, progress, stats]);
+    assert.equal(progress.getAttribute(OVERVIEW_SECTION_ATTR), 'progress');
+    assert.equal(stats.getAttribute(OVERVIEW_SECTION_ATTR), 'stats');
+
+    // Repeated placement is a no-op (prevents MutationObserver ping-pong).
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, progress as unknown as HTMLElement, 'progress'), false);
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, stats as unknown as HTMLElement, 'stats'), false);
+
+    // Host appends a new native section at the end -> re-placing stats then progress restores order.
+    container.append(native2);
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, stats as unknown as HTMLElement, 'stats'), true);
+    assert.equal(placeOverviewSection(container as unknown as HTMLElement, progress as unknown as HTMLElement, 'progress'), true);
+    assert.deepEqual(container.children, [native1, native2, progress, stats]);
+  } finally {
+    Object.assign(globalThis, { HTMLElement: origHTMLElement });
+  }
+});
+
+test('mountOverviewMenu injects progress and stats checkboxes into Customize Sections and syncs toggles', () => {
+  const orig = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    MutationObserver: globalThis.MutationObserver,
+  };
+
+  const body = new MockDomNode('body');
+
+  // Native Overview trigger linked via aria-controls to Customize Sections popup
+  const trigger = new MockDomNode('button');
+  trigger.setAttribute('data-testid', 'overview-panel-customize-trigger');
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.setAttribute('aria-controls', 'customize-popup-1');
+  body.append(trigger);
+
+  const portal = new MockDomNode('div');
+  portal.setAttribute('data-base-ui-portal', '');
+  const popup = new MockDomNode('div');
+  popup.setAttribute('id', 'customize-popup-1');
+  const group = new MockDomNode('div');
+  group.setAttribute('role', 'group');
+  const heading = new MockDomNode('div');
+  heading.setAttribute('role', 'presentation');
+  heading.textContent = '自定义显示模块';
+  const nativeItem = new MockDomNode('div');
+  nativeItem.setAttribute('role', 'menuitemcheckbox');
+  nativeItem.setAttribute('aria-checked', 'true');
+  nativeItem.textContent = '调用技能';
+  group.append(heading, nativeItem);
+  popup.append(group);
+  portal.append(popup);
+  body.append(portal);
+
+  // Unrelated popup (must NOT be touched)
+  const otherPortal = new MockDomNode('div');
+  otherPortal.setAttribute('data-base-ui-portal', '');
+  const otherGroup = new MockDomNode('div');
+  otherGroup.setAttribute('role', 'group');
+  const otherItem = new MockDomNode('div');
+  otherItem.setAttribute('role', 'menuitemcheckbox');
+  otherItem.textContent = 'Other Toggle';
+  otherGroup.append(otherItem);
+  otherPortal.append(otherGroup);
+  body.append(otherPortal);
+
+  const fakeDoc = {
+    body,
+    activeElement: null,
+    hasFocus: () => true,
+    createElement: (tag: string) => new MockDomNode(tag),
+    createElementNS: (_ns: string, tag: string) => new MockDomNode(tag),
+    getElementById: (id: string) => {
+      const all = body.querySelectorAll(`[id="${id}"]`);
+      return all[0] ?? null;
+    },
+    querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const fakeWin = {
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+  };
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  Object.assign(globalThis, {
+    document: fakeDoc,
+    window: fakeWin,
+    HTMLElement: MockDomNode,
+    Element: MockDomNode,
+    MutationObserver: FakeObserver,
+  });
+
+  try {
+    const matchedGroups = findCustomizeMenuGroups(fakeDoc as unknown as Document);
+    assert.equal(matchedGroups.length, 1);
+    assert.equal(matchedGroups[0], group as unknown as HTMLElement);
+
+    const state: Record<OverviewMenuSectionKey, boolean> = {
+      progress: true,
+      stats: false,
+    };
+    const patches: ConfigPatch[] = [];
+
+    const dispose = mountOverviewMenu(
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      {
+        getSectionEnabled: (key) => state[key],
+        onToggleSection: (key, enabled) => {
+          state[key] = enabled;
+        },
+        persistConfigPatch: (patch) => {
+          patches.push(patch);
+        },
+      }
+    );
+
+    const sep = group.querySelector(`[${OVERVIEW_MENU_ITEM_ATTR}="sep"]`);
+    const progressItem = group.querySelector(`[${OVERVIEW_MENU_ITEM_ATTR}="progress"]`);
+    const statsItem = group.querySelector(`[${OVERVIEW_MENU_ITEM_ATTR}="stats"]`);
+
+    assert.ok(sep, 'separator injected');
+    assert.ok(progressItem, 'progress checkbox injected');
+    assert.ok(statsItem, 'stats checkbox injected');
+    assert.equal(otherGroup.querySelector(`[${OVERVIEW_MENU_ITEM_ATTR}]`), null, 'unrelated menu untouched');
+
+    assert.equal(progressItem.getAttribute('aria-checked'), 'true');
+    assert.equal(progressItem.hasAttribute('data-checked'), true);
+    assert.equal(statsItem.getAttribute('aria-checked'), 'false');
+    assert.equal(statsItem.hasAttribute('data-unchecked'), true);
+
+    // Clicking stats toggles it on and emits config patch
+    statsItem.dispatch('click');
+    assert.equal(state.stats, true);
+    assert.equal(statsItem.getAttribute('aria-checked'), 'true');
+    assert.equal(statsItem.hasAttribute('data-checked'), true);
+    assert.deepEqual(patches[0], { sidebar: { overviewStats: true } });
+
+    // Keyboard Enter on progress toggles it off and emits config patch
+    progressItem.dispatch('keydown', { key: 'Enter' });
+    assert.equal(state.progress, false);
+    assert.equal(progressItem.getAttribute('aria-checked'), 'false');
+    assert.equal(progressItem.hasAttribute('data-unchecked'), true);
+    assert.deepEqual(patches[1], { overview: { progress: false } });
+
+    dispose();
+    assert.equal(group.querySelector(`[${OVERVIEW_MENU_ITEM_ATTR}]`), null, 'dispose cleans injected menu items');
+  } finally {
+    Object.assign(globalThis, orig);
+  }
+});

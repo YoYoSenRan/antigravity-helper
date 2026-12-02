@@ -10,10 +10,12 @@ import {
   aggregateTokenGroups,
   classifyContextLevel,
   computeModelUsageContextTokens,
+  formatContextPct,
   formatDurationSec,
   formatTokenCount,
   formatTps,
   parseContextSnapshot,
+  parseLatestInputCache,
   parseSessionPerfSnapshot,
 } from '../src/shared/context.ts';
 
@@ -357,11 +359,10 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
 
   const triggerHtml = renderTriggerHtml(null, ctx, false);
   assert.match(triggerHtml, /agt-toolbar-perf-divider/);
-  assert.match(triggerHtml, /153<\/span><span class="agt-toolbar-lbl">tok\/s/);
-  assert.match(triggerHtml, /data-warn="true".*缓存.*42%/);
+  assert.match(triggerHtml, /data-warn="true".*缓存.*42%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
 
   const aria = formatTriggerAriaLabel(null, ctx, null);
-  assert.match(aria, /速率 153 tok\/s，缓存 42%/);
+  assert.match(aria, /缓存 42%，速率 153 tok\/s/);
 
   const cardHtml = renderCardHtml(
     null,
@@ -377,7 +378,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
-  assert.match(cardHtml, /153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /缓存<\/span><b class="agt-ctx-perf-val">42%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
   assert.match(cardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
   assert.match(cardHtml, /缓存命中 42\.0% · 命中 42k \/ 总输入 100k · 新增 58k · 近 15 次请求/);
   assert.match(cardHtml, /agt-ctx-perf-item" data-warn="true"/);
@@ -401,4 +402,93 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   );
   assert.doesNotMatch(noPerfCard, /agt-ctx-perf/);
   assert.doesNotMatch(noPerfCard, /agt-ctx-legend-tail has-perf/);
+});
+
+test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and latest-step cache breakdown', () => {
+  assert.equal(formatContextPct(0), '0%');
+  assert.equal(formatContextPct(29.2), '29.2%');
+  assert.equal(formatContextPct(100), '100%');
+
+  const parsedCache = parseLatestInputCache({
+    inputTokens: '20500',
+    cacheReadTokens: '266200',
+    cacheWriteTokens: '0',
+  });
+  assert.ok(parsedCache);
+  assert.equal(parsedCache.cacheReadTokens, 266_200);
+  assert.equal(parsedCache.freshInputTokens, 20_500);
+  assert.equal(parsedCache.totalTokens, 286_700);
+  assert.equal(parsedCache.cacheHitPct, 92.8);
+
+  const snap = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 286_700,
+      maxContextTokens: 983_000,
+      estimatedAfterCompaction: false,
+      tokenGroups: [
+        { name: 'Chat Messages', type: 7, numTokens: 213_000 },
+        { name: 'System Prompt', type: 1, numTokens: 32_800 },
+      ],
+    },
+    {
+      inputTokens: '20500',
+      cacheReadTokens: '266200',
+      cacheWriteTokens: '0',
+    },
+    null,
+    3
+  );
+  assert.ok(snap);
+  assert.equal(snap.pctExact, 29.2);
+  assert.equal(snap.compactionCount, 3);
+  assert.equal(snap.latestInputCache?.cacheHitPct, 92.8);
+
+  const triggerHtml = renderTriggerHtml(null, snap, false);
+  assert.match(triggerHtml, /29\.2%/);
+
+  const cardHtml = renderCardHtml(
+    [
+      {
+        displayName: 'Gemini',
+        shortLabel: 'Gemini',
+        description: '',
+        models: ['Gemini 4 Neon'],
+        fiveHour: { window: '5h', remainingFraction: 0.94, pct: 94, resetMs: null },
+        weekly: null,
+      },
+    ],
+    0,
+    'Gemini 4 Neon',
+    snap,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(cardHtml, /已压缩 3 次/);
+  assert.match(cardHtml, /29\.2%/);
+  assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
+  assert.match(cardHtml, /agt-ctx-leg-rem/);
+  assert.match(cardHtml, /本步输入缓存复用/);
+  assert.match(cardHtml, /92\.8%/);
+  assert.match(cardHtml, /7\.2%/);
+  assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
+
+  // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache
+  const compactedSnap = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 24_000,
+      maxContextTokens: 512_000,
+      estimatedAfterCompaction: true,
+    },
+    { inputTokens: '5000', cacheReadTokens: '450000' },
+    null,
+    0
+  );
+  assert.ok(compactedSnap);
+  assert.equal(compactedSnap.compactionCount, 1);
+  assert.equal(compactedSnap.latestInputCache, null);
 });

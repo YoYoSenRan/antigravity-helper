@@ -1,0 +1,24 @@
+/* ===== Overview "Customize Sections" Dropdown Menu Items ===== */
+
+.agt-ov-menu-sep {
+  flex-shrink: 0;
+}
+
+.agt-ov-menu-item {
+  color: var(--secondary-foreground, var(--agt-muted));
+}
+
+.agt-ov-menu-item[data-checked] {
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-ov-menu-item:hover,
+.agt-ov-menu-item:focus,
+.agt-ov-menu-item:focus-visible {
+  background: var(--secondary, var(--agt-surface-hover));
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-ov-menu-item[data-unchecked] .agt-ov-menu-check {
+  visibility: hidden;
+}

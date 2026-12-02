@@ -1,3 +1,9 @@
+import {
+  DEFAULT_WALLPAPER_CONFIG,
+  normalizeWallpaperConfig,
+  type WallpaperConfig,
+} from './wallpaper.ts';
+
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type UpdateCheckInterval = 'off' | '6h' | '24h' | '7d';
 
@@ -17,6 +23,7 @@ export interface ThemeConfig {
     enabled: boolean;
     mode: ThemeMode;
   };
+  wallpaper: WallpaperConfig;
   i18n: {
     enabled: boolean;
   };
@@ -38,6 +45,9 @@ export interface ThemeConfig {
   overview: {
     progress: boolean;
   };
+  home: {
+    enabled: boolean;
+  };
   updates: {
     checkInterval: UpdateCheckInterval;
   };
@@ -54,6 +64,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     enabled: true,
     mode: 'auto',
   },
+  wallpaper: { ...DEFAULT_WALLPAPER_CONFIG },
   i18n: {
     enabled: false,
   },
@@ -74,6 +85,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   },
   overview: {
     progress: true,
+  },
+  home: {
+    enabled: true,
   },
   updates: {
     checkInterval: '24h',
@@ -102,6 +116,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawMenu = isRecord(obj.menu) ? obj.menu : {};
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
   const rawOverview = isRecord(obj.overview) ? obj.overview : {};
+  const rawHome = isRecord(obj.home) ? obj.home : {};
   const rawUpdates = isRecord(obj.updates) ? obj.updates : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
@@ -133,6 +148,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
       enabled: typeof rawTheme.enabled === 'boolean' ? rawTheme.enabled : DEFAULT_CONFIG.theme.enabled,
       mode,
     },
+    wallpaper: normalizeWallpaperConfig(obj.wallpaper),
     i18n: {
       enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
     },
@@ -179,6 +195,10 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawOverview.progress === 'boolean'
           ? rawOverview.progress
           : DEFAULT_CONFIG.overview.progress,
+    },
+    home: {
+      enabled:
+        typeof rawHome.enabled === 'boolean' ? rawHome.enabled : DEFAULT_CONFIG.home.enabled,
     },
     updates: {
       checkInterval,

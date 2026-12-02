@@ -36,6 +36,8 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '#agt-settings-nav',
   '#agt-settings-pane',
   '#agt-overview-progress',
+  '#agt-home-seat',
+  '#agt-home-tip',
   '#agt-quota',
   '#agt-quota-trigger',
   '#agt-quota-tray',
@@ -83,6 +85,14 @@ const BUILTIN_BREADCRUMB_LABELS: ReadonlySet<string> = new Set([
   'New Conversation',
   'New conversation',
 ]);
+
+const OVERVIEW_SECTION_LABELS: Readonly<Record<string, string>> = {
+  Goals: '任务目标',
+  Documents: '关联文档',
+  Links: '关联链接',
+};
+const OVERVIEW_ITEM_ROW_SELECTOR =
+  '[data-testid="artifact-row"], [data-testid="changed-file-row"], [data-testid^="accumulated-item-"], [data-testid^="overview-panel-row-"]';
 
 const ATTR_NAMES = ['title', 'placeholder', 'aria-label'] as const;
 type TranslatableAttr = (typeof ATTR_NAMES)[number];
@@ -219,6 +229,25 @@ function resolveContextualTranslation(
       !el.closest('[aria-haspopup], [role="menuitem"], [role="menu"], header')
     ) {
       return raw.replace(trimmed, () => '查看');
+    }
+    if (
+      trimmed === 'New' &&
+      !translator.lookupExact(trimmed) &&
+      (el.closest('[data-testid="sidecar-new-button"]') ||
+        (el.closest('button') &&
+          !el.closest(
+            '[role="menu"], [role="menuitem"], [role="option"], [data-tooltip-id], [data-testid="customization-new-badge"]'
+          )))
+    ) {
+      return raw.replace(trimmed, () => '新建');
+    }
+    const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
+    if (
+      overviewLabel &&
+      el.closest('[data-testid="overview-panel"]') &&
+      !el.closest(OVERVIEW_ITEM_ROW_SELECTOR)
+    ) {
+      return raw.replace(trimmed, () => overviewLabel);
     }
   }
 

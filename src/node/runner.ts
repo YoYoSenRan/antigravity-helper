@@ -6,6 +6,7 @@ import type { BootPayload } from '../runtime/index.ts';
 import { APP_META } from '../shared/meta.ts';
 import type { ThemeConfig } from '../shared/config.ts';
 import { mergeConfigPatch, type RpcHandlerMap } from '../shared/rpc.ts';
+import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './bridge.ts';
 import { createColdStartRelaunchController } from './relaunch.ts';
 import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from './store.ts';
@@ -22,6 +23,7 @@ import {
   createConversationTelemetryReader,
   type ConversationTelemetryReader,
 } from './telemetry.ts';
+import { createHomeAnalyticsReader, type HomeAnalyticsReader } from './analytics.ts';
 import {
   applyReleaseUpdate,
   checkForUpdate,
@@ -31,6 +33,7 @@ import {
   type FetchLike,
   type UpdateCoordinator,
 } from './updater.ts';
+import { createWallpaperStore, readWallpaperMetaSync, type WallpaperStore } from './wallpaper.ts';
 
 function readTextSafe(filePath: string): string {
   try {
@@ -46,15 +49,41 @@ export interface StartDaemonOptions {
   distDir?: string;
 }
 
+/**
+ * Computes a reload hash excluding wallpaper settings so wallpaper tweaks use lightweight broadcast
+ * instead of tearing down and re-evaluating the entire runtime bundle.
+ */
+export function computeCoreReloadSignature(input: {
+  config: ThemeConfig;
+  i18nOverrides: Record<string, string>;
+  runtimeJs: string;
+  cssText: string;
+}): string {
+  const { wallpaper: _ignoredWallpaper, ...coreConfig } = input.config;
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(coreConfig))
+    .update('\0')
+    .update(JSON.stringify(input.i18nOverrides))
+    .update('\0')
+    .update(input.runtimeJs)
+    .update('\0')
+    .update(input.cssText)
+    .digest('hex');
+}
+
 export interface DaemonRpcContext {
   distDir: string;
   getConfig: () => ThemeConfig;
   getPaths: () => ResolvedPaths;
   onConfigUpdated: (nextConfig: ThemeConfig) => void;
+  onWallpaperUpdated?: (nextConfig: ThemeConfig, snapshot: WallpaperStateSnapshot) => void;
   onBundleChanged?: () => void;
   scheduleServiceRestart?: () => boolean;
   updateCoordinator?: UpdateCoordinator;
   telemetryReader?: ConversationTelemetryReader;
+  homeAnalyticsReader?: HomeAnalyticsReader;
+  wallpaperStore?: WallpaperStore;
   fetchImpl?: FetchLike;
 }
 
@@ -63,6 +92,8 @@ export interface DaemonRpcContext {
  */
 export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
+  const homeAnalyticsReader = ctx.homeAnalyticsReader ?? createHomeAnalyticsReader();
+  const wallpaperStore = ctx.wallpaperStore ?? createWallpaperStore();
   return {
     'config.get': () => {
       const paths = ctx.getPaths();
@@ -79,6 +110,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         version: installed?.version ?? null,
         backupVersion: backup?.version ?? null,
         updateStatus,
+        wallpaperMedia: wallpaperStore.readMeta(paths),
       };
     },
 
@@ -88,6 +120,63 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       saveConfig(paths.configFile, next);
       ctx.onConfigUpdated(next);
       return { config: next };
+    },
+
+    'wallpaper.update': (patch) => {
+      const paths = ctx.getPaths();
+      const next = mergeConfigPatch(ctx.getConfig(), { wallpaper: patch });
+      saveConfig(paths.configFile, next);
+      const snapshot: WallpaperStateSnapshot = {
+        config: next.wallpaper,
+        media: wallpaperStore.readMeta(paths),
+      };
+      if (ctx.onWallpaperUpdated) {
+        ctx.onWallpaperUpdated(next, snapshot);
+      } else {
+        ctx.onConfigUpdated(next);
+      }
+      return snapshot;
+    },
+
+    'wallpaper.upload': async (params) => {
+      const paths = ctx.getPaths();
+      const saved = await wallpaperStore.saveUpload(paths, params);
+      if (!saved.ok) {
+        return saved;
+      }
+      const cur = ctx.getConfig();
+      const next = cur.wallpaper.enabled
+        ? cur
+        : mergeConfigPatch(cur, { wallpaper: { enabled: true } });
+      if (next !== cur) {
+        saveConfig(paths.configFile, next);
+      }
+      const snapshot: WallpaperStateSnapshot = {
+        config: next.wallpaper,
+        media: saved.meta,
+      };
+      if (ctx.onWallpaperUpdated) {
+        ctx.onWallpaperUpdated(next, snapshot);
+      } else if (next !== cur) {
+        ctx.onConfigUpdated(next);
+      }
+      return { ok: true, snapshot };
+    },
+
+    'wallpaper.clear': async () => {
+      const paths = ctx.getPaths();
+      await wallpaperStore.clear(paths);
+      const cur = ctx.getConfig();
+      const snapshot: WallpaperStateSnapshot = {
+        config: cur.wallpaper,
+        media: null,
+      };
+      ctx.onWallpaperUpdated?.(cur, snapshot);
+      return snapshot;
+    },
+
+    'wallpaper.getMedia': async (params) => {
+      return wallpaperStore.readMediaBase64(ctx.getPaths(), params?.expectedHash);
     },
 
     'update.check': async (params) => {
@@ -194,6 +283,23 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           : '';
       return telemetryReader.read(cascadeId, ctx.getPaths().conversationsDir);
     },
+
+    'telemetry.quotaUsage': async (params) => {
+      const windows =
+        params && typeof params === 'object' && Array.isArray(params.windows)
+          ? params.windows
+          : [];
+      return telemetryReader.readQuotaUsage(windows, ctx.getPaths().conversationsDir);
+    },
+
+    'analytics.getHome': async (params) => {
+      const paths = ctx.getPaths();
+      return homeAnalyticsReader.getHome(
+        params,
+        paths.conversationsDir,
+        paths.homeAnalyticsCacheFile
+      );
+    },
   };
 }
 
@@ -226,13 +332,21 @@ export async function runDaemonOneShot(options?: {
     readUpdateState(currentPaths.updateStateFile),
     readManifest(currentPaths.runtimeDir)?.version ?? null
   );
+  const wallpaperMedia = readWallpaperMetaSync(currentPaths);
 
   return runCdpOneShot({
     paths: currentPaths,
     config: currentConfig,
     mode: 'inject',
     payload: {
-      boot: { config: currentConfig, cssText, i18nOverrides, updateStatus } satisfies BootPayload,
+      boot: {
+        config: currentConfig,
+        cssText,
+        i18nOverrides,
+        updateStatus,
+        wallpaperMedia,
+        rpcAvailable: false,
+      } satisfies BootPayload,
       runtimeJs,
     },
   });
@@ -291,6 +405,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let scheduleReload = (_reason: string) => {};
   let broadcastUpdate = (_status: ReturnType<UpdateCoordinator['getSnapshot']>) => {};
+  let syncWallpaperLive = (_snapshot: WallpaperStateSnapshot) => {};
+
+  const wallpaperStore = createWallpaperStore();
 
   const updateCoordinator = createUpdateCoordinator({
     getConfig: () => currentConfig,
@@ -301,16 +418,40 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
   });
 
+  const computeReloadSignature = () =>
+    computeCoreReloadSignature({
+      config: currentConfig,
+      i18nOverrides,
+      runtimeJs,
+      cssText,
+    });
+
+  const computeWallpaperSignature = (snapshot: WallpaperStateSnapshot) =>
+    `${JSON.stringify(snapshot.config)}\0${snapshot.media?.hash ?? ''}`;
+
+  let lastReloadSig = computeReloadSignature();
+  let lastWallpaperSig = computeWallpaperSignature({
+    config: currentConfig.wallpaper,
+    media: wallpaperStore.readMeta(currentPaths),
+  });
+
   const rpcHandlers = createDaemonRpcHandlers({
     distDir,
     getConfig: () => currentConfig,
     getPaths: () => currentPaths,
     updateCoordinator,
+    wallpaperStore,
     onConfigUpdated: (nextConfig) => {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
       updateCoordinator.reschedule();
       scheduleReload('rpc:config.update');
+    },
+    onWallpaperUpdated: (nextConfig, snapshot) => {
+      currentConfig = nextConfig;
+      currentPaths = resolvePaths(currentConfig);
+      lastWallpaperSig = computeWallpaperSignature(snapshot);
+      syncWallpaperLive(snapshot);
     },
     onBundleChanged: () => {
       if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
@@ -339,6 +480,8 @@ export function startDaemon(options?: StartDaemonOptions): void {
         cssText,
         i18nOverrides,
         updateStatus: updateCoordinator.getSnapshot(),
+        wallpaperMedia: wallpaperStore.readMeta(currentPaths),
+        rpcAvailable: true,
       } satisfies BootPayload,
       runtimeJs,
     }),
@@ -364,19 +507,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
     void bridge.broadcastUpdateStatus(status);
   };
 
-  const computeReloadSignature = () =>
-    crypto
-      .createHash('sha256')
-      .update(JSON.stringify(currentConfig))
-      .update('\0')
-      .update(JSON.stringify(i18nOverrides))
-      .update('\0')
-      .update(runtimeJs)
-      .update('\0')
-      .update(cssText)
-      .digest('hex');
-
-  let lastReloadSig = computeReloadSignature();
+  syncWallpaperLive = (snapshot) => {
+    void bridge.refreshNewDocumentScripts();
+    void bridge.broadcastWallpaperState(snapshot);
+  };
 
   scheduleReload = (reason: string) => {
     if (reloadTimer) clearTimeout(reloadTimer);
@@ -389,12 +523,25 @@ export function startDaemon(options?: StartDaemonOptions): void {
       cssText = readTextSafe(stylesPath);
       i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
       const nextSig = computeReloadSignature();
-      if (nextSig === lastReloadSig) {
+      const nextWallpaperSnapshot: WallpaperStateSnapshot = {
+        config: currentConfig.wallpaper,
+        media: wallpaperStore.readMeta(currentPaths),
+      };
+      const nextWallpaperSig = computeWallpaperSignature(nextWallpaperSnapshot);
+
+      if (nextSig !== lastReloadSig) {
+        lastReloadSig = nextSig;
+        lastWallpaperSig = nextWallpaperSig;
+        log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
+        void bridge.reloadAll();
         return;
       }
-      lastReloadSig = nextSig;
-      log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
-      void bridge.reloadAll();
+
+      if (nextWallpaperSig !== lastWallpaperSig) {
+        lastWallpaperSig = nextWallpaperSig;
+        log(`Syncing wallpaper (${reason}) across ${bridge.attachedCount()} target(s)`);
+        syncWallpaperLive(nextWallpaperSnapshot);
+      }
     }, 120);
   };
 

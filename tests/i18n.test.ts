@@ -30,6 +30,21 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(BASE_ZH_CN_DICT['Turbo'], '全自动');
   assert.equal(BASE_ZH_CN_DICT['Auto'], '自动');
   assert.equal(BASE_ZH_CN_DICT['Strict'], '严格');
+
+  // Core overview & composer terminology alignment
+  assert.equal(BASE_ZH_CN_DICT['Review'], '审查');
+  assert.equal(BASE_ZH_CN_DICT['Plugins'], '插件');
+  assert.equal(BASE_ZH_CN_DICT['Artifacts'], '生成产物');
+  assert.equal(BASE_ZH_CN_DICT['Modified Files'], '变更文件');
+  assert.equal(BASE_ZH_CN_DICT['Skills Used'], '调用技能');
+  assert.equal(BASE_ZH_CN_DICT['Copy Project Name'], '复制项目名称');
+  assert.equal(
+    BASE_ZH_CN_DICT['Ask anything, @ to mention, / for actions'],
+    '向 Agent 提问，@ 引用上下文，/ 执行操作'
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Worktree'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Hooks'), false);
 });
 
 test('normalizeOverrideDict filters comment keys, slash commands, and non-strings', () => {
@@ -82,13 +97,20 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('2/5 steps'), '2/5 步');
   assert.equal(tr.translate('Thought for 42s'), '已思考 42s');
   assert.equal(tr.translate('Thinking for 5s'), '正在思考 5s');
-  assert.equal(tr.translate('Worked for 6m'), '已工作 6m');
-  assert.equal(tr.translate('Worked for 12s · 4 updates'), '已工作 12s · 4 条进展');
+  assert.equal(tr.translate('Worked for 6m'), '已执行 6m');
+  assert.equal(tr.translate('Worked for 12s · 4 updates'), '已执行 12s · 4 条进展');
   assert.equal(tr.translate('Running for 8s'), '已运行 8s');
   assert.equal(tr.translate('See all (12)'), '查看全部 (12)');
   assert.equal(tr.translate('+3 more'), '另外 3 项');
-  assert.equal(tr.translate('Show 3 more subagents'), '显示另外 3 个子智能体');
-  assert.equal(tr.translate('Open Subagent: research'), '打开子智能体：research');
+  assert.equal(tr.translate('Show 3 more subagents'), '显示另外 3 个子 Agent');
+  assert.equal(tr.translate('Show 4 earlier steps'), '显示更早的 4 步');
+  assert.equal(tr.translate('Open Subagent: research'), '打开子 Agent：research');
+  assert.equal(tr.translate('Open design skill'), '打开 design 技能');
+  assert.equal(tr.translate('3 of 5 steps done'), '已完成 3/5 步');
+  assert.equal(tr.translate('2 tools disabled'), '2 个工具已禁用');
+  assert.equal(tr.translate('1 Draft'), '1 份草稿');
+  assert.equal(tr.translate('Artifact image 2'), '产物图片 2');
+  assert.equal(tr.translate('Revoke all: github'), '全部撤销：github');
   assert.equal(tr.translate('More actions for Foo'), 'Foo 的更多操作');
   assert.equal(tr.translate('Failed to update "my-plugin"'), '更新“my-plugin”失败');
   assert.equal(tr.translate('Deleted "draft".'), '已删除“draft”。');
@@ -97,6 +119,7 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('Version 2.37.0'), '版本 2.37.0');
   assert.equal(tr.translate('Exited with code 1.'), '退出码 1。');
   assert.equal(tr.translate('Explored 2 files, ran 1 command'), '已探索 2 个文件、已运行 1 条命令');
+  assert.equal(tr.translate('Edited 1 artifact'), '已编辑 1 个产物');
   assert.equal(tr.translate('Auto (default)'), '自动（默认）');
   assert.equal(tr.translate('Voice (experimental)'), 'Voice（实验性）');
 });
@@ -215,6 +238,17 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const planSpan = mkEl('SPAN', { parent: dialog });
   const planText = mkText('Plan', planSpan);
 
+  const overviewPanel = mkEl('DIV', { matchTokens: ['[data-testid="overview-panel"]'] });
+  const overviewGoalsSpan = mkEl('SPAN', { parent: overviewPanel });
+  const overviewGoalsText = mkText('Goals', overviewGoalsSpan);
+  const overviewArtifactRow = mkEl('BUTTON', {
+    parent: overviewPanel,
+    matchTokens: ['[data-testid="artifact-row"]'],
+  });
+  const overviewItemGoalsText = mkText('Goals', overviewArtifactRow);
+  const outsideGoalsSpan = mkEl('SPAN');
+  const outsideGoalsText = mkText('Goals', outsideGoalsSpan);
+
   const codeBlock = mkEl('CODE');
   const codeText = mkText('Settings', codeBlock);
 
@@ -223,6 +257,13 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
 
   const projectHeader = mkEl('DIV', { matchTokens: ['[data-testid="project-header"]'] });
   const projectNameText = mkText('Review', projectHeader);
+
+  const modelMenuItem = mkEl('DIV', { matchTokens: ['[role="menuitem"]'] });
+  const modelNewBadge = mkEl('SPAN', { parent: modelMenuItem });
+  const modelNewBadgeText = mkText('New', modelNewBadge);
+
+  const sidecarNewBtn = mkEl('BUTTON', { matchTokens: ['[data-testid="sidecar-new-button"]'] });
+  const sidecarNewBtnText = mkText('New', sidecarNewBtn);
 
   const normalAriaBtn = mkEl('BUTTON', { attrs: { 'aria-label': 'More options', title: 'Settings' } });
   const protectedCancelBtn = mkEl('BUTTON', {
@@ -237,25 +278,53 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     normalBtn,
     dialog,
     planSpan,
+    overviewPanel,
+    overviewGoalsSpan,
+    overviewArtifactRow,
+    outsideGoalsSpan,
     codeBlock,
     toolbarCard,
     projectHeader,
+    modelMenuItem,
+    modelNewBadge,
+    sidecarNewBtn,
     normalAriaBtn,
     protectedCancelBtn,
     searchInput,
   ];
-  const allTexts = [normalText, planText, codeText, toolbarText, projectNameText];
+  const allTexts = [
+    normalText,
+    planText,
+    overviewGoalsText,
+    overviewItemGoalsText,
+    outsideGoalsText,
+    codeText,
+    toolbarText,
+    projectNameText,
+    modelNewBadgeText,
+    sidecarNewBtnText,
+  ];
   const walkSequence: Array<MockEl | MockText> = [
     normalBtn,
     normalText,
     planSpan,
     planText,
+    overviewGoalsSpan,
+    overviewGoalsText,
+    overviewArtifactRow,
+    overviewItemGoalsText,
+    outsideGoalsSpan,
+    outsideGoalsText,
     codeBlock,
     codeText,
     toolbarCard,
     toolbarText,
     projectHeader,
     projectNameText,
+    modelNewBadge,
+    modelNewBadgeText,
+    sidecarNewBtn,
+    sidecarNewBtnText,
     normalAriaBtn,
     protectedCancelBtn,
     searchInput,
@@ -331,7 +400,8 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
       baseDict: {
         Settings: '系统设置',
         Plan: '计划',
-        Review: '代码审查',
+        Goals: '目标',
+        Review: '变更审阅',
         'More options': '更多选项',
         Cancel: '取消',
         'Search settings': '搜索设置',
@@ -342,11 +412,17 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     // Translated UI & contextual disambiguation
     assert.equal(normalText.nodeValue, '系统设置');
     assert.equal(planText.nodeValue, '方案套餐');
+    assert.equal(overviewGoalsText.nodeValue, '任务目标');
+    assert.equal(overviewItemGoalsText.nodeValue, '目标');
+    assert.equal(outsideGoalsText.nodeValue, '目标');
 
     // Exclusions & dynamic entity protection
     assert.equal(codeText.nodeValue, 'Settings');
     assert.equal(toolbarText.nodeValue, 'Settings');
     assert.equal(projectNameText.nodeValue, 'Review');
+    // Bare "New" badge stays "New" in model/menu badges, while standalone action button translates to "新建"
+    assert.equal(modelNewBadgeText.nodeValue, 'New');
+    assert.equal(sidecarNewBtnText.nodeValue, '新建');
 
     // Attributes & protected aria-label
     assert.equal(normalAriaBtn.getAttribute('aria-label'), '更多选项');

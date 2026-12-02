@@ -1,20 +1,46 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  doesModelMatchQuotaPool,
+  type QuotaPoolKind,
+  type QuotaUsageBucketStats,
+  type QuotaUsageQueryWindow,
+  type QuotaUsageSnapshot,
+} from '../shared/quota.ts';
+import {
   cloneTelemetryAccumulator,
   createTelemetryAccumulator,
+  estimateRowCostUsd,
   finalizeTelemetrySnapshot,
   ingestGenMetadataRow,
+  mergeTimeIntervalsMs,
   parseGenMetadataBlob,
   parseStepMetadataTimestampMs,
+  parseStepMetadataTiming,
   parseUserStepPayload,
+  resolveToolExecutionInterval,
+  sumTimeIntervalsSec,
   type ConversationTelemetrySnapshot,
+  type ParsedGenMetadataRow,
   type TelemetryAccumulator,
+  type TimeIntervalMs,
 } from '../shared/telemetry.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CACHE_ENTRIES = 64;
+const MAX_TIMED_CACHE_ENTRIES = 128;
+const MAX_QUOTA_WINDOWS = 16;
+const MAX_QUOTA_WINDOW_SPAN_MS = 31 * 24 * 60 * 60 * 1000;
 const USER_INPUT_STEP_TYPE = 14;
+const TOOL_STEP_TYPE = 132;
+const MAX_PENDING_TOOL_RECHECK = 32;
+const VALID_QUOTA_POOLS: ReadonlySet<string> = new Set<QuotaPoolKind>([
+  'gemini',
+  'claude',
+  'openai',
+  'third_party',
+  'other',
+]);
 
 interface SqliteStatementLike {
   all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -46,6 +72,12 @@ interface CachedConversationEntry {
   signature: string;
   sealedAcc: TelemetryAccumulator;
   sealedMaxIdx: number;
+  sealedStepMaxIdx: number;
+  stepTsMap: Map<number, number>;
+  turnCount: number;
+  stepCount: number;
+  toolIntervals: TimeIntervalMs[];
+  pendingToolStepIdxs: Set<number>;
   startedAtMs: number | null;
   startedAtChecked: boolean;
   lastUserStepIdx: number;
@@ -54,20 +86,138 @@ interface CachedConversationEntry {
   snapshot: ConversationTelemetrySnapshot;
 }
 
-function getFileSignature(dbPath: string): string | null {
+interface TimedUsageEntry {
+  tsMs: number;
+  modelId: string;
+  modelLabel: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  hasCost: boolean;
+  costEstimated: boolean;
+  longContext: boolean;
+}
+
+interface CachedTimedDbEntry {
+  signature: string;
+  latestMtimeMs: number;
+  sealedGenMaxIdx: number;
+  sealedStepMaxIdx: number;
+  sealedSeenKeys: Set<string>;
+  stepTsMap: Map<number, number>;
+  sealedEntries: TimedUsageEntry[];
+  entries: TimedUsageEntry[];
+}
+
+function getFileStatInfo(dbPath: string): { signature: string; latestMtimeMs: number } | null {
   try {
     const dbStat = fs.statSync(dbPath);
     let walPart = '0:0';
+    let latestMtimeMs = dbStat.mtimeMs;
     try {
       const walStat = fs.statSync(`${dbPath}-wal`);
       walPart = `${Math.trunc(walStat.mtimeMs)}:${walStat.size}`;
+      if (walStat.mtimeMs > latestMtimeMs) latestMtimeMs = walStat.mtimeMs;
     } catch {
       // WAL file may not exist when checkpointed.
     }
-    return `${Math.trunc(dbStat.mtimeMs)}:${dbStat.size}:${walPart}`;
+    return {
+      signature: `${Math.trunc(dbStat.mtimeMs)}:${dbStat.size}:${walPart}`,
+      latestMtimeMs,
+    };
   } catch {
     return null;
   }
+}
+
+function getFileSignature(dbPath: string): string | null {
+  return getFileStatInfo(dbPath)?.signature ?? null;
+}
+
+function resolveStepTimestampMs(
+  stepIdx: number,
+  stepTsMap: ReadonlyMap<number, number>,
+  fallbackMs: number
+): number {
+  if (stepIdx >= 0) {
+    const direct = stepTsMap.get(stepIdx);
+    if (direct !== undefined) return direct;
+    const next = stepTsMap.get(stepIdx + 1);
+    if (next !== undefined) return next;
+    const prev = stepTsMap.get(stepIdx - 1);
+    if (prev !== undefined) return prev;
+  }
+  return fallbackMs;
+}
+
+function buildTimedUsageEntry(row: ParsedGenMetadataRow, tsMs: number): TimedUsageEntry {
+  const cost = estimateRowCostUsd(row);
+  const totalTokens =
+    row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+  return {
+    tsMs,
+    modelId: row.modelId,
+    modelLabel: row.modelLabel,
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    cacheReadTokens: row.cacheReadTokens,
+    cacheWriteTokens: row.cacheWriteTokens,
+    totalTokens,
+    costUsd: cost ? cost.costUsd : 0,
+    hasCost: Boolean(cost),
+    costEstimated: Boolean(cost?.estimated),
+    longContext: Boolean(cost?.longContext),
+  };
+}
+
+function createEmptyQuotaBucketStats(): QuotaUsageBucketStats {
+  return {
+    requestCount: 0,
+    totalTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    estimatedCostUsd: 0,
+    costSamples: 0,
+    costEstimated: false,
+    longContextRequests: 0,
+  };
+}
+
+function normalizeQuotaWindows(rawWindows: unknown): QuotaUsageQueryWindow[] | null {
+  if (!Array.isArray(rawWindows) || rawWindows.length === 0 || rawWindows.length > MAX_QUOTA_WINDOWS) {
+    return null;
+  }
+  const out: QuotaUsageQueryWindow[] = [];
+  const seenKeys = new Set<string>();
+  for (const item of rawWindows) {
+    if (!item || typeof item !== 'object') return null;
+    const rec = item as Record<string, unknown>;
+    const key = typeof rec.key === 'string' ? rec.key.trim() : '';
+    const pool = typeof rec.pool === 'string' ? rec.pool.trim() : '';
+    const startMs = typeof rec.startMs === 'number' ? rec.startMs : Number(rec.startMs);
+    const endMs = typeof rec.endMs === 'number' ? rec.endMs : Number(rec.endMs);
+    if (
+      !key ||
+      key.length > 160 ||
+      seenKeys.has(key) ||
+      !VALID_QUOTA_POOLS.has(pool) ||
+      !Number.isFinite(startMs) ||
+      !Number.isFinite(endMs) ||
+      startMs <= 0 ||
+      endMs < startMs ||
+      endMs - startMs > MAX_QUOTA_WINDOW_SPAN_MS
+    ) {
+      return null;
+    }
+    seenKeys.add(key);
+    out.push({ key, pool: pool as QuotaPoolKind, startMs, endMs });
+  }
+  return out;
 }
 
 function toUint8Array(value: unknown): Uint8Array | null {
@@ -84,8 +234,18 @@ export interface TelemetryReadResult {
   error?: string;
 }
 
+export interface QuotaUsageReadResult {
+  ok: boolean;
+  snapshot: QuotaUsageSnapshot | null;
+  error?: string;
+}
+
 export interface ConversationTelemetryReader {
   read(cascadeId: string, conversationsDir: string): Promise<TelemetryReadResult>;
+  readQuotaUsage(
+    windows: readonly QuotaUsageQueryWindow[],
+    conversationsDir: string
+  ): Promise<QuotaUsageReadResult>;
   clear(): void;
 }
 
@@ -95,6 +255,7 @@ export interface ConversationTelemetryReader {
  */
 export function createConversationTelemetryReader(): ConversationTelemetryReader {
   const cache = new Map<string, CachedConversationEntry>();
+  const timedCache = new Map<string, CachedTimedDbEntry>();
 
   const touchLru = (key: string, entry: CachedConversationEntry) => {
     cache.delete(key);
@@ -102,6 +263,15 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     if (cache.size > MAX_CACHE_ENTRIES) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
+    }
+  };
+
+  const touchTimedLru = (key: string, entry: CachedTimedDbEntry) => {
+    timedCache.delete(key);
+    timedCache.set(key, entry);
+    if (timedCache.size > MAX_TIMED_CACHE_ENTRIES) {
+      const oldest = timedCache.keys().next().value;
+      if (oldest !== undefined) timedCache.delete(oldest);
     }
   };
 
@@ -136,6 +306,87 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     try {
       db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1_000 });
 
+      let startedAtMs = existing?.startedAtMs ?? null;
+      let startedAtChecked = existing?.startedAtChecked ?? false;
+      let sealedStepMaxIdx = existing ? existing.sealedStepMaxIdx : -1;
+      const stepTsMap = existing ? new Map(existing.stepTsMap) : new Map<number, number>();
+      let turnCount = existing ? existing.turnCount : 0;
+      let stepCount = existing ? existing.stepCount : 0;
+      const newToolIntervals: TimeIntervalMs[] = [];
+      const pendingToolStepIdxs = existing
+        ? new Set(existing.pendingToolStepIdxs)
+        : new Set<number>();
+
+      try {
+        // Re-check previously incomplete tool steps so completedAt timestamps are captured once finished.
+        if (pendingToolStepIdxs.size > 0) {
+          const checkStmt = db.prepare('SELECT metadata FROM steps WHERE idx = ?');
+          for (const pendingIdx of [...pendingToolStepIdxs]) {
+            const row = checkStmt.get(pendingIdx);
+            if (!row) {
+              pendingToolStepIdxs.delete(pendingIdx);
+              continue;
+            }
+            const metaBytes = toUint8Array(row.metadata);
+            const timing = metaBytes ? parseStepMetadataTiming(metaBytes) : null;
+            const iv = resolveToolExecutionInterval(timing);
+            if (iv) {
+              newToolIntervals.push(iv);
+              pendingToolStepIdxs.delete(pendingIdx);
+            } else if (sealedStepMaxIdx - pendingIdx > 24) {
+              pendingToolStepIdxs.delete(pendingIdx);
+            }
+          }
+        }
+
+        const newSteps = db
+          .prepare('SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC')
+          .all(sealedStepMaxIdx);
+
+        for (let i = 0; i < newSteps.length; i += 1) {
+          const sRow = newSteps[i];
+          const sIdx = typeof sRow.idx === 'number' ? sRow.idx : Number(sRow.idx);
+          if (!Number.isFinite(sIdx)) continue;
+          const sType = typeof sRow.step_type === 'number' ? sRow.step_type : Number(sRow.step_type);
+          const metaBytes = toUint8Array(sRow.metadata);
+          const timing = metaBytes ? parseStepMetadataTiming(metaBytes) : null;
+          const stepTs =
+            timing?.finishedGeneratingAtMs ??
+            timing?.completedAtMs ??
+            timing?.createdAtMs ??
+            null;
+          if (stepTs !== null) {
+            stepTsMap.set(sIdx, stepTs);
+          }
+          if (!startedAtChecked && timing?.createdAtMs !== null && timing?.createdAtMs !== undefined) {
+            startedAtMs = timing.createdAtMs;
+            startedAtChecked = true;
+          }
+          if (sType === USER_INPUT_STEP_TYPE) {
+            turnCount += 1;
+          } else if (sType === TOOL_STEP_TYPE) {
+            const iv = resolveToolExecutionInterval(timing);
+            if (iv) {
+              newToolIntervals.push(iv);
+            } else if (pendingToolStepIdxs.size < MAX_PENDING_TOOL_RECHECK) {
+              pendingToolStepIdxs.add(sIdx);
+            }
+          }
+          stepCount += 1;
+          if (sIdx > sealedStepMaxIdx) sealedStepMaxIdx = sIdx;
+        }
+        if (newSteps.length > 0 && !startedAtChecked) {
+          startedAtChecked = true;
+        }
+      } catch {
+        // Ignore missing steps table on partial/corrupted DBs.
+      }
+
+      const toolIntervals =
+        newToolIntervals.length > 0
+          ? mergeTimeIntervalsMs([...(existing?.toolIntervals ?? []), ...newToolIntervals])
+          : existing?.toolIntervals ?? [];
+
       const sealedAcc = existing
         ? cloneTelemetryAccumulator(existing.sealedAcc)
         : createTelemetryAccumulator();
@@ -154,7 +405,10 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         const bytes = toUint8Array(row.data);
         if (bytes && Number.isFinite(idx)) {
           const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed) ingestGenMetadataRow(sealedAcc, parsed);
+          if (parsed) {
+            const ts = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, 0);
+            ingestGenMetadataRow(sealedAcc, parsed, ts > 0 ? ts : null);
+          }
           if (idx > sealedMaxIdx) sealedMaxIdx = idx;
         }
       }
@@ -166,20 +420,10 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         const bytes = toUint8Array(lastRow.data);
         if (bytes && Number.isFinite(idx)) {
           const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed) ingestGenMetadataRow(workingAcc, parsed);
-        }
-      }
-
-      let startedAtMs = existing?.startedAtMs ?? null;
-      let startedAtChecked = existing?.startedAtChecked ?? false;
-      if (!startedAtChecked) {
-        try {
-          const firstStep = db.prepare('SELECT metadata FROM steps ORDER BY idx ASC LIMIT 1').get();
-          const metaBytes = firstStep ? toUint8Array(firstStep.metadata) : null;
-          startedAtMs = metaBytes ? parseStepMetadataTimestampMs(metaBytes) : null;
-          startedAtChecked = true;
-        } catch {
-          startedAtChecked = true;
+          if (parsed) {
+            const ts = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, 0);
+            ingestGenMetadataRow(workingAcc, parsed, ts > 0 ? ts : null);
+          }
         }
       }
 
@@ -213,12 +457,21 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         startedAtMs,
         lastUserInputMs,
         lastUserMessage,
+        turnCount,
+        stepCount,
+        toolTimeSec: sumTimeIntervalsSec(toolIntervals),
       });
 
       touchLru(cacheKey, {
         signature,
         sealedAcc,
         sealedMaxIdx,
+        sealedStepMaxIdx,
+        stepTsMap,
+        turnCount,
+        stepCount,
+        toolIntervals,
+        pendingToolStepIdxs,
         startedAtMs,
         startedAtChecked,
         lastUserStepIdx,
@@ -243,10 +496,191 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     }
   };
 
+  const loadTimedEntriesForDb = (
+    DatabaseSync: DatabaseSyncCtor,
+    dbPath: string,
+    statInfo: { signature: string; latestMtimeMs: number }
+  ): TimedUsageEntry[] => {
+    const existing = timedCache.get(dbPath);
+    if (existing && existing.signature === statInfo.signature) {
+      touchTimedLru(dbPath, existing);
+      return existing.entries;
+    }
+
+    let db: SqliteDatabaseLike | null = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1_000 });
+      const stepTsMap = existing ? new Map(existing.stepTsMap) : new Map<number, number>();
+      let sealedStepMaxIdx = existing ? existing.sealedStepMaxIdx : -1;
+
+      try {
+        const stepRows = db
+          .prepare('SELECT idx, metadata FROM steps WHERE idx > ? ORDER BY idx ASC')
+          .all(sealedStepMaxIdx);
+        for (let i = 0; i < stepRows.length; i += 1) {
+          const sRow = stepRows[i];
+          const sIdx = typeof sRow.idx === 'number' ? sRow.idx : Number(sRow.idx);
+          if (!Number.isFinite(sIdx)) continue;
+          const metaBytes = toUint8Array(sRow.metadata);
+          const ts = metaBytes ? parseStepMetadataTimestampMs(metaBytes) : null;
+          if (ts !== null) stepTsMap.set(sIdx, ts);
+          if (sIdx > sealedStepMaxIdx) sealedStepMaxIdx = sIdx;
+        }
+      } catch {
+        // Ignore missing steps table on partial/corrupted DBs.
+      }
+
+      const sealedEntries = existing ? [...existing.sealedEntries] : [];
+      const sealedSeenKeys = existing ? new Set(existing.sealedSeenKeys) : new Set<string>();
+      let sealedGenMaxIdx = existing ? existing.sealedGenMaxIdx : -1;
+      let lastKnownTs =
+        sealedEntries.length > 0
+          ? sealedEntries[sealedEntries.length - 1].tsMs
+          : statInfo.latestMtimeMs;
+
+      const genRows = db
+        .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
+        .all(sealedGenMaxIdx);
+
+      const tailIndex = genRows.length - 1;
+      for (let i = 0; i < tailIndex; i += 1) {
+        const row = genRows[i];
+        const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx);
+        const bytes = toUint8Array(row.data);
+        if (bytes && Number.isFinite(idx)) {
+          const parsed = parseGenMetadataBlob(bytes, idx);
+          if (parsed) {
+            const isDup = Boolean(parsed.dedupKey && sealedSeenKeys.has(parsed.dedupKey));
+            if (!isDup) {
+              if (parsed.dedupKey) sealedSeenKeys.add(parsed.dedupKey);
+              const tsMs = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, lastKnownTs);
+              lastKnownTs = tsMs;
+              sealedEntries.push(buildTimedUsageEntry(parsed, tsMs));
+            }
+          }
+          if (idx > sealedGenMaxIdx) sealedGenMaxIdx = idx;
+        }
+      }
+
+      const entries = [...sealedEntries];
+      if (tailIndex >= 0) {
+        const lastRow = genRows[tailIndex];
+        const idx = typeof lastRow.idx === 'number' ? lastRow.idx : Number(lastRow.idx);
+        const bytes = toUint8Array(lastRow.data);
+        if (bytes && Number.isFinite(idx)) {
+          const parsed = parseGenMetadataBlob(bytes, idx);
+          if (parsed && (!parsed.dedupKey || !sealedSeenKeys.has(parsed.dedupKey))) {
+            const tsMs = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, lastKnownTs);
+            entries.push(buildTimedUsageEntry(parsed, tsMs));
+          }
+        }
+      }
+
+      touchTimedLru(dbPath, {
+        signature: statInfo.signature,
+        latestMtimeMs: statInfo.latestMtimeMs,
+        sealedGenMaxIdx,
+        sealedStepMaxIdx,
+        sealedSeenKeys,
+        stepTsMap,
+        sealedEntries,
+        entries,
+      });
+      return entries;
+    } catch {
+      return existing?.entries ?? [];
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  };
+
+  const readQuotaUsage = async (
+    rawWindows: readonly QuotaUsageQueryWindow[],
+    conversationsDir: string
+  ): Promise<QuotaUsageReadResult> => {
+    const windows = normalizeQuotaWindows(rawWindows);
+    if (!windows) {
+      return { ok: false, snapshot: null, error: 'Invalid quota usage windows' };
+    }
+
+    const DatabaseSync = await loadDatabaseSync();
+    if (!DatabaseSync) {
+      return { ok: false, snapshot: null, error: 'node:sqlite unavailable' };
+    }
+
+    const buckets: Record<string, QuotaUsageBucketStats> = {};
+    let minStartMs = Number.POSITIVE_INFINITY;
+    for (const w of windows) {
+      buckets[w.key] = createEmptyQuotaBucketStats();
+      if (w.startMs < minStartMs) minStartMs = w.startMs;
+    }
+
+    let fileNames: string[];
+    try {
+      fileNames = fs.readdirSync(conversationsDir);
+    } catch {
+      return {
+        ok: true,
+        snapshot: { buckets, scannedDbCount: 0, updatedAtMs: Date.now() },
+      };
+    }
+
+    let scannedDbCount = 0;
+    for (let i = 0; i < fileNames.length; i += 1) {
+      const name = fileNames[i];
+      if (!name.endsWith('.db')) continue;
+      const baseId = name.slice(0, -3);
+      if (!UUID_RE.test(baseId)) continue;
+      const dbPath = path.join(conversationsDir, name);
+      const statInfo = getFileStatInfo(dbPath);
+      if (!statInfo || statInfo.latestMtimeMs < minStartMs) continue;
+
+      scannedDbCount += 1;
+      const entries = loadTimedEntriesForDb(DatabaseSync, dbPath, statInfo);
+      for (let j = 0; j < entries.length; j += 1) {
+        const e = entries[j];
+        if (e.tsMs < minStartMs) continue;
+        for (let k = 0; k < windows.length; k += 1) {
+          const w = windows[k];
+          if (e.tsMs < w.startMs || e.tsMs > w.endMs) continue;
+          if (!doesModelMatchQuotaPool(e.modelId, e.modelLabel, w.pool)) continue;
+          const acc = buckets[w.key];
+          acc.requestCount += 1;
+          acc.totalTokens += e.totalTokens;
+          acc.inputTokens += e.inputTokens;
+          acc.outputTokens += e.outputTokens;
+          acc.cacheReadTokens += e.cacheReadTokens;
+          acc.cacheWriteTokens += e.cacheWriteTokens;
+          if (e.hasCost) {
+            acc.estimatedCostUsd += e.costUsd;
+            acc.costSamples += 1;
+            if (e.costEstimated) acc.costEstimated = true;
+            if (e.longContext) acc.longContextRequests += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      snapshot: {
+        buckets,
+        scannedDbCount,
+        updatedAtMs: Date.now(),
+      },
+    };
+  };
+
   return {
     read,
+    readQuotaUsage,
     clear: () => {
       cache.clear();
+      timedCache.clear();
     },
   };
 }
