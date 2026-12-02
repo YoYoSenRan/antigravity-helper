@@ -490,31 +490,23 @@ function renderQuotaPaceOverlay(
 
   if (pacing) {
     const headline = `剩余时间 ${Math.round(pacing.timeLeftPct)}% · 剩余额度 ${bucket.pct}%`;
-    let badge: string;
     let sub: string;
     if (pacing.status === 'exhaust') {
       const eta =
         pacing.exhaustInMs !== null && pacing.exhaustInMs >= 60_000
           ? formatQuotaDuration(pacing.exhaustInMs)
           : '1 分钟内';
-      badge = `消耗偏快 ${pacing.paceRatio.toFixed(1)}×`;
       sub = `按当前均速约 ${eta} 后耗尽（早于重置）`;
     } else if (pacing.status === 'tight') {
-      badge = `消耗略快 ${pacing.paceRatio.toFixed(1)}×`;
       sub = `按当前均速重置时预计仅剩 ${pacing.projectedEndPct}%`;
     } else if (pacing.status === 'idle') {
-      badge = '刚起步';
       sub = '周期刚开始，暂不预估耗尽时间';
     } else {
-      badge = '节奏充裕';
       sub = `按当前均速可撑至重置，预计剩 ${pacing.projectedEndPct}%`;
     }
-    aria = `${headline}，${badge}，${sub}`;
+    aria = `${headline}，${sub}`;
     paceHeadHtml =
-      `<div class="agt-quota-pace-top">` +
-      `<span class="agt-quota-pace-head">${escHtml(headline)}</span>` +
-      `<span class="agt-quota-pace-badge" data-status="${pacing.status}">${escHtml(badge)}</span>` +
-      `</div>` +
+      `<div class="agt-quota-pace-head">${escHtml(headline)}</div>` +
       `<div class="agt-quota-pace-sub">${escHtml(sub)}</div>`;
   }
 
@@ -602,38 +594,32 @@ function renderLatestInputCacheBar(cache: LatestInputCacheBreakdown | null | und
   if (!cache || cache.totalTokens <= 0) return '';
   const hitPct = Math.max(0, Math.min(100, cache.cacheHitPct));
   const freshPct = Math.max(0, Math.round((100 - hitPct) * 10) / 10);
+  const hitTitle = `本步缓存复用 ${formatTokenCount(cache.cacheReadTokens)} / ${formatTokenCount(cache.totalTokens)}（${hitPct.toFixed(1)}%）`;
   const freshTitle =
     cache.cacheWriteTokens > 0
-      ? `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}（含缓存写入 ${formatTokenCount(cache.cacheWriteTokens)}）`
-      : `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}`;
+      ? `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}（含缓存写入 ${formatTokenCount(cache.cacheWriteTokens)}，占 ${freshPct.toFixed(1)}%）`
+      : `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}（占 ${freshPct.toFixed(1)}%）`;
 
   return (
     `<div class="agt-ctx-cache">` +
-    `<div class="agt-ctx-cache-head">` +
-    `<span class="agt-ctx-cache-title">本步输入缓存复用</span>` +
-    `<span class="agt-ctx-cache-total">最近请求 ${escHtml(formatTokenCount(cache.totalTokens))}</span>` +
+    `<div class="agt-ctx-cache-meta">` +
+    `<span class="agt-ctx-cache-item" title="${escHtml(hitTitle)}">` +
+    `<span class="agt-ctx-cache-lbl">本步缓存</span>` +
+    `<b class="agt-ctx-cache-val">${hitPct.toFixed(1)}%</b>` +
+    `<span class="agt-ctx-cache-sub">${escHtml(formatTokenCount(cache.cacheReadTokens))}</span>` +
+    `</span>` +
+    `<span class="agt-ctx-cache-item agt-ctx-cache-fresh" title="${escHtml(freshTitle)}">` +
+    `<span class="agt-ctx-cache-lbl">新增</span>` +
+    `<span class="agt-ctx-cache-sub">${escHtml(formatTokenCount(cache.freshInputTokens))}</span>` +
+    `</span>` +
     `</div>` +
-    `<div class="agt-toolbar-track agt-ctx-cache-track">` +
+    `<div class="agt-ctx-cache-track" aria-hidden="true">` +
     (hitPct > 0
       ? `<span class="agt-ctx-cache-seg" data-kind="hit" style="width:${hitPct.toFixed(1)}%"></span>`
       : '') +
     (freshPct > 0
       ? `<span class="agt-ctx-cache-seg" data-kind="fresh" style="width:${freshPct.toFixed(1)}%"></span>`
       : '') +
-    `</div>` +
-    `<div class="agt-ctx-cache-meta">` +
-    `<span class="agt-ctx-cache-item" title="本步缓存复用 ${escHtml(formatTokenCount(cache.cacheReadTokens))}（${hitPct.toFixed(1)}%）">` +
-    `<span class="agt-ctx-leg-dot agt-ctx-cache-dot" data-kind="hit"></span>` +
-    `<span class="agt-ctx-leg-lbl">缓存复用</span>` +
-    `<b class="agt-ctx-leg-val">${escHtml(formatTokenCount(cache.cacheReadTokens))}</b>` +
-    `<span class="agt-ctx-leg-pct">${hitPct.toFixed(1)}%</span>` +
-    `</span>` +
-    `<span class="agt-ctx-cache-item" title="${escHtml(freshTitle)}">` +
-    `<span class="agt-ctx-leg-dot agt-ctx-cache-dot" data-kind="fresh"></span>` +
-    `<span class="agt-ctx-leg-lbl">本步新增输入</span>` +
-    `<b class="agt-ctx-leg-val">${escHtml(formatTokenCount(cache.freshInputTokens))}</b>` +
-    `<span class="agt-ctx-leg-pct">${freshPct.toFixed(1)}%</span>` +
-    `</span>` +
     `</div>` +
     `</div>`
   );
@@ -673,10 +659,6 @@ function renderContextSection(
       ? Math.max(2, Math.min(100, (context.usedTokens / context.maxTokens) * 100))
       : 0;
   const pctLabel = formatContextPct(context.pctExact ?? context.pct);
-  const remainingPct = Math.max(
-    0,
-    Math.min(100, Math.round((context.remainingTokens / context.maxTokens) * 1000) / 10)
-  );
 
   const stackSegs =
     context.categories.length > 0
@@ -711,16 +693,6 @@ function renderContextSection(
     })
     .join('');
 
-  const remainingLegendHtml =
-    context.categories.length > 0
-      ? `<span class="agt-ctx-leg-item agt-ctx-leg-rem" title="剩余可用窗口 ${escHtml(formatTokenCount(context.remainingTokens))}（${remainingPct.toFixed(1)}%）">` +
-        `<span class="agt-ctx-leg-dot agt-ctx-leg-dot-rem" aria-hidden="true"></span>` +
-        `<span class="agt-ctx-leg-lbl">剩余</span>` +
-        `<b class="agt-ctx-leg-val">${escHtml(formatTokenCount(context.remainingTokens))}</b>` +
-        `<span class="agt-ctx-leg-pct">${remainingPct.toFixed(1)}%</span>` +
-        `</span>`
-      : '';
-
   const perfInlineHtml = renderContextPerfInline(context.perf ?? null);
   const legendTailHtml =
     `<span class="agt-ctx-legend-tail${perfInlineHtml ? ' has-perf' : ''}">` +
@@ -731,7 +703,6 @@ function renderContextSection(
   const legendHtml =
     `<div class="agt-ctx-legend">` +
     legendItems +
-    remainingLegendHtml +
     legendTailHtml +
     `</div>`;
 

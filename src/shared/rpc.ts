@@ -1,5 +1,11 @@
 import { normalizeConfig, type ThemeConfig } from './config.ts';
 import type { HomeAnalyticsRequest, HomeAnalyticsResponse } from './home.ts';
+import type {
+  MonitorOverviewRequest,
+  MonitorOverviewResponse,
+  MonitorRequestsQuery,
+  MonitorRequestsResponse,
+} from './monitor.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from './quota.ts';
 import type { ConversationTelemetrySnapshot } from './telemetry.ts';
 import type {
@@ -30,7 +36,11 @@ export interface RpcChunkEnvelope {
 }
 
 export type DeepPartial<T> = {
-  [K in keyof T]?: T[K] extends Record<string, unknown> ? DeepPartial<T[K]> : T[K];
+  [K in keyof T]?: T[K] extends object
+    ? T[K] extends readonly unknown[]
+      ? T[K]
+      : DeepPartial<T[K]>
+    : T[K];
 };
 
 export type ConfigPatch = DeepPartial<ThemeConfig>;
@@ -194,6 +204,14 @@ export interface RpcContract {
     req: HomeAnalyticsRequest | undefined;
     res: HomeAnalyticsResponse;
   };
+  'monitor.queryRequests': {
+    req: (MonitorRequestsQuery & { force?: boolean }) | undefined;
+    res: MonitorRequestsResponse;
+  };
+  'monitor.getOverview': {
+    req: (MonitorOverviewRequest & { force?: boolean }) | undefined;
+    res: MonitorOverviewResponse;
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -212,6 +230,8 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'telemetry.get',
   'telemetry.quotaUsage',
   'analytics.getHome',
+  'monitor.queryRequests',
+  'monitor.getOverview',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
@@ -228,6 +248,8 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'telemetry.get': 5_000,
   'telemetry.quotaUsage': 10_000,
   'analytics.getHome': 15_000,
+  'monitor.queryRequests': 15_000,
+  'monitor.getOverview': 15_000,
 };
 
 export interface RpcRequestEnvelope {

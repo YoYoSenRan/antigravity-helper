@@ -8,6 +8,7 @@ import {
   extractTurnProgressSnapshot,
   formatProgressStepDuration,
   formatProgressTurnClock,
+  type PlanStepItem,
   type ProgressStepItem,
   type TurnProgressPhase,
   type TurnProgressSnapshot,
@@ -27,10 +28,13 @@ import {
 import { BASE_ZH_CN_DICT } from './i18n.ts';
 
 export const OVERVIEW_PROGRESS_ID = 'agt-overview-progress';
-export const MAX_COLLAPSED_STEPS = 10;
+export const MAX_COLLAPSED_STEPS = 5;
 
 const RETRY_DISCOVER_MS = 1_200;
 const TICK_INTERVAL_MS = 1_000;
+const PCT_ANIM_MS = 300;
+const LIST_ANIM_MS = 240;
+const LIST_ANIM_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 export interface OverviewProgressHandle {
   dispose: () => void;
@@ -55,53 +59,66 @@ interface StepRowRefs {
   dur: HTMLSpanElement;
 }
 
+interface PlanRowRefs {
+  row: HTMLDivElement;
+  dot: HTMLSpanElement;
+  label: HTMLSpanElement;
+}
+
 interface ProgressDomRefs {
   root: HTMLElement;
   headerBtn: HTMLButtonElement;
   badgeEl: HTMLSpanElement;
   chevronEl: SVGSVGElement;
+  summaryEl: HTMLSpanElement;
+  summaryDotEl: HTMLSpanElement;
+  summaryTextEl: HTMLSpanElement;
+  collapseEl: HTMLDivElement;
   bodyEl: HTMLDivElement;
   iconEl: HTMLSpanElement;
   statusTitleEl: HTMLDivElement;
-  statusSubEl: HTMLDivElement;
+  pctEl: HTMLSpanElement;
+  barEl: HTMLDivElement;
+  barFillEl: HTMLDivElement;
+  planListEl: HTMLDivElement;
+  toolsWrapEl: HTMLDivElement;
   listEl: HTMLDivElement;
   expandBtn: HTMLButtonElement;
-  footerCountEl: HTMLSpanElement;
+  footerEl: HTMLDivElement;
+  footerCountBtn: HTMLButtonElement;
+  footerCountLabelEl: HTMLSpanElement;
+  footerCountChevEl: SVGSVGElement;
   footerElapsedEl: HTMLSpanElement;
 }
 
-const ICON_MARKUP: Readonly<Record<TurnProgressPhase, string>> = {
-  running:
-    `<span class="agt-op-dots" aria-hidden="true">` +
-    `<span style="animation-delay:0s"></span>` +
-    `<span style="animation-delay:-1.05s"></span>` +
-    `<span style="animation-delay:-0.35s"></span>` +
-    `<span style="animation-delay:-0.7s"></span>` +
-    `</span>`,
-  compacting:
-    `<span class="agt-op-dots" aria-hidden="true">` +
-    `<span style="animation-delay:0s"></span>` +
-    `<span style="animation-delay:-1.05s"></span>` +
-    `<span style="animation-delay:-0.35s"></span>` +
-    `<span style="animation-delay:-0.7s"></span>` +
-    `</span>`,
-  done:
-    `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
-    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
-    `<polyline points="20 6 9 17 4 12" />` +
-    `</svg>`,
-  waiting:
-    `<svg class="agt-op-svg-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">` +
-    `<rect x="6" y="5" width="4" height="14" rx="1.5" />` +
-    `<rect x="14" y="5" width="4" height="14" rx="1.5" />` +
-    `</svg>`,
-  error:
-    `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
-    `stroke-linecap="round" aria-hidden="true">` +
-    `<line x1="18" y1="6" x2="6" y2="18" />` +
-    `<line x1="6" y1="6" x2="18" y2="18" />` +
-    `</svg>`,
-};
+const ICON_LAYERS_HTML =
+  `<span class="agt-op-layer" data-kind="dots" aria-hidden="true">` +
+  `<span class="agt-op-dots">` +
+  `<span style="animation-delay:0s"></span>` +
+  `<span style="animation-delay:-1.05s"></span>` +
+  `<span style="animation-delay:-0.35s"></span>` +
+  `<span style="animation-delay:-0.7s"></span>` +
+  `</span>` +
+  `</span>` +
+  `<span class="agt-op-layer" data-kind="done" aria-hidden="true">` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
+  `stroke-linecap="round" stroke-linejoin="round">` +
+  `<polyline class="agt-op-check-path" points="20 6 9 17 4 12" />` +
+  `</svg>` +
+  `</span>` +
+  `<span class="agt-op-layer" data-kind="waiting" aria-hidden="true">` +
+  `<svg class="agt-op-svg-pause" viewBox="0 0 24 24" fill="currentColor">` +
+  `<rect x="6" y="5" width="4" height="14" rx="1.5" />` +
+  `<rect x="14" y="5" width="4" height="14" rx="1.5" />` +
+  `</svg>` +
+  `</span>` +
+  `<span class="agt-op-layer" data-kind="error" aria-hidden="true">` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
+  `stroke-linecap="round">` +
+  `<line x1="18" y1="6" x2="6" y2="18" />` +
+  `<line x1="6" y1="6" x2="18" y2="18" />` +
+  `</svg>` +
+  `</span>`;
 
 function findVisibleOverviewPanel(): HTMLElement | null {
   try {
@@ -165,7 +182,26 @@ function createProgressDom(): ProgressDomRefs {
   );
   chevronEl.appendChild(chevronPath);
 
-  headerBtn.append(titleEl, badgeEl, chevronEl);
+  const summaryEl = document.createElement('span');
+  summaryEl.className = 'agt-op-summary';
+  summaryEl.setAttribute('aria-hidden', 'true');
+
+  const summaryDotEl = document.createElement('span');
+  summaryDotEl.className = 'agt-op-summary-dot';
+  summaryDotEl.hidden = true;
+
+  const summaryTextEl = document.createElement('span');
+  summaryTextEl.className = 'agt-op-summary-text';
+  summaryEl.append(summaryDotEl, summaryTextEl);
+
+  headerBtn.append(titleEl, badgeEl, chevronEl, summaryEl);
+
+  const collapseEl = document.createElement('div');
+  collapseEl.className = 'agt-op-collapse';
+  collapseEl.setAttribute('aria-hidden', 'false');
+
+  const collapseInner = document.createElement('div');
+  collapseInner.className = 'agt-op-collapse-inner';
 
   const bodyEl = document.createElement('div');
   bodyEl.className = 'agt-op-body';
@@ -176,6 +212,7 @@ function createProgressDom(): ProgressDomRefs {
   const iconEl = document.createElement('span');
   iconEl.className = 'agt-op-icon';
   iconEl.setAttribute('aria-hidden', 'true');
+  iconEl.innerHTML = ICON_LAYERS_HTML;
 
   const heroMeta = document.createElement('div');
   heroMeta.className = 'agt-op-hero-meta';
@@ -183,12 +220,37 @@ function createProgressDom(): ProgressDomRefs {
   const statusTitleEl = document.createElement('div');
   statusTitleEl.className = 'agt-op-status-title';
 
-  const statusSubEl = document.createElement('div');
-  statusSubEl.className = 'agt-op-status-sub text-sm';
-  statusSubEl.hidden = true;
+  heroMeta.append(statusTitleEl);
 
-  heroMeta.append(statusTitleEl, statusSubEl);
-  heroEl.append(iconEl, heroMeta);
+  const pctEl = document.createElement('span');
+  pctEl.className = 'agt-op-pct text-sm';
+  pctEl.hidden = true;
+
+  heroEl.append(iconEl, heroMeta, pctEl);
+
+  const barEl = document.createElement('div');
+  barEl.className = 'agt-op-bar';
+  barEl.setAttribute('role', 'progressbar');
+  barEl.setAttribute('aria-valuemin', '0');
+  barEl.setAttribute('aria-valuemax', '100');
+  barEl.setAttribute('aria-valuenow', '0');
+  barEl.hidden = true;
+
+  const barFillEl = document.createElement('div');
+  barFillEl.className = 'agt-op-bar-fill';
+  barFillEl.style.width = '0%';
+  barEl.appendChild(barFillEl);
+
+  const planListEl = document.createElement('div');
+  planListEl.className = 'agt-op-plan-list';
+  planListEl.hidden = true;
+
+  const toolsWrapEl = document.createElement('div');
+  toolsWrapEl.className = 'agt-op-tools-wrap';
+  toolsWrapEl.setAttribute('data-open', 'true');
+
+  const toolsInner = document.createElement('div');
+  toolsInner.className = 'agt-op-tools-inner';
 
   const listEl = document.createElement('div');
   listEl.className = 'agt-op-list';
@@ -198,31 +260,67 @@ function createProgressDom(): ProgressDomRefs {
   expandBtn.className = 'agt-op-expand text-sm';
   expandBtn.hidden = true;
 
+  toolsInner.append(listEl, expandBtn);
+  toolsWrapEl.appendChild(toolsInner);
+
   const footerEl = document.createElement('div');
   footerEl.className = 'agt-op-footer text-sm';
 
-  const footerCountEl = document.createElement('span');
-  footerCountEl.className = 'agt-op-footer-count';
+  const footerCountBtn = document.createElement('button');
+  footerCountBtn.type = 'button';
+  footerCountBtn.className = 'agt-op-footer-count';
+  footerCountBtn.setAttribute('aria-expanded', 'false');
+
+  const footerCountLabelEl = document.createElement('span');
+  const footerCountChevEl = document.createElementNS(chevronNs, 'svg');
+  footerCountChevEl.setAttribute('class', 'agt-op-footer-chev');
+  footerCountChevEl.setAttribute('width', '13');
+  footerCountChevEl.setAttribute('height', '13');
+  footerCountChevEl.setAttribute('viewBox', '0 0 24 24');
+  footerCountChevEl.setAttribute('fill', 'none');
+  footerCountChevEl.setAttribute('stroke', 'currentColor');
+  footerCountChevEl.setAttribute('stroke-width', '2');
+  footerCountChevEl.setAttribute('stroke-linecap', 'round');
+  footerCountChevEl.setAttribute('stroke-linejoin', 'round');
+  footerCountChevEl.setAttribute('aria-hidden', 'true');
+  const footerChevPoly = document.createElementNS(chevronNs, 'polyline');
+  footerChevPoly.setAttribute('points', '9 18 15 12 9 6');
+  footerCountChevEl.appendChild(footerChevPoly);
+
+  footerCountBtn.append(footerCountLabelEl, footerCountChevEl);
 
   const footerElapsedEl = document.createElement('span');
   footerElapsedEl.className = 'agt-op-footer-elapsed';
 
-  footerEl.append(footerCountEl, footerElapsedEl);
-  bodyEl.append(heroEl, listEl, expandBtn, footerEl);
-  root.append(headerBtn, bodyEl);
+  footerEl.append(footerCountBtn, footerElapsedEl);
+  bodyEl.append(heroEl, barEl, planListEl, toolsWrapEl, footerEl);
+  collapseInner.appendChild(bodyEl);
+  collapseEl.appendChild(collapseInner);
+  root.append(headerBtn, collapseEl);
 
   return {
     root,
     headerBtn,
     badgeEl,
     chevronEl,
+    summaryEl,
+    summaryDotEl,
+    summaryTextEl,
+    collapseEl,
     bodyEl,
     iconEl,
     statusTitleEl,
-    statusSubEl,
+    pctEl,
+    barEl,
+    barFillEl,
+    planListEl,
+    toolsWrapEl,
     listEl,
     expandBtn,
-    footerCountEl,
+    footerEl,
+    footerCountBtn,
+    footerCountLabelEl,
+    footerCountChevEl,
     footerElapsedEl,
   };
 }
@@ -243,6 +341,73 @@ function createStepRow(): StepRowRefs {
 
   row.append(dot, label, dur);
   return { row, dot, label, dur };
+}
+
+function createPlanRow(): PlanRowRefs {
+  const row = document.createElement('div');
+  row.className = 'agt-op-plan-step';
+
+  const dot = document.createElement('span');
+  dot.className = 'agt-op-plan-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.className = 'agt-op-plan-label text-compact';
+
+  row.append(dot, label);
+  return { row, dot, label };
+}
+
+function formatHeroSingleLine(snapshot: TurnProgressSnapshot): {
+  text: string;
+  tooltip: string;
+} {
+  if (snapshot.phase === 'running') {
+    if (snapshot.plan?.activeTitle) {
+      return {
+        text: snapshot.plan.activeTitle,
+        tooltip: snapshot.subtitle
+          ? `${snapshot.plan.activeTitle} — ${snapshot.subtitle}`
+          : snapshot.plan.activeTitle,
+      };
+    }
+    const text = snapshot.subtitle || snapshot.statusTitle;
+    return { text, tooltip: text };
+  }
+  if (snapshot.phase === 'waiting' && snapshot.subtitle && snapshot.subtitle !== '等待确认操作') {
+    const text = `等待审批 · ${snapshot.subtitle}`;
+    return { text, tooltip: text };
+  }
+  if (snapshot.phase === 'error' && snapshot.subtitle) {
+    const text = `${snapshot.statusTitle} · ${snapshot.subtitle}`;
+    return { text, tooltip: text };
+  }
+  return {
+    text: snapshot.statusTitle,
+    tooltip: snapshot.subtitle || snapshot.statusTitle,
+  };
+}
+
+function formatCollapsedSummary(snapshot: TurnProgressSnapshot): {
+  showDot: boolean;
+  dotKind: 'active' | 'waiting';
+  text: string;
+} {
+  const clock = formatProgressTurnClock(snapshot.elapsedMs);
+  if (snapshot.phase === 'waiting') {
+    return { showDot: true, dotKind: 'waiting', text: '等待审批' };
+  }
+  if (snapshot.phase === 'running' || snapshot.phase === 'compacting') {
+    return { showDot: true, dotKind: 'active', text: clock };
+  }
+  if (snapshot.phase === 'error') {
+    return { showDot: false, dotKind: 'active', text: snapshot.statusTitle };
+  }
+  return {
+    showDot: false,
+    dotKind: 'active',
+    text: snapshot.elapsedMs > 0 ? `已完成 · ${clock}` : '已完成',
+  };
 }
 
 /**
@@ -269,16 +434,29 @@ export function mountOverviewProgress(
   let discoverTimer: number | null = null;
   let tickTimer: number | null = null;
   let rafId: number | null = null;
+  let syncScheduled = false;
+  let pctRafId: number | null = null;
+  let scrollRafId: number | null = null;
+  let scrollAnimSeq = 0;
+  let programmaticScrollTop: number | null = null;
   let isSyncingDom = false;
 
   let collapsed = false;
   let expandedAll = false;
+  let toolsDrawerOpen = false;
   let pinnedToBottom = true;
+  let hasRenderedSteps = false;
+  let pendingExpandToggle = false;
   let lastStepCount = 0;
   let lastTailStepId = '';
-  let renderedIconPhase: TurnProgressPhase | null = null;
   let lastActiveState = false;
+  let hasPlanMode = false;
+  let displayedPct: number | null = null;
+  let targetPct: number | null = null;
+
   const rowPool = new Map<string, StepRowRefs>();
+  const rowAnimations = new WeakMap<HTMLElement, Animation>();
+  const planRowPool = new Map<string, PlanRowRefs>();
   const dom = createProgressDom();
   const translator: TextTranslator | null = config.i18n.enabled
     ? createTextTranslator(BASE_ZH_CN_DICT, opts.i18nOverrides)
@@ -314,7 +492,7 @@ export function mountOverviewProgress(
 
   const syncTickLifecycle = (isActive: boolean) => {
     lastActiveState = isActive;
-    if (isStale() || document.hidden || !isActive || collapsed || !currentPanel?.isConnected) {
+    if (isStale() || document.hidden || !isActive || !currentPanel?.isConnected) {
       stopTickTimer();
       return;
     }
@@ -324,7 +502,7 @@ export function mountOverviewProgress(
           dispose();
           return;
         }
-        if (document.hidden || !lastActiveState || collapsed || !currentPanel?.isConnected) {
+        if (document.hidden || !lastActiveState || !currentPanel?.isConnected) {
           stopTickTimer();
           return;
         }
@@ -333,20 +511,96 @@ export function mountOverviewProgress(
     }
   };
 
+  const cancelScrollRaf = () => {
+    scrollAnimSeq += 1;
+    if (scrollRafId !== null) {
+      window.cancelAnimationFrame(scrollRafId);
+      scrollRafId = null;
+    }
+  };
+
   const cancelRaf = () => {
+    syncScheduled = false;
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (pctRafId !== null) {
+      window.cancelAnimationFrame(pctRafId);
+      pctRafId = null;
+    }
+    cancelScrollRaf();
   };
 
   const scheduleSync = () => {
-    if (isStale() || rafId !== null) return;
-    rafId = window.requestAnimationFrame(() => {
+    if (isStale() || syncScheduled) return;
+    syncScheduled = true;
+    const id = window.requestAnimationFrame(() => {
+      syncScheduled = false;
       rafId = null;
       if (isStale()) return;
       syncAll();
     });
+    if (syncScheduled) {
+      rafId = id;
+    }
+  };
+
+  const prefersReducedMotion = (): boolean => {
+    try {
+      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    } catch {
+      return false;
+    }
+  };
+
+  const updateAnimatedPct = (nextPct: number) => {
+    if (targetPct === nextPct && displayedPct === nextPct) return;
+    targetPct = nextPct;
+
+    if (
+      displayedPct === null ||
+      prefersReducedMotion() ||
+      typeof performance === 'undefined' ||
+      typeof performance.now !== 'function'
+    ) {
+      displayedPct = nextPct;
+      setTextIfChanged(dom.pctEl, `${nextPct}%`);
+      return;
+    }
+
+    if (pctRafId !== null) {
+      window.cancelAnimationFrame(pctRafId);
+      pctRafId = null;
+    }
+
+    const startVal = displayedPct;
+    const diff = nextPct - startVal;
+    if (diff === 0) {
+      setTextIfChanged(dom.pctEl, `${nextPct}%`);
+      return;
+    }
+
+    const startTime = performance.now();
+    let syncGuard = 0;
+    const step = () => {
+      pctRafId = null;
+      if (isStale() || targetPct !== nextPct) return;
+      const elapsed = performance.now() - startTime;
+      syncGuard += 1;
+      // Guard against synchronous test rAF stubs where elapsed stays ~0ms.
+      const progress = elapsed <= 0 && syncGuard >= 2 ? 1 : Math.min(1, elapsed / PCT_ANIM_MS);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      displayedPct = Math.round(startVal + diff * eased);
+      setTextIfChanged(dom.pctEl, `${displayedPct}%`);
+      if (progress < 1) {
+        pctRafId = window.requestAnimationFrame(step);
+      } else {
+        displayedPct = nextPct;
+        setTextIfChanged(dom.pctEl, `${nextPct}%`);
+      }
+    };
+    pctRafId = window.requestAnimationFrame(step);
   };
 
   const disconnectScrollObserver = () => {
@@ -369,6 +623,9 @@ export function mountOverviewProgress(
   };
 
   const detachRootNode = () => {
+    cancelScrollRaf();
+    programmaticScrollTop = null;
+    hasRenderedSteps = false;
     if (!dom.root.parentElement) return;
     isSyncingDom = true;
     try {
@@ -405,19 +662,169 @@ export function mountOverviewProgress(
     setAttrIfChanged(el, 'data-fade-bottom', hasBottom ? 'true' : 'false');
   };
 
-  const onListScroll = () => {
+  const scrollListToBottom = (animate: boolean) => {
     const el = dom.listEl;
+    const target = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+    if (target <= 0) {
+      cancelScrollRaf();
+      programmaticScrollTop = null;
+      return;
+    }
+    const startTop = el.scrollTop || 0;
+    if (
+      !animate ||
+      prefersReducedMotion() ||
+      Math.abs(target - startTop) < 1 ||
+      typeof performance === 'undefined' ||
+      typeof performance.now !== 'function'
+    ) {
+      cancelScrollRaf();
+      el.scrollTop = target;
+      programmaticScrollTop = el.scrollTop;
+      syncListScrollFade();
+      return;
+    }
+
+    cancelScrollRaf();
+    const animSeq = scrollAnimSeq;
+    const startTime = performance.now();
+    let finished = false;
+    let inSyncRaf = false;
+
+    const step = () => {
+      scrollRafId = null;
+      if (isStale() || animSeq !== scrollAnimSeq || !pinnedToBottom) {
+        finished = true;
+        return;
+      }
+      const latestTarget = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+      const elapsed = performance.now() - startTime;
+      const progress = inSyncRaf ? 1 : Math.min(1, elapsed / LIST_ANIM_MS);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextTop =
+        progress >= 1 ? latestTarget : startTop + (latestTarget - startTop) * eased;
+      el.scrollTop = nextTop;
+      programmaticScrollTop = el.scrollTop;
+      syncListScrollFade();
+      if (progress < 1 && Math.abs(latestTarget - nextTop) >= 0.5) {
+        scheduleFrame();
+      } else {
+        finished = true;
+      }
+    };
+
+    const scheduleFrame = () => {
+      inSyncRaf = true;
+      const id = window.requestAnimationFrame(step);
+      inSyncRaf = false;
+      if (!finished && !isStale() && animSeq === scrollAnimSeq && pinnedToBottom) {
+        scrollRafId = id;
+      }
+    };
+
+    scheduleFrame();
+  };
+
+  const onUserScrollIntent = () => {
+    cancelScrollRaf();
+    programmaticScrollTop = null;
+  };
+
+  const onListScroll = () => {
+    if (scrollRafId !== null) {
+      syncListScrollFade();
+      return;
+    }
+    const el = dom.listEl;
+    if (
+      programmaticScrollTop !== null &&
+      Math.abs((el.scrollTop || 0) - programmaticScrollTop) <= 2
+    ) {
+      programmaticScrollTop = null;
+      syncListScrollFade();
+      return;
+    }
+    programmaticScrollTop = null;
     const gapToBottom = (el.scrollHeight || 0) - (el.scrollTop || 0) - (el.clientHeight || 0);
     pinnedToBottom = gapToBottom <= 16;
     syncListScrollFade();
   };
 
-  const renderStepList = (steps: readonly ProgressStepItem[]) => {
+  const onListTransitionEnd = (e: Event) => {
+    if ((e as TransitionEvent)?.propertyName !== 'max-height') return;
+    if (pinnedToBottom && scrollRafId === null) {
+      scrollListToBottom(false);
+    } else {
+      syncListScrollFade();
+    }
+  };
+
+  const renderPlanList = (items: readonly PlanStepItem[]) => {
+    const activeKeys = new Set<string>();
+    const orderedNodes: HTMLElement[] = [];
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      activeKeys.add(item.key);
+      let refs = planRowPool.get(item.key);
+      if (!refs) {
+        refs = createPlanRow();
+        planRowPool.set(item.key, refs);
+      }
+      setAttrIfChanged(refs.row, 'data-state', item.status);
+      setTextIfChanged(refs.label, item.title);
+      if (refs.row.title !== item.title) {
+        refs.row.title = item.title;
+      }
+      orderedNodes.push(refs.row);
+    }
+
+    for (const [key, refs] of planRowPool) {
+      if (!activeKeys.has(key)) {
+        refs.row.remove();
+        planRowPool.delete(key);
+      }
+    }
+
+    let needsReorder = dom.planListEl.children.length !== orderedNodes.length;
+    if (!needsReorder) {
+      for (let i = 0; i < orderedNodes.length; i += 1) {
+        if (dom.planListEl.children[i] !== orderedNodes[i]) {
+          needsReorder = true;
+          break;
+        }
+      }
+    }
+    if (needsReorder) {
+      dom.planListEl.replaceChildren(...orderedNodes);
+    }
+  };
+
+  const renderStepList = (steps: readonly ProgressStepItem[]): boolean => {
     const hiddenCount = Math.max(0, steps.length - MAX_COLLAPSED_STEPS);
     const visibleSteps =
       expandedAll || hiddenCount === 0
         ? steps
         : steps.slice(steps.length - MAX_COLLAPSED_STEPS);
+
+    const canMeasureFlip =
+      hasRenderedSteps &&
+      !pendingExpandToggle &&
+      !prefersReducedMotion() &&
+      Boolean(dom.root.parentElement);
+
+    const prevIds = new Set<string>();
+    const prevTops = new Map<string, number>();
+    if (canMeasureFlip) {
+      for (const [id, refs] of rowPool) {
+        if (refs.row.parentElement === dom.listEl) {
+          prevIds.add(id);
+          if (typeof refs.row.getBoundingClientRect === 'function') {
+            prevTops.set(id, refs.row.getBoundingClientRect().top);
+          }
+        }
+      }
+    }
 
     const activeIds = new Set<string>();
     const orderedNodes: HTMLElement[] = [];
@@ -442,6 +849,8 @@ export function mountOverviewProgress(
 
     for (const [id, refs] of rowPool) {
       if (!activeIds.has(id)) {
+        rowAnimations.get(refs.row)?.cancel();
+        rowAnimations.delete(refs.row);
         refs.row.remove();
         rowPool.delete(id);
       }
@@ -465,12 +874,39 @@ export function mountOverviewProgress(
     lastStepCount = steps.length;
     lastTailStepId = tailStepId;
 
-    if (stepsGrew && pinnedToBottom) {
-      const maxScroll = Math.max(0, (dom.listEl.scrollHeight || 0) - (dom.listEl.clientHeight || 0));
-      if (maxScroll > 0) {
-        dom.listEl.scrollTop = maxScroll;
+    if (canMeasureFlip && stepsGrew && prevIds.size > 0) {
+      for (let i = 0; i < visibleSteps.length; i += 1) {
+        const item = visibleSteps[i];
+        const row = orderedNodes[i];
+        if (!row || typeof row.animate !== 'function') continue;
+
+        rowAnimations.get(row)?.cancel();
+        rowAnimations.delete(row);
+
+        const prevTop = prevTops.get(item.id);
+        if (prevTop !== undefined && typeof row.getBoundingClientRect === 'function') {
+          const deltaY = prevTop - row.getBoundingClientRect().top;
+          if (Math.abs(deltaY) >= 1 && Math.abs(deltaY) <= 180) {
+            const anim = row.animate(
+              [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+              { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
+            );
+            rowAnimations.set(row, anim);
+          }
+        } else if (!prevIds.has(item.id)) {
+          const anim = row.animate(
+            [
+              { opacity: 0, transform: 'translateY(10px)' },
+              { opacity: 1, transform: 'translateY(0)' },
+            ],
+            { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
+          );
+          rowAnimations.set(row, anim);
+        }
       }
     }
+
+    hasRenderedSteps = true;
 
     if (hiddenCount > 0) {
       if (dom.expandBtn.hidden) dom.expandBtn.hidden = false;
@@ -482,50 +918,97 @@ export function mountOverviewProgress(
       dom.expandBtn.hidden = true;
     }
 
-    syncListScrollFade();
+    return stepsGrew;
   };
 
   const applySnapshotToDom = (snapshot: TurnProgressSnapshot) => {
     if (!currentPanel || !currentScrollContainer) return;
 
+    const wasConnected = Boolean(dom.root.parentElement);
+    const plan = snapshot.plan;
+    const isPlanMode = Boolean(plan && plan.totalCount > 0);
+    hasPlanMode = isPlanMode;
+    let stepsGrew = false;
+
     isSyncingDom = true;
     try {
       setAttrIfChanged(dom.root, 'data-phase', snapshot.phase);
+      setAttrIfChanged(dom.root, 'data-mode', isPlanMode ? 'plan' : 'tools');
       setAttrIfChanged(dom.root, 'data-collapsed', collapsed ? 'true' : 'false');
       setAttrIfChanged(dom.root, 'data-expanded', expandedAll ? 'true' : 'false');
       setAttrIfChanged(dom.headerBtn, 'aria-expanded', collapsed ? 'false' : 'true');
-      setTextIfChanged(dom.badgeEl, String(snapshot.toolCount));
+      setAttrIfChanged(dom.collapseEl, 'aria-hidden', collapsed ? 'true' : 'false');
+      setAttrIfChanged(dom.iconEl, 'data-phase', snapshot.phase);
 
-      if (dom.bodyEl.hidden !== collapsed) {
-        dom.bodyEl.hidden = collapsed;
+      const badgeText =
+        isPlanMode && plan ? `${plan.completedCount}/${plan.totalCount}` : String(snapshot.toolCount);
+      setTextIfChanged(dom.badgeEl, badgeText);
+
+      const summary = formatCollapsedSummary(snapshot);
+      if (dom.summaryDotEl.hidden !== !summary.showDot) {
+        dom.summaryDotEl.hidden = !summary.showDot;
       }
+      setAttrIfChanged(dom.summaryDotEl, 'data-kind', summary.dotKind);
+      setTextIfChanged(dom.summaryTextEl, summary.text);
 
       if (!collapsed) {
-        if (renderedIconPhase !== snapshot.phase) {
-          renderedIconPhase = snapshot.phase;
-          setAttrIfChanged(dom.iconEl, 'data-phase', snapshot.phase);
-          dom.iconEl.innerHTML = ICON_MARKUP[snapshot.phase];
+        const heroLine = formatHeroSingleLine(snapshot);
+        setTextIfChanged(dom.statusTitleEl, heroLine.text);
+        if (dom.statusTitleEl.title !== heroLine.tooltip) {
+          dom.statusTitleEl.title = heroLine.tooltip;
         }
 
-        setTextIfChanged(dom.statusTitleEl, snapshot.statusTitle);
-        const hasSub = snapshot.subtitle.length > 0;
-        if (dom.statusSubEl.hidden !== !hasSub) {
-          dom.statusSubEl.hidden = !hasSub;
-        }
-        if (hasSub) {
-          setTextIfChanged(dom.statusSubEl, snapshot.subtitle);
-          if (dom.statusSubEl.title !== snapshot.subtitle) {
-            dom.statusSubEl.title = snapshot.subtitle;
+        if (isPlanMode && plan) {
+          if (dom.pctEl.hidden) dom.pctEl.hidden = false;
+          if (dom.barEl.hidden) dom.barEl.hidden = false;
+          if (dom.planListEl.hidden) dom.planListEl.hidden = false;
+          updateAnimatedPct(plan.pct);
+          setAttrIfChanged(dom.barEl, 'aria-valuenow', String(plan.pct));
+          setAttrIfChanged(
+            dom.barEl,
+            'data-state',
+            snapshot.phase === 'done' || plan.pct >= 100
+              ? 'done'
+              : plan.pct <= 0
+                ? 'empty'
+                : snapshot.isActive
+                  ? 'running'
+                  : 'idle'
+          );
+          const nextWidth = `${plan.pct}%`;
+          if (dom.barFillEl.style.width !== nextWidth) {
+            dom.barFillEl.style.width = nextWidth;
           }
+          renderPlanList(plan.items);
+        } else {
+          if (!dom.pctEl.hidden) dom.pctEl.hidden = true;
+          if (!dom.barEl.hidden) dom.barEl.hidden = true;
+          if (!dom.planListEl.hidden) dom.planListEl.hidden = true;
+          displayedPct = null;
+          targetPct = null;
         }
 
-        renderStepList(snapshot.steps);
+        const toolsOpen = !isPlanMode || (toolsDrawerOpen && snapshot.toolCount > 0);
+        setAttrIfChanged(dom.toolsWrapEl, 'data-open', toolsOpen ? 'true' : 'false');
+        setAttrIfChanged(dom.toolsWrapEl, 'aria-hidden', toolsOpen ? 'false' : 'true');
+
+        if (toolsOpen || !isPlanMode) {
+          stepsGrew = renderStepList(snapshot.steps);
+        }
+
+        const canToggleTools = isPlanMode && snapshot.toolCount > 0;
+        setAttrIfChanged(dom.footerCountBtn, 'data-interactive', canToggleTools ? 'true' : 'false');
+        setAttrIfChanged(dom.footerCountBtn, 'aria-expanded', canToggleTools && toolsDrawerOpen ? 'true' : 'false');
+        dom.footerCountBtn.disabled = !canToggleTools;
+        if (dom.footerCountChevEl.style.display !== (canToggleTools ? '' : 'none')) {
+          dom.footerCountChevEl.style.display = canToggleTools ? '' : 'none';
+        }
 
         const countText =
           snapshot.failedCount > 0
             ? `工具调用 ${snapshot.toolCount} · ${snapshot.failedCount} 失败`
             : `工具调用 ${snapshot.toolCount}`;
-        setTextIfChanged(dom.footerCountEl, countText);
+        setTextIfChanged(dom.footerCountLabelEl, countText);
         setTextIfChanged(
           dom.footerElapsedEl,
           `用时 ${formatProgressTurnClock(snapshot.elapsedMs)}`
@@ -539,13 +1022,26 @@ export function mountOverviewProgress(
 
     attachRootToContainer(currentPanel, currentScrollContainer);
     if (!collapsed) {
+      const shouldSnap = !wasConnected || pendingExpandToggle;
+      pendingExpandToggle = false;
       if (pinnedToBottom) {
-        const maxScroll = Math.max(0, (dom.listEl.scrollHeight || 0) - (dom.listEl.clientHeight || 0));
-        if (maxScroll > 0 && dom.listEl.scrollTop !== maxScroll) {
-          dom.listEl.scrollTop = maxScroll;
+        if (shouldSnap) {
+          scrollListToBottom(false);
+        } else if (stepsGrew) {
+          scrollListToBottom(true);
+        } else if (scrollRafId === null) {
+          const maxScroll = Math.max(
+            0,
+            (dom.listEl.scrollHeight || 0) - (dom.listEl.clientHeight || 0)
+          );
+          if (maxScroll > 0 && Math.abs((dom.listEl.scrollTop || 0) - maxScroll) > 1) {
+            scrollListToBottom(false);
+          }
         }
       }
       syncListScrollFade();
+    } else {
+      pendingExpandToggle = false;
     }
     syncTickLifecycle(snapshot.isActive);
   };
@@ -600,9 +1096,16 @@ export function mountOverviewProgress(
     if (cid !== currentConversationId) {
       currentConversationId = cid;
       expandedAll = false;
+      toolsDrawerOpen = false;
       pinnedToBottom = true;
+      hasRenderedSteps = false;
+      pendingExpandToggle = false;
+      cancelScrollRaf();
+      programmaticScrollTop = null;
       lastStepCount = 0;
       lastTailStepId = '';
+      displayedPct = null;
+      targetPct = null;
     }
 
     if (nextProvider === currentProvider) return;
@@ -724,18 +1227,22 @@ export function mountOverviewProgress(
 
   const onHeaderClick = () => {
     collapsed = !collapsed;
+    if (!collapsed) pendingExpandToggle = true;
+    renderCurrentSnapshot();
+  };
+
+  const onFooterCountClick = () => {
+    if (!hasPlanMode) return;
+    toolsDrawerOpen = !toolsDrawerOpen;
+    if (toolsDrawerOpen) pendingExpandToggle = true;
     renderCurrentSnapshot();
   };
 
   const onExpandClick = () => {
     expandedAll = !expandedAll;
     pinnedToBottom = true;
+    pendingExpandToggle = true;
     renderCurrentSnapshot();
-    const maxScroll = Math.max(0, (dom.listEl.scrollHeight || 0) - (dom.listEl.clientHeight || 0));
-    if (maxScroll > 0) {
-      dom.listEl.scrollTop = maxScroll;
-    }
-    syncListScrollFade();
   };
 
   const onVisibilityChange = () => {
@@ -755,8 +1262,13 @@ export function mountOverviewProgress(
   };
 
   dom.headerBtn.addEventListener('click', onHeaderClick);
+  dom.footerCountBtn.addEventListener('click', onFooterCountClick);
   dom.expandBtn.addEventListener('click', onExpandClick);
   dom.listEl.addEventListener('scroll', onListScroll, { passive: true });
+  dom.listEl.addEventListener('wheel', onUserScrollIntent, { passive: true });
+  dom.listEl.addEventListener('touchstart', onUserScrollIntent, { passive: true });
+  dom.listEl.addEventListener('pointerdown', onUserScrollIntent, { passive: true });
+  dom.listEl.addEventListener('transitionend', onListTransitionEnd);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('popstate', onPopState);
 
@@ -832,11 +1344,17 @@ export function mountOverviewProgress(
     stopActiveRuntime(opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation);
     manager = null;
     dom.headerBtn.removeEventListener('click', onHeaderClick);
+    dom.footerCountBtn.removeEventListener('click', onFooterCountClick);
     dom.expandBtn.removeEventListener('click', onExpandClick);
     dom.listEl.removeEventListener('scroll', onListScroll);
+    dom.listEl.removeEventListener('wheel', onUserScrollIntent);
+    dom.listEl.removeEventListener('touchstart', onUserScrollIntent);
+    dom.listEl.removeEventListener('pointerdown', onUserScrollIntent);
+    dom.listEl.removeEventListener('transitionend', onListTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('popstate', onPopState);
     rowPool.clear();
+    planRowPool.clear();
   };
 
   if (enabled) {

@@ -651,16 +651,14 @@ export function buildSpeedSparklineHtml(
     `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">` +
     `<defs>` +
     `<linearGradient id="${escHtml(gradId)}" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.24" />` +
+    `<stop offset="0%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.18" />` +
     `<stop offset="100%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.01" />` +
     `</linearGradient>` +
     `</defs>` +
-    `<line class="agt-stats-spark-base" x1="${padX}" y1="${H - padBottom}" x2="${W - padX}" y2="${H - padBottom}" />` +
     `<path class="agt-stats-spark-area" d="${areaD}" fill="url(#${escHtml(gradId)})" />` +
     `<path class="agt-stats-spark-line" d="${lineD}" />` +
     `<line class="agt-stats-spark-guide" x1="${lastPt.x.toFixed(1)}" y1="${padTop - 2}" x2="${lastPt.x.toFixed(1)}" y2="${H - padBottom}" />` +
-    `<circle class="agt-stats-spark-halo" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4.5" />` +
-    `<circle class="agt-stats-spark-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="2.5" />` +
+    `<circle class="agt-stats-spark-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="2.3" />` +
     hitRects +
     `</svg>` +
     `</div>`
@@ -712,7 +710,6 @@ function applySparklinePoint(
   const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
   const metaEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-meta');
   const guideEl = sparkEl.querySelector<SVGLineElement>('.agt-stats-spark-guide');
-  const haloEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-halo');
   const dotEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-dot');
   if (valEl && valEl.textContent !== val) valEl.textContent = val;
   if (metaEl && metaEl.textContent !== meta) {
@@ -722,10 +719,6 @@ function applySparklinePoint(
   if (guideEl) {
     guideEl.setAttribute('x1', x);
     guideEl.setAttribute('x2', x);
-  }
-  if (haloEl) {
-    haloEl.setAttribute('cx', x);
-    haloEl.setAttribute('cy', y);
   }
   if (dotEl) {
     dotEl.setAttribute('cx', x);
@@ -1185,20 +1178,12 @@ export function mountSessionStats(
       bodyEl.hidden = binding.collapsed;
     }
 
-    const totalSteps = Math.max(live.stepCount || 0, snap?.stepCount || 0);
-    const totalTurns = snap?.turnCount ?? 0;
-    const turnsPillHtml =
-      totalTurns > 0 && totalSteps > 0
-        ? `<span class="agt-stats-turns" title="${escHtml(labels.turnsStepsCount(totalTurns, totalSteps))}">${escHtml(labels.turnsStepsCount(totalTurns, totalSteps))}</span>`
-        : '';
-
     const badge = buildStatusBadge(live, labels, nowMs);
     const badgeTextHtml = badge.hasLiveClock
       ? `<span data-agt-live-elapsed="clock" data-agt-live-prefix="${escHtml(`${labels.statusRunning} `)}">${escHtml(badge.text)}</span>`
       : escHtml(badge.text);
 
     badgeSlotEl.innerHTML =
-      turnsPillHtml +
       `<span class="agt-stats-badge" data-kind="${badge.kind}">` +
       (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
       badgeTextHtml +

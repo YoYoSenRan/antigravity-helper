@@ -1,3 +1,4 @@
+import { DEFAULT_PET_CONFIG, normalizePetConfig, type PetConfig } from './pet.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
   normalizeWallpaperConfig,
@@ -24,6 +25,7 @@ export interface ThemeConfig {
     mode: ThemeMode;
   };
   wallpaper: WallpaperConfig;
+  pet: PetConfig;
   i18n: {
     enabled: boolean;
   };
@@ -48,6 +50,9 @@ export interface ThemeConfig {
   home: {
     enabled: boolean;
   };
+  monitor: {
+    enabled: boolean;
+  };
   updates: {
     checkInterval: UpdateCheckInterval;
   };
@@ -65,6 +70,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     mode: 'auto',
   },
   wallpaper: { ...DEFAULT_WALLPAPER_CONFIG },
+  pet: { ...DEFAULT_PET_CONFIG },
   i18n: {
     enabled: false,
   },
@@ -87,6 +93,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     progress: true,
   },
   home: {
+    enabled: true,
+  },
+  monitor: {
     enabled: true,
   },
   updates: {
@@ -117,6 +126,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
   const rawOverview = isRecord(obj.overview) ? obj.overview : {};
   const rawHome = isRecord(obj.home) ? obj.home : {};
+  const rawMonitor = isRecord(obj.monitor) ? obj.monitor : {};
   const rawUpdates = isRecord(obj.updates) ? obj.updates : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
@@ -149,6 +159,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
       mode,
     },
     wallpaper: normalizeWallpaperConfig(obj.wallpaper),
+    pet: normalizePetConfig(obj.pet),
     i18n: {
       enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
     },
@@ -199,6 +210,12 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     home: {
       enabled:
         typeof rawHome.enabled === 'boolean' ? rawHome.enabled : DEFAULT_CONFIG.home.enabled,
+    },
+    monitor: {
+      enabled:
+        typeof rawMonitor.enabled === 'boolean'
+          ? rawMonitor.enabled
+          : DEFAULT_CONFIG.monitor.enabled,
     },
     updates: {
       checkInterval,

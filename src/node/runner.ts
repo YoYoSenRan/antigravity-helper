@@ -24,6 +24,7 @@ import {
   type ConversationTelemetryReader,
 } from './telemetry.ts';
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from './analytics.ts';
+import { createMonitorDataReader, type MonitorDataReader } from './monitor.ts';
 import {
   applyReleaseUpdate,
   checkForUpdate,
@@ -83,6 +84,7 @@ export interface DaemonRpcContext {
   updateCoordinator?: UpdateCoordinator;
   telemetryReader?: ConversationTelemetryReader;
   homeAnalyticsReader?: HomeAnalyticsReader;
+  monitorDataReader?: MonitorDataReader;
   wallpaperStore?: WallpaperStore;
   fetchImpl?: FetchLike;
 }
@@ -93,6 +95,7 @@ export interface DaemonRpcContext {
 export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
   const homeAnalyticsReader = ctx.homeAnalyticsReader ?? createHomeAnalyticsReader();
+  const monitorDataReader = ctx.monitorDataReader ?? createMonitorDataReader();
   const wallpaperStore = ctx.wallpaperStore ?? createWallpaperStore();
   return {
     'config.get': () => {
@@ -298,6 +301,24 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         params,
         paths.conversationsDir,
         paths.homeAnalyticsCacheFile
+      );
+    },
+
+    'monitor.queryRequests': async (params) => {
+      const paths = ctx.getPaths();
+      return monitorDataReader.queryRequests(
+        params,
+        paths.conversationsDir,
+        paths.monitorCacheFile
+      );
+    },
+
+    'monitor.getOverview': async (params) => {
+      const paths = ctx.getPaths();
+      return monitorDataReader.getOverview(
+        params,
+        paths.conversationsDir,
+        paths.monitorCacheFile
       );
     },
   };

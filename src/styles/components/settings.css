@@ -968,3 +968,92 @@ html[data-agt-theme='light'] .agt-s-seg-btn[aria-checked='true'] {
   flex-wrap: wrap;
   padding-top: 2px;
 }
+
+/* Composer Pet Settings Preset Picker */
+.agt-s-pet-body {
+  border-top: 1px solid var(--border, var(--agt-border));
+}
+
+.agt-s-pet-presets-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.agt-s-pet-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .agt-s-pet-presets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.agt-s-pet-preset-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border, var(--agt-border));
+  background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 24%, transparent);
+  color: var(--foreground, var(--agt-text));
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.agt-s-pet-preset-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground, var(--agt-text)) 22%, transparent);
+  background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 42%, transparent);
+}
+
+.agt-s-pet-preset-btn[aria-checked='true'] {
+  border-color: color-mix(in srgb, var(--primary, var(--agt-accent)) 62%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 12%, transparent);
+}
+
+.agt-s-pet-preset-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agt-s-pet-preset-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--background, var(--agt-bg)) 72%, transparent);
+  border: 1px solid var(--border, var(--agt-border));
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  flex-shrink: 0;
+  display: block;
+}
+
+.agt-s-pet-preset-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.agt-s-pet-preset-name {
+  font-size: 0.9286em;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-s-pet-preset-sub {
+  font-size: 0.7857em;
+  line-height: 1.3;
+  color: var(--muted-foreground, var(--agt-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

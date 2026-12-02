@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   aggregateHomeAnalytics,
   formatLocalDayKey,
+  HOME_MODEL_HEALTH_SLOTS,
   MAX_SINGLE_CALL_DUR_SEC,
   mergeActiveSpans,
   normalizeHomeModelName,
@@ -22,7 +23,7 @@ import {
 } from '../shared/telemetry.ts';
 
 const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i;
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 const MAX_CACHE_FILE_BYTES = 32 * 1024 * 1024;
 
 interface SqliteStatementLike {
@@ -198,6 +199,7 @@ function parseConversationDb(
 
     const days: Record<string, CachedDayBucket> = Object.create(null);
     const seenKeys = new Set<string>();
+    const rawModelCalls = new Map<string, Array<[number, 0 | 1]>>();
 
     if (tables.has('gen_metadata')) {
       const gmStmt = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC');
@@ -221,7 +223,7 @@ function parseConversationDb(
         const ttft = parsed.ttftSec !== null && parsed.ttftSec >= 0 ? parsed.ttftSec : 0;
         const stream = parsed.streamSec !== null && parsed.streamSec >= 0 ? parsed.streamSec : 0;
         const durSec = Math.min(MAX_SINGLE_CALL_DUR_SEC, ttft + stream);
-        if (totalTokens <= 0 && durSec <= 0) continue;
+        if (totalTokens <= 0 && durSec <= 0 && !parsed.hasError) continue;
 
         const ms = lookupTimestampAtStep(stepTimes, parsed.maxStepIdx, createdAtMs);
         if (ms > lastActiveMs) lastActiveMs = ms;
@@ -231,6 +233,7 @@ function parseConversationDb(
         const dayKey = formatLocalDayKey(ms);
         const hourKey = String(new Date(ms).getHours());
         const modelName = normalizeHomeModelName(parsed.modelLabel, parsed.modelId);
+        const errInc = parsed.hasError ? 1 : 0;
 
         let day = days[dayKey];
         if (!day) {
@@ -241,6 +244,7 @@ function parseConversationDb(
             cacheRead: 0,
             cacheWrite: 0,
             calls: 0,
+            errors: 0,
             hours: Object.create(null),
             models: Object.create(null),
           };
@@ -252,6 +256,7 @@ function parseConversationDb(
         day.cacheRead += parsed.cacheReadTokens;
         day.cacheWrite += parsed.cacheWriteTokens;
         day.calls += 1;
+        day.errors += errInc;
 
         let hb = day.hours[hourKey];
         if (!hb) {
@@ -274,6 +279,7 @@ function parseConversationDb(
             cacheRead: 0,
             cacheWrite: 0,
             calls: 0,
+            errors: 0,
             durSec: 0,
           };
           day.models[modelName] = mb;
@@ -284,8 +290,23 @@ function parseConversationDb(
         mb.cacheRead += parsed.cacheReadTokens;
         mb.cacheWrite += parsed.cacheWriteTokens;
         mb.calls += 1;
+        mb.errors += errInc;
         mb.durSec += durSec;
+
+        let callEvents = rawModelCalls.get(modelName);
+        if (!callEvents) {
+          callEvents = [];
+          rawModelCalls.set(modelName, callEvents);
+        }
+        callEvents.push([Math.round(startSec), parsed.hasError ? 0 : 1]);
       }
+    }
+
+    const recentModelCalls: Record<string, Array<[number, 0 | 1]>> = Object.create(null);
+    for (const [mName, events] of rawModelCalls) {
+      if (events.length === 0) continue;
+      events.sort((a, b) => a[0] - b[0]);
+      recentModelCalls[mName] = events.slice(-HOME_MODEL_HEALTH_SLOTS);
     }
 
     const activeSpans = mergeActiveSpans(rawSpans);
@@ -302,6 +323,7 @@ function parseConversationDb(
       lastActiveMs: lastActiveMs || createdAtMs,
       days,
       activeSpans,
+      recentModelCalls,
     };
   } catch {
     return null;

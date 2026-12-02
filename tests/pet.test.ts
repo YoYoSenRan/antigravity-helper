@@ -1,0 +1,531 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
+import {
+  classifyToolMood,
+  DEFAULT_PET_CONFIG,
+  derivePetState,
+  extractAgentPetSignals,
+  isNightHour,
+  normalizePetConfig,
+  PET_CELEBRATE_WINDOW_MS,
+  PET_ERROR_WINDOW_MS,
+  PET_PRESETS,
+  PET_SLEEP_IDLE_MS,
+  PET_SPRITES,
+  PET_TYPING_WINDOW_MS,
+  type PetSignalInput,
+} from '../src/shared/pet.ts';
+import { mergeConfigPatch } from '../src/shared/rpc.ts';
+import { mountPet, PET_MENU_ID, PET_STAGE_ID } from '../src/runtime/features/pet.ts';
+import { buildPetPresetThumbSvg } from '../src/runtime/features/pet-renderer.ts';
+
+function baseSignalInput(overrides: Partial<PetSignalInput> = {}): PetSignalInput {
+  return {
+    config: { ...DEFAULT_PET_CONFIG, enabled: true },
+    progressPhase: null,
+    progressSubtitle: '',
+    isComposerRunning: false,
+    isCompacting: false,
+    agentSignals: {
+      activeToolMood: null,
+      activeToolName: '',
+      plannerStreamingText: false,
+      hasWaitingStep: false,
+      hasActiveStep: false,
+      backgroundTasks: 0,
+    },
+    otherRunningSessions: 0,
+    latestTps: null,
+    ctxPct: 40,
+    cacheHitPct: 70,
+    msSinceLastType: PET_TYPING_WINDOW_MS + 500,
+    msSinceLastActivity: 1_000,
+    msSinceLastComplete: PET_CELEBRATE_WINDOW_MS + 500,
+    msSinceLastError: PET_ERROR_WINDOW_MS + 500,
+    localHour: 14,
+    obstructed: false,
+    locale: 'zh',
+    ...overrides,
+  };
+}
+
+test('normalizePetConfig applies safe defaults and rejects unknown enum values', () => {
+  const def = normalizePetConfig(undefined);
+  assert.deepEqual(def, DEFAULT_PET_CONFIG);
+  assert.equal(def.enabled, false);
+
+  const valid = normalizePetConfig({
+    enabled: true,
+    preset: 'SLATE',
+    motion: 'walk',
+    companions: 'solo',
+    glow: false,
+    toast: false,
+    interact: false,
+    nightEaster: false,
+  });
+  assert.deepEqual(valid, {
+    enabled: true,
+    preset: 'slate',
+    motion: 'walk',
+    companions: 'solo',
+    glow: false,
+    toast: false,
+    interact: false,
+    nightEaster: false,
+  });
+
+  const invalid = normalizePetConfig({
+    enabled: 'yes',
+    preset: 'neon_rainbow',
+    motion: 'fly',
+    companions: 'stack5',
+  });
+  assert.deepEqual(invalid, DEFAULT_PET_CONFIG);
+});
+
+test('normalizeConfig and mergeConfigPatch preserve and merge partial pet patches', () => {
+  const normalized = normalizeConfig({});
+  assert.deepEqual(normalized.pet, DEFAULT_CONFIG.pet);
+
+  const patched = mergeConfigPatch(normalized, {
+    pet: { enabled: true, preset: 'oat', motion: 'walk' },
+  });
+  assert.equal(patched.pet.enabled, true);
+  assert.equal(patched.pet.preset, 'oat');
+  assert.equal(patched.pet.motion, 'walk');
+  assert.equal(patched.pet.companions, 'side');
+  assert.equal(patched.pet.glow, true);
+});
+
+test('all pixel sprite matrices have exact declared dimensions and valid palette keys', () => {
+  for (const [key, sp] of Object.entries(PET_SPRITES)) {
+    assert.ok(sp.frames.length >= 2, `${key} should have at least 2 animation frames`);
+    sp.frames.forEach((frame, fi) => {
+      assert.equal(frame.length, sp.h, `${key}[${fi}] height mismatch`);
+      frame.forEach((row, ri) => {
+        assert.equal(row.length, sp.w, `${key}[${fi}].row[${ri}] width mismatch`);
+        for (const ch of row) {
+          if (ch === '.') continue;
+          assert.ok(ch in sp.darkPalette, `${key} missing darkPalette key "${ch}"`);
+          assert.ok(ch in sp.lightPalette, `${key} missing lightPalette key "${ch}"`);
+        }
+      });
+    });
+  }
+
+  for (const preset of PET_PRESETS) {
+    assert.ok(preset.sprite in PET_SPRITES, `preset ${preset.id} references valid sprite`);
+    const darkSvg = buildPetPresetThumbSvg(preset.sprite, false);
+    const lightSvg = buildPetPresetThumbSvg(preset.sprite, true);
+    assert.ok(darkSvg.startsWith('<svg ') && darkSvg.includes('<rect '));
+    assert.ok(lightSvg.startsWith('<svg ') && lightSvg.includes('<rect '));
+  }
+});
+
+test('classifyToolMood maps tool names accurately to read/edit/cmd/web categories', () => {
+  assert.equal(classifyToolMood('read_file'), 'tool_read');
+  assert.equal(classifyToolMood('grep_search'), 'tool_read');
+  assert.equal(classifyToolMood('edit_file'), 'tool_edit');
+  assert.equal(classifyToolMood('write_to_file'), 'tool_edit');
+  assert.equal(classifyToolMood('run_command'), 'tool_cmd');
+  assert.equal(classifyToolMood('search_web'), 'tool_web');
+  assert.equal(classifyToolMood('mcp_github_get_issue'), 'tool_web');
+  assert.equal(classifyToolMood('invoke_subagent'), 'tool_web');
+});
+
+test('extractAgentPetSignals parses active tool, planner streaming, and background tasks', () => {
+  const state = {
+    backgroundCommands: [{ id: 'bg-1' }, { id: 'bg-2' }],
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        {
+          step: { case: 'plannerResponse', value: { response: 'Working on it...' } },
+          status: 2,
+        },
+        {
+          step: { case: 'generic', value: {} },
+          status: 2,
+          metadata: { toolCall: { name: 'edit_file' } },
+        },
+      ],
+    },
+  };
+  const signals = extractAgentPetSignals(state);
+  assert.equal(signals.activeToolMood, 'tool_edit');
+  assert.equal(signals.activeToolName, 'edit_file');
+  assert.equal(signals.plannerStreamingText, true);
+  assert.equal(signals.hasActiveStep, true);
+  assert.equal(signals.hasWaitingStep, false);
+  assert.equal(signals.backgroundTasks, 2);
+});
+
+test('derivePetState enforces mood priority, sidekick clamping, and night/context thresholds', () => {
+  // Compacting takes highest priority
+  const compact = derivePetState(
+    baseSignalInput({
+      isCompacting: true,
+      isComposerRunning: true,
+      progressPhase: 'waiting',
+      ctxPct: 92,
+    })
+  );
+  assert.equal(compact.mood, 'compacting');
+  assert.equal(compact.ctxNeedsCompact, false);
+
+  // Waiting beats running tools
+  const waiting = derivePetState(
+    baseSignalInput({
+      progressPhase: 'waiting',
+      isComposerRunning: true,
+      agentSignals: {
+        activeToolMood: 'tool_cmd',
+        activeToolName: 'run_command',
+        plannerStreamingText: false,
+        hasWaitingStep: true,
+        hasActiveStep: true,
+        backgroundTasks: 0,
+      },
+    })
+  );
+  assert.equal(waiting.mood, 'waiting');
+
+  // Running tool takes precedence over plain streaming
+  const editing = derivePetState(
+    baseSignalInput({
+      isComposerRunning: true,
+      progressSubtitle: '正在编辑 pet.ts',
+      agentSignals: {
+        activeToolMood: 'tool_edit',
+        activeToolName: 'edit_file',
+        plannerStreamingText: true,
+        hasWaitingStep: false,
+        hasActiveStep: true,
+        backgroundTasks: 1,
+      },
+      otherRunningSessions: 3,
+      cacheHitPct: 92.8,
+    })
+  );
+  assert.equal(editing.mood, 'tool_edit');
+  assert.equal(editing.sidekickCount, 2); // Clamped to max 2 horizontal sidekicks
+  assert.equal(editing.parallelTaskCount, 4);
+  assert.equal(editing.highCache, true);
+
+  // Solo mode hides sidekicks even when background tasks exist
+  const solo = derivePetState(
+    baseSignalInput({
+      config: { ...DEFAULT_PET_CONFIG, enabled: true, companions: 'solo' },
+      otherRunningSessions: 2,
+    })
+  );
+  assert.equal(solo.sidekickCount, 0);
+
+  // Obstructed upper slot ducks sidekicks and suppresses compact reminder bubble
+  const obstructed = derivePetState(
+    baseSignalInput({
+      ctxPct: 91,
+      otherRunningSessions: 2,
+      obstructed: true,
+    })
+  );
+  assert.equal(obstructed.sidekickCount, 0);
+  assert.equal(obstructed.ctxNeedsCompact, false);
+
+  // High context triggers heavy backpack + clickable compact reminder
+  const heavy = derivePetState(baseSignalInput({ ctxPct: 89 }));
+  assert.equal(heavy.ctxHeavy, true);
+  assert.equal(heavy.ctxNeedsCompact, true);
+
+  // Streaming overclock & speed capsule
+  const streaming = derivePetState(
+    baseSignalInput({
+      isComposerRunning: true,
+      latestTps: 165,
+      agentSignals: {
+        activeToolMood: null,
+        activeToolName: '',
+        plannerStreamingText: true,
+        hasWaitingStep: false,
+        hasActiveStep: true,
+        backgroundTasks: 0,
+      },
+    })
+  );
+  assert.equal(streaming.mood, 'streaming');
+  assert.equal(streaming.overclock, true);
+  assert.ok(streaming.capsuleText.includes('165 tok/s'));
+
+  // Sleep + late night coffee easter egg
+  assert.equal(isNightHour(2), true);
+  assert.equal(isNightHour(23), true);
+  assert.equal(isNightHour(14), false);
+  const nightSleep = derivePetState(
+    baseSignalInput({
+      msSinceLastActivity: PET_SLEEP_IDLE_MS + 1000,
+      localHour: 1,
+    })
+  );
+  assert.equal(nightSleep.mood, 'sleep');
+  assert.equal(nightSleep.nightCoffee, true);
+
+  // Recent typing triggers typing mood
+  const typing = derivePetState(baseSignalInput({ msSinceLastType: 300 }));
+  assert.equal(typing.mood, 'typing');
+});
+
+test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer when enabled, and tears down on dispose', () => {
+  class MiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    textContent = '';
+    innerHTML = '';
+    width = 0;
+    height = 0;
+    clientWidth = 720;
+    parentElement: MiniEl | null = null;
+    children: MiniEl[] = [];
+    attrs = new Map<string, string>();
+    style: { values: Map<string, string>; setProperty: (k: string, v: string) => void; [key: string]: unknown } = {
+      values: new Map<string, string>(),
+      setProperty(k: string, v: string) {
+        this.values.set(k, v);
+      },
+    };
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+
+    get isConnected(): boolean {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur.tagName === 'BODY') return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    get previousElementSibling(): MiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+
+    appendChild(child: MiniEl): MiniEl {
+      if (child.parentElement) child.remove();
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+
+    append(...nodes: MiniEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+
+    matches(selector: string): boolean {
+      if (selector === '.surface-composer') return this.className.includes('surface-composer');
+      if (selector === '[data-testid="agent-input-box"]') {
+        return this.attrs.get('data-testid') === 'agent-input-box';
+      }
+      return false;
+    }
+
+    closest(selector: string): MiniEl | null {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    querySelector(selector: string): MiniEl | null {
+      for (const ch of this.children) {
+        if (ch.matches(selector)) return ch;
+        const nested = ch.querySelector(selector);
+        if (nested) return nested;
+      }
+      return null;
+    }
+
+    querySelectorAll(selector: string): MiniEl[] {
+      const out: MiniEl[] = [];
+      for (const ch of this.children) {
+        if (ch.matches(selector)) out.push(ch);
+        out.push(...ch.querySelectorAll(selector));
+      }
+      return out;
+    }
+
+    getBoundingClientRect() {
+      return { left: 100, top: 600, width: this.clientWidth, height: 80 };
+    }
+
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    getContext() {
+      return {
+        setTransform() {},
+        clearRect() {},
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        fillRect() {},
+        strokeRect() {},
+        fillText() {},
+        imageSmoothingEnabled: false,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+        font: '',
+      };
+    }
+  }
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  const prevMO = globalThis.MutationObserver;
+  const prevRO = globalThis.ResizeObserver;
+  const prevIO = globalThis.IntersectionObserver;
+
+  const body = new MiniEl('body');
+  const box = new MiniEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  const upperSlot = new MiniEl('div');
+  upperSlot.clientWidth = 0;
+  const surface = new MiniEl('div');
+  surface.className = 'surface-composer';
+  box.append(upperSlot, surface);
+  body.append(box);
+
+  const docElem = new MiniEl('html');
+  docElem.setAttribute('data-agt-theme', 'dark');
+
+  const findById = (root: MiniEl, id: string): MiniEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  let moCreated = 0;
+  let moDisconnected = 0;
+  class FakeMO {
+    constructor() {
+      moCreated += 1;
+    }
+    observe() {}
+    disconnect() {
+      moDisconnected += 1;
+    }
+  }
+
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const fakeWin = {
+    devicePixelRatio: 2,
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: { pathname: '/' },
+    setTimeout(fn: () => void, ms: number) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+      return id as unknown as number;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id as unknown as ReturnType<typeof setTimeout>);
+      clearTimeout(id);
+    },
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = MiniEl;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      body,
+      documentElement: docElem,
+      hidden: false,
+      activeElement: null,
+      createElement: (tag: string) => new MiniEl(tag),
+      getElementById: (id: string) => findById(body, id),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    // 1. Disabled by default -> zero DOM nodes, zero observers
+    const cfg = normalizeConfig({});
+    const handle = mountPet(cfg);
+    assert.equal(findById(body, PET_STAGE_ID), null);
+    assert.equal(findById(body, PET_MENU_ID), null);
+    assert.equal(moCreated, 0);
+
+    // 2. Dynamically enable -> mounts inside .surface-composer
+    handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: true, preset: 'oat' });
+    const stage = findById(body, PET_STAGE_ID);
+    const menu = findById(body, PET_MENU_ID);
+    assert.ok(stage, 'expected pet stage to mount when enabled');
+    assert.equal(stage.parentElement, surface);
+    assert.ok(menu, 'expected pet context menu to mount when enabled');
+    assert.ok(moCreated > 0);
+
+    // 3. Dynamically disable -> cleans up all DOM nodes and disconnects observers
+    handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: false });
+    assert.equal(findById(body, PET_STAGE_ID), null);
+    assert.equal(findById(body, PET_MENU_ID), null);
+    assert.equal(moDisconnected, moCreated);
+
+    handle.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as unknown as Record<string, unknown>).cancelAnimationFrame = prevCaf;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
+  }
+});

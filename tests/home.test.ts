@@ -15,14 +15,23 @@ import {
   computeHeatLevel,
   computeNiceAxisMax,
   computePeakHourBlock,
+  computeRhythmBreakdown,
   distributeSpansByDayAndHour,
   formatHomeDuration,
   formatHomeTokens,
   formatLocalDayKey,
   formatProjectDisplayName,
+  getHomeStrings,
+  HOME_CALENDAR_WEEKS,
+  HOME_PERSONA_TONE,
+  HOME_SPARKLINE_DAYS,
   mergeActiveSpans,
   normalizeHomeModelName,
   OUTSIDE_PROJECT_ID,
+  pickHomePersonaQuip,
+  readHomeLiveSignals,
+  resolveHomePersona,
+  resolveHomeStatusBanner,
   type ConversationAnalyticsRecord,
 } from '../src/shared/home.ts';
 import { parseRpcRequest } from '../src/shared/rpc.ts';
@@ -85,26 +94,37 @@ function makeGenBlob(opts: {
   modelLabel?: string;
   modelId?: string;
   plannerModel?: string;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
   cacheReadTokens?: number;
   ttftSec?: number;
   streamSec?: number;
   responseId?: string;
+  omitUsage?: boolean;
+  errorCode?: number;
+  errorMessage?: string;
 }): Uint8Array {
-  const usageParts: Uint8Array[] = [
-    pbVarintField(2, opts.inputTokens),
-    pbVarintField(3, opts.outputTokens),
-  ];
-  if (opts.cacheReadTokens) usageParts.push(pbVarintField(5, opts.cacheReadTokens));
-  if (opts.responseId) usageParts.push(pbStringField(7, opts.responseId));
-
-  const chatParts: Uint8Array[] = [pbBytesField(4, concatBytes(...usageParts))];
+  const chatParts: Uint8Array[] = [];
+  if (!opts.omitUsage) {
+    const usageParts: Uint8Array[] = [
+      pbVarintField(2, opts.inputTokens ?? 0),
+      pbVarintField(3, opts.outputTokens ?? 0),
+    ];
+    if (opts.cacheReadTokens) usageParts.push(pbVarintField(5, opts.cacheReadTokens));
+    if (opts.responseId) usageParts.push(pbStringField(7, opts.responseId));
+    chatParts.push(pbBytesField(4, concatBytes(...usageParts)));
+  }
   if (opts.ttftSec !== undefined) {
     chatParts.push(pbBytesField(11, pbVarintField(1, Math.round(opts.ttftSec))));
   }
   if (opts.streamSec !== undefined) {
     chatParts.push(pbBytesField(12, pbVarintField(1, Math.round(opts.streamSec))));
+  }
+  if (opts.errorCode || opts.errorMessage) {
+    const errParts: Uint8Array[] = [];
+    if (opts.errorMessage) errParts.push(pbStringField(3, opts.errorMessage));
+    if (opts.errorCode) errParts.push(pbVarintField(5, opts.errorCode));
+    chatParts.push(pbBytesField(17, concatBytes(...errParts)));
   }
   if (opts.modelId) chatParts.push(pbStringField(19, opts.modelId));
   if (opts.modelLabel) chatParts.push(pbStringField(21, opts.modelLabel));
@@ -180,7 +200,26 @@ test('protobuf parsers decode stepIndices maxStepIdx, trajectory metadata, and p
   assert.ok(parsedGen);
   assert.equal(parsedGen.maxStepIdx, 12);
   assert.equal(parsedGen.modelLabel, 'Gemini 4 Neon (XHigh)');
+  assert.equal(parsedGen.hasError, false);
+  assert.equal(parsedGen.errorCode, 0);
+  assert.equal(parsedGen.errorMessage, '');
   assert.equal(normalizeHomeModelName(parsedGen.modelLabel), 'Gemini 4 Neon');
+
+  // Error with zero tokens (request failed before usage was populated)
+  const failedNoUsageBlob = makeGenBlob({
+    stepIndices: [15],
+    modelLabel: 'Gemini 4 Hydrogen (High)',
+    omitUsage: true,
+    errorCode: 3,
+    errorMessage: 'stream reading error: unexpected EOF',
+  });
+  const parsedFailed = parseGenMetadataBlob(failedNoUsageBlob, 8);
+  assert.ok(parsedFailed);
+  assert.equal(parsedFailed.hasError, true);
+  assert.equal(parsedFailed.errorCode, 3);
+  assert.equal(parsedFailed.errorMessage, 'stream reading error: unexpected EOF');
+  assert.equal(parsedFailed.inputTokens, 0);
+  assert.equal(parsedFailed.outputTokens, 0);
 
   const parentId = '11111111-1111-4111-8111-111111111111';
   const metaBlob = concatBytes(
@@ -228,11 +267,13 @@ test('mergeActiveSpans deduplicates concurrent overlaps and splits cross-midnigh
   assert.equal(Math.round(dist.byDayHour.get('2026-12-03|0') ?? 0), 25);
 });
 
-test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly peak, and project inheritance', () => {
+test('aggregateHomeAnalytics computes 7d deltas, streaks, 52w calendar, rhythm, pace, sparklines, and health outcomes', () => {
   const nowMs = new Date(2026, 11, 3, 15, 30, 0).getTime(); // Thu Dec 3 2026
   const dayNow = formatLocalDayKey(nowMs);
   const dayPrev = formatLocalDayKey(new Date(2026, 11, 2, 15, 0, 0).getTime());
   const dayPrevWindow = formatLocalDayKey(new Date(2026, 10, 24, 15, 0, 0).getTime()); // 9 days ago (in prev 7d window)
+  const tsPrevSec = Math.floor(new Date(2026, 11, 2, 23, 20, 0).getTime() / 1000);
+  const tsNowSec = Math.floor(new Date(2026, 11, 3, 15, 10, 0).getTime() / 1000);
 
   const mainRec: ConversationAnalyticsRecord = {
     cascadeId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -252,11 +293,12 @@ test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly p
         cacheRead: 85_000,
         cacheWrite: 0,
         calls: 4,
+        errors: 0,
         hours: {
           '15': { tokens: 100_000, input: 10_000, output: 5_000, cacheRead: 85_000, cacheWrite: 0, calls: 4 },
         },
         models: {
-          'Gemini 4 Neon': { tokens: 100_000, input: 10_000, output: 5_000, cacheRead: 85_000, cacheWrite: 0, calls: 4, durSec: 20 },
+          'Gemini 4 Neon': { tokens: 100_000, input: 10_000, output: 5_000, cacheRead: 85_000, cacheWrite: 0, calls: 4, errors: 0, durSec: 20 },
         },
       },
       [dayPrev]: {
@@ -266,11 +308,12 @@ test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly p
         cacheRead: 100_000,
         cacheWrite: 0,
         calls: 6,
+        errors: 1,
         hours: {
-          '14': { tokens: 120_000, input: 12_000, output: 8_000, cacheRead: 100_000, cacheWrite: 0, calls: 6 },
+          '23': { tokens: 120_000, input: 12_000, output: 8_000, cacheRead: 100_000, cacheWrite: 0, calls: 6 },
         },
         models: {
-          'Gemini 4 Neon': { tokens: 120_000, input: 12_000, output: 8_000, cacheRead: 100_000, cacheWrite: 0, calls: 6, durSec: 30 },
+          'Gemini 4 Neon': { tokens: 120_000, input: 12_000, output: 8_000, cacheRead: 100_000, cacheWrite: 0, calls: 6, errors: 1, durSec: 30 },
         },
       },
       [dayNow]: {
@@ -280,19 +323,27 @@ test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly p
         cacheRead: 68_000,
         cacheWrite: 0,
         calls: 4,
+        errors: 0,
         hours: {
           '15': { tokens: 80_000, input: 8_000, output: 4_000, cacheRead: 68_000, cacheWrite: 0, calls: 4 },
         },
         models: {
-          'Claude Opus 4.6': { tokens: 80_000, input: 8_000, output: 4_000, cacheRead: 68_000, cacheWrite: 0, calls: 4, durSec: 30 },
+          'Claude Opus 4.6': { tokens: 80_000, input: 8_000, output: 4_000, cacheRead: 68_000, cacheWrite: 0, calls: 4, errors: 0, durSec: 30 },
         },
       },
     },
     activeSpans: [
       [Math.floor(new Date(2026, 10, 24, 15, 0, 0).getTime() / 1000), Math.floor(new Date(2026, 10, 24, 15, 20, 0).getTime() / 1000)],
-      [Math.floor(new Date(2026, 11, 2, 14, 0, 0).getTime() / 1000), Math.floor(new Date(2026, 11, 2, 14, 30, 0).getTime() / 1000)],
+      [Math.floor(new Date(2026, 11, 2, 23, 0, 0).getTime() / 1000), Math.floor(new Date(2026, 11, 2, 23, 30, 0).getTime() / 1000)],
       [Math.floor(new Date(2026, 11, 3, 15, 0, 0).getTime() / 1000), Math.floor(new Date(2026, 11, 3, 15, 30, 0).getTime() / 1000)],
     ],
+    recentModelCalls: {
+      'Gemini 4 Neon': [
+        [tsPrevSec, 0],
+        [tsPrevSec + 10, 1],
+      ],
+      'Claude Opus 4.6': [[tsNowSec, 1]],
+    },
   };
 
   // Subagent with empty projectId should inherit 'proj-main' from parentCascadeId
@@ -314,15 +365,19 @@ test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly p
         cacheRead: 40_000,
         cacheWrite: 0,
         calls: 2,
+        errors: 0,
         hours: {
           '15': { tokens: 50_000, input: 5_000, output: 5_000, cacheRead: 40_000, cacheWrite: 0, calls: 2 },
         },
         models: {
-          'Gemini 4 Neon': { tokens: 50_000, input: 5_000, output: 5_000, cacheRead: 40_000, cacheWrite: 0, calls: 2, durSec: 15 },
+          'Gemini 4 Neon': { tokens: 50_000, input: 5_000, output: 5_000, cacheRead: 40_000, cacheWrite: 0, calls: 2, errors: 0, durSec: 15 },
         },
       },
     },
     activeSpans: [],
+    recentModelCalls: {
+      'Gemini 4 Neon': [[tsNowSec + 5, 1]],
+    },
   };
 
   const snap = aggregateHomeAnalytics([mainRec, subRec], {
@@ -334,21 +389,97 @@ test('aggregateHomeAnalytics computes 7d deltas, streaks, 26w calendar, hourly p
   assert.equal(snap.projectId, 'proj-main');
   assert.equal(snap.summary.tokens, 250_000);
   assert.equal(snap.summary.calls, 12);
+  assert.equal(snap.summary.errors, 1);
+  assert.equal(snap.summary.topProjectId, 'proj-main');
   assert.equal(snap.summary.sessions, 1); // Subagent groups with main session
   assert.equal(snap.summary.activeDays, 2);
   assert.equal(snap.summary.minutes, 60);
   assert.equal(snap.previous?.tokens, 100_000);
   assert.deepEqual(computeDelta(snap.summary.tokens, snap.previous?.tokens), { pct: 150, dir: 'up' });
+  assert.equal(snap.pace, 'nightOwl'); // +200% active minutes with 50% late-night share triggers nightOwl
   assert.equal(snap.streak.currentDays, 2);
+  assert.equal(snap.streak.activeDays52w, 3);
   assert.equal(snap.calendar.at(-1)?.date, dayNow);
+  assert.ok(snap.calendar.length >= (HOME_CALENDAR_WEEKS - 1) * 7 + 1);
+  assert.equal(snap.sparkline.isHourly, false);
+  assert.equal(snap.sparkline.minutes.length, HOME_SPARKLINE_DAYS);
+  assert.equal(snap.sparkline.active14d.length, HOME_SPARKLINE_DAYS);
+  assert.equal(snap.sparkline.active14d.at(-1), true);
   assert.equal(snap.trend.isHourly, false);
   assert.equal(snap.trend.items.length, 7);
 
   const peak = computePeakHourBlock(snap.hourlyMatrix, 'tokens');
   assert.equal(peak.hasActivity, true);
-  assert.ok(peak.startHour >= 12 && peak.startHour <= 15);
+  const rhythm = computeRhythmBreakdown(snap.hourlyMatrix, 'minutes');
+  assert.equal(rhythm.hasActivity, true);
+  assert.equal(rhythm.lateNightPct, 50); // 30m at 23:00 vs 30m at 15:00
+  assert.equal(rhythm.weekdayPct, 100);
+  assert.equal(rhythm.weekendPct, 0);
+
   assert.equal(snap.models[0].id, 'Gemini 4 Neon');
+  assert.equal(snap.models[0].errors, 1);
+  assert.deepEqual(snap.models[0].recentOutcomes, ['err', 'ok', 'ok']);
   assert.equal(snap.models[1].id, 'Claude Opus 4.6');
+  assert.deepEqual(snap.models[1].recentOutcomes, ['ok']);
+
+  // All 8 persona classifications and bilingual strings check
+  const baseSummary = { tokens: 50_000_000, calls: 100, minutes: 7 * 3 * 60, activeDays: 7, spanDays: 7 };
+  assert.equal(
+    resolveHomePersona({ summary: { ...baseSummary, minutes: 7 * 6 * 60 }, range: '7d', lateNightPct: 18 }),
+    'nightOwl'
+  );
+  assert.equal(
+    resolveHomePersona({ summary: baseSummary, range: '7d', weekendPct: 35 }),
+    'weekendWarrior'
+  );
+  assert.equal(
+    resolveHomePersona({
+      summary: baseSummary,
+      previous: { tokens: 10_000_000, calls: 40, minutes: 7 * 1.5 * 60 },
+      range: '7d',
+    }),
+    'surge'
+  );
+  assert.equal(
+    resolveHomePersona({ summary: baseSummary, range: 'all', streakDays: 12 }),
+    'marathon'
+  );
+  assert.equal(
+    resolveHomePersona({
+      summary: baseSummary,
+      range: 'all',
+      projectId: 'all',
+      activeProjectCount: 3,
+      topProjectShare: 0.82,
+    }),
+    'deepFocus'
+  );
+  assert.equal(
+    resolveHomePersona({ summary: { ...baseSummary, minutes: 7 * 6 * 60 }, range: 'all' }),
+    'tokenBurner'
+  );
+  assert.equal(
+    resolveHomePersona({ summary: baseSummary, range: 'all' }),
+    'steady'
+  );
+  assert.equal(
+    resolveHomePersona({ summary: { ...baseSummary, minutes: 7 * 1 * 60 }, range: 'all' }),
+    'chill'
+  );
+  const zhS = getHomeStrings('zh');
+  const enS = getHomeStrings('en');
+  for (const id of Object.keys(HOME_PERSONA_TONE) as Array<keyof typeof HOME_PERSONA_TONE>) {
+    assert.ok(zhS.paceLabels[id].length > 0 && zhS.paceQuips[id].length >= 6);
+    assert.ok(enS.paceLabels[id].length > 0 && enS.paceQuips[id].length >= 6);
+  }
+  // Same day stays deterministic; consecutive days rotate without repeating back-to-back.
+  const qDay1a = pickHomePersonaQuip('nightOwl', '2026-12-03', '7d', 'zh');
+  const qDay1b = pickHomePersonaQuip('nightOwl', '2026-12-03', '7d', 'zh');
+  const qDay2 = pickHomePersonaQuip('nightOwl', '2026-12-04', '7d', 'zh');
+  const qDay3 = pickHomePersonaQuip('nightOwl', '2026-12-05', '7d', 'zh');
+  assert.equal(qDay1a, qDay1b);
+  assert.notEqual(qDay1a, qDay2);
+  assert.notEqual(qDay2, qDay3);
 });
 
 test('createHomeAnalyticsReader performs fork deduplication, persistent disk caching, and live invalidation', async () => {
@@ -420,8 +551,26 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
             responseId: 'resp-fork-2',
           }),
         },
+        {
+          idx: 3,
+          blob: makeGenBlob({
+            stepIndices: [6],
+            modelLabel: 'Gemini 4 Carbon',
+            omitUsage: true,
+            errorCode: 1,
+            errorMessage: 'stream reading error: unexpected EOF',
+          }),
+        },
       ],
     });
+
+    // Seed a stale schemaVersion=1 cache file and verify reader discards and rebuilds it cleanly.
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({ schemaVersion: 1, updatedAtMs: 1, records: {} }),
+      'utf8'
+    );
 
     const reader = createHomeAnalyticsReader();
     const res1 = await reader.getHome(
@@ -434,8 +583,14 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     assert.ok(res1.snapshot);
     // Parent (10,000) + Fork new step only (20,000) = 30,000 (step 2 in fork is deduplicated!)
     assert.equal(res1.snapshot.summary.tokens, 30_000);
-    assert.equal(res1.snapshot.summary.calls, 2);
+    assert.equal(res1.snapshot.summary.calls, 3);
+    assert.equal(res1.snapshot.summary.errors, 1);
+    const carbon = res1.snapshot.models.find((m) => m.id === 'Gemini 4 Carbon');
+    assert.ok(carbon);
+    assert.equal(carbon.errors, 1);
+    assert.deepEqual(carbon.recentOutcomes, ['ok', 'err']);
     assert.equal(fs.existsSync(cacheFile), true);
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).schemaVersion, 2);
 
     // Fresh reader loads directly from disk cache
     const reader2 = createHomeAnalyticsReader();
@@ -447,6 +602,7 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     );
     assert.equal(res2.ok, true);
     assert.equal(res2.snapshot?.summary.tokens, 30_000);
+    assert.equal(res2.snapshot?.summary.errors, 1);
 
     // Removing parent DB must re-evaluate fork cutoff so fork retains its full history (30,000)
     fs.unlinkSync(path.join(convDir, `${parentId}.db`));
@@ -458,7 +614,8 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     );
     assert.equal(res3.ok, true);
     assert.equal(res3.snapshot?.summary.tokens, 30_000);
-    assert.equal(res3.snapshot?.summary.calls, 2);
+    assert.equal(res3.snapshot?.summary.calls, 3);
+    assert.equal(res3.snapshot?.summary.errors, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -614,4 +771,107 @@ test('findVisibleHomeMount mounts inside greeting stage before mt-auto starters 
     if (prevHtmlElement === undefined) delete (globalThis as Record<string, unknown>).HTMLElement;
     else (globalThis as Record<string, unknown>).HTMLElement = prevHtmlElement;
   }
+});
+
+test('readHomeLiveSignals and resolveHomeStatusBanner prioritize live events in today/7d and keep 30d/all historical', () => {
+  const nowMs = new Date(2026, 11, 4, 16, 15, 0).getTime(); // Fri Dec 4 2026 16:15
+  const sec = (ms: number) => ({ seconds: Math.floor(ms / 1000) });
+
+  const storeState = {
+    trajectorySummaries: {
+      summaries: {
+        'cid-run-1': { status: 2, lastModifiedTime: sec(nowMs - 5_000) },
+        'cid-run-2': { status: 2, lastModifiedTime: sec(nowMs - 10_000) },
+        'cid-unread': { status: 1, lastModifiedTime: sec(nowMs - 30_000) },
+        'cid-viewed': { status: 1, lastModifiedTime: sec(nowMs - 30_000) },
+        'cid-stale-unread': { status: 1, lastModifiedTime: sec(nowMs - 4 * 3_600_000) },
+        'cid-subagent-never-viewed': { status: 1, lastModifiedTime: sec(nowMs - 20_000) },
+      },
+    },
+    conversation: {
+      localLastViewedTimes: {
+        'cid-unread': sec(nowMs - 120_000), // Viewed before completion -> unread done
+        'cid-viewed': sec(nowMs - 10_000), // Viewed after completion -> read
+        'cid-stale-unread': sec(nowMs - 5 * 3_600_000), // Older than 2h -> ignored
+      },
+    },
+  };
+
+  const live = readHomeLiveSignals(storeState, nowMs);
+  assert.equal(live.runningCount, 2);
+  assert.equal(live.unreadDoneCount, 1);
+
+  const dayKey = formatLocalDayKey(nowMs);
+  const makeSnap = (range: 'today' | '7d' | '30d' | 'all', todayCalls = 5, streak = 10) => {
+    const snap = aggregateHomeAnalytics([], { range, nowMs });
+    snap.pace = 'steady';
+    snap.streak = { currentDays: streak, longestDays: streak, activeDays52w: streak };
+    snap.summary.calls = todayCalls;
+    snap.summary.tokens = todayCalls * 100_000;
+    const last = snap.calendar[snap.calendar.length - 1];
+    if (last && last.date === dayKey) {
+      last.calls = todayCalls;
+      last.tokens = todayCalls * 100_000;
+    }
+    return snap;
+  };
+
+  // Multi-running takes top priority in 7d
+  const bMulti = resolveHomeStatusBanner(makeSnap('7d'), live, 'zh');
+  assert.equal(bMulti.isLive, true);
+  assert.equal(bMulti.kind, 'multiRunning');
+  assert.equal(bMulti.label, '多线程监工');
+  assert.ok(bMulti.quip.includes('2'));
+
+  // 30d and all ignore live events and stay purely historical
+  const b30d = resolveHomeStatusBanner(makeSnap('30d'), live, 'zh');
+  assert.equal(b30d.isLive, false);
+  assert.equal(b30d.kind, 'steady');
+
+  // Single running -> unreadDone -> streakPending
+  const bSingle = resolveHomeStatusBanner(makeSnap('7d'), { nowMs, runningCount: 1, unreadDoneCount: 1 }, 'zh');
+  assert.equal(bSingle.kind, 'singleRunning');
+  const bUnread = resolveHomeStatusBanner(makeSnap('7d'), { nowMs, runningCount: 0, unreadDoneCount: 2 }, 'en');
+  assert.equal(bUnread.kind, 'unreadDone');
+  assert.ok(bUnread.quip.includes('2'));
+  const bPending = resolveHomeStatusBanner(makeSnap('7d', 0, 8), { nowMs, runningCount: 0, unreadDoneCount: 0 }, 'zh');
+  assert.equal(bPending.kind, 'streakPending');
+  assert.ok(bPending.quip.includes('8'));
+
+  // Clock-aware moments: Friday afternoon, late night, early bird, and daytime streak record
+  const bFri = resolveHomeStatusBanner(makeSnap('7d', 5, 10), { nowMs, runningCount: 0, unreadDoneCount: 0 }, 'zh');
+  assert.equal(bFri.kind, 'fridaySprint');
+
+  const lateMs = new Date(2026, 11, 3, 1, 35, 0).getTime(); // Thu 01:35
+  const bLate = resolveHomeStatusBanner(
+    { ...makeSnap('7d', 5, 10), generatedAtMs: lateMs, calendar: [{ date: formatLocalDayKey(lateMs), tokens: 100, calls: 2, errors: 0, minutes: 10, sessions: 1 }] },
+    { nowMs: lateMs, runningCount: 0, unreadDoneCount: 0 },
+    'zh'
+  );
+  assert.equal(bLate.kind, 'lateNightNow');
+
+  const earlyMs = new Date(2026, 11, 3, 6, 45, 0).getTime(); // Thu 06:45
+  const bEarly = resolveHomeStatusBanner(
+    { ...makeSnap('7d', 5, 10), generatedAtMs: earlyMs, calendar: [{ date: formatLocalDayKey(earlyMs), tokens: 100, calls: 2, errors: 0, minutes: 10, sessions: 1 }] },
+    { nowMs: earlyMs, runningCount: 0, unreadDoneCount: 0 },
+    'zh'
+  );
+  assert.equal(bEarly.kind, 'earlyBirdNow');
+
+  const middayMs = new Date(2026, 11, 3, 14, 0, 0).getTime(); // Thu 14:00
+  const bRecord = resolveHomeStatusBanner(
+    { ...makeSnap('7d', 5, 10), generatedAtMs: middayMs, calendar: [{ date: formatLocalDayKey(middayMs), tokens: 100, calls: 2, errors: 0, minutes: 10, sessions: 1 }] },
+    { nowMs: middayMs, runningCount: 0, unreadDoneCount: 0 },
+    'zh'
+  );
+  assert.equal(bRecord.kind, 'streakRecord');
+
+  // Non-milestone daytime in 7d falls back cleanly to historical persona
+  const bNormal = resolveHomeStatusBanner(
+    { ...makeSnap('7d', 5, 11), generatedAtMs: middayMs, calendar: [{ date: formatLocalDayKey(middayMs), tokens: 100, calls: 2, errors: 0, minutes: 10, sessions: 1 }] },
+    { nowMs: middayMs, runningCount: 0, unreadDoneCount: 0 },
+    'zh'
+  );
+  assert.equal(bNormal.isLive, false);
+  assert.equal(bNormal.kind, 'steady');
 });

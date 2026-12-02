@@ -2,11 +2,14 @@
 @import './themes/dark.css';
 @import './themes/base.css';
 @import './components/wallpaper.css';
+@import './components/pet.css';
 @import './components/toolbar.css';
 @import './components/menu.css';
 @import './components/sidebar.css';
 @import './components/session-stats.css';
 @import './components/progress.css';
+@import './components/subagents.css';
 @import './components/overview-menu.css';
 @import './components/home.css';
+@import './components/monitor.css';
 @import './components/settings.css';

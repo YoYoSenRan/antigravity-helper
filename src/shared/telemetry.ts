@@ -28,6 +28,9 @@ export interface ParsedGenMetadataRow {
   ttftSec: number | null;
   streamSec: number | null;
   dedupKey: string | null;
+  hasError: boolean;
+  errorCode: number;
+  errorMessage: string;
 }
 
 export interface ParsedTrajectoryMetadata {
@@ -367,6 +370,41 @@ function parseLastStepIndexMapEntry(bytes: Uint8Array): number | null {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+function parseChatModelStatusError(bytes: Uint8Array): { code: number; message: string } {
+  let code = 0;
+  let message = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) break;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (fn === 5 && wt === 0) {
+      const val = decodeVarint(bytes, i);
+      if (!val) break;
+      code = toSafeNonNegInt(val[0]);
+      i = val[1];
+    } else if (fn === 3 && wt === 2) {
+      const len = decodeVarint(bytes, i);
+      if (!len) break;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) break;
+      if (!message && n > 0) {
+        const cappedEnd = len[1] + Math.min(n, 240);
+        message = decodeUtf8(bytes.subarray(len[1], cappedEnd)).trim();
+      }
+      i = end;
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) break;
+      i = next;
+    }
+  }
+  return { code, message };
+}
+
 function parsePlannerModelFallback(bytes: Uint8Array): string {
   let i = 0;
   while (i < bytes.length) {
@@ -454,6 +492,8 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
   let ttftSec: number | null = null;
   let streamSec: number | null = null;
   let lastStepIndex: number | null = null;
+  let errorCode = 0;
+  let errorMessage = '';
 
   let j = 0;
   while (j < chatModelSlice.length) {
@@ -468,7 +508,10 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
       if (!val) return null;
       modelNum = toSafeNonNegInt(val[0]);
       j = val[1];
-    } else if (wt === 2 && (fn === 4 || fn === 11 || fn === 12 || fn === 19 || fn === 20 || fn === 21)) {
+    } else if (
+      wt === 2 &&
+      (fn === 4 || fn === 11 || fn === 12 || fn === 17 || fn === 19 || fn === 20 || fn === 21)
+    ) {
       const len = decodeVarint(chatModelSlice, j);
       if (!len) return null;
       const n = toSafeNonNegInt(len[0]);
@@ -480,7 +523,11 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
       if (fn === 4) usage = parseUsageSubmessage(slice);
       else if (fn === 11) ttftSec = parseProtoDurationSec(slice);
       else if (fn === 12) streamSec = parseProtoDurationSec(slice);
-      else if (fn === 19 && n <= 200) modelId = decodeUtf8(slice).trim();
+      else if (fn === 17) {
+        const err = parseChatModelStatusError(slice);
+        if (err.code > 0) errorCode = err.code;
+        if (err.message) errorMessage = err.message;
+      } else if (fn === 19 && n <= 200) modelId = decodeUtf8(slice).trim();
       else if (fn === 20 && n <= 128 && lastStepIndex === null) {
         const parsedStepIdx = parseLastStepIndexMapEntry(slice);
         if (parsedStepIdx !== null) lastStepIndex = parsedStepIdx;
@@ -492,43 +539,48 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
     }
   }
 
-  if (!usage) return null;
+  const hasError = errorCode > 0 || errorMessage.length > 0;
+  if (!usage && !hasError) return null;
 
   if (!modelLabel && !modelId && plannerSlice) {
     const fallback = parsePlannerModelFallback(plannerSlice);
     if (fallback) modelLabel = fallback;
   }
 
-  const resolvedOut =
-    usage.outputTokens > 0
-      ? usage.outputTokens
-      : usage.responseOutputTokens + usage.thinkingOutputTokens;
-  const resolvedResp =
-    usage.responseOutputTokens > 0
-      ? usage.responseOutputTokens
-      : Math.max(0, resolvedOut - usage.thinkingOutputTokens);
-  const providerPrefix = usage.apiProvider ? String(usage.apiProvider) : '';
-  const dedupKey = usage.responseId
+  const inputTokens = usage?.inputTokens ?? 0;
+  const outputRaw = usage?.outputTokens ?? 0;
+  const respRaw = usage?.responseOutputTokens ?? 0;
+  const thinkRaw = usage?.thinkingOutputTokens ?? 0;
+  const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+  const cacheWriteTokens = usage?.cacheWriteTokens ?? 0;
+
+  const resolvedOut = outputRaw > 0 ? outputRaw : respRaw + thinkRaw;
+  const resolvedResp = respRaw > 0 ? respRaw : Math.max(0, resolvedOut - thinkRaw);
+  const providerPrefix = usage?.apiProvider ? String(usage.apiProvider) : '';
+  const dedupKey = usage?.responseId
     ? `r:${providerPrefix}:${usage.responseId}`
-    : usage.messageId
+    : usage?.messageId
       ? `m:${providerPrefix}:${usage.messageId}`
       : null;
 
   return {
     idx,
     maxStepIdx: maxStepIdx >= 0 ? maxStepIdx : (lastStepIndex ?? -1),
-    modelNum: modelNum || usage.modelNum,
+    modelNum: modelNum || (usage?.modelNum ?? 0),
     modelId,
     modelLabel,
-    inputTokens: usage.inputTokens,
+    inputTokens,
     outputTokens: resolvedOut,
     responseOutputTokens: resolvedResp,
-    thinkingOutputTokens: usage.thinkingOutputTokens,
-    cacheReadTokens: usage.cacheReadTokens,
-    cacheWriteTokens: usage.cacheWriteTokens,
+    thinkingOutputTokens: thinkRaw,
+    cacheReadTokens,
+    cacheWriteTokens,
     ttftSec,
     streamSec,
     dedupKey,
+    hasError,
+    errorCode,
+    errorMessage,
   };
 }
 
@@ -1281,6 +1333,9 @@ export function buildTelemetryFromMemorySteps(
         ttftSec,
         streamSec,
         dedupKey,
+        hasError: false,
+        errorCode: 0,
+        errorMessage: '',
       },
       tsSec !== null ? Math.round(tsSec * 1000) : null
     );

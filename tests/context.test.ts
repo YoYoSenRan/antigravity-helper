@@ -471,10 +471,9 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
   assert.match(cardHtml, /已压缩 3 次/);
   assert.match(cardHtml, /29\.2%/);
   assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
-  assert.match(cardHtml, /agt-ctx-leg-rem/);
-  assert.match(cardHtml, /本步输入缓存复用/);
+  assert.match(cardHtml, /本步缓存/);
   assert.match(cardHtml, /92\.8%/);
-  assert.match(cardHtml, /7\.2%/);
+  assert.match(cardHtml, /新增/);
   assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
 
   // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache

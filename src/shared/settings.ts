@@ -1,5 +1,6 @@
 import { APP_META } from './meta.ts';
 import type { ThemeConfig, ThemeMode, UpdateCheckInterval } from './config.ts';
+import type { PetCompanionMode, PetMotionMode } from './pet.ts';
 import type { WallpaperErrorCode, WallpaperFit, WallpaperScope } from './wallpaper.ts';
 
 export type SettingsLocale = 'en' | 'zh';
@@ -50,6 +51,26 @@ export interface SettingsStrings {
   wallpaperPreviewingHint: string;
   wallpaperErrors: Record<WallpaperErrorCode, string>;
 
+  secPet: string;
+  petEnabledLabel: string;
+  petEnabledDesc: string;
+  petPresetLabel: string;
+  petPresetDesc: string;
+  petMotionLabel: string;
+  petMotions: Record<PetMotionMode, string>;
+  petMotionDescs: Record<PetMotionMode, string>;
+  petCompanionsLabel: string;
+  petCompanions: Record<PetCompanionMode, string>;
+  petCompanionDescs: Record<PetCompanionMode, string>;
+  petGlowLabel: string;
+  petGlowDesc: string;
+  petToastLabel: string;
+  petToastDesc: string;
+  petInteractLabel: string;
+  petInteractDesc: string;
+  petNightLabel: string;
+  petNightDesc: string;
+
   secToolbarMenu: string;
   toolbarEnabledLabel: string;
   toolbarEnabledDesc: string;
@@ -73,6 +94,8 @@ export interface SettingsStrings {
   overviewProgressDesc: string;
   homeEnabledLabel: string;
   homeEnabledDesc: string;
+  monitorEnabledLabel: string;
+  monitorEnabledDesc: string;
 
   secUpdates: string;
   versionLabel: string;
@@ -192,6 +215,39 @@ const EN_STRINGS: SettingsStrings = {
     'symlink-blocked': 'Symbolic links are not allowed for wallpaper storage.',
   },
 
+  secPet: 'Composer Companion',
+  petEnabledLabel: 'Pixel companion',
+  petEnabledDesc:
+    'Show a low-profile muted pixel companion on the composer top edge reflecting live AI states. Zero overhead when off.',
+  petPresetLabel: 'Style preset',
+  petPresetDesc: 'Matte low-chroma palettes tuned for both light and dark themes.',
+  petMotionLabel: 'Movement',
+  petMotions: {
+    dock: 'Dock right',
+    walk: 'Gentle patrol',
+  },
+  petMotionDescs: {
+    dock: 'Stay calmly docked on the right side of the composer top border.',
+    walk: 'Stroll slowly along the top border while idle and settle down when active.',
+  },
+  petCompanionsLabel: 'Background tasks',
+  petCompanions: {
+    side: 'Side by side',
+    solo: 'Main only',
+  },
+  petCompanionDescs: {
+    side: 'Seat up to 2 mini sidekicks beside the main companion when background tasks run.',
+    solo: 'Always keep only the single main companion.',
+  },
+  petGlowLabel: 'Active top-edge whisper glow',
+  petGlowDesc: 'Hidden while idle; gently lights up during thinking, streaming, tools, or approval.',
+  petToastLabel: 'Live micro-toasts & context prompt',
+  petToastDesc: 'Show brief state tags and a clickable compact reminder when context exceeds 88%.',
+  petInteractLabel: 'Gaze tracking & interactions',
+  petInteractDesc: 'Subtle 1px gaze follow, click to pat, drag along the top edge, and right-click menu.',
+  petNightLabel: 'Late-night coffee easter egg',
+  petNightDesc: 'Display a tiny steaming pixel coffee mug while resting late at night.',
+
   secToolbarMenu: 'Toolbar & Context Menu',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the compact status capsule and hover details card beside the composer.',
@@ -219,7 +275,10 @@ const EN_STRINGS: SettingsStrings = {
     'Show current-turn tool calls, per-step durations, and turn elapsed time inside the Overview panel. Can also be toggled in Customize Sections.',
   homeEnabledLabel: 'Home intensity panel',
   homeEnabledDesc:
-    'Show recent local work intensity, 26-week calendar and hourly heatmaps, and model breakdown on the Home screen.',
+    'Show recent local work intensity, 52-week calendar and hourly rhythm heatmaps, and model stability on the Home screen.',
+  monitorEnabledLabel: 'Sidebar usage monitor',
+  monitorEnabledDesc:
+    'Add a Usage Monitor entry below Customizations in the sidebar to inspect per-request latency, cache drops, cost, and 12-week overview.',
 
   secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
@@ -350,6 +409,39 @@ const ZH_STRINGS: SettingsStrings = {
     'symlink-blocked': '出于安全限制，不允许通过符号链接读写背景图。',
   },
 
+  secPet: '输入框电子宠物',
+  petEnabledLabel: '启用电子宠物',
+  petEnabledDesc:
+    '在输入框顶边展示低饱和单层像素宠物，实时映射思考、工具执行、输出速度与后台任务；关闭时零开销。',
+  petPresetLabel: '像素风格',
+  petPresetDesc: '哑光低饱和配色，兼顾浅色与深色模式，不抢占输入焦点。',
+  petMotionLabel: '活动方式',
+  petMotions: {
+    dock: '固定停靠',
+    walk: '顶边巡逻',
+  },
+  petMotionDescs: {
+    dock: '安静停靠在输入框顶边右侧，视觉干扰最低。',
+    walk: '待机时沿输入框顶边慢速散步，打字或生成时自动停步干活。',
+  },
+  petCompanionsLabel: '并行任务小伴',
+  petCompanions: {
+    side: '身旁并排',
+    solo: '仅单只主宠',
+  },
+  petCompanionDescs: {
+    side: '存在并行后台会话或命令时，在主宠身旁水平并排坐下 1–2 只迷你小伴，不向上遮挡消息。',
+    solo: '始终只显示一只主宠，保持最简视觉。',
+  },
+  petGlowLabel: '活跃态顶边微光',
+  petGlowDesc: '待机时完全隐藏，仅在思考、生成、调用工具或等待确认时于顶边局部柔和亮起。',
+  petToastLabel: '实时微播报与满载提醒',
+  petToastDesc: '节点切换时短促显示状态标签；上下文超过 88% 时弹出可点击的一键 /compact 预填气泡。',
+  petInteractLabel: '眼神追踪与物理互动',
+  petInteractDesc: '支持 1px 瞄鼠标指针、单击摸头连击、按住沿顶边拎起拖拽与右键快捷菜单。',
+  petNightLabel: '深夜热咖啡彩蛋',
+  petNightDesc: '深夜时段小憩打盹时，在宠物身旁放一杯冒淡汽的像素热咖啡。',
+
   secToolbarMenu: '底栏与快捷菜单',
   toolbarEnabledLabel: '输入框底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡片。',
@@ -377,7 +469,10 @@ const ZH_STRINGS: SettingsStrings = {
     '在右侧概览面板内展示本轮工具调用步骤、单步耗时与总用时，也可在「自定义显示模块」中切换。',
   homeEnabledLabel: '首页工作强度面板',
   homeEnabledDesc:
-    '在新建会话首页展示近期本地工作强度、26 周日历与分时热力图及模型分布。',
+    '在新建会话首页展示近期本地工作强度、52 周日历与分时节律热力图及模型稳定性。',
+  monitorEnabledLabel: '侧边栏用量监控',
+  monitorEnabledDesc:
+    '在左侧栏「技能与自定义」下方添加「用量监控」入口，查看跨会话请求明细、缓存骤降告警与用量概览。',
 
   secUpdates: '版本与更新',
   versionLabel: '当前版本',

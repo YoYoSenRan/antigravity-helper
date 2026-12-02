@@ -37,6 +37,7 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '#agt-settings-pane',
   '#agt-overview-progress',
   '#agt-home-seat',
+  '#agt-home-popover',
   '#agt-home-tip',
   '#agt-quota',
   '#agt-quota-trigger',

@@ -10,6 +10,7 @@ import type { AgentStateProvider } from '../src/runtime/host/adapter.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { createTextTranslator } from '../src/shared/i18n.ts';
 import {
+  extractPlanProgress,
   extractTurnProgressSnapshot,
   formatProgressStepDuration,
   formatProgressTurnClock,
@@ -688,6 +689,8 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     title = '';
     type = '';
     hidden = false;
+    disabled = false;
+    style: Record<string, string> = {};
     scrollTop = 0;
     scrollHeight = 0;
     clientHeight = 0;
@@ -943,7 +946,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     hooks.intervalCb();
     assert.equal(iconEl.innerHtmlWrites, writesAfterInit);
 
-    // Default shows last MAX_COLLAPSED_STEPS (10) steps + expand button
+    // Default shows last MAX_COLLAPSED_STEPS (5) steps + expand button
     const listEl = root.findByClass('agt-op-list')!;
     const expandBtn = root.findByClass('agt-op-expand')!;
     assert.equal(listEl.children.length, MAX_COLLAPSED_STEPS);
@@ -961,15 +964,75 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     assert.equal(listEl.getAttribute('data-fade-top'), 'true');
     assert.equal(listEl.getAttribute('data-fade-bottom'), 'false');
 
-    // Header collapse hides body
+    // Header collapse toggles smooth grid collapse container & collapsed summary
     const headBtn = root.findByClass('agt-op-head')!;
-    const bodyEl = root.findByClass('agt-op-body')!;
+    const collapseEl = root.findByClass('agt-op-collapse')!;
     headBtn.click();
-    assert.equal(bodyEl.hidden, true);
+    assert.equal(root.getAttribute('data-collapsed'), 'true');
+    assert.equal(collapseEl.getAttribute('aria-hidden'), 'true');
+    assert.equal(headBtn.getAttribute('aria-expanded'), 'false');
     headBtn.click();
-    assert.equal(bodyEl.hidden, false);
+    assert.equal(root.getAttribute('data-collapsed'), 'false');
+    assert.equal(collapseEl.getAttribute('aria-hidden'), 'false');
+    assert.equal(headBtn.getAttribute('aria-expanded'), 'true');
 
-    // Transition to done stops 1s tick timer and swaps icon to checkmark
+    // Switch to native update_steps plan mode and verify progress bar + checklist + inline tool drawer
+    currentState = {
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+          {
+            step: { case: 'generic', value: {} },
+            status: 3,
+            metadata: {
+              executionId: 'e-plan',
+              toolCall: {
+                name: 'update_steps',
+                argumentsJson: JSON.stringify({
+                  steps: [
+                    { title: '解析步骤清单', status: 'done' },
+                    { title: '实现平滑进度条', status: 'done' },
+                    { title: '运行单测验证', status: 'in_progress' },
+                    { title: '输出结论', status: 'pending' },
+                  ],
+                }),
+              },
+              createdAt: ts(1000),
+              completedAt: ts(1001),
+            },
+          },
+          {
+            step: { case: 'runCommand', value: { commandLine: 'pnpm test' } },
+            status: 2,
+            metadata: {
+              executionId: 'e-plan',
+              toolCall: { name: 'run_command' },
+              createdAt: ts(1001),
+              sourceTrajectoryStepInfo: { stepIndex: 2 },
+            },
+          },
+        ],
+      },
+    };
+    hooks.listener?.();
+    assert.equal(root.getAttribute('data-mode'), 'plan');
+    assert.equal(root.findByClass('agt-op-badge')?.textContent, '2/4');
+    assert.equal(root.findByClass('agt-op-pct')?.textContent, '50%');
+    assert.equal(root.findByClass('agt-op-bar')?.hidden, false);
+    assert.equal(root.findByClass('agt-op-bar-fill')?.style.width, '50%');
+    assert.equal(root.findByClass('agt-op-plan-list')?.children.length, 4);
+
+    // Inline tool drawer starts closed in plan mode and opens on footer click
+    const toolsWrap = root.findByClass('agt-op-tools-wrap')!;
+    const footerCountBtn = root.findByClass('agt-op-footer-count')!;
+    assert.equal(toolsWrap.getAttribute('data-open'), 'false');
+    footerCountBtn.click();
+    assert.equal(toolsWrap.getAttribute('data-open'), 'true');
+    assert.equal(footerCountBtn.getAttribute('aria-expanded'), 'true');
+    footerCountBtn.click();
+    assert.equal(toolsWrap.getAttribute('data-open'), 'false');
+
+    // Transition to done stops 1s tick timer and crossfades icon without rewriting innerHTML
     currentState = {
       trajectorySlice: {
         stepsInSlice: [
@@ -990,7 +1053,11 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     };
     hooks.listener?.();
     assert.equal(root.getAttribute('data-phase'), 'done');
-    assert.ok(iconEl.innerHTML.includes('polyline'), 'switches to checkmark when done');
+    assert.equal(root.getAttribute('data-mode'), 'tools');
+    assert.equal(iconEl.getAttribute('data-phase'), 'done');
+    assert.ok(iconEl.innerHTML.includes('polyline'), 'has checkmark layer ready for crossfade');
+    assert.equal(iconEl.innerHtmlWrites, writesAfterInit, 'never rewrites icon innerHTML across phase changes');
+    assert.equal(root.findByClass('agt-op-summary-text')?.textContent, '已完成 · 0:02');
     assert.equal(hooks.intervalCb, null, '1s tick timer stops once idle');
     assert.ok(hooks.clearedIntervals > 0);
 
@@ -1016,6 +1083,411 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
       false,
       'dispose removes mounted section'
     );
+  } finally {
+    Object.assign(globalThis, origGlobal);
+  }
+});
+
+test('extractPlanProgress parses update_steps from args, argumentsJson, and cleared markdown fallback', () => {
+  const fromMarkdown = extractPlanProgress([
+    {
+      step: {
+        case: 'generic',
+        value: {
+          result: {
+            stepRenderInfo: {
+              markdown: [
+                '- [x] 第一步',
+                '- [>] 第二步',
+                '- [-] 跳过步',
+                '- [ ] 待办步',
+                '- [!] 失败步',
+              ].join('\n'),
+            },
+          },
+        },
+      },
+      status: 5, // CLEARED — still recovers checklist from markdown
+      metadata: { toolCall: { name: 'update_steps' } },
+    },
+  ]);
+
+  assert.ok(fromMarkdown);
+  assert.equal(fromMarkdown.totalCount, 5);
+  assert.equal(fromMarkdown.completedCount, 2); // done + skipped
+  assert.equal(fromMarkdown.pct, 40);
+  assert.equal(fromMarkdown.activeTitle, '第二步');
+  assert.deepEqual(
+    fromMarkdown.items.map((x) => x.status),
+    ['done', 'in_progress', 'skipped', 'pending', 'failed']
+  );
+
+  // Latest update_steps wins and duplicate titles get deterministic distinct keys
+  const latestWins = extractPlanProgress([
+    {
+      step: { case: 'generic', value: { args: { steps: [{ title: 'Old', status: 'pending' }] } } },
+      status: 3,
+      metadata: { toolCall: { name: 'update_steps' } },
+    },
+    {
+      step: {
+        case: 'generic',
+        value: {
+          args: {
+            steps: [
+              { title: 'Verify', status: 'done' },
+              { title: 'Verify', status: 'in_progress' },
+            ],
+          },
+        },
+      },
+      status: 3,
+      metadata: { toolCall: { name: 'update_steps' } },
+    },
+  ]);
+
+  assert.ok(latestWins);
+  assert.equal(latestWins.totalCount, 2);
+  assert.equal(latestWins.completedCount, 1);
+  assert.equal(latestWins.pct, 50);
+  assert.deepEqual(
+    latestWins.items.map((x) => x.key),
+    ['verify', 'verify#2']
+  );
+});
+
+test('mountOverviewProgress animates step shifts and smooth auto-scroll without fighting user scroll', () => {
+  interface RecordedAnim {
+    keyframes: Array<Record<string, unknown>>;
+    options: Record<string, unknown>;
+    cancelled: boolean;
+  }
+
+  class AnimEl {
+    nodeType = 1;
+    tagName: string;
+    id = '';
+    className = '';
+    title = '';
+    type = '';
+    hidden = false;
+    disabled = false;
+    style: Record<string, string> = {};
+    scrollTop = 0;
+    scrollHeight = 0;
+    clientHeight = 0;
+    parentElement: AnimEl | null = null;
+    children: AnimEl[] = [];
+    attrs = new Map<string, string>();
+    listeners = new Map<string, Array<(e?: unknown) => void>>();
+    animations: RecordedAnim[] = [];
+    private _text = '';
+    private _html = '';
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+
+    get isConnected(): boolean {
+      let cur: AnimEl | null = this;
+      while (cur) {
+        if (cur === docBody) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    get textContent(): string {
+      return this._text;
+    }
+
+    set textContent(v: string) {
+      this._text = String(v ?? '');
+    }
+
+    get innerHTML(): string {
+      return this._html;
+    }
+
+    set innerHTML(v: string) {
+      this._html = String(v ?? '');
+    }
+
+    get lastElementChild(): AnimEl | null {
+      return this.children.length > 0 ? this.children[this.children.length - 1] : null;
+    }
+
+    get nextElementSibling(): AnimEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentElement.children.length
+        ? this.parentElement.children[idx + 1]
+        : null;
+    }
+
+    get classList() {
+      return {
+        contains: (token: string) => this.className.split(/\s+/).includes(token),
+      };
+    }
+
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+      if (k === 'class') this.className = String(v);
+    }
+
+    getBoundingClientRect(): { top: number } {
+      if (!this.parentElement) return { top: 0 };
+      const idx = this.parentElement.children.indexOf(this);
+      return { top: Math.max(0, idx) * 24 - this.parentElement.scrollTop };
+    }
+
+    animate(keyframes: Array<Record<string, unknown>>, options: Record<string, unknown>) {
+      const rec: RecordedAnim = { keyframes, options, cancelled: false };
+      this.animations.push(rec);
+      return {
+        cancel: () => {
+          rec.cancelled = true;
+        },
+      };
+    }
+
+    append(...nodes: AnimEl[]): void {
+      for (const node of nodes) this.appendChild(node);
+    }
+
+    appendChild(child: AnimEl): AnimEl {
+      if (child.parentElement) child.remove();
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+
+    insertBefore(child: AnimEl, ref: AnimEl | null): AnimEl {
+      if (!ref) return this.appendChild(child);
+      if (child.parentElement) child.remove();
+      const idx = this.children.indexOf(ref);
+      child.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
+      return child;
+    }
+
+    replaceChildren(...nodes: AnimEl[]): void {
+      for (const old of this.children) old.parentElement = null;
+      this.children = [];
+      for (const node of nodes) this.appendChild(node);
+    }
+
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+
+    addEventListener(type: string, fn: (e?: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+
+    removeEventListener(type: string, fn: (e?: unknown) => void): void {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    dispatch(type: string, event: unknown = {}): void {
+      for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+    }
+
+    click(): void {
+      this.dispatch('click');
+    }
+
+    findByClass(cls: string): AnimEl | null {
+      if (this.className.split(/\s+/).includes(cls)) return this;
+      for (const c of this.children) {
+        const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+  }
+
+  const docBody = new AnimEl('body');
+  const overviewPanel = new AnimEl('div');
+  overviewPanel.setAttribute('data-testid', 'overview-panel');
+  overviewPanel.setAttribute('data-layout', 'cards');
+  const scrollContainer = new AnimEl('div');
+  scrollContainer.className = 'flex flex-col overflow-y-auto gap-2';
+  scrollContainer.appendChild(new AnimEl('section'));
+  overviewPanel.appendChild(scrollContainer);
+  docBody.appendChild(overviewPanel);
+
+  const origGlobal = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    MutationObserver: globalThis.MutationObserver,
+    performance: globalThis.performance,
+  };
+
+  let fakeNow = 1000;
+  let nextRafId = 1;
+  const rafQueue = new Map<number, () => void>();
+
+  const flushRaf = (advanceMs: number) => {
+    fakeNow += advanceMs;
+    const pending = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, cb] of pending) cb();
+  };
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  const fakeWindow = {
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id);
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const fakeDocument = {
+    body: docBody,
+    hidden: false,
+    createElement: (tag: string) => new AnimEl(tag),
+    createElementNS: (_ns: string, tag: string) => new AnimEl(tag),
+    getElementById: (id: string) => scrollContainer.children.find((c) => c.id === id) ?? null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  Object.assign(globalThis, {
+    document: fakeDocument,
+    window: fakeWindow,
+    HTMLElement: AnimEl,
+    MutationObserver: FakeObserver,
+    performance: { now: () => fakeNow },
+  });
+
+  const makeSteps = (count: number) => ({
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+        ...Array.from({ length: count }, (_, i) => ({
+          step: { case: 'generic', value: {} },
+          status: i === count - 1 ? 2 : 3,
+          metadata: {
+            executionId: 'e-anim',
+            toolCall: { name: `tool_${i + 1}` },
+            createdAt: ts(1000 + i),
+            completedAt: i === count - 1 ? undefined : ts(1001 + i),
+            sourceTrajectoryStepInfo: { stepIndex: i + 1 },
+          },
+        })),
+      ],
+    },
+  });
+
+  try {
+    let currentState: Record<string, unknown> = makeSteps(6);
+    const animHooks: { onChange: (() => void) | null } = { onChange: null };
+    const provider = {
+      getState: () => currentState,
+      onDidChange: (cb: () => void) => {
+        animHooks.onChange = cb;
+        return () => {
+          animHooks.onChange = null;
+        };
+      },
+    };
+
+    const handle = mountOverviewProgress(DEFAULT_CONFIG, {
+      findPanel: () => overviewPanel as unknown as HTMLElement,
+      resolveProvider: () => ({ conversationId: 'conv-anim', provider }),
+    });
+
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+    const listEl = root.findByClass('agt-op-list')!;
+    const expandBtn = root.findByClass('agt-op-expand')!;
+    assert.equal(listEl.children.length, MAX_COLLAPSED_STEPS);
+    // Initial mount does not animate rows
+    assert.equal(
+      listEl.children.every((row) => row.animations.length === 0),
+      true
+    );
+
+    // Adding step #7 in 5-item collapsed mode slides surviving rows up and fades in the new tail row
+    currentState = makeSteps(7);
+    animHooks.onChange?.();
+    flushRaf(16);
+    assert.equal(listEl.children.length, MAX_COLLAPSED_STEPS);
+    const survivingRow = listEl.children[0];
+    const newTailRow = listEl.children[MAX_COLLAPSED_STEPS - 1];
+    assert.equal(survivingRow.animations.length, 1);
+    assert.equal(survivingRow.animations[0].keyframes[0].transform, 'translateY(24px)');
+    assert.equal(newTailRow.animations.length, 1);
+    assert.equal(newTailRow.animations[0].keyframes[0].opacity, 0);
+
+    // Expand all -> snaps cleanly to bottom
+    listEl.scrollHeight = 280;
+    listEl.clientHeight = 180;
+    expandBtn.click();
+    assert.equal(listEl.scrollTop, 100);
+
+    // New step #8 arrives while expanded -> smoothly interpolates scrollTop over rAF frames
+    currentState = makeSteps(8);
+    listEl.scrollHeight = 340;
+    animHooks.onChange?.();
+    flushRaf(16); // executes scheduled syncAll() and starts scroll rAF
+    assert.equal(listEl.scrollTop, 100, 'scroll rAF has not jumped immediately before first frame');
+
+    flushRaf(80); // mid-flight frame
+    const midTop = listEl.scrollTop;
+    assert.ok(midTop > 100 && midTop < 160, `expected smooth midpoint between 100 and 160, got ${midTop}`);
+
+    // Mid-flight scroll event does not falsely unpin auto-scroll
+    listEl.dispatch('scroll');
+    flushRaf(200); // final frame finishes at bottom
+    assert.equal(listEl.scrollTop, 160);
+
+    // New step #9 starts smooth scroll, but user wheel immediately interrupts and unpins
+    currentState = makeSteps(9);
+    listEl.scrollHeight = 420;
+    animHooks.onChange?.();
+    flushRaf(16);
+    flushRaf(40);
+    const interruptedTop = listEl.scrollTop;
+    assert.ok(interruptedTop > 160 && interruptedTop < 240);
+
+    listEl.dispatch('wheel');
+    listEl.scrollTop = 40;
+    listEl.dispatch('scroll');
+    flushRaf(300);
+    assert.equal(listEl.scrollTop, 40, 'user wheel scroll cancels auto-scroll and stays unpinned');
+
+    handle.dispose();
   } finally {
     Object.assign(globalThis, origGlobal);
   }

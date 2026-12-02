@@ -3,9 +3,24 @@ import { parseProtobufTimestampMs } from './sidebar.ts';
 
 export type TurnProgressPhase = 'running' | 'waiting' | 'compacting' | 'error' | 'done';
 export type ProgressStepState = 'running' | 'waiting' | 'error' | 'done';
+export type PlanStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
 
 export interface ExtractTurnProgressOptions {
   translator?: TextTranslator | null;
+}
+
+export interface PlanStepItem {
+  key: string;
+  title: string;
+  status: PlanStepStatus;
+}
+
+export interface PlanProgressSnapshot {
+  items: PlanStepItem[];
+  completedCount: number;
+  totalCount: number;
+  pct: number;
+  activeTitle: string;
 }
 
 export interface ProgressStepItem {
@@ -25,6 +40,7 @@ export interface TurnProgressSnapshot {
   elapsedMs: number;
   isActive: boolean;
   steps: ProgressStepItem[];
+  plan: PlanProgressSnapshot | null;
 }
 
 const NON_TOOL_STEP_CASES = new Set<string>([
@@ -753,6 +769,153 @@ export function formatProgressTurnClock(elapsedMs: number): string {
   return `${minutes}:${ss}`;
 }
 
+const VALID_PLAN_STATUSES = new Set<PlanStepStatus>([
+  'pending',
+  'in_progress',
+  'done',
+  'skipped',
+  'failed',
+]);
+
+const PLAN_MD_MARKER_MAP: Readonly<Record<string, PlanStepStatus>> = {
+  ' ': 'pending',
+  '>': 'in_progress',
+  x: 'done',
+  X: 'done',
+  '-': 'skipped',
+  '!': 'failed',
+};
+
+const PLAN_MD_LINE_RE = /^\s*[-*]\s+\[([ >xX\-!])\]\s+(.+?)\s*$/;
+
+function parsePlanStepArray(raw: unknown): Array<{ title: string; status: PlanStepStatus }> | null {
+  let candidate = raw;
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (!trimmed) return null;
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (isRecord(candidate) && 'steps' in candidate) {
+    return parsePlanStepArray(candidate.steps);
+  }
+  if (!Array.isArray(candidate)) return null;
+
+  const out: Array<{ title: string; status: PlanStepStatus }> = [];
+  for (let i = 0; i < candidate.length; i += 1) {
+    const entry = candidate[i];
+    if (!isRecord(entry)) continue;
+    const title = readTrimmedString(entry.title);
+    if (!title) continue;
+    const rawStatus = readTrimmedString(entry.status);
+    const status: PlanStepStatus = VALID_PLAN_STATUSES.has(rawStatus as PlanStepStatus)
+      ? (rawStatus as PlanStepStatus)
+      : 'pending';
+    out.push({ title, status });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function parsePlanMarkdown(markdown: unknown): Array<{ title: string; status: PlanStepStatus }> | null {
+  if (typeof markdown !== 'string' || !markdown.trim()) return null;
+  const out: Array<{ title: string; status: PlanStepStatus }> = [];
+  const lines = markdown.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = PLAN_MD_LINE_RE.exec(lines[i]);
+    if (!match) continue;
+    const title = match[2].trim();
+    if (!title) continue;
+    const status = PLAN_MD_MARKER_MAP[match[1]] ?? 'pending';
+    out.push({ title, status });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function parseUpdateStepsRecord(
+  step: Record<string, unknown>
+): Array<{ title: string; status: PlanStepStatus }> | null {
+  if (getToolName(step) !== 'update_steps' || step.error) return null;
+  const val = getStepValue(step);
+  const result = val && isRecord(val.result) ? val.result : null;
+  const renderInfo = result && isRecord(result.stepRenderInfo) ? result.stepRenderInfo : null;
+  const fromMarkdown =
+    parsePlanMarkdown(renderInfo?.markdown) ??
+    parsePlanMarkdown(result?.markdown) ??
+    parsePlanMarkdown(val?.markdown);
+
+  const statusKind = normalizeStatusCode(step.status);
+  if (statusKind === 'dropped') {
+    return fromMarkdown;
+  }
+  if (statusKind === 'error') {
+    return null;
+  }
+  if (fromMarkdown) return fromMarkdown;
+
+  if (getStepCase(step) === 'generic' && val && isRecord(val.args)) {
+    const fromArgs = parsePlanStepArray(val.args.steps);
+    if (fromArgs) return fromArgs;
+  }
+
+  const meta = isRecord(step.metadata) ? step.metadata : null;
+  const toolCall = meta && isRecord(meta.toolCall) ? meta.toolCall : null;
+  return parsePlanStepArray(toolCall?.argumentsJson);
+}
+
+/**
+ * Extracts the latest native `update_steps` checklist from the current turn's trajectory steps.
+ * Mirrors Antigravity's own checklist parser (markdown fallback + generic args + argumentsJson).
+ */
+export function extractPlanProgress(
+  turnSteps: readonly Record<string, unknown>[]
+): PlanProgressSnapshot | null {
+  let latest: Array<{ title: string; status: PlanStepStatus }> | null = null;
+  for (let i = 0; i < turnSteps.length; i += 1) {
+    const parsed = parseUpdateStepsRecord(turnSteps[i]);
+    if (parsed) {
+      latest = parsed;
+    }
+  }
+  if (!latest || latest.length === 0) return null;
+
+  const seenKeys = new Set<string>();
+  const items: PlanStepItem[] = [];
+  let completedCount = 0;
+  let activeTitle = '';
+
+  for (let i = 0; i < latest.length; i += 1) {
+    const entry = latest[i];
+    const baseKey = entry.title.toLowerCase().replace(/\s+/g, ' ');
+    let key = baseKey;
+    for (let suffix = 2; seenKeys.has(key); suffix += 1) {
+      key = `${baseKey}#${suffix}`;
+    }
+    seenKeys.add(key);
+
+    if (entry.status === 'done' || entry.status === 'skipped') {
+      completedCount += 1;
+    } else if (!activeTitle && entry.status === 'in_progress') {
+      activeTitle = entry.title;
+    }
+
+    items.push({ key, title: entry.title, status: entry.status });
+  }
+
+  const totalCount = items.length;
+  const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+  return {
+    items,
+    completedCount,
+    totalCount,
+    pct,
+    activeTitle,
+  };
+}
+
 function isCanceledOrInterruptedStatus(status: unknown): boolean {
   if (typeof status === 'number' || typeof status === 'bigint') {
     const n = Number(status);
@@ -841,7 +1004,9 @@ export function extractTurnProgressSnapshot(
     steps.push({ id, label, detail, state, durationMs });
   }
 
-  if (steps.length === 0 && !compacting) {
+  const plan = extractPlanProgress(turnSteps);
+
+  if (steps.length === 0 && !compacting && !plan) {
     return null;
   }
 
@@ -892,8 +1057,14 @@ export function extractTurnProgressSnapshot(
     statusTitle = '等待审批';
     subtitle = waitingStepLabel || '等待确认操作';
   } else if (phase === 'running') {
-    statusTitle = '执行中';
-    subtitle = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
+    if (plan?.activeTitle) {
+      statusTitle = plan.activeTitle;
+      const liveDetail = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
+      subtitle = liveDetail && liveDetail !== statusTitle ? liveDetail : '';
+    } else {
+      statusTitle = '执行中';
+      subtitle = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
+    }
   } else if (phase === 'error') {
     statusTitle = isCanceledOrInterruptedStatus(lastTurnStep?.status) ? '已中止' : '执行失败';
     subtitle = failedCount > 0 ? `${failedCount} 个步骤失败` : '';
@@ -910,5 +1081,6 @@ export function extractTurnProgressSnapshot(
     elapsedMs,
     isActive,
     steps,
+    plan,
   };
 }

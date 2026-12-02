@@ -4,6 +4,7 @@ import {
   computeHeatLevel,
   computeNiceAxisMax,
   computePeakHourBlock,
+  computeRhythmBreakdown,
   formatHomeCount,
   formatHomeDuration,
   formatHomeMetric,
@@ -12,17 +13,24 @@ import {
   formatProjectDisplayName,
   getHomeStrings,
   HOME_CALENDAR_WEEKS,
+  HOME_LATE_NIGHT_WARN_PCT,
   HOME_METRICS,
+  HOME_MODEL_HEALTH_SLOTS,
   HOME_RANGES,
   pad2,
   parseLocalDayKey,
   pickMetricValue,
+  readHomeLiveSignals,
+  resolveHomeStatusBanner,
   type HomeAnalyticsSnapshot,
   type HomeCalendarCell,
+  type HomeCallOutcome,
   type HomeHeatmapMode,
+  type HomeLiveSignals,
   type HomeLocale,
   type HomeMetric,
   type HomeRange,
+  type HomeStatusBanner,
   type HomeStrings,
   type HomeTrendItem,
   type HomeViewTab,
@@ -32,6 +40,8 @@ import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
 export const HOME_SEAT_ID = 'agt-home-seat';
 export const HOME_PANEL_ID = 'agt-home-panel';
+export const HOME_POPOVER_ID = 'agt-home-popover';
+export const HOME_PROJECT_TRIGGER_ID = 'agt-home-project-trigger';
 export const HOME_TIP_ID = 'agt-home-tip';
 export const HOME_ACTIVE_ATTR = 'data-agt-home-active';
 
@@ -39,13 +49,23 @@ const PREFS_STORAGE_KEY = 'agt:home-panel-prefs:v1';
 const CLIENT_CACHE_TTL_MS = 30_000;
 const REENTER_REFRESH_MIN_MS = 15_000;
 const RPC_TIMEOUT_MS = 15_000;
-const MODEL_COLOR_VARS = ['var(--agt-home-m0)', 'var(--agt-home-m1)', 'var(--agt-home-m2)', 'var(--agt-home-m3)', 'var(--agt-home-m4)', 'var(--agt-home-m5)'] as const;
+const LIVE_STORE_DEBOUNCE_MS = 150;
+const LIVE_CLOCK_TICK_MS = 60_000;
+const MODEL_COLOR_VARS = [
+  'var(--agt-home-m0)',
+  'var(--agt-home-m1)',
+  'var(--agt-home-m2)',
+  'var(--agt-home-m3)',
+  'var(--agt-home-m4)',
+  'var(--agt-home-m5)',
+] as const;
 
 interface PersistedHomePrefs {
   tab: HomeViewTab;
   range: HomeRange;
   metric: HomeMetric;
   hmMode: HomeHeatmapMode;
+  collapsed: boolean;
 }
 
 interface HomeMountTarget {
@@ -80,13 +100,19 @@ function loadPrefs(): PersistedHomePrefs {
     range: '7d',
     metric: 'tokens',
     hmMode: 'calendar',
+    collapsed: false,
   };
   try {
     const raw = Storage.prototype.getItem.call(localStorage, PREFS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<PersistedHomePrefs>;
     if (parsed.tab === 'intensity' || parsed.tab === 'trends') defaults.tab = parsed.tab;
-    if (parsed.range === 'today' || parsed.range === '7d' || parsed.range === '30d' || parsed.range === 'all') {
+    if (
+      parsed.range === 'today' ||
+      parsed.range === '7d' ||
+      parsed.range === '30d' ||
+      parsed.range === 'all'
+    ) {
       defaults.range = parsed.range;
     }
     if (parsed.metric === 'tokens' || parsed.metric === 'calls' || parsed.metric === 'minutes') {
@@ -94,6 +120,9 @@ function loadPrefs(): PersistedHomePrefs {
     }
     if (parsed.hmMode === 'calendar' || parsed.hmMode === 'hourly') {
       defaults.hmMode = parsed.hmMode;
+    }
+    if (typeof parsed.collapsed === 'boolean') {
+      defaults.collapsed = parsed.collapsed;
     }
   } catch {
     // Ignore restricted or malformed storage.
@@ -229,7 +258,12 @@ function readHostProjectNames(store: HostReduxStore | null): Map<string, string>
     for (const item of list) {
       if (!item || typeof item !== 'object') continue;
       const rec = item as { id?: unknown; name?: unknown };
-      if (typeof rec.id === 'string' && typeof rec.name === 'string' && rec.id.trim() && rec.name.trim()) {
+      if (
+        typeof rec.id === 'string' &&
+        typeof rec.name === 'string' &&
+        rec.id.trim() &&
+        rec.name.trim()
+      ) {
         map.set(rec.id.trim(), rec.name.trim());
       }
     }
@@ -237,6 +271,46 @@ function readHostProjectNames(store: HostReduxStore | null): Map<string, string>
     // Ignore transient Redux store errors.
   }
   return map;
+}
+
+function formatSuccessRatePct(calls: number, errors: number): number {
+  if (calls <= 0) return 100;
+  const ok = Math.max(0, calls - Math.max(0, errors));
+  return Math.round((ok / calls) * 1000) / 10;
+}
+
+function renderSparklineSvg(values: readonly number[], colorVar: string, gradId: string): string {
+  const vals = values.length >= 2 ? values : [0, values[0] ?? 0];
+  let maxVal = 0;
+  for (const v of vals) {
+    if (Number.isFinite(v) && v > maxVal) maxVal = v;
+  }
+  const W = 160;
+  const H = 22;
+  const padY = 2;
+  const n = vals.length;
+  const pts = vals.map((raw, i) => {
+    const v = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    const x = n <= 1 ? W : (i / (n - 1)) * W;
+    const y = maxVal > 0 ? H - padY - (v / maxVal) * (H - padY * 2) : H - padY;
+    return [x, y] as const;
+  });
+  const lineD = pts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`)
+    .join(' ');
+  const areaD = `${lineD} L${W} ${H} L0 ${H} Z`;
+  return (
+    `<svg class="agt-home-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
+    `<defs>` +
+    `<linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0%" stop-color="${colorVar}" stop-opacity="0.22" />` +
+    `<stop offset="100%" stop-color="${colorVar}" stop-opacity="0" />` +
+    `</linearGradient>` +
+    `</defs>` +
+    `<path d="${areaD}" fill="url(#${gradId})" />` +
+    `<path d="${lineD}" fill="none" stroke="${colorVar}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />` +
+    `</svg>`
+  );
 }
 
 function renderLoadingHtml(): string {
@@ -249,6 +323,7 @@ function renderLoadingHtml(): string {
           `<div class="agt-home-skel agt-home-skel-sm"></div>` +
           `<div class="agt-home-skel agt-home-skel-lg"></div>` +
           `<div class="agt-home-skel agt-home-skel-md"></div>` +
+          `<div class="agt-home-skel agt-home-skel-spark"></div>` +
           `</div>`
       )
       .join('') +
@@ -287,97 +362,178 @@ function renderErrorHtml(s: HomeStrings, message: string): string {
   );
 }
 
+function renderCollapsedBarHtml(
+  snap: HomeAnalyticsSnapshot | null,
+  banner: HomeStatusBanner | null,
+  loading: boolean,
+  errorMsg: string,
+  locale: HomeLocale,
+  s: HomeStrings
+): string {
+  const expandBtn =
+    `<button type="button" class="agt-home-icon-btn" data-home-action="toggleCollapse" title="${escapeHtml(s.expandTitle)}" aria-label="${escapeHtml(s.expandTitle)}">` +
+    `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5" /></svg>` +
+    `</button>`;
+
+  if (
+    !snap ||
+    !banner ||
+    (snap.summary.calls === 0 && snap.summary.tokens === 0 && snap.streak.activeDays52w === 0)
+  ) {
+    const statusText = loading
+      ? locale === 'zh'
+        ? '正在统计本地会话…'
+        : 'Loading local activity…'
+      : errorMsg
+        ? s.errorTitle
+        : s.emptyTitle;
+    return (
+      `<div class="agt-home-collapsed">` +
+      `<div class="agt-home-collapsed-main">` +
+      `<span class="agt-home-collapsed-strong">${escapeHtml(s.tabIntensity)}</span>` +
+      `<span class="agt-home-collapsed-sep">·</span>` +
+      `<span class="agt-home-collapsed-muted">${escapeHtml(statusText)}</span>` +
+      `</div>` +
+      expandBtn +
+      `</div>`
+    );
+  }
+
+  const sum = snap.summary;
+  const okRate = formatSuccessRatePct(sum.calls, sum.errors).toFixed(1);
+  const callsSummary = s.formatCollapsedCalls(formatHomeCount(sum.calls, locale), okRate);
+  const streakSummary = `${s.streakPrefix}${snap.streak.currentDays}${locale === 'zh' ? ` ${s.daysUnit}` : s.daysUnit}`;
+
+  return (
+    `<div class="agt-home-collapsed">` +
+    `<div class="agt-home-collapsed-main">` +
+    `<span class="agt-home-pace" data-tone="${banner.tone}">${escapeHtml(banner.label)}</span>` +
+    `<span class="agt-home-collapsed-muted">${escapeHtml(s.collapsedRanges[snap.range])}</span>` +
+    `<strong class="agt-home-collapsed-strong">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</strong>` +
+    `<span class="agt-home-collapsed-sep">·</span>` +
+    `<strong class="agt-home-collapsed-strong">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</strong>` +
+    `<span class="agt-home-collapsed-sep">·</span>` +
+    `<span class="agt-home-collapsed-muted">${escapeHtml(callsSummary)}</span>` +
+    `<span class="agt-home-collapsed-sep">·</span>` +
+    `<span class="agt-home-collapsed-muted">${escapeHtml(streakSummary)}</span>` +
+    `</div>` +
+    expandBtn +
+    `</div>`
+  );
+}
+
 function renderMetricsStripHtml(
   snap: HomeAnalyticsSnapshot,
-  metric: HomeMetric,
+  projectNameMap: ReadonlyMap<string, string>,
   locale: HomeLocale,
   s: HomeStrings
 ): string {
   const sum = snap.summary;
-  const curMain = pickMetricValue(metric, sum);
-  const prevMain = snap.previous ? pickMetricValue(metric, snap.previous) : null;
-  const delta = snap.range === 'all' ? { pct: null, dir: 'flat' as const } : computeDelta(curMain, prevMain);
+  const dMin =
+    snap.range === 'all'
+      ? { pct: null, dir: 'flat' as const }
+      : computeDelta(sum.minutes, snap.previous?.minutes);
+  const dTok =
+    snap.range === 'all'
+      ? { pct: null, dir: 'flat' as const }
+      : computeDelta(sum.tokens, snap.previous?.tokens);
 
-  let deltaText = s.allPeriodBadge;
-  if (snap.range !== 'all') {
-    if (delta.pct === null) deltaText = '—';
-    else if (delta.pct === 0) deltaText = '0%';
-    else deltaText = `${delta.pct > 0 ? '+' : ''}${delta.pct.toFixed(1)}%`;
-  }
+  const fmtDelta = (d: { pct: number | null; dir: 'up' | 'down' | 'flat' }): string => {
+    if (snap.range === 'all') return s.allPeriodBadge;
+    if (d.pct === null) return '—';
+    if (d.pct === 0) return '0%';
+    return `${d.pct > 0 ? '+' : ''}${d.pct.toFixed(1)}%`;
+  };
 
   const denomDays = Math.max(1, snap.range === 'all' ? sum.activeDays : sum.spanDays);
-  const avgObj = {
-    tokens: sum.tokens / denomDays,
-    calls: sum.calls / denomDays,
-    minutes: sum.minutes / denomDays,
-  };
-  const tile1Sub =
-    snap.range === 'today'
-      ? s.vsYesterday
-      : `${s.dailyAvgPrefix}${formatHomeMetric(metric, avgObj, locale)}`;
+  const avgMin = sum.minutes / denomDays;
+  const timeRhythm = computeRhythmBreakdown(snap.hourlyMatrix, 'minutes');
+  const latePct = timeRhythm.lateNightPct;
+  const lateWarn = latePct >= HOME_LATE_NIGHT_WARN_PCT;
+  const tile1SubHtml =
+    `${escapeHtml(`${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}`)} · ` +
+    `<span${lateWarn ? ' class="agt-home-warn-txt"' : ''}>${escapeHtml(`${s.lateNightPrefix}${latePct}%`)}</span>`;
+  const tile1SubTitle = `${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)} · ${s.lateNightPrefix}${latePct}%`;
 
-  let tile2Label = s.tileCallsAndDur;
-  let tile2Val = '';
-  let tile2Sub = '';
-  const sessText = `${formatHomeCount(sum.sessions, locale)} ${s.sessionsUnit}`;
-  const durText = `${s.estPrefix}${formatHomeDuration(sum.minutes, locale)}`;
-  if (metric === 'tokens') {
-    tile2Label = s.tileCallsAndDur;
-    tile2Val = formatHomeMetric('calls', sum, locale);
-    tile2Sub = `${durText} · ${sessText}`;
-  } else if (metric === 'calls') {
-    tile2Label = s.tileTotalTokens;
-    tile2Val = formatHomeTokens(sum.tokens, locale);
-    tile2Sub = `${durText} · ${sessText}`;
-  } else {
-    tile2Label = s.tileTotalTokens;
-    tile2Val = formatHomeTokens(sum.tokens, locale);
-    tile2Sub = `${formatHomeCount(sum.calls, locale)} ${s.callsUnit} · ${sessText}`;
+  const cacheRateText =
+    sum.cacheHitRate !== null ? `${(sum.cacheHitRate * 100).toFixed(1)}%` : '—';
+  const tile2Sub = `${s.cacheRatePrefix}${cacheRateText} · ${s.outputShortPrefix}${formatHomeTokens(sum.output, locale)}`;
+
+  const okRate = formatSuccessRatePct(sum.calls, sum.errors);
+  const sessionsText = `${formatHomeCount(sum.sessions, locale)} ${s.sessionsUnit}`;
+  let tile3SubHtml = escapeHtml(sessionsText);
+  let tile3SubTitle = sessionsText;
+  if (sum.errors > 0) {
+    const okLabel = `${okRate.toFixed(1)}%${s.okRateSuffix}`;
+    const errLabel = `${formatHomeCount(sum.errors, locale)}${s.errorsSuffix}`;
+    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(okLabel)}</span> · <span class="agt-home-err-txt">${escapeHtml(errLabel)}</span>`;
+    tile3SubTitle = `${okLabel} · ${errLabel}`;
+  } else if (sum.calls > 0) {
+    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(s.stableAllText)}</span> · ${escapeHtml(sessionsText)}`;
+    tile3SubTitle = `${s.stableAllText} · ${sessionsText}`;
   }
 
-  const peak = computePeakHourBlock(snap.hourlyMatrix, metric);
-  const tile3Label = snap.range === 'today' ? s.tilePeakWindow : s.tileActiveDays;
-  const tile3Val =
-    snap.range === 'today'
-      ? peak.label
-      : snap.range === 'all'
-        ? `${sum.activeDays} ${s.daysUnit}`
-        : `${sum.activeDays} / ${sum.spanDays} ${s.daysUnit}`;
-  const streakText = `${s.streakPrefix}${snap.streak.currentDays} ${s.daysUnit}`;
-  const tile3Sub =
-    snap.range === 'today'
-      ? streakText
-      : peak.hasActivity
-        ? `${streakText} · ${s.peakPrefix}${pad2(peak.startHour)}:00`
-        : streakText;
+  const activeDaysRatio =
+    snap.range === 'all'
+      ? `${sum.activeDays} ${s.daysUnit}`
+      : `${sum.activeDays}/${sum.spanDays} ${s.daysUnit}`;
+  const streakVal = `${s.streakPrefix}${snap.streak.currentDays}${locale === 'zh' ? ` ${s.daysUnit}` : s.daysUnit}`;
 
-  const cacheVal = sum.cacheHitRate !== null ? `${(sum.cacheHitRate * 100).toFixed(1)}%` : '—';
-  const topModelSub = sum.topModel ? `${s.favModelPrefix}${sum.topModel}` : '—';
+  let focusSub = '—';
+  if (snap.projectId === 'all' && sum.topProjectId) {
+    focusSub = `${s.focusProjectPrefix}${formatProjectDisplayName(sum.topProjectId, projectNameMap, locale)}`;
+  } else if (sum.topModel) {
+    focusSub = `${s.favModelPrefix}${sum.topModel}`;
+  }
+
+  const streakBarsHtml = snap.sparkline.active14d
+    .map((on) => `<span class="agt-home-streak-bar" data-on="${on}"></span>`)
+    .join('');
 
   return (
     `<div class="agt-home-metrics">` +
     `<div class="agt-home-metric">` +
+    `<div class="agt-home-metric-body">` +
     `<div class="agt-home-metric-top">` +
-    `<span class="agt-home-metric-lbl">${escapeHtml(s.metricLabels[metric])}</span>` +
-    `<span class="agt-home-delta" data-dir="${delta.dir}">${escapeHtml(deltaText)}</span>` +
+    `<span class="agt-home-metric-lbl">${escapeHtml(s.tileActiveTime)}</span>` +
+    `<span class="agt-home-delta" data-dir="${dMin.dir}">${escapeHtml(fmtDelta(dMin))}</span>` +
     `</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(formatHomeMetric(metric, sum, locale))}</div>` +
-    `<div class="agt-home-metric-sub" title="${escapeHtml(tile1Sub)}">${escapeHtml(tile1Sub)}</div>` +
+    `<div class="agt-home-metric-val">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</div>` +
+    `<div class="agt-home-metric-sub" title="${escapeHtml(tile1SubTitle)}">${tile1SubHtml}</div>` +
+    `</div>` +
+    renderSparklineSvg(snap.sparkline.minutes, 'var(--agt-home-accent)', 'agt-home-sp-min') +
     `</div>` +
     `<div class="agt-home-metric">` +
-    `<div class="agt-home-metric-lbl">${escapeHtml(tile2Label)}</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(tile2Val)}</div>` +
+    `<div class="agt-home-metric-body">` +
+    `<div class="agt-home-metric-top">` +
+    `<span class="agt-home-metric-lbl">${escapeHtml(s.tileTotalTokens)}</span>` +
+    `<span class="agt-home-delta" data-dir="${dTok.dir}">${escapeHtml(fmtDelta(dTok))}</span>` +
+    `</div>` +
+    `<div class="agt-home-metric-val">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(tile2Sub)}">${escapeHtml(tile2Sub)}</div>` +
     `</div>` +
-    `<div class="agt-home-metric">` +
-    `<div class="agt-home-metric-lbl">${escapeHtml(tile3Label)}</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(tile3Val)}</div>` +
-    `<div class="agt-home-metric-sub" title="${escapeHtml(tile3Sub)}">${escapeHtml(tile3Sub)}</div>` +
+    renderSparklineSvg(snap.sparkline.tokens, 'var(--agt-home-m0)', 'agt-home-sp-tok') +
     `</div>` +
     `<div class="agt-home-metric">` +
-    `<div class="agt-home-metric-lbl">${escapeHtml(s.tileCacheHit)}</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(cacheVal)}</div>` +
-    `<div class="agt-home-metric-sub" title="${escapeHtml(topModelSub)}">${escapeHtml(topModelSub)}</div>` +
+    `<div class="agt-home-metric-body">` +
+    `<div class="agt-home-metric-top">` +
+    `<span class="agt-home-metric-lbl">${escapeHtml(s.tileRequestsHealth)}</span>` +
+    `</div>` +
+    `<div class="agt-home-metric-val">${escapeHtml(formatHomeMetric('calls', sum, locale))}</div>` +
+    `<div class="agt-home-metric-sub" title="${escapeHtml(tile3SubTitle)}">${tile3SubHtml}</div>` +
+    `</div>` +
+    renderSparklineSvg(snap.sparkline.calls, 'var(--agt-home-ok)', 'agt-home-sp-req') +
+    `</div>` +
+    `<div class="agt-home-metric">` +
+    `<div class="agt-home-metric-body">` +
+    `<div class="agt-home-metric-top">` +
+    `<span class="agt-home-metric-lbl">${escapeHtml(s.tileStreakFocus)}</span>` +
+    `<span class="agt-home-metric-ratio">${escapeHtml(activeDaysRatio)}</span>` +
+    `</div>` +
+    `<div class="agt-home-metric-val">${escapeHtml(streakVal)}</div>` +
+    `<div class="agt-home-metric-sub" title="${escapeHtml(focusSub)}">${escapeHtml(focusSub)}</div>` +
+    `</div>` +
+    `<div class="agt-home-streak-bars" aria-hidden="true">${streakBarsHtml}</div>` +
     `</div>` +
     `</div>`
   );
@@ -397,8 +553,7 @@ function renderCalendarHeatmapHtml(
   const todayKey = formatLocalDayKey(snap.generatedAtMs);
   const startDate = cells.length > 0 ? parseLocalDayKey(cells[0].date) : new Date(snap.generatedAtMs);
   const weeks = HOME_CALENDAR_WEEKS;
-  const months = new Array<string>(weeks).fill('');
-  let prevM = -1;
+  const colDates: string[] = [];
 
   interface GridSlot {
     date: string;
@@ -412,11 +567,8 @@ function renderCalendarHeatmapHtml(
     for (let r = 0; r < 7; r += 1) {
       const d = new Date(startDate);
       d.setDate(startDate.getDate() + w * 7 + r);
-      if (r === 0 && d.getMonth() !== prevM && w < weeks - 1) {
-        prevM = d.getMonth();
-        months[w] = s.formatMonth(prevM);
-      }
       const key = formatLocalDayKey(d.getTime());
+      if (r === 0) colDates.push(key);
       const isFuture = key > todayKey;
       const cell = byDate.get(key);
       const val = cell ? pickMetricValue(metric, cell) : 0;
@@ -443,12 +595,19 @@ function renderCalendarHeatmapHtml(
     }
   }
 
-  const monthsHtml = `<span></span>` + months.map((m) => `<span>${escapeHtml(m)}</span>`).join('');
+  const markIndices = [0, 13, 26, 39, weeks - 1];
+  const marksHtml = markIndices
+    .map((idx) => {
+      const rawKey = idx === weeks - 1 ? todayKey : (colDates[idx] ?? todayKey);
+      return `<span>${escapeHtml(s.formatDayPadded(rawKey))}</span>`;
+    })
+    .join('');
+
   return (
     `<div class="agt-home-scroll">` +
-    `<div class="agt-home-cal-inner">` +
-    `<div class="agt-home-cal-months">${monthsHtml}</div>` +
-    `<div class="agt-home-cal-grid">${cellsHtml}</div>` +
+    `<div class="agt-home-cal52-inner">` +
+    `<div class="agt-home-cal52-grid">${cellsHtml}</div>` +
+    `<div class="agt-home-cal52-dates">${marksHtml}</div>` +
     `</div>` +
     `</div>`
   );
@@ -488,11 +647,41 @@ function renderHourlyHeatmapHtml(
     `<span></span>` +
     Array.from({ length: 24 }, (_, h) => `<span>${h % 3 === 0 ? pad2(h) : ''}</span>`).join('');
 
+  const rhythm = computeRhythmBreakdown(matrix, metric);
+  const rhythmRowsHtml = rhythm.buckets
+    .map((b) => {
+      const warnLate = b.isLateNight && b.pct >= HOME_LATE_NIGHT_WARN_PCT;
+      return (
+        `<div class="agt-home-rhythm-row">` +
+        `<div class="agt-home-rhythm-row-head">` +
+        `<span>${escapeHtml(s.rhythmLabels[b.id])}</span>` +
+        `<span class="agt-home-rhythm-pct" data-late="${warnLate}">${b.pct}%</span>` +
+        `</div>` +
+        `<div class="agt-home-rhythm-track"><div class="agt-home-rhythm-fill" data-late="${warnLate}" style="width:${b.pct}%"></div></div>` +
+        `</div>`
+      );
+    })
+    .join('');
+
+  const wkDayText = rhythm.hasActivity ? `${s.weekdayPrefix}${rhythm.weekdayPct}%` : `${s.weekdayPrefix}—`;
+  const wkEndText = rhythm.hasActivity ? `${s.weekendPrefix}${rhythm.weekendPct}%` : `${s.weekendPrefix}—`;
+
   return (
+    `<div class="agt-home-hourly-split">` +
     `<div class="agt-home-scroll">` +
-    `<div class="agt-home-hr-inner">` +
     `<div class="agt-home-hr-grid">${rowsHtml}</div>` +
     `<div class="agt-home-hr-axis">${axisHtml}</div>` +
+    `</div>` +
+    `<div class="agt-home-rhythm">` +
+    `<div class="agt-home-rhythm-head">` +
+    `<span class="agt-home-rhythm-title">${escapeHtml(s.peakWindowTitle)}</span>` +
+    `<strong class="agt-home-rhythm-peak">${escapeHtml(peak.label)}</strong>` +
+    `</div>` +
+    `<div class="agt-home-rhythm-list">${rhythmRowsHtml}</div>` +
+    `<div class="agt-home-rhythm-foot">` +
+    `<span>${escapeHtml(wkDayText)}</span>` +
+    `<span>${escapeHtml(wkEndText)}</span>` +
+    `</div>` +
     `</div>` +
     `</div>`
   );
@@ -507,21 +696,16 @@ function renderIntensityViewHtml(
   s: HomeStrings
 ): string {
   const selCell = selectedDay ? snap.calendar.find((c) => c.date === selectedDay) ?? null : null;
-  const peak = computePeakHourBlock(snap.hourlyMatrix, metric);
   const leftFoot = selCell
     ? s.formatSelectedDayFoot(
         s.formatDayTitle(selCell.date),
+        formatHomeDuration(selCell.minutes, locale),
         formatHomeTokens(selCell.tokens, locale),
-        formatHomeCount(selCell.calls, locale),
-        formatHomeDuration(selCell.minutes, locale)
+        formatHomeCount(selCell.calls, locale)
       )
     : hmMode === 'calendar'
-      ? s.formatCalendarFoot(
-          snap.streak.activeDays26w,
-          snap.streak.currentDays,
-          snap.streak.longestDays
-        )
-      : s.formatHourlyFoot(peak.label, formatHomeCount(snap.summary.calls, locale));
+      ? s.formatCalendarFoot(snap.streak.activeDays52w, snap.streak.longestDays)
+      : s.hourlyFootNote;
 
   const metricBtns = HOME_METRICS.map(
     (m) =>
@@ -559,6 +743,15 @@ function renderIntensityViewHtml(
   );
 }
 
+function buildHealthSlots(outcomes: readonly HomeCallOutcome[]): Array<'ok' | 'err' | 'idle'> {
+  const trimmed = outcomes.slice(-HOME_MODEL_HEALTH_SLOTS);
+  const padCount = Math.max(0, HOME_MODEL_HEALTH_SLOTS - trimmed.length);
+  const slots: Array<'ok' | 'err' | 'idle'> = [];
+  for (let i = 0; i < padCount; i += 1) slots.push('idle');
+  for (const st of trimmed) slots.push(st);
+  return slots;
+}
+
 function renderTrendsViewHtml(
   snap: HomeAnalyticsSnapshot,
   metric: HomeMetric,
@@ -569,16 +762,16 @@ function renderTrendsViewHtml(
   const rawMax = Math.max(0, ...items.map((it) => pickMetricValue(metric, it)));
   const axisMax = computeNiceAxisMax(rawMax || 1);
 
-  const W = 680;
+  const W = 800;
   const H = 148;
-  const padL = 62;
+  const padL = 64;
   const padR = 10;
   const padT = 12;
   const padB = 24;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const colW = plotW / Math.max(1, items.length);
-  const barW = Math.max(4, Math.min(24, colW * 0.62));
+  const barW = Math.max(5, Math.min(28, colW * 0.56));
 
   let gridLines = '';
   for (const frac of [0, 0.5, 1]) {
@@ -676,17 +869,22 @@ function renderTrendsViewHtml(
       const colorVar = MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
       const displayName = m.id === 'Other' ? s.otherModel : m.id;
       const cacheStr =
-        m.cacheHitRate !== null
-          ? ` · ${s.cacheShort} ${Math.round(m.cacheHitRate * 100)}%`
-          : '';
+        m.cacheHitRate !== null ? ` · ${s.cacheShort} ${Math.round(m.cacheHitRate * 100)}%` : '';
+      const okPct = formatSuccessRatePct(m.calls, m.errors).toFixed(1);
+      const pips = buildHealthSlots(m.recentOutcomes)
+        .map((st) => `<span class="agt-home-health-pip" data-st="${st}"></span>`)
+        .join('');
+
       return (
         `<div class="agt-home-model-row">` +
         `<div class="agt-home-model-name-wrap">` +
         `<span class="agt-home-model-dot" style="background:${colorVar}"></span>` +
         `<span class="agt-home-model-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>` +
         `</div>` +
+        `<div class="agt-home-health-strip" data-health-model="${escapeHtml(displayName)}" data-health-ok="${okPct}" data-health-err="${m.errors}" data-health-calls="${m.calls}">${pips}</div>` +
         `<div class="agt-home-model-track"><div class="agt-home-model-fill" style="width:${share.toFixed(1)}%;background:${colorVar}"></div></div>` +
         `<div class="agt-home-model-meta">` +
+        `<span class="agt-home-model-ok" data-has-err="${m.errors > 0}">${okPct}%</span>` +
         `<span class="agt-home-model-detail">${escapeHtml(`${formatHomeMetric(metric, m, locale)}${cacheStr}`)}</span>` +
         `<span class="agt-home-model-share">${share.toFixed(1)}%</span>` +
         `</div>` +
@@ -713,7 +911,7 @@ function renderTrendsViewHtml(
     `<div class="agt-home-models">` +
     `<div class="agt-home-models-head">` +
     `<span class="agt-home-sec-title">${escapeHtml(s.modelsTitle)}</span>` +
-    `<span class="agt-home-foot-right">${escapeHtml(s.localOnlyNote)}</span>` +
+    `<span class="agt-home-foot-right">${escapeHtml(s.modelsHealthHint)}</span>` +
     `</div>` +
     modelsRowsHtml +
     `</div>` +
@@ -739,8 +937,10 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   let range: HomeRange = prefs.range;
   let metric: HomeMetric = prefs.metric;
   let hmMode: HomeHeatmapMode = prefs.hmMode;
+  let collapsed: boolean = prefs.collapsed;
   let projectId = 'all';
   let selectedDay: string | null = null;
+  let popoverOpen = false;
 
   let snapshot: HomeAnalyticsSnapshot | null = null;
   let loading = false;
@@ -749,13 +949,25 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   let lastMountedAt = 0;
   let lastUnmountedAt = 0;
   let cachedStore: HostReduxStore | null = null;
+  let unsubscribeStore: (() => void) | null = null;
+  let subscribedStore: HostReduxStore | null = null;
+  let lastTrajectoryRef: unknown = undefined;
+  let lastConversationRef: unknown = undefined;
+  let lastBannerSig = '';
+  let liveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveClockTimer: ReturnType<typeof setInterval> | null = null;
   const clientCache = new Map<string, CachedClientEntry>();
 
   let seatEl: HTMLDivElement | null = null;
   let panelEl: HTMLElement | null = null;
   let tipEl: HTMLDivElement | null = null;
+  let popoverEl: HTMLDivElement | null = null;
   let activeHomeEl: HTMLElement | null = null;
   let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const persistPrefs = (): void => {
+    savePrefs({ tab, range, metric, hmMode, collapsed });
+  };
 
   const ensureTipEl = (): HTMLDivElement => {
     if (tipEl && tipEl.isConnected) return tipEl;
@@ -820,6 +1032,256 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     return cachedStore;
   };
 
+  const readCurrentLiveSignals = (): HomeLiveSignals => {
+    const store = getStore();
+    let state: unknown = null;
+    if (store) {
+      try {
+        state = store.getState();
+      } catch {
+        cachedStore = null;
+      }
+    }
+    return readHomeLiveSignals(state, Date.now());
+  };
+
+  const hasSnapshotData = (snap: HomeAnalyticsSnapshot | null): snap is HomeAnalyticsSnapshot =>
+    Boolean(
+      snap &&
+        (snap.summary.calls > 0 || snap.summary.tokens > 0 || snap.streak.activeDays52w > 0)
+    );
+
+  const syncLiveBannerDom = (): void => {
+    if (isStale() || !panelEl || !panelEl.isConnected || !hasSnapshotData(snapshot)) return;
+    const banner = resolveHomeStatusBanner(snapshot, readCurrentLiveSignals(), locale);
+    const sig = `${banner.kind}|${banner.tone}|${banner.label}|${banner.quip}`;
+    if (sig === lastBannerSig) return;
+    lastBannerSig = sig;
+
+    const badgeEl = panelEl.querySelector<HTMLElement>('.agt-home-pace');
+    if (badgeEl) {
+      badgeEl.setAttribute('data-tone', banner.tone);
+      badgeEl.textContent = banner.label;
+    }
+    const quipEl = panelEl.querySelector<HTMLElement>('.agt-home-quip');
+    if (quipEl) {
+      quipEl.setAttribute('data-tone', banner.tone);
+      const textEl = quipEl.querySelector<HTMLElement>('.agt-home-quip-text');
+      if (textEl) textEl.textContent = banner.quip;
+    }
+  };
+
+  const scheduleLiveBannerSync = (): void => {
+    if (isStale() || liveDebounceTimer !== null) return;
+    liveDebounceTimer = setTimeout(() => {
+      liveDebounceTimer = null;
+      syncLiveBannerDom();
+    }, LIVE_STORE_DEBOUNCE_MS);
+  };
+
+  const stopLiveWatchers = (): void => {
+    if (liveDebounceTimer !== null) {
+      clearTimeout(liveDebounceTimer);
+      liveDebounceTimer = null;
+    }
+    if (liveClockTimer !== null) {
+      clearInterval(liveClockTimer);
+      liveClockTimer = null;
+    }
+    if (unsubscribeStore) {
+      try {
+        unsubscribeStore();
+      } catch {
+        // Ignore store unsubscribe failures during teardown.
+      }
+      unsubscribeStore = null;
+      subscribedStore = null;
+      lastTrajectoryRef = undefined;
+      lastConversationRef = undefined;
+    }
+  };
+
+  const ensureLiveWatchers = (): void => {
+    if (isStale()) return;
+    if (liveClockTimer === null) {
+      liveClockTimer = setInterval(() => {
+        if (isStale()) {
+          stopLiveWatchers();
+          return;
+        }
+        if (!document.hidden) {
+          syncLiveBannerDom();
+        }
+      }, LIVE_CLOCK_TICK_MS);
+    }
+
+    const store = getStore();
+    if (!store || store === subscribedStore) return;
+    if (unsubscribeStore) {
+      try {
+        unsubscribeStore();
+      } catch {
+        // Ignore prior store unsubscribe failures.
+      }
+      unsubscribeStore = null;
+    }
+    try {
+      const initial = store.getState();
+      lastTrajectoryRef = initial?.trajectorySummaries;
+      lastConversationRef = initial?.conversation;
+      subscribedStore = store;
+      unsubscribeStore = store.subscribe(() => {
+        if (isStale() || !activeHomeEl?.isConnected) return;
+        let state: Record<string, unknown> | null = null;
+        try {
+          state = store.getState() ?? null;
+        } catch {
+          return;
+        }
+        if (
+          state?.trajectorySummaries === lastTrajectoryRef &&
+          state?.conversation === lastConversationRef
+        ) {
+          return;
+        }
+        lastTrajectoryRef = state?.trajectorySummaries;
+        lastConversationRef = state?.conversation;
+        scheduleLiveBannerSync();
+      });
+    } catch {
+      subscribedStore = null;
+      unsubscribeStore = null;
+    }
+  };
+
+  const syncPopoverTriggerExpanded = (): void => {
+    const btn = panelEl?.querySelector<HTMLButtonElement>(`#${HOME_PROJECT_TRIGGER_ID}`);
+    if (btn) {
+      btn.setAttribute('aria-expanded', popoverOpen ? 'true' : 'false');
+    }
+  };
+
+  const closePopover = (restoreFocus = false): void => {
+    if (!popoverOpen && (!popoverEl || popoverEl.getAttribute('data-open') !== 'true')) return;
+    popoverOpen = false;
+    if (popoverEl) {
+      popoverEl.setAttribute('data-open', 'false');
+      popoverEl.setAttribute('aria-hidden', 'true');
+    }
+    syncPopoverTriggerExpanded();
+    if (restoreFocus) {
+      const btn = panelEl?.querySelector<HTMLButtonElement>(`#${HOME_PROJECT_TRIGGER_ID}`);
+      btn?.focus();
+    }
+  };
+
+  const handlePopoverClick = (ev: MouseEvent): void => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    const item = target?.closest<HTMLElement>('[data-home-pick-project]');
+    if (!item) return;
+    const next = item.getAttribute('data-home-pick-project') || 'all';
+    closePopover(true);
+    if (next !== projectId) {
+      projectId = next;
+      selectedDay = null;
+      void fetchAnalytics(false);
+    }
+  };
+
+  const ensurePopoverEl = (): HTMLDivElement => {
+    if (popoverEl && popoverEl.isConnected) return popoverEl;
+    const existing = document.getElementById(HOME_POPOVER_ID);
+    if (existing instanceof HTMLDivElement) {
+      popoverEl = existing;
+      return existing;
+    }
+    const el = document.createElement('div');
+    el.id = HOME_POPOVER_ID;
+    el.className = 'agt-home-popover';
+    el.setAttribute('role', 'listbox');
+    el.setAttribute('aria-label', strings.projectFilterAria);
+    el.setAttribute('aria-hidden', 'true');
+    el.setAttribute('data-open', 'false');
+    el.setAttribute('data-agt-owned', '1');
+    el.setAttribute('data-agt-i18n-ignore', 'true');
+    el.addEventListener('click', handlePopoverClick);
+    document.body.appendChild(el);
+    popoverEl = el;
+    return el;
+  };
+
+  const positionPopover = (): void => {
+    if (!popoverOpen || !popoverEl) return;
+    const btn = panelEl?.querySelector<HTMLElement>(`#${HOME_PROJECT_TRIGGER_ID}`);
+    if (!btn || !btn.isConnected) {
+      closePopover();
+      return;
+    }
+    const r = btn.getBoundingClientRect();
+    popoverEl.setAttribute('data-open', 'true');
+    popoverEl.setAttribute('aria-hidden', 'false');
+
+    const pad = 12;
+    const pw = popoverEl.offsetWidth || 272;
+    const ph = popoverEl.offsetHeight || 160;
+    const left = Math.min(window.innerWidth - pw - pad, Math.max(pad, r.left));
+    let top = r.bottom + 6;
+    if (top + ph > window.innerHeight - pad && r.top - ph - 6 >= pad) {
+      top = r.top - ph - 6;
+    }
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.top = `${Math.round(top)}px`;
+  };
+
+  const renderPopoverContents = (projectNameMap: ReadonlyMap<string, string>): void => {
+    if (!popoverOpen) {
+      if (popoverEl) {
+        popoverEl.setAttribute('data-open', 'false');
+        popoverEl.setAttribute('aria-hidden', 'true');
+      }
+      return;
+    }
+    const el = ensurePopoverEl();
+    const projects = snapshot?.projects ?? [];
+    const totalTok = projects.reduce((acc, p) => acc + p.tokens, 0);
+    const denomTok = Math.max(1, totalTok);
+
+    const allSelected = projectId === 'all';
+    const allRow =
+      `<button type="button" class="agt-home-pop-item" role="option" aria-selected="${allSelected}" data-home-pick-project="all" data-selected="${allSelected}">` +
+      `<span class="agt-home-pop-left">` +
+      `<span class="agt-home-pop-check" aria-hidden="true">${allSelected ? '✓' : ''}</span>` +
+      `<span class="agt-home-pop-name agt-home-pop-name-all">${escapeHtml(strings.allProjects)}</span>` +
+      `</span>` +
+      `<span class="agt-home-pop-tok">${escapeHtml(formatHomeTokens(totalTok, locale))}</span>` +
+      `</button>`;
+
+    const divider = projects.length > 0 ? `<div class="agt-home-pop-div"></div>` : '';
+    const rows = projects
+      .map((p) => {
+        const name = formatProjectDisplayName(p.id, projectNameMap, locale);
+        const sel = projectId === p.id;
+        const pct = totalTok > 0 ? Math.round((p.tokens / denomTok) * 100) : 0;
+        const barWidth = p.tokens > 0 ? Math.max(6, pct) : 0;
+        return (
+          `<button type="button" class="agt-home-pop-item" role="option" aria-selected="${sel}" data-home-pick-project="${escapeHtml(p.id)}" data-selected="${sel}" title="${escapeHtml(name)}">` +
+          `<span class="agt-home-pop-left">` +
+          `<span class="agt-home-pop-check" aria-hidden="true">${sel ? '✓' : ''}</span>` +
+          `<span class="agt-home-pop-name">${escapeHtml(name)}</span>` +
+          `</span>` +
+          `<span class="agt-home-pop-right">` +
+          `<span class="agt-home-pop-bar" aria-hidden="true"><i style="width:${barWidth}%"></i></span>` +
+          `<span class="agt-home-pop-tok">${escapeHtml(formatHomeTokens(p.tokens, locale))}</span>` +
+          `</span>` +
+          `</button>`
+        );
+      })
+      .join('');
+
+    el.innerHTML = allRow + divider + rows;
+    positionPopover();
+  };
+
   const applyColumnMaxWidth = (colMaxWidth: string): void => {
     if (!seatEl) return;
     if (colMaxWidth) {
@@ -841,15 +1303,32 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       projectId = 'all';
     }
 
-    const projectOptions =
-      `<option value="all"${projectId === 'all' ? ' selected' : ''}>${escapeHtml(strings.allProjects)}</option>` +
-      projects
-        .map((p) => {
-          const name = formatProjectDisplayName(p.id, projectNameMap, locale);
-          const sel = projectId === p.id ? ' selected' : '';
-          return `<option value="${escapeHtml(p.id)}"${sel}>${escapeHtml(name)}</option>`;
-        })
-        .join('');
+    const readySnapshot = hasSnapshotData(snapshot) ? snapshot : null;
+    const banner = readySnapshot
+      ? resolveHomeStatusBanner(readySnapshot, readCurrentLiveSignals(), locale)
+      : null;
+    lastBannerSig = banner
+      ? `${banner.kind}|${banner.tone}|${banner.label}|${banner.quip}`
+      : '';
+
+    if (collapsed) {
+      closePopover();
+      panelEl.setAttribute('data-busy', loading && Boolean(snapshot) ? 'true' : 'false');
+      panelEl.setAttribute('data-collapsed', 'true');
+      panelEl.innerHTML = renderCollapsedBarHtml(snapshot, banner, loading, errorMsg, locale, strings);
+      return;
+    }
+
+    panelEl.setAttribute('data-collapsed', 'false');
+
+    const curProjLabel =
+      projectId === 'all'
+        ? strings.allProjects
+        : formatProjectDisplayName(projectId, projectNameMap, locale);
+
+    const paceBadgeHtml = banner
+      ? `<span class="agt-home-pace" data-tone="${banner.tone}">${escapeHtml(banner.label)}</span>`
+      : '';
 
     const rangeBtns = HOME_RANGES.map(
       (r) =>
@@ -863,13 +1342,17 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       `<button type="button" role="tab" class="agt-home-seg-btn" data-home-set="tab" data-val="intensity" data-active="${tab === 'intensity'}" aria-selected="${tab === 'intensity'}">${escapeHtml(strings.tabIntensity)}</button>` +
       `<button type="button" role="tab" class="agt-home-seg-btn" data-home-set="tab" data-val="trends" data-active="${tab === 'trends'}" aria-selected="${tab === 'trends'}">${escapeHtml(strings.tabTrends)}</button>` +
       `</div>` +
-      `<div class="agt-home-select-wrap">` +
-      `<select class="agt-home-select" data-home-project="1" aria-label="${escapeHtml(strings.projectFilterAria)}">${projectOptions}</select>` +
-      `<svg class="agt-home-select-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5" /></svg>` +
-      `</div>` +
+      `<button type="button" id="${HOME_PROJECT_TRIGGER_ID}" class="agt-home-pop-trigger" data-home-action="togglePop" aria-haspopup="listbox" aria-expanded="${popoverOpen}" aria-label="${escapeHtml(strings.projectFilterAria)}" title="${escapeHtml(curProjLabel)}">` +
+      `<span class="agt-home-pop-trigger-lbl">${escapeHtml(curProjLabel)}</span>` +
+      `<svg class="agt-home-pop-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5" /></svg>` +
+      `</button>` +
       `</div>` +
       `<div class="agt-home-head-right">` +
+      paceBadgeHtml +
       `<div class="agt-home-seg" role="group">${rangeBtns}</div>` +
+      `<button type="button" class="agt-home-icon-btn" data-home-action="toggleCollapse" title="${escapeHtml(strings.collapseTitle)}" aria-label="${escapeHtml(strings.collapseTitle)}">` +
+      `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 9.75L8 6.25l3.5 3.5" /></svg>` +
+      `</button>` +
       `</div>` +
       `</div>`;
 
@@ -878,19 +1361,24 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       bodyHtml = renderLoadingHtml();
     } else if (errorMsg && !snapshot) {
       bodyHtml = renderErrorHtml(strings, errorMsg);
-    } else if (!snapshot || (snapshot.summary.calls === 0 && snapshot.summary.tokens === 0 && snapshot.streak.activeDays26w === 0)) {
+    } else if (!readySnapshot || !banner) {
       bodyHtml = renderEmptyHtml(strings);
     } else {
-      const metricsHtml = renderMetricsStripHtml(snapshot, metric, locale, strings);
+      const quipHtml =
+        `<div class="agt-home-quip" data-tone="${banner.tone}">` +
+        `<span class="agt-home-quip-text">${escapeHtml(banner.quip)}</span>` +
+        `</div>`;
+      const metricsHtml = renderMetricsStripHtml(readySnapshot, projectNameMap, locale, strings);
       const vizHtml =
         tab === 'intensity'
-          ? renderIntensityViewHtml(snapshot, hmMode, metric, selectedDay, locale, strings)
-          : renderTrendsViewHtml(snapshot, metric, locale, strings);
-      bodyHtml = metricsHtml + vizHtml;
+          ? renderIntensityViewHtml(readySnapshot, hmMode, metric, selectedDay, locale, strings)
+          : renderTrendsViewHtml(readySnapshot, metric, locale, strings);
+      bodyHtml = quipHtml + metricsHtml + vizHtml;
     }
 
     panelEl.setAttribute('data-busy', loading && Boolean(snapshot) ? 'true' : 'false');
     panelEl.innerHTML = headerHtml + `<div class="agt-home-body">${bodyHtml}</div>`;
+    renderPopoverContents(projectNameMap);
   };
 
   const fetchAnalytics = async (force = false): Promise<void> => {
@@ -919,11 +1407,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     renderPanel();
 
     try {
-      const res = await callDaemon(
-        'analytics.getHome',
-        { range, projectId },
-        RPC_TIMEOUT_MS
-      );
+      const res = await callDaemon('analytics.getHome', { range, projectId }, RPC_TIMEOUT_MS);
       if (isStale() || seq !== requestSeq) return;
       if (res?.ok && res.snapshot) {
         snapshot = res.snapshot;
@@ -947,39 +1431,61 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
 
-    const retryBtn = target.closest('[data-home-action="retry"]');
-    if (retryBtn) {
-      void fetchAnalytics(true);
-      return;
+    const actionBtn = target.closest<HTMLElement>('[data-home-action]');
+    if (actionBtn) {
+      const action = actionBtn.getAttribute('data-home-action');
+      if (action === 'retry') {
+        closePopover();
+        void fetchAnalytics(true);
+        return;
+      }
+      if (action === 'togglePop') {
+        popoverOpen = !popoverOpen;
+        syncPopoverTriggerExpanded();
+        if (popoverOpen) {
+          renderPopoverContents(readHostProjectNames(getStore()));
+        } else {
+          closePopover();
+        }
+        return;
+      }
+      if (action === 'toggleCollapse') {
+        collapsed = !collapsed;
+        closePopover();
+        persistPrefs();
+        renderPanel();
+        return;
+      }
     }
 
     const setBtn = target.closest<HTMLElement>('[data-home-set]');
     if (setBtn) {
+      closePopover();
       const key = setBtn.getAttribute('data-home-set');
       const val = setBtn.getAttribute('data-val') || '';
       if (key === 'tab' && (val === 'intensity' || val === 'trends')) {
         if (tab !== val) {
           tab = val;
-          savePrefs({ tab, range, metric, hmMode });
+          persistPrefs();
           renderPanel();
         }
       } else if (key === 'metric' && (val === 'tokens' || val === 'calls' || val === 'minutes')) {
         if (metric !== val) {
           metric = val;
-          savePrefs({ tab, range, metric, hmMode });
+          persistPrefs();
           renderPanel();
         }
       } else if (key === 'hmMode' && (val === 'calendar' || val === 'hourly')) {
         if (hmMode !== val) {
           hmMode = val;
           selectedDay = null;
-          savePrefs({ tab, range, metric, hmMode });
+          persistPrefs();
           renderPanel();
         }
       } else if (key === 'range' && (val === 'today' || val === '7d' || val === '30d' || val === 'all')) {
         if (range !== val) {
           range = val;
-          savePrefs({ tab, range, metric, hmMode });
+          persistPrefs();
           void fetchAnalytics(false);
         }
       }
@@ -988,6 +1494,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
 
     const calCell = target.closest<HTMLElement>('[data-cal-day]');
     if (calCell) {
+      closePopover();
       const day = calCell.getAttribute('data-cal-day');
       if (day) {
         selectedDay = selectedDay === day ? null : day;
@@ -996,20 +1503,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }
   };
 
-  const handlePanelChange = (ev: Event): void => {
-    const target = ev.target;
-    if (target instanceof HTMLSelectElement && target.hasAttribute('data-home-project')) {
-      const next = target.value || 'all';
-      if (next !== projectId) {
-        projectId = next;
-        selectedDay = null;
-        void fetchAnalytics(false);
-      }
-    }
-  };
-
   const handlePanelMouseMove = (ev: MouseEvent): void => {
-    if (!snapshot) return;
+    if (!snapshot || collapsed) return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
 
@@ -1023,9 +1518,10 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       const detail =
         rec.calls > 0 || rec.tokens > 0
           ? strings.formatTooltipLine(
+              formatHomeDuration(rec.minutes, locale),
               formatHomeTokens(rec.tokens, locale),
               formatHomeCount(rec.calls, locale),
-              formatHomeDuration(rec.minutes, locale),
+              rec.errors,
               rec.sessions
             )
           : strings.noActivityDay;
@@ -1043,9 +1539,9 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       const detail =
         cell.calls > 0 || cell.tokens > 0
           ? strings.formatTooltipLine(
+              formatHomeDuration(cell.minutes, locale),
               formatHomeTokens(cell.tokens, locale),
-              formatHomeCount(cell.calls, locale),
-              formatHomeDuration(cell.minutes, locale)
+              formatHomeCount(cell.calls, locale)
             )
           : strings.noActivityHour;
       showTip(ev, title, detail);
@@ -1071,16 +1567,47 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
                 formatHomeDuration(item.minutes, locale)
               )
             : strings.formatTooltipLine(
+                formatHomeDuration(item.minutes, locale),
                 formatHomeTokens(item.tokens, locale),
-                formatHomeCount(item.calls, locale),
-                formatHomeDuration(item.minutes, locale)
+                formatHomeCount(item.calls, locale)
               )
           : strings.noActivityShort;
       showTip(ev, title, detail);
       return;
     }
 
+    const healthStrip = target.closest<HTMLElement>('[data-health-model]');
+    if (healthStrip) {
+      const name = healthStrip.getAttribute('data-health-model') || '';
+      const okPct = healthStrip.getAttribute('data-health-ok') || '100.0';
+      const errs = Number(healthStrip.getAttribute('data-health-err') || '0');
+      const calls = Number(healthStrip.getAttribute('data-health-calls') || '0');
+      showTip(
+        ev,
+        strings.formatHealthTooltipTitle(name),
+        strings.formatHealthTooltipDetail(okPct, formatHomeCount(calls, locale), errs)
+      );
+      return;
+    }
+
     hideTip();
+  };
+
+  const handleDocumentPointerDown = (ev: Event): void => {
+    if (!popoverOpen) return;
+    const target = ev.target instanceof Node ? ev.target : null;
+    if (!target) return;
+    if (popoverEl?.contains(target)) return;
+    const trigger = panelEl?.querySelector<HTMLElement>(`#${HOME_PROJECT_TRIGGER_ID}`);
+    if (trigger?.contains(target)) return;
+    closePopover();
+  };
+
+  const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape' && popoverOpen) {
+      ev.stopPropagation();
+      closePopover(true);
+    }
   };
 
   const ensurePanelElements = (): { seat: HTMLDivElement; panel: HTMLElement } => {
@@ -1096,7 +1623,6 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     panel.className = 'agt-home-panel';
     panel.setAttribute('aria-label', strings.panelAria);
     panel.addEventListener('click', handlePanelClick);
-    panel.addEventListener('change', handlePanelChange);
     panel.addEventListener('mousemove', handlePanelMouseMove);
     panel.addEventListener('mouseleave', hideTip);
 
@@ -1108,6 +1634,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
 
   const parkSeat = (): void => {
     hideTip();
+    closePopover();
+    stopLiveWatchers();
     if (activeHomeEl) {
       activeHomeEl.removeAttribute(HOME_ACTIVE_ATTR);
       activeHomeEl = null;
@@ -1155,10 +1683,13 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       if (returningAfterAway) {
         clientCache.clear();
       }
+      ensureLiveWatchers();
       renderPanel();
       if (needsInitial || returningAfterAway) {
         void fetchAnalytics(returningAfterAway);
       }
+    } else {
+      ensureLiveWatchers();
     }
   };
 
@@ -1175,7 +1706,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     for (const m of mutations) {
       const t = m.target;
       if (t instanceof Element) {
-        if (seatEl?.contains(t) || tipEl?.contains(t)) continue;
+        if (seatEl?.contains(t) || tipEl?.contains(t) || popoverEl?.contains(t)) continue;
         if (m.type === 'attributes') {
           if (m.attributeName === HOME_ACTIVE_ATTR) continue;
           // While mounted, ignore unrelated attribute churn outside our active home ancestor chain.
@@ -1204,12 +1735,25 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     });
   }
 
-  const onScrollOrResize = (): void => {
+  const onWindowScroll = (ev: Event): void => {
     hideTip();
+    if (popoverOpen) {
+      const t = ev.target instanceof Node ? ev.target : null;
+      if (!t || !popoverEl?.contains(t)) {
+        closePopover();
+      }
+    }
   };
-  window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
-  window.addEventListener('resize', onScrollOrResize, { passive: true });
+  const onWindowResize = (): void => {
+    hideTip();
+    if (popoverOpen) positionPopover();
+  };
+
+  window.addEventListener('scroll', onWindowScroll, { passive: true, capture: true });
+  window.addEventListener('resize', onWindowResize, { passive: true });
   window.addEventListener('popstate', scheduleSync);
+  document.addEventListener('pointerdown', handleDocumentPointerDown, true);
+  document.addEventListener('keydown', handleDocumentKeyDown, true);
 
   // Initial mount check
   syncMount();
@@ -1222,10 +1766,13 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       clearTimeout(syncTimer);
       syncTimer = null;
     }
+    stopLiveWatchers();
     observer.disconnect();
-    window.removeEventListener('scroll', onScrollOrResize, { capture: true });
-    window.removeEventListener('resize', onScrollOrResize);
+    window.removeEventListener('scroll', onWindowScroll, { capture: true });
+    window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('popstate', scheduleSync);
+    document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
+    document.removeEventListener('keydown', handleDocumentKeyDown, true);
 
     if (activeHomeEl) {
       activeHomeEl.removeAttribute(HOME_ACTIVE_ATTR);
@@ -1233,15 +1780,19 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }
     if (panelEl) {
       panelEl.removeEventListener('click', handlePanelClick);
-      panelEl.removeEventListener('change', handlePanelChange);
       panelEl.removeEventListener('mousemove', handlePanelMouseMove);
       panelEl.removeEventListener('mouseleave', hideTip);
     }
+    if (popoverEl) {
+      popoverEl.removeEventListener('click', handlePopoverClick);
+    }
     seatEl?.remove();
     tipEl?.remove();
+    popoverEl?.remove();
     seatEl = null;
     panelEl = null;
     tipEl = null;
+    popoverEl = null;
     clientCache.clear();
   };
 }

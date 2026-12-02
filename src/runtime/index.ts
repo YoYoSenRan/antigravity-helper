@@ -5,11 +5,14 @@ import type { WallpaperMeta } from '../shared/wallpaper.ts';
 import { mountHomePanel } from './features/home.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
+import { mountUsageMonitor } from './features/monitor.ts';
 import { mountOverviewMenu } from './features/overview-menu.ts';
+import { mountPet } from './features/pet.ts';
 import { mountOverviewProgress } from './features/progress.ts';
 import { mountSessionStats } from './features/session-stats.ts';
 import { mountSettings } from './features/settings.ts';
 import { mountSidebar, type SidebarHandle } from './features/sidebar.ts';
+import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
 import { mountWallpaper } from './features/wallpaper.ts';
 import { mountRpc } from './host/rpc.ts';
@@ -83,10 +86,12 @@ function main(): void {
     initialMedia: initialWallpaperMedia,
   });
   cleanups.push(wallpaperHandle.dispose);
+  const petHandle = mountPet(config, { generation: gen });
+  cleanups.push(petHandle.dispose);
   if (config.i18n.enabled) {
     cleanups.push(mountI18n({ overrides: boot.i18nOverrides }));
   }
-  cleanups.push(mountSettings(config, { generation: gen, wallpaper: wallpaperHandle }));
+  cleanups.push(mountSettings(config, { generation: gen, wallpaper: wallpaperHandle, pet: petHandle }));
   let toolbarHandle: ToolbarHandle | null = null;
   if (
     config.toolbar.enabled &&
@@ -120,6 +125,8 @@ function main(): void {
   });
   cleanups.push(overviewProgressHandle.dispose);
 
+  cleanups.push(mountOverviewSubagents(config, { generation: gen }));
+
   cleanups.push(
     mountOverviewMenu(config, {
       generation: gen,
@@ -138,6 +145,10 @@ function main(): void {
   );
   if (config.home.enabled) {
     cleanups.push(mountHomePanel(config, { generation: gen }));
+  }
+  if (config.monitor.enabled) {
+    const monitorHandle = mountUsageMonitor(config, { generation: gen });
+    cleanups.push(monitorHandle.dispose);
   }
 }
 

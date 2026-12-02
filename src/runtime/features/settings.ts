@@ -11,6 +11,15 @@ import {
   type UpdateStatusSnapshot,
 } from '../../shared/rpc.ts';
 import {
+  PET_COMPANION_MODES,
+  PET_MOTION_MODES,
+  PET_PRESETS,
+  PET_PRESET_IDS,
+  type PetCompanionMode,
+  type PetMotionMode,
+  type PetPresetId,
+} from '../../shared/pet.ts';
+import {
   formatRelativeCheckTime,
   getSettingsStrings,
   resolveSettingsLocale,
@@ -45,6 +54,8 @@ import {
   subscribeUpdateStatus,
   subscribeWallpaperState,
 } from '../host/rpc.ts';
+import { buildPetPresetThumbSvg } from './pet-renderer.ts';
+import type { PetHandle } from './pet.ts';
 import { seedWallpaperBlobCache, type WallpaperHandle } from './wallpaper.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
@@ -64,6 +75,7 @@ declare global {
 export interface MountSettingsOptions {
   generation?: number;
   wallpaper?: WallpaperHandle | null;
+  pet?: PetHandle | null;
 }
 
 type UpdateBusyPhase = 'idle' | 'checking' | 'applying' | 'rollingBack';
@@ -691,6 +703,100 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>`
       : '';
 
+    const petCfg = cfg.pet;
+    const petSubDisabled = controlsDisabled || !petCfg.enabled;
+    const petThumbLight =
+      document.documentElement?.getAttribute('data-agt-theme') === 'light' ||
+      state.wallpaperTone === 'light';
+    const petPresetCards = PET_PRESETS.map((preset) => {
+      const selected = petCfg.preset === preset.id;
+      const name = locale === 'zh' ? preset.labelZh : preset.labelEn;
+      const sub = locale === 'zh' ? preset.subZh : preset.subEn;
+      return (
+        `<button type="button" role="radio" class="agt-s-pet-preset-btn" data-agt-pet-preset="${preset.id}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+        buildPetPresetThumbSvg(preset.sprite, petThumbLight) +
+        `<span class="agt-s-pet-preset-meta">` +
+        `<span class="agt-s-pet-preset-name">${escHtml(name)}</span>` +
+        `<span class="agt-s-pet-preset-sub">${escHtml(sub)}</span>` +
+        `</span>` +
+        `</button>`
+      );
+    }).join('');
+    const petMotionButtons = PET_MOTION_MODES.map((motion) => {
+      const selected = petCfg.motion === motion;
+      return (
+        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-motion="${motion}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+        `${escHtml(s.petMotions[motion])}</button>`
+      );
+    }).join('');
+    const petCompanionButtons = PET_COMPANION_MODES.map((comp) => {
+      const selected = petCfg.companions === comp;
+      return (
+        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-companions="${comp}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+        `${escHtml(s.petCompanions[comp])}</button>`
+      );
+    }).join('');
+    const petBodyHtml = petCfg.enabled
+      ? `<div class="agt-s-pet-body">` +
+        `<div class="agt-s-pet-presets-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-pet-preset">${escHtml(s.petPresetLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.petPresetDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-pet-presets-grid" role="radiogroup" aria-labelledby="agt-s-lbl-pet-preset">${petPresetCards}</div>` +
+        `</div>` +
+        `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-pet-motion">${escHtml(s.petMotionLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.petMotionDescs[petCfg.motion])}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-motion">${petMotionButtons}</div></div>` +
+        `</div>` +
+        `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-pet-comp">${escHtml(s.petCompanionsLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.petCompanionDescs[petCfg.companions])}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-comp">${petCompanionButtons}</div></div>` +
+        `</div>` +
+        renderSwitchRowHtml({
+          key: 'pet.glow',
+          label: s.petGlowLabel,
+          desc: s.petGlowDesc,
+          checked: petCfg.glow,
+          disabled: petSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'pet.toast',
+          label: s.petToastLabel,
+          desc: s.petToastDesc,
+          checked: petCfg.toast,
+          disabled: petSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'pet.interact',
+          label: s.petInteractLabel,
+          desc: s.petInteractDesc,
+          checked: petCfg.interact,
+          disabled: petSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'pet.nightEaster',
+          label: s.petNightLabel,
+          desc: s.petNightDesc,
+          checked: petCfg.nightEaster,
+          disabled: petSubDisabled,
+          indent: true,
+        }) +
+        `</div>`
+      : '';
+
     paneEl.innerHTML =
       `<div class="agt-s-container">` +
       `<div class="agt-s-header">` +
@@ -751,7 +857,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         : '') +
       `</div>` +
       `</section>` +
-      // Section 2: Toolbar & Menu
+      // Section 3: Composer Pixel Companion
+      `<section class="agt-s-section">` +
+      `<h3 class="agt-s-section-title">${escHtml(s.secPet)}</h3>` +
+      `<div class="agt-s-card">` +
+      renderSwitchRowHtml({
+        key: 'pet.enabled',
+        label: s.petEnabledLabel,
+        desc: s.petEnabledDesc,
+        checked: petCfg.enabled,
+        disabled: controlsDisabled,
+      }) +
+      petBodyHtml +
+      `</div>` +
+      `</section>` +
+      // Section 4: Toolbar & Menu
       `<section class="agt-s-section">` +
       `<h3 class="agt-s-section-title">${escHtml(s.secToolbarMenu)}</h3>` +
       `<div class="agt-s-card">` +
@@ -820,6 +940,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         label: s.homeEnabledLabel,
         desc: s.homeEnabledDesc,
         checked: cfg.home.enabled,
+        disabled: controlsDisabled,
+      }) +
+      renderSwitchRowHtml({
+        key: 'monitor.enabled',
+        label: s.monitorEnabledLabel,
+        desc: s.monitorEnabledDesc,
+        checked: cfg.monitor.enabled,
         disabled: controlsDisabled,
       }) +
       renderSwitchRowHtml({
@@ -1280,6 +1407,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const res = await callDaemon('config.update', patch);
       if (isStale()) return;
       state.config = normalizeConfig(res.config);
+      opts.pet?.setConfig(state.config.pet);
       state.cdpPortDraft = String(state.config.cdp.fallbackPort);
       state.cdpPathDraft = state.config.cdp.portFile;
       state.saving = false;
@@ -1295,6 +1423,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } catch (err) {
       if (isStale()) return;
       state.config = prevConfig;
+      opts.pet?.setConfig(state.config.pet);
       state.saving = false;
       state.saveIndicator = 'idle';
       state.errorBanner = err instanceof Error ? err.message : String(err);
@@ -1311,6 +1440,31 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       case 'wallpaper.enabled':
         void submitWallpaperPatch({ enabled: !cfg.wallpaper.enabled });
+        return;
+      case 'pet.enabled':
+        cfg.pet.enabled = !cfg.pet.enabled;
+        opts.pet?.setConfig(cfg.pet);
+        void submitConfigPatch({ pet: { enabled: cfg.pet.enabled } });
+        return;
+      case 'pet.glow':
+        cfg.pet.glow = !cfg.pet.glow;
+        opts.pet?.setConfig(cfg.pet);
+        void submitConfigPatch({ pet: { glow: cfg.pet.glow } });
+        return;
+      case 'pet.toast':
+        cfg.pet.toast = !cfg.pet.toast;
+        opts.pet?.setConfig(cfg.pet);
+        void submitConfigPatch({ pet: { toast: cfg.pet.toast } });
+        return;
+      case 'pet.interact':
+        cfg.pet.interact = !cfg.pet.interact;
+        opts.pet?.setConfig(cfg.pet);
+        void submitConfigPatch({ pet: { interact: cfg.pet.interact } });
+        return;
+      case 'pet.nightEaster':
+        cfg.pet.nightEaster = !cfg.pet.nightEaster;
+        opts.pet?.setConfig(cfg.pet);
+        void submitConfigPatch({ pet: { nightEaster: cfg.pet.nightEaster } });
         return;
       case 'i18n.enabled':
         cfg.i18n.enabled = !cfg.i18n.enabled;
@@ -1351,6 +1505,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       case 'home.enabled':
         cfg.home.enabled = !cfg.home.enabled;
         void submitConfigPatch({ home: { enabled: cfg.home.enabled } });
+        return;
+      case 'monitor.enabled':
+        cfg.monitor.enabled = !cfg.monitor.enabled;
+        void submitConfigPatch({ monitor: { enabled: cfg.monitor.enabled } });
         return;
       case 'sidebar.overviewStats':
         cfg.sidebar.overviewStats = !cfg.sidebar.overviewStats;
@@ -1532,6 +1690,42 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const fit = wpFitBtn.getAttribute('data-agt-wp-fit') as WallpaperFit;
         if ((WALLPAPER_FITS as readonly string[]).includes(fit) && fit !== state.config.wallpaper.fit) {
           void submitWallpaperPatch({ fit });
+        }
+        return;
+      }
+
+      const petPresetBtn = target.closest<HTMLButtonElement>('[data-agt-pet-preset]');
+      if (petPresetBtn && !petPresetBtn.disabled) {
+        const preset = petPresetBtn.getAttribute('data-agt-pet-preset') as PetPresetId;
+        if ((PET_PRESET_IDS as readonly string[]).includes(preset) && preset !== state.config.pet.preset) {
+          state.config.pet.preset = preset;
+          opts.pet?.setConfig(state.config.pet);
+          void submitConfigPatch({ pet: { preset } });
+        }
+        return;
+      }
+
+      const petMotionBtn = target.closest<HTMLButtonElement>('[data-agt-pet-motion]');
+      if (petMotionBtn && !petMotionBtn.disabled) {
+        const motion = petMotionBtn.getAttribute('data-agt-pet-motion') as PetMotionMode;
+        if ((PET_MOTION_MODES as readonly string[]).includes(motion) && motion !== state.config.pet.motion) {
+          state.config.pet.motion = motion;
+          opts.pet?.setConfig(state.config.pet);
+          void submitConfigPatch({ pet: { motion } });
+        }
+        return;
+      }
+
+      const petCompBtn = target.closest<HTMLButtonElement>('[data-agt-pet-companions]');
+      if (petCompBtn && !petCompBtn.disabled) {
+        const companions = petCompBtn.getAttribute('data-agt-pet-companions') as PetCompanionMode;
+        if (
+          (PET_COMPANION_MODES as readonly string[]).includes(companions) &&
+          companions !== state.config.pet.companions
+        ) {
+          state.config.pet.companions = companions;
+          opts.pet?.setConfig(state.config.pet);
+          void submitConfigPatch({ pet: { companions } });
         }
         return;
       }

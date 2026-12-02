@@ -249,9 +249,9 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   const tickMatches = html.match(/agt-quota-pace-mark/g) ?? [];
   assert.equal(tickMatches.length, 2);
   assert.match(html, /--agt-pace-x:36\.7%/);
-  assert.match(html, /节奏充裕/);
+  assert.doesNotMatch(html, /agt-quota-pace-badge|节奏充裕|消耗偏快|消耗略快|刚起步/);
+  assert.match(html, /剩余时间 37% · 剩余额度 89%/);
   assert.match(html, /预计剩 83%/);
-  assert.match(html, /消耗偏快 4\.4×|消耗偏快 4\.3×/);
   assert.match(html, /按当前均速约 16h 35m 后耗尽（早于重置）/);
   // Without quotaUsage loaded, no budget sub-rows are rendered
   assert.doesNotMatch(html, /agt-quota-budget/);

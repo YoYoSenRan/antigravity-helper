@@ -437,8 +437,8 @@ html[data-agt-theme='light'] .agt-toolbar-track {
 }
 
 .agt-ctx-chip[data-kind='compacted'] {
-  background: color-mix(in srgb, #34d399 16%, transparent);
-  color: #34d399;
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 7%, transparent);
+  color: var(--muted-foreground, var(--agt-muted));
 }
 
 .agt-ctx-chip[data-kind='warn'] {
@@ -452,7 +452,7 @@ html[data-agt-theme='light'] .agt-toolbar-track {
 }
 
 html[data-agt-theme='light'] .agt-ctx-chip[data-kind='compacted'] {
-  color: #059669;
+  color: var(--muted-foreground, var(--agt-muted));
 }
 
 html[data-agt-theme='light'] .agt-ctx-chip[data-kind='warn'] {
@@ -565,95 +565,80 @@ html[data-agt-theme='light'] .agt-ctx-leg-dot[data-cat='skills'] {
   flex: none;
 }
 
-.agt-ctx-leg-dot-rem {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--foreground, var(--agt-text)) 34%, transparent);
-}
-
 .agt-ctx-leg-val {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--foreground, var(--agt-text));
 }
 
 .agt-ctx-leg-pct {
   font-size: 10.5px;
+  font-weight: 400;
   color: var(--muted-foreground, var(--agt-muted));
-  opacity: 0.85;
+  opacity: 0.78;
 }
 
-/* Latest-step cache reuse vs fresh input breakdown bar */
+/* Balanced single-step cache reuse strip */
 .agt-ctx-cache {
   margin-top: 2px;
-  padding: 7px 9px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 3.5%, transparent);
-  border: 1px solid color-mix(in srgb, var(--card-border, var(--agt-border)) 80%, transparent);
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--card-border, var(--agt-border)) 68%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   font-variant-numeric: tabular-nums;
 }
 
-.agt-ctx-cache-head {
+.agt-ctx-cache-meta {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-size: 11px;
   line-height: 1.3;
 }
 
-.agt-ctx-cache-title {
-  font-weight: 500;
+.agt-ctx-cache-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--muted-foreground, var(--agt-muted));
+}
+
+.agt-ctx-cache-lbl {
+  color: var(--muted-foreground, var(--agt-muted));
+}
+
+.agt-ctx-cache-val {
+  font-weight: 600;
   color: var(--foreground, var(--agt-text));
 }
 
-.agt-ctx-cache-total {
+.agt-ctx-cache-sub {
   color: var(--muted-foreground, var(--agt-muted));
-  white-space: nowrap;
+  opacity: 0.92;
 }
 
 .agt-ctx-cache-track {
   height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
   display: flex;
   gap: 1.5px;
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 8%, transparent);
 }
 
 .agt-ctx-cache-seg {
   height: 100%;
   min-width: 1px;
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.agt-ctx-cache-seg[data-kind='hit'],
-.agt-ctx-cache-dot[data-kind='hit'] {
-  background: var(--primary, var(--agt-accent));
+.agt-ctx-cache-seg[data-kind='hit'] {
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 88%, transparent);
 }
 
-.agt-ctx-cache-seg[data-kind='fresh'],
-.agt-ctx-cache-dot[data-kind='fresh'] {
-  background: #f59e0b;
-}
-
-html[data-agt-theme='light'] .agt-ctx-cache-seg[data-kind='fresh'],
-html[data-agt-theme='light'] .agt-ctx-cache-dot[data-kind='fresh'] {
-  background: #d97706;
-}
-
-.agt-ctx-cache-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.agt-ctx-cache-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--muted-foreground, var(--agt-muted));
+.agt-ctx-cache-seg[data-kind='fresh'] {
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 38%, transparent);
 }
 
 .agt-ctx-legend-tail {
@@ -1040,61 +1025,10 @@ html[data-agt-theme='light'] .agt-quota-pace-pop {
     visibility 0s linear 0s;
 }
 
-.agt-quota-pace-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 2px;
-}
-
 .agt-quota-pace-head {
+  margin-bottom: 2px;
   color: var(--muted-foreground, var(--agt-muted));
   white-space: nowrap;
-}
-
-.agt-quota-pace-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 9999px;
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.3;
-  white-space: nowrap;
-  flex: none;
-}
-
-.agt-quota-pace-badge[data-status='ok'] {
-  background: color-mix(in srgb, #34d399 16%, transparent);
-  color: #34d399;
-}
-
-.agt-quota-pace-badge[data-status='tight'] {
-  background: color-mix(in srgb, #fbbf24 16%, transparent);
-  color: #fbbf24;
-}
-
-.agt-quota-pace-badge[data-status='exhaust'] {
-  background: color-mix(in srgb, #f87171 16%, transparent);
-  color: #f87171;
-}
-
-.agt-quota-pace-badge[data-status='idle'] {
-  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 8%, transparent);
-  color: var(--muted-foreground, var(--agt-muted));
-}
-
-html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='ok'] {
-  color: #059669;
-}
-
-html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='tight'] {
-  color: #b45309;
-}
-
-html[data-agt-theme='light'] .agt-quota-pace-badge[data-status='exhaust'] {
-  color: #dc2626;
 }
 
 .agt-quota-pace-sub {
@@ -1595,33 +1529,33 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--card-border, var(--agt-border)) 75%, transparent);
+  margin-top: 6px;
 }
 
 .agt-quota-account-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  margin: -2px -5px;
+  gap: 2px;
+  padding: 2px 6px;
+  margin: -2px -4px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.78;
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 400;
   line-height: 1.4;
   cursor: pointer;
   outline: none;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
 
 .agt-quota-account-btn:hover {
   background: var(--secondary, var(--agt-surface-hover));
   color: var(--foreground, var(--agt-text));
+  opacity: 1;
 }
 
 .agt-quota-account-btn:focus-visible {

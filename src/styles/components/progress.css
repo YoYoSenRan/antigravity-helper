@@ -50,6 +50,7 @@
   color: var(--foreground, var(--agt-text));
   opacity: 0.5;
   font-weight: 500;
+  white-space: nowrap;
   transition: opacity 150ms ease;
 }
 
@@ -111,7 +112,7 @@
   transition:
     color 150ms ease,
     opacity 150ms ease,
-    transform 150ms ease;
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .agt-op[data-layout='cards'] .agt-op-chevron {
@@ -134,76 +135,169 @@
   color: var(--secondary-foreground, var(--foreground, var(--agt-text)));
 }
 
+/* Subtle right-side collapsed summary (only revealed when collapsed, cleanly separated from left chevron) */
+.agt-op-summary {
+  order: 4;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(6px);
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agt-op[data-layout='cards'] .agt-op-summary {
+  margin-left: 0;
+}
+
+.agt-op[data-collapsed='true'] .agt-op-summary {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.agt-op-summary-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--secondary-foreground, var(--foreground, var(--agt-text)));
+  animation: agt-op-step-pulse 1.5s ease-in-out infinite;
+}
+
+.agt-op-summary-dot[data-kind='waiting'] {
+  background: var(--agt-warn, #d97706);
+}
+
+.agt-op-summary-dot[hidden] {
+  display: none;
+}
+
+/* Smooth CSS grid-row collapse transition */
+.agt-op-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.agt-op-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.agt-op[data-collapsed='true'] .agt-op-collapse {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .agt-op-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 8px 4px;
+  gap: 7px;
+  padding: 4px 8px 5px;
 }
 
 .agt-op[data-layout='cards'] .agt-op-body {
   padding: 2px 10px 6px;
 }
 
-.agt-op-body[hidden] {
-  display: none;
-}
-
-/* Status Hero Row */
+/* Status Hero Row (strict fixed single-line height prevents vertical jitter across phases) */
 .agt-op-hero {
+  order: 1;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  min-height: 20px;
 }
 
+/* Frameless native sidebar white-grey 16x16 status indicator with layered crossfade */
 .agt-op-icon {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  border: 1px solid var(--border, var(--agt-border));
-  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 4%, transparent);
-  color: var(--foreground, var(--agt-text));
+  width: 16px;
+  height: 16px;
   flex: none;
+  color: var(--secondary-foreground, var(--foreground, var(--agt-text)));
 }
 
-.agt-op-icon[data-phase='running'],
-.agt-op-icon[data-phase='compacting'] {
-  color: var(--primary, var(--agt-accent));
+.agt-op-layer {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.74);
+  pointer-events: none;
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.agt-op-icon[data-phase='waiting'] {
+.agt-op-icon[data-phase='running'] .agt-op-layer[data-kind='dots'],
+.agt-op-icon[data-phase='compacting'] .agt-op-layer[data-kind='dots'],
+.agt-op-icon[data-phase='done'] .agt-op-layer[data-kind='done'],
+.agt-op-icon[data-phase='waiting'] .agt-op-layer[data-kind='waiting'],
+.agt-op-icon[data-phase='error'] .agt-op-layer[data-kind='error'] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.agt-op-layer[data-kind='waiting'] {
   color: var(--agt-warn, #d97706);
 }
 
-.agt-op-icon[data-phase='error'] {
+.agt-op-layer[data-kind='error'] {
   color: var(--agt-low, #dc2626);
 }
 
 .agt-op-svg {
+  width: 14px;
+  height: 14px;
+}
+
+.agt-op-svg-pause {
   width: 13px;
   height: 13px;
 }
 
-.agt-op-svg-pause {
-  width: 12px;
-  height: 12px;
+.agt-op-check-path {
+  stroke-dasharray: 26;
+  stroke-dashoffset: 26;
+  transition: stroke-dashoffset 300ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
 }
 
-/* Native Antigravity 2x2 clockwise four-dot breathing indicator */
+.agt-op-icon[data-phase='done'] .agt-op-check-path {
+  stroke-dashoffset: 0;
+}
+
+/* Native Antigravity sidebar 2x2 clockwise four-dot breathing indicator (16x16, 4px dots, 2px gap) */
 .agt-op-dots {
   display: grid;
-  grid-template-columns: repeat(2, 3.5px);
-  gap: 2.5px;
+  grid-template-columns: repeat(2, 4px);
+  gap: 2px;
   place-content: center;
 }
 
 .agt-op-dots span {
-  width: 3.5px;
-  height: 3.5px;
+  width: 4px;
+  height: 4px;
   border-radius: 9999px;
   background: currentColor;
   animation: agt-op-dot-wave 1.4s ease-in-out infinite;
@@ -212,40 +306,246 @@
 @keyframes agt-op-dot-wave {
   0%,
   100% {
-    opacity: 0.28;
+    opacity: 0.26;
     transform: scale(0.78);
   }
   45% {
-    opacity: 1;
+    opacity: 0.96;
     transform: scale(1);
   }
 }
 
 .agt-op-hero-meta {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: center;
   min-width: 0;
   flex: 1;
 }
 
 .agt-op-status-title {
-  font-size: var(--text-base, 12px);
+  font-size: var(--text-base, 12.5px);
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 20px;
   color: var(--foreground, var(--agt-text));
-}
-
-.agt-op-status-sub {
-  line-height: 1.3;
-  color: var(--muted-foreground, var(--agt-muted));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.agt-op-status-sub[hidden] {
+.agt-op-pct {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  white-space: nowrap;
+}
+
+.agt-op-pct[hidden] {
   display: none;
+}
+
+/* Smooth neutral white-grey continuous progress bar (shown when update_steps plan exists) */
+.agt-op-bar {
+  order: 2;
+  position: relative;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground, var(--agt-text)) 9%, transparent);
+  overflow: hidden;
+}
+
+.agt-op-bar[hidden] {
+  display: none;
+}
+
+.agt-op-bar-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--foreground, var(--agt-text)) 56%, transparent) 0%,
+    color-mix(in srgb, var(--foreground, var(--agt-text)) 82%, transparent) 100%
+  );
+  transition:
+    width 440ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 240ms ease;
+}
+
+html[data-agt-theme='light'] .agt-op-bar-fill {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--foreground, var(--agt-text)) 42%, transparent) 0%,
+    color-mix(in srgb, var(--foreground, var(--agt-text)) 64%, transparent) 100%
+  );
+}
+
+@keyframes agt-op-bar-sheen {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.72;
+  }
+  85% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateX(260%);
+    opacity: 0;
+  }
+}
+
+.agt-op-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+
+html[data-agt-theme='light'] .agt-op-bar-fill::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+}
+
+.agt-op-bar[data-state='running'] .agt-op-bar-fill::after {
+  animation: agt-op-bar-sheen 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Native update_steps checklist (reused DOM nodes for smooth transitions) */
+.agt-op-plan-list {
+  order: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agt-op-plan-list[hidden] {
+  display: none;
+}
+
+.agt-op-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 5px;
+  margin: 0 -5px;
+  border-radius: 6px;
+  min-width: 0;
+  transition: background-color 220ms ease;
+}
+
+.agt-op-plan-step[data-state='in_progress'] {
+  background: var(--muted, var(--agt-surface));
+}
+
+.agt-op-plan-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 9999px;
+  flex: none;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--muted-foreground, var(--agt-muted)) 56%, transparent);
+  transition:
+    background-color 240ms ease,
+    border-color 240ms ease,
+    opacity 240ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agt-op-plan-step[data-state='done'] .agt-op-plan-dot,
+.agt-op-plan-step[data-state='skipped'] .agt-op-plan-dot {
+  background: color-mix(in srgb, var(--secondary-foreground, var(--agt-text)) 58%, transparent);
+  border-color: transparent;
+}
+
+.agt-op-plan-step[data-state='in_progress'] .agt-op-plan-dot {
+  background: var(--foreground, var(--agt-text));
+  border-color: transparent;
+  animation: agt-op-step-pulse 1.5s ease-in-out infinite;
+}
+
+.agt-op-plan-step[data-state='failed'] .agt-op-plan-dot {
+  background: var(--agt-low, #dc2626);
+  border-color: transparent;
+}
+
+.agt-op-plan-label {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.42;
+  color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.56;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 220ms ease, opacity 220ms ease;
+}
+
+.agt-op-plan-step[data-state='done'] .agt-op-plan-label {
+  color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.86;
+}
+
+.agt-op-plan-step[data-state='skipped'] .agt-op-plan-label {
+  color: var(--muted-foreground, var(--agt-muted));
+  opacity: 0.62;
+  text-decoration: line-through;
+}
+
+.agt-op-plan-step[data-state='in_progress'] .agt-op-plan-label {
+  color: var(--foreground, var(--agt-text));
+  opacity: 1;
+  font-weight: 500;
+}
+
+.agt-op-plan-step[data-state='failed'] .agt-op-plan-label {
+  color: var(--agt-low, #dc2626);
+  opacity: 1;
+}
+
+/* Tool step list wrapper (inline stream in tools mode, smooth grid drawer below footer in plan mode) */
+.agt-op-tools-wrap {
+  order: 4;
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.agt-op-tools-inner {
+  overflow: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agt-op[data-mode='plan'] .agt-op-tools-wrap {
+  order: 5;
+}
+
+.agt-op-tools-wrap[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.agt-op[data-mode='plan'] .agt-op-tools-wrap[data-open='true'] .agt-op-tools-inner {
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: var(--muted, var(--agt-surface));
+  border: 1px solid var(--border, var(--agt-border));
 }
 
 /* Step Timeline List (bounded local scroll, never expands host Overview card uncontrollably) */
@@ -260,6 +560,7 @@
   scrollbar-width: none;
   padding: 0 4px;
   margin: 0 -4px;
+  transition: max-height 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .agt-op[data-expanded='true'] .agt-op-list {
@@ -299,21 +600,22 @@
 }
 
 .agt-op-step-dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 9999px;
   flex: none;
-  background: var(--agt-ok, #22c55e);
+  background: color-mix(in srgb, var(--secondary-foreground, var(--agt-text)) 58%, transparent);
+  transition: background-color 200ms ease, opacity 200ms ease;
 }
 
 .agt-op-step[data-state='running'] .agt-op-step-dot {
-  background: var(--primary, var(--agt-accent));
-  animation: agt-op-step-pulse 1.4s ease-in-out infinite;
+  background: var(--foreground, var(--agt-text));
+  animation: agt-op-step-pulse 1.5s ease-in-out infinite;
 }
 
 .agt-op-step[data-state='waiting'] .agt-op-step-dot {
   background: var(--agt-warn, #d97706);
-  animation: agt-op-step-pulse 1.4s ease-in-out infinite;
+  animation: agt-op-step-pulse 1.5s ease-in-out infinite;
 }
 
 .agt-op-step[data-state='error'] .agt-op-step-dot {
@@ -323,11 +625,11 @@
 @keyframes agt-op-step-pulse {
   0%,
   100% {
-    opacity: 1;
+    opacity: 0.94;
     transform: scale(1);
   }
   50% {
-    opacity: 0.4;
+    opacity: 0.34;
     transform: scale(0.8);
   }
 }
@@ -393,6 +695,7 @@
 
 /* Summary Footer */
 .agt-op-footer {
+  order: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -404,15 +707,76 @@
   font-feature-settings: 'tnum' 1;
 }
 
-.agt-op-footer-count,
+.agt-op[data-mode='plan'] .agt-op-footer {
+  order: 4;
+}
+
+.agt-op-footer-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  transition: color 140ms ease;
+}
+
+.agt-op-footer-count[data-interactive='true'] {
+  cursor: pointer;
+}
+
+.agt-op-footer-count[data-interactive='true']:hover,
+.agt-op-footer-count[data-interactive='true']:focus-visible {
+  color: var(--secondary-foreground, var(--foreground, var(--agt-text)));
+}
+
+.agt-op-footer-count:focus-visible {
+  outline: 2px solid var(--primary, var(--agt-accent));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.agt-op-footer-chev {
+  flex: none;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agt-op-footer-count[aria-expanded='true'] .agt-op-footer-chev {
+  transform: rotate(90deg);
+}
+
 .agt-op-footer-elapsed {
   white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .agt-op-collapse,
+  .agt-op-tools-wrap,
+  .agt-op-list,
+  .agt-op-summary,
+  .agt-op-layer,
+  .agt-op-check-path,
+  .agt-op-bar-fill,
+  .agt-op-plan-step,
+  .agt-op-plan-dot,
+  .agt-op-plan-label,
+  .agt-op-chevron,
+  .agt-op-footer-chev {
+    transition: none;
+  }
+
   .agt-op-dots span,
+  .agt-op-summary-dot,
+  .agt-op-plan-step[data-state='in_progress'] .agt-op-plan-dot,
   .agt-op-step[data-state='running'] .agt-op-step-dot,
-  .agt-op-step[data-state='waiting'] .agt-op-step-dot {
+  .agt-op-step[data-state='waiting'] .agt-op-step-dot,
+  .agt-op-bar[data-state='running'] .agt-op-bar-fill::after {
     animation: none;
   }
 }
