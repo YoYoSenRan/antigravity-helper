@@ -10,7 +10,7 @@ import {
   parseQuotaBucket,
   parseQuotaResetMs,
   parseQuotaSummary,
-} from '../src/shared/quota-logic.ts';
+} from '../src/shared/quota.ts';
 
 test('parseQuotaResetMs handles protobuf timestamps and numbers', () => {
   assert.equal(parseQuotaResetMs({ seconds: '1700000000', nanos: 500_000_000 }), 1_700_000_000_500);

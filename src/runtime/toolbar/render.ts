@@ -1,0 +1,601 @@
+import type { QuickActionIcon, ResolvedQuickAction } from '../../shared/actions.ts';
+import type { ThemeConfig } from '../../shared/config.ts';
+import { formatTokenCount, type ContextSnapshot } from '../../shared/context.ts';
+import {
+  classifyQuotaLevel,
+  formatQuotaCountdown,
+  formatQuotaResetClock,
+  type QuotaBucket,
+  type QuotaGroup,
+  type QuotaLevel,
+} from '../../shared/quota.ts';
+import type { SyncStatusKind } from './poller.ts';
+
+export const TOOLBAR_BTN_ID = 'agt-toolbar-btn';
+export const TOOLBAR_CARD_ID = 'agt-toolbar-card';
+export const LEGACY_TOOLBAR_IDS = ['agt-quota', 'agt-quota-trigger', 'agt-quota-tray'] as const;
+
+const MAX_VISIBLE_MODEL_CHIPS = 3;
+
+export type ActionUiPhase = 'idle' | 'confirm' | 'running' | 'sent' | 'error';
+
+export interface ActionUiState {
+  phase: ActionUiPhase;
+  hint?: string;
+  timer: number | null;
+}
+
+function escHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function getPoolLevel(group: QuotaGroup): QuotaLevel {
+  const entries: QuotaBucket[] = [];
+  if (group.fiveHour) entries.push(group.fiveHour);
+  if (group.weekly) entries.push(group.weekly);
+  if (entries.length === 0) return 'ok';
+  const nonDisabled = entries.filter((b) => !b.disabled);
+  const src = nonDisabled.length > 0 ? nonDisabled : entries;
+  const minPct = src.reduce((min, b) => Math.min(min, b.pct), 100);
+  return classifyQuotaLevel(minPct, nonDisabled.length === 0);
+}
+
+function getTightestBucket(group: QuotaGroup): QuotaBucket | null {
+  const entries: QuotaBucket[] = [];
+  if (group.fiveHour) entries.push(group.fiveHour);
+  if (group.weekly) entries.push(group.weekly);
+  if (entries.length === 0) return null;
+  const nonDisabled = entries.filter((b) => !b.disabled);
+  const src = nonDisabled.length > 0 ? nonDisabled : entries;
+  return src.reduce((tight, b) => (b.pct < tight.pct ? b : tight));
+}
+
+function buildGaugeSvg(pct: number, level: QuotaLevel): string {
+  const r = 5.2;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, pct));
+  const dash = (clamped / 100) * c;
+  return (
+    `<svg class="agt-toolbar-gauge" data-level="${level}" viewBox="0 0 14 14" fill="none" aria-hidden="true">` +
+    `<circle class="agt-toolbar-gauge-bg" cx="7" cy="7" r="${r}" stroke-width="1.6" />` +
+    `<circle class="agt-toolbar-gauge-arc" cx="7" cy="7" r="${r}" stroke-width="1.6" stroke-linecap="round" ` +
+    `stroke-dasharray="${dash.toFixed(2)} ${c.toFixed(2)}" />` +
+    `</svg>`
+  );
+}
+
+function buildRefreshSvg(spinning: boolean): string {
+  return (
+    `<svg class="agt-toolbar-refresh-icon${spinning ? ' is-spinning' : ''}" viewBox="0 0 16 16" fill="none" ` +
+    `stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+    `<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />` +
+    `<path d="M13.5 2.75v2.75h-2.75" />` +
+    `</svg>`
+  );
+}
+
+function buildActionIconSvg(icon: QuickActionIcon, phase: ActionUiPhase): string {
+  if (phase === 'running') {
+    return (
+      `<svg class="agt-act-icon is-spinning" viewBox="0 0 16 16" fill="none" ` +
+      `stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">` +
+      `<path d="M13.5 8a5.5 5.5 0 1 1-2.1-4.32" />` +
+      `</svg>`
+    );
+  }
+  if (phase === 'sent') {
+    return (
+      `<svg class="agt-act-icon" viewBox="0 0 16 16" fill="none" ` +
+      `stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M3.5 8.5L6.5 11.5L12.5 5" />` +
+      `</svg>`
+    );
+  }
+  if (icon === 'compact') {
+    return (
+      `<svg class="agt-act-icon" viewBox="0 0 16 16" fill="none" ` +
+      `stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M8 2.25v3.75m0 0L5.75 3.75M8 6l2.25-2.25" />` +
+      `<path d="M3 8h10" />` +
+      `<path d="M8 13.75V10m0 0-2.25 2.25M8 10l2.25 2.25" />` +
+      `</svg>`
+    );
+  }
+  return (
+    `<svg class="agt-act-icon" viewBox="0 0 16 16" fill="none" ` +
+    `stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+    `<path d="M8 2.75l1.35 3.9 3.9 1.35-3.9 1.35L8 13.25l-1.35-3.9-3.9-1.35 3.9-1.35L8 2.75z" />` +
+    `</svg>`
+  );
+}
+
+function renderQuotaTriggerParts(group: QuotaGroup): string {
+  const parts: string[] = [];
+  if (group.fiveHour) {
+    const b = group.fiveHour;
+    const lvl = classifyQuotaLevel(b.pct, b.disabled);
+    parts.push(
+      `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span class="agt-toolbar-lbl">5h</span>` +
+        `<span class="agt-toolbar-val">${b.pct}%</span>` +
+        `</span>`
+    );
+  }
+  if (group.weekly) {
+    const b = group.weekly;
+    const lvl = classifyQuotaLevel(b.pct, b.disabled);
+    parts.push(
+      `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span class="agt-toolbar-lbl">7d</span>` +
+        `<span class="agt-toolbar-val">${b.pct}%</span>` +
+        `</span>`
+    );
+  }
+  return parts.join(`<span class="agt-toolbar-sep" aria-hidden="true">·</span>`);
+}
+
+export function renderTriggerHtml(group: QuotaGroup | null, context: ContextSnapshot | null): string {
+  if (context) {
+    const ctxHtml =
+      buildGaugeSvg(context.pct, context.level) +
+      `<span class="agt-toolbar-ctx" data-level="${context.level}">${context.pct}%</span>`;
+    if (!group) return ctxHtml;
+    const quotaHtml = renderQuotaTriggerParts(group);
+    return (
+      ctxHtml +
+      `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
+      `<span class="agt-toolbar-quota">${quotaHtml}</span>`
+    );
+  }
+
+  if (!group) return '';
+  const tight = getTightestBucket(group);
+  const overallLevel = tight ? classifyQuotaLevel(tight.pct, tight.disabled) : 'ok';
+  return buildGaugeSvg(tight?.pct ?? 100, overallLevel) + renderQuotaTriggerParts(group);
+}
+
+export function formatTriggerAriaLabel(
+  group: QuotaGroup | null,
+  context: ContextSnapshot | null
+): string {
+  const sections: string[] = [];
+  if (context) {
+    sections.push(
+      `上下文 ${context.pct}%（${formatTokenCount(context.usedTokens)} / ${formatTokenCount(context.maxTokens)}）`
+    );
+  }
+  if (group) {
+    const parts: string[] = [];
+    if (group.fiveHour) parts.push(`5h ${group.fiveHour.pct}%`);
+    if (group.weekly) parts.push(`7d ${group.weekly.pct}%`);
+    sections.push(`${group.shortLabel} 额度 ${parts.join('，')}`);
+  }
+  return sections.join('；');
+}
+
+export function formatSyncStatusText(
+  lastFetchAt: number,
+  nowMs: number,
+  status: SyncStatusKind
+): string {
+  if (status === 'loading') return '刷新中…';
+  if (status === 'error') return '刷新失败';
+  if (status === 'cooldown') return '刚刷新过';
+  if (!lastFetchAt) return '未同步';
+  if (nowMs - lastFetchAt < 45_000) return '刚刚同步';
+  const d = new Date(lastFetchAt);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())} 同步`;
+}
+
+function renderSyncControls(lastFetchAt: number, nowMs: number, status: SyncStatusKind): string {
+  const loading = status === 'loading';
+  const statusAttr = status === 'idle' ? '' : ` data-status="${status}"`;
+  const disabledAttr = loading ? ' disabled aria-busy="true"' : '';
+  return (
+    `<div class="agt-toolbar-sync">` +
+    `<span class="agt-toolbar-sync-lbl"${statusAttr}>${escHtml(formatSyncStatusText(lastFetchAt, nowMs, status))}</span>` +
+    `<button type="button" class="agt-toolbar-refresh" data-agt-toolbar-cmd="refresh"${disabledAttr} ` +
+    `title="${loading ? '正在刷新额度' : '手动刷新额度'}" aria-label="手动刷新额度">` +
+    buildRefreshSvg(loading) +
+    `</button>` +
+    `</div>`
+  );
+}
+
+export function renderQuickActionButton(
+  item: ResolvedQuickAction,
+  uiState: ActionUiState | undefined,
+  variant: 'inline' | 'footer'
+): string {
+  const phase: ActionUiPhase = uiState?.phase ?? 'idle';
+  const id = item.def.id;
+  const busy = phase === 'running' || phase === 'sent';
+  const disabled = busy || (phase === 'idle' && !item.state.enabled);
+
+  let labelHtml: string;
+  let titleText = item.state.title;
+  if (phase === 'running') {
+    labelHtml = `<span>${id === 'compact' ? '压缩中…' : '执行中…'}</span>`;
+    titleText = id === 'compact' ? '正在执行 /compact' : '正在执行操作';
+  } else if (phase === 'sent') {
+    labelHtml = `<span>已发送</span>`;
+    titleText = id === 'compact' ? '已提交压缩指令' : '已执行';
+  } else if (phase === 'error') {
+    labelHtml = `<span>${id === 'compact' ? '压缩失败' : '执行失败'}</span>`;
+    titleText = uiState?.hint || '执行失败，请重试';
+  } else if (phase === 'confirm') {
+    labelHtml = `<span>${escHtml(item.state.confirmLabel || '确认执行？')}</span>`;
+    titleText = '再次点击确认执行';
+  } else if (item.state.compactLabel) {
+    labelHtml =
+      `<span class="agt-act-lbl-full">${escHtml(item.state.label)}</span>` +
+      `<span class="agt-act-lbl-short">${escHtml(item.state.compactLabel)}</span>`;
+  } else {
+    labelHtml = `<span>${escHtml(item.state.label)}</span>`;
+  }
+
+  const phaseAttr = phase === 'idle' ? '' : ` data-phase="${phase}"`;
+  const disabledAttr = disabled ? ' disabled' : '';
+  const busyAttr = phase === 'running' ? ' aria-busy="true"' : '';
+  const variantClass = variant === 'footer' ? ' agt-act-btn-footer' : '';
+
+  return (
+    `<button type="button" class="agt-act-btn${variantClass}" ` +
+    `data-agt-quick-action="${escHtml(id)}" data-tone="${item.state.tone}"${phaseAttr}${disabledAttr}${busyAttr} ` +
+    `title="${escHtml(titleText)}" aria-label="${escHtml(titleText || item.state.label)}">` +
+    buildActionIconSvg(item.def.icon, phase) +
+    labelHtml +
+    `</button>`
+  );
+}
+
+function formatBucketMeta(bucket: QuotaBucket, nowMs: number): string {
+  if (bucket.disabled) return '周限耗尽 · 暂不可用';
+  if (bucket.remainingFraction >= 1 && bucket.resetMs === null) return '已满额';
+  const cd = formatQuotaCountdown(bucket.resetMs, bucket.remainingFraction, nowMs);
+  if (cd === '—') return '已满额';
+  const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs);
+  return clock ? `${cd} · ${clock}` : `${cd} 后重置`;
+}
+
+function renderFluidMeter(title: string, bucket: QuotaBucket, nowMs: number): string {
+  const level = classifyQuotaLevel(bucket.pct, bucket.disabled);
+  const clamped = Math.max(0, Math.min(100, bucket.pct));
+  const meta = formatBucketMeta(bucket, nowMs);
+  const titleAttr = bucket.disabled
+    ? ` title="${escHtml(bucket.disabledReason || '周限额已耗尽，当前窗口暂不可用')}"`
+    : '';
+
+  return (
+    `<div class="agt-quota-meter" data-level="${level}"${bucket.disabled ? ' data-disabled="true"' : ''}${titleAttr}>` +
+    `<div class="agt-quota-meter-head">` +
+    `<span class="agt-quota-meter-lbl">${escHtml(title)}</span>` +
+    `<b class="agt-quota-meter-pct">${bucket.pct}%</b>` +
+    `<span class="agt-quota-meter-meta">${escHtml(meta)}</span>` +
+    `</div>` +
+    `<div class="agt-toolbar-track">` +
+    `<div class="agt-quota-fill" style="width:${clamped}%"></div>` +
+    `</div>` +
+    `</div>`
+  );
+}
+
+function renderModelFooter(models: string[]): string {
+  if (!models.length) {
+    return `<div class="agt-quota-models agt-quota-models-empty"></div>`;
+  }
+  const visible = models.slice(0, MAX_VISIBLE_MODEL_CHIPS);
+  const overflow = models.length - visible.length;
+  const fullTitle = escHtml(models.join('、'));
+  const chips = visible
+    .map((m) => `<span class="agt-quota-model-tag" title="${escHtml(m)}">${escHtml(m)}</span>`)
+    .join('');
+  const extra =
+    overflow > 0
+      ? `<span class="agt-quota-model-tag agt-quota-model-more" title="${fullTitle}">+${overflow}</span>`
+      : '';
+  return `<div class="agt-quota-models" title="${fullTitle}">${chips}${extra}</div>`;
+}
+
+function renderContextSection(
+  context: ContextSnapshot,
+  hasQuotaBelow: boolean,
+  lastFetchAt: number,
+  nowMs: number,
+  syncStatus: SyncStatusKind,
+  inlineActions: readonly ResolvedQuickAction[],
+  actionUiStates: ReadonlyMap<string, ActionUiState>
+): string {
+  const inlineActionsHtml = inlineActions
+    .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'inline'))
+    .join('');
+
+  let statusChip = '';
+  if (context.compacted) {
+    statusChip = `<span class="agt-ctx-chip" data-kind="compacted">已压缩</span>`;
+  } else if (inlineActions.length === 0) {
+    statusChip =
+      context.level === 'low'
+        ? `<span class="agt-ctx-chip" data-kind="low">建议 /compact</span>`
+        : context.level === 'warn'
+          ? `<span class="agt-ctx-chip" data-kind="warn">较高</span>`
+          : '';
+  }
+
+  const exactWidth =
+    context.usedTokens > 0
+      ? Math.max(2, Math.min(100, (context.usedTokens / context.maxTokens) * 100))
+      : 0;
+
+  const stackSegs =
+    context.categories.length > 0
+      ? context.categories
+          .map((cat) => {
+            const detail = cat.items
+              .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
+              .join(' · ');
+            const tip = `${cat.label}：${formatTokenCount(cat.tokens)}${detail ? `（${detail}）` : ''}`;
+            return `<span class="agt-ctx-seg" data-cat="${cat.key}" style="flex-grow:${cat.tokens}" title="${escHtml(tip)}"></span>`;
+          })
+          .join('')
+      : `<span class="agt-ctx-seg" data-cat="chat" style="flex-grow:1"></span>`;
+
+  const narrowMeta = `${formatTokenCount(context.usedTokens)} / ${formatTokenCount(context.maxTokens)}`;
+  const legendItems = context.categories
+    .map((cat) => {
+      const detail = cat.items
+        .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
+        .join(' · ');
+      return (
+        `<span class="agt-ctx-leg-item" title="${escHtml(detail || cat.label)}">` +
+        `<span class="agt-ctx-leg-dot" data-cat="${cat.key}"></span>` +
+        `<span class="agt-ctx-leg-lbl">${escHtml(cat.label)}</span>` +
+        `<b class="agt-ctx-leg-val">${escHtml(formatTokenCount(cat.tokens))}</b>` +
+        `</span>`
+      );
+    })
+    .join('');
+
+  const legendHtml =
+    `<div class="agt-ctx-legend">` +
+    legendItems +
+    `<span class="agt-ctx-meta-narrow">${escHtml(narrowMeta)}</span>` +
+    `</div>`;
+
+  const summaryMeta = `${narrowMeta} · 剩余 ${formatTokenCount(context.remainingTokens)}`;
+
+  return (
+    `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
+    `<div class="agt-ctx-head">` +
+    `<div class="agt-ctx-left">` +
+    `<span class="agt-toolbar-title">当前会话上下文</span>` +
+    `<b class="agt-ctx-pct" data-level="${context.level}">${context.pct}%</b>` +
+    statusChip +
+    inlineActionsHtml +
+    `<span class="agt-ctx-meta">${escHtml(summaryMeta)}</span>` +
+    `</div>` +
+    (hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+    `</div>` +
+    `<div class="agt-toolbar-track">` +
+    `<div class="agt-ctx-stack" style="width:${exactWidth.toFixed(1)}%">${stackSegs}</div>` +
+    `</div>` +
+    legendHtml +
+    `</div>`
+  );
+}
+
+function renderCompactPoolRow(group: QuotaGroup, nowMs: number): string {
+  const poolLvl = getPoolLevel(group);
+  const h5 = group.fiveHour;
+  const d7 = group.weekly;
+  const h5Lvl = h5 ? classifyQuotaLevel(h5.pct, h5.disabled) : 'ok';
+  const d7Lvl = d7 ? classifyQuotaLevel(d7.pct, d7.disabled) : 'ok';
+  const titleHint = group.models.length > 0 ? ` title="共享模型：${escHtml(group.models.join('、'))}"` : '';
+
+  const numParts: string[] = [];
+  if (h5) {
+    numParts.push(
+      `<span class="agt-quota-pstat" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span>5h</span><b>${h5.pct}%</b>` +
+        `</span>`
+    );
+  }
+  if (d7) {
+    numParts.push(
+      `<span class="agt-quota-pstat" data-level="${d7Lvl}"${d7.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span>7d</span><b>${d7.pct}%</b>` +
+        `</span>`
+    );
+  }
+
+  const barParts: string[] = [];
+  if (h5) {
+    const w = Math.max(0, Math.min(100, h5.pct));
+    barParts.push(
+      `<div class="agt-quota-mini-track" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-quota-mini-fill" style="width:${w}%"></div>` +
+        `</div>`
+    );
+  }
+  if (d7) {
+    const w = Math.max(0, Math.min(100, d7.pct));
+    barParts.push(
+      `<div class="agt-quota-mini-track" data-level="${d7Lvl}"${d7.disabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-quota-mini-fill" style="width:${w}%"></div>` +
+        `</div>`
+    );
+  }
+
+  const tight = getTightestBucket(group);
+  const cd = tight ? formatQuotaCountdown(tight.resetMs, tight.remainingFraction, nowMs) : '—';
+  const cdHtml = cd !== '—' ? `<span class="agt-quota-pcd">${escHtml(cd)}</span>` : '';
+
+  return (
+    `<div class="agt-quota-pool-row"${titleHint}>` +
+    `<div class="agt-quota-pool-top">` +
+    `<span class="agt-quota-pool-name">` +
+    `<span class="agt-quota-dot agt-quota-dot-sm" data-level="${poolLvl}"></span>` +
+    `<span class="agt-quota-pool-label">${escHtml(group.shortLabel)}</span>` +
+    `</span>` +
+    `<span class="agt-quota-pool-nums">${numParts.join('')}${cdHtml}</span>` +
+    `</div>` +
+    `<div class="agt-quota-mini-bars" data-count="${barParts.length}">${barParts.join('')}</div>` +
+    `</div>`
+  );
+}
+
+function renderQuotaSection(
+  groups: QuotaGroup[],
+  activeIdx: number,
+  modelLabel: string,
+  config: ThemeConfig,
+  showSyncControls: boolean,
+  lastFetchAt: number,
+  nowMs: number,
+  syncStatus: SyncStatusKind
+): string {
+  const active = groups[activeIdx];
+  const activeLvl = getPoolLevel(active);
+  const others = config.toolbar.showOtherPools ? groups.filter((_, i) => i !== activeIdx) : [];
+
+  const activeMeters =
+    (active.fiveHour ? renderFluidMeter('5h 窗口', active.fiveHour, nowMs) : '') +
+    (active.weekly ? renderFluidMeter('7d 窗口', active.weekly, nowMs) : '');
+
+  if (others.length === 0) {
+    return (
+      `<div class="agt-quota-single">` +
+      `<div class="agt-quota-col-head">` +
+      `<div class="agt-quota-head-left">` +
+      `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
+      `<span class="agt-toolbar-title">${escHtml(active.shortLabel)}</span>` +
+      `<span class="agt-quota-badge">当前</span>` +
+      (modelLabel ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>` : '') +
+      `</div>` +
+      (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+      `</div>` +
+      `<div class="agt-quota-col-body">` +
+      `<div class="agt-quota-meters agt-quota-meters-pair">${activeMeters}</div>` +
+      renderModelFooter(active.models) +
+      `</div>` +
+      `</div>`
+    );
+  }
+
+  const leftCol =
+    `<div class="agt-quota-col agt-quota-col-left">` +
+    `<div class="agt-quota-col-head">` +
+    `<div class="agt-quota-head-left">` +
+    `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
+    `<span class="agt-toolbar-title">${escHtml(active.shortLabel)}</span>` +
+    `<span class="agt-quota-badge">当前</span>` +
+    `</div>` +
+    (modelLabel ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>` : '') +
+    `</div>` +
+    `<div class="agt-quota-col-body">` +
+    `<div class="agt-quota-meters">${activeMeters}</div>` +
+    renderModelFooter(active.models) +
+    `</div>` +
+    `</div>`;
+
+  if (others.length === 1) {
+    const other = others[0];
+    const otherLvl = getPoolLevel(other);
+    const otherMeters =
+      (other.fiveHour ? renderFluidMeter('5h 窗口', other.fiveHour, nowMs) : '') +
+      (other.weekly ? renderFluidMeter('7d 窗口', other.weekly, nowMs) : '');
+
+    const rightHeadRight = showSyncControls
+      ? renderSyncControls(lastFetchAt, nowMs, syncStatus)
+      : `<span class="agt-quota-pool-tag">其他池</span>`;
+
+    const rightCol =
+      `<div class="agt-quota-col agt-quota-col-right">` +
+      `<div class="agt-quota-col-head">` +
+      `<div class="agt-quota-head-left">` +
+      `<span class="agt-quota-dot" data-level="${otherLvl}"></span>` +
+      `<span class="agt-toolbar-title">${escHtml(other.shortLabel)}</span>` +
+      `</div>` +
+      rightHeadRight +
+      `</div>` +
+      `<div class="agt-quota-col-body">` +
+      `<div class="agt-quota-meters">${otherMeters}</div>` +
+      renderModelFooter(other.models) +
+      `</div>` +
+      `</div>`;
+
+    return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>`;
+  }
+
+  const rightCol =
+    `<div class="agt-quota-col agt-quota-col-right">` +
+    `<div class="agt-quota-col-head">` +
+    `<div class="agt-quota-head-left">` +
+    `<span class="agt-toolbar-title">其他模型池</span>` +
+    `<span class="agt-quota-count">${others.length} 组</span>` +
+    `</div>` +
+    (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+    `</div>` +
+    `<div class="agt-quota-col-body">` +
+    `<div class="agt-quota-pool-stack">${others.map((g) => renderCompactPoolRow(g, nowMs)).join('')}</div>` +
+    `</div>` +
+    `</div>`;
+
+  return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>`;
+}
+
+export function renderCardHtml(
+  groups: QuotaGroup[] | null,
+  activeIdx: number,
+  modelLabel: string,
+  context: ContextSnapshot | null,
+  config: ThemeConfig,
+  lastFetchAt: number,
+  nowMs: number,
+  syncStatus: SyncStatusKind,
+  inlineActions: readonly ResolvedQuickAction[],
+  footerActions: readonly ResolvedQuickAction[],
+  actionUiStates: ReadonlyMap<string, ActionUiState>
+): string {
+  const hasQuota = Boolean(groups && groups.length > 0 && groups[activeIdx]);
+  const ctxHtml = context
+    ? renderContextSection(
+        context,
+        hasQuota,
+        lastFetchAt,
+        nowMs,
+        syncStatus,
+        inlineActions,
+        actionUiStates
+      )
+    : '';
+  const quotaHtml = hasQuota
+    ? renderQuotaSection(
+        groups!,
+        activeIdx,
+        modelLabel,
+        config,
+        !context,
+        lastFetchAt,
+        nowMs,
+        syncStatus
+      )
+    : '';
+  const footerHtml =
+    footerActions.length > 0
+      ? `<div class="agt-act-bar">` +
+        footerActions
+          .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'footer'))
+          .join('') +
+        `</div>`
+      : '';
+  return ctxHtml + quotaHtml + footerHtml;
+}

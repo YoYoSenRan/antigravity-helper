@@ -5,7 +5,7 @@ import type { BootPayload } from '../runtime/index.ts';
 import { APP_META } from '../shared/app-meta.ts';
 import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './cdp-bridge.ts';
 import { createColdStartRelaunchController } from './cdp-relaunch.ts';
-import { ensureConfigFile, loadConfig } from './config-store.ts';
+import { ensureConfigFile, loadConfig, loadI18nOverrides } from './config-store.ts';
 import { removeDaemonPid, stopDaemonByPidFile, writeDaemonPid } from './launcher.ts';
 import { resolvePaths } from './paths.ts';
 
@@ -43,6 +43,7 @@ export async function runDaemonOneShot(options?: {
   const stylesPath = path.join(distDir, 'styles.bundle.css');
   const runtimeJs = readTextSafe(runtimePath);
   const cssText = readTextSafe(stylesPath);
+  const i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
   if (!runtimeJs) {
     throw new Error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
   }
@@ -52,7 +53,7 @@ export async function runDaemonOneShot(options?: {
     config: currentConfig,
     mode: 'inject',
     payload: {
-      boot: { config: currentConfig, cssText } satisfies BootPayload,
+      boot: { config: currentConfig, cssText, i18nOverrides } satisfies BootPayload,
       runtimeJs,
     },
   });
@@ -90,6 +91,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   let runtimeJs = readTextSafe(runtimePath);
   let cssText = readTextSafe(stylesPath);
+  let i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
 
   if (!runtimeJs) {
     console.error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
@@ -108,7 +110,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   const bridge = createCdpBridge({
     getPayload: () => ({
-      boot: { config: currentConfig, cssText } satisfies BootPayload,
+      boot: { config: currentConfig, cssText, i18nOverrides } satisfies BootPayload,
       runtimeJs,
     }),
     getPaths: () => currentPaths,
@@ -140,6 +142,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       currentPaths = resolvePaths(currentConfig);
       runtimeJs = readTextSafe(runtimePath) || runtimeJs;
       cssText = readTextSafe(stylesPath);
+      i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
       log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
       void bridge.reloadAll();
     }, 120);
@@ -165,6 +168,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   watchTarget(runtimePath, 'runtime.bundle.js');
   watchTarget(stylesPath, 'styles.bundle.css');
   watchTarget(currentPaths.configFile, 'config.json');
+  watchTarget(currentPaths.i18nOverrideFile, 'i18n.override.json');
 
   let shuttingDown = false;
   const shutdown = async () => {

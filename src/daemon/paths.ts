@@ -8,6 +8,7 @@ export interface ResolvedPaths {
   home: string;
   configDir: string;
   configFile: string;
+  i18nOverrideFile: string;
   runtimeDir: string;
   backupDir: string;
   stateDir: string;
@@ -123,6 +124,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
   const home = options?.homeDir || os.homedir();
   const configDir = options?.baseDir || path.join(home, meta.homeDirName);
   const configFile = path.join(configDir, 'config.json');
+  const i18nOverrideFile = path.join(configDir, 'i18n.override.json');
   const runtimeDir = path.join(configDir, meta.runtimeDirName);
   const backupDir = path.join(configDir, meta.backupDirName);
   const stateDir = path.join(configDir, meta.stateDirName);
@@ -163,6 +165,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
     home,
     configDir,
     configFile,
+    i18nOverrideFile,
     runtimeDir,
     backupDir,
     stateDir,

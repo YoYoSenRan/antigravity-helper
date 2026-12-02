@@ -11,7 +11,7 @@ import {
   relaunchAntigravitySafely,
   removeCdpLauncher,
 } from '../daemon/cdp-relaunch.ts';
-import { ensureConfigFile, loadConfig, saveConfig } from '../daemon/config-store.ts';
+import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from '../daemon/config-store.ts';
 import {
   installBackgroundService,
   isDaemonRunning,
@@ -135,7 +135,12 @@ async function runDoctor(sourceDistDir: string): Promise<void> {
     `Source bundles: ${sourceDistDir} (${sourceCheck.ok ? `ok, v${sourceCheck.manifest?.version}` : 'incomplete or unverified'})`
   );
   console.log(
-    `Config file:    ${paths.configFile} (${configExists ? 'exists' : 'using defaults'}, autoRelaunch=${config.cdp.autoRelaunch})`
+    `Config file:    ${paths.configFile} (${configExists ? 'exists' : 'using defaults'}, i18n=${config.i18n.enabled}, autoRelaunch=${config.cdp.autoRelaunch})`
+  );
+  const overrideExists = fs.existsSync(paths.i18nOverrideFile);
+  const overrideCount = overrideExists ? Object.keys(loadI18nOverrides(paths.i18nOverrideFile)).length : 0;
+  console.log(
+    `i18n overrides: ${paths.i18nOverrideFile} (${overrideExists ? `${overrideCount} entries` : 'none'})`
   );
   console.log(
     `Service:        ${serviceInstalled ? 'installed' : 'not installed'} (daemon ${
@@ -170,11 +175,15 @@ async function runDoctor(sourceDistDir: string): Promise<void> {
     hints.push(`Upgrade Node.js to >= ${APP_META.minNodeVersion}.`);
   }
   if (!runtimeCheck?.ok) {
-    hints.push(`Run "npx ${APP_META.appId} install" (or "node dist/cli.mjs install") to deploy verified bundles.`);
+    const cliEntry = path.join(sourceDistDir, 'cli.mjs');
+    hints.push(
+      `Run "node ${cliEntry} install" (or "curl -fsSL https://raw.githubusercontent.com/${APP_META.githubOwner}/${APP_META.githubRepo}/main/install.mjs | node") to deploy verified bundles.`
+    );
   }
   if (!cdpReachable && hostProcs.some((p) => !p.hasCdpFlag)) {
+    const installedCli = path.join(paths.runtimeDir, 'cli.mjs');
     hints.push(
-      `Antigravity is running without --remote-debugging-port. Quit and reopen Antigravity once, or run "${APP_META.appId} relaunch" when no chat turn is active.`
+      `Antigravity is running without --remote-debugging-port. Quit and reopen Antigravity once, or run "node ${installedCli} relaunch" when no chat turn is active.`
     );
   }
   if (hints.length > 0) {

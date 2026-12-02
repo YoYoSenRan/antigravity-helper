@@ -2,6 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP_META } from '../shared/app-meta.ts';
 import { DEFAULT_CONFIG, normalizeConfig, type ThemeConfig } from '../shared/config.ts';
+import { normalizeOverrideDict, type I18nDict } from '../shared/i18n.ts';
+
+export function loadI18nOverrides(overrideFile: string): I18nDict {
+  try {
+    if (!fs.existsSync(overrideFile)) return {};
+    const raw = fs.readFileSync(overrideFile, 'utf8');
+    return normalizeOverrideDict(JSON.parse(raw));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`${APP_META.logPrefix} Failed to read ${overrideFile} (${msg}); ignoring overrides.`);
+    return {};
+  }
+}
 
 export function loadConfig(configFile: string): ThemeConfig {
   try {

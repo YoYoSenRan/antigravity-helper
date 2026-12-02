@@ -7,7 +7,8 @@
 1. **输入框底栏上下文与 5h / 7d 额度监控**：在输入框底栏权限按钮左侧嵌入原生风格单胶囊摘要，同步显示当前会话上下文占用率与 5h / 7d 剩余额度，高占用或低余额时自动着色。
 2. **输入框等宽悬浮详情卡片**：悬停展开与输入框左右等宽的详情面板，支持按移出方向收起、点击固定与手动刷新；上方展示当前会话上下文占比、剩余容量及 4 类 Token 构成分段条，下方按模型池数量自动排版，展示倒计时、本地重置时刻与共享模型列表。
 3. **明暗主题自动同步**：支持 `auto`、`light`、`dark` 三种模式，自动跟随客户端与系统深浅色切换，优先继承宿主 CSS 变量并在缺失时回退内置亮暗令牌。
-4. **独立目录部署与无痕清理**：安装后产物复制到 `~/.antigravity-theme/runtime/` 运行，与源码目录解耦；支持 SHA-256 校验在线升级、一键回滚与实时页面清理卸载。
+4. **中文界面本地化与热还原**：默认关闭（按需在配置中开启），内置近两千条实测词条与高频动态句式规则，通过 `MutationObserver` 原地替换主界面文案并自动隔离代码、终端、对话正文与项目/分支名；支持 `~/.antigravity-theme/i18n.override.json` 热重载覆写，关闭开关或卸载时立刻还原英文。
+5. **独立目录部署与无痕清理**：安装后产物复制到 `~/.antigravity-theme/runtime/` 运行，与源码目录解耦；支持 SHA-256 校验在线升级、一键回滚与实时页面清理卸载。
 
 ## 环境要求
 
@@ -19,20 +20,33 @@
 
 ## 快速安装
 
-### 方式一：npm CLI 一键安装（推荐）
+### 方式一：一行命令安装（推荐）
 
-无需克隆仓库或安装 pnpm：
+直接从 GitHub Release 下载预构建产物并校验 SHA-256，无需克隆仓库、无需安装 pnpm、无需本地编译：
 
 ```bash
-npx -y antigravity-theme@latest install
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node
 node ~/.antigravity-theme/runtime/cli.mjs doctor
+```
+
+```powershell
+# Windows PowerShell
+irm https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node
+node "$HOME\.antigravity-theme\runtime\cli.mjs" doctor
+```
+
+如需附加安装参数（如 macOS 独立启动器），在 `node` 后加 `-` 透传：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node - --with-launcher --no-auto-relaunch
 ```
 
 ### 方式二：发给 AI 代理自动安装
 
 将下面提示词发给 Antigravity、Claude Code、Codex 或 Cursor：
 
-> 请参考 `https://github.com/YoYoSenRan/antigravity-theme` 根目录的 `SKILL.md`，优先使用 `npx -y antigravity-theme@latest install`（如未发布则拉取源码构建后执行 `node dist/cli.mjs install`）安装 `antigravity-theme`，运行 `doctor` 验收注入状态，若当前在 Antigravity 内运行请勿强制重启宿主窗口。
+> 请参考 `https://github.com/YoYoSenRan/antigravity-theme` 根目录的 `SKILL.md`，优先通过 `install.mjs` 从 GitHub Release 一键安装 `antigravity-theme`（如网络无法访问 Release 则从源码构建安装），运行 `doctor` 验收注入状态，若当前在 Antigravity 内运行请勿强制重启宿主窗口。
 
 ### 方式三：从源码构建安装
 
@@ -75,9 +89,6 @@ Antigravity `2.33.0+` 默认关闭 `DevToolsActivePort`，需携带 `--remote-de
 node ~/.antigravity-theme/runtime/cli.mjs update --check
 node ~/.antigravity-theme/runtime/cli.mjs update
 
-# 或通过 npm 升级
-npx -y antigravity-theme@latest install
-
 # 回滚到上一个版本
 node ~/.antigravity-theme/runtime/cli.mjs rollback
 
@@ -99,12 +110,15 @@ node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
     "enabled": true,
     "mode": "auto"
   },
-  "quota": {
-    "enabled": true,
-    "showOtherPools": true
+  "i18n": {
+    "enabled": false
   },
-  "actions": {
-    "enabled": true
+  "toolbar": {
+    "enabled": true,
+    "context": true,
+    "quota": true,
+    "showOtherPools": true,
+    "actions": true
   },
   "cdp": {
     "portFile": "",
@@ -116,8 +130,8 @@ node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
 
 1. `enabled`：总开关，设为 `false` 时停止注入并清理页面状态。
 2. `theme.enabled` / `theme.mode`：主题开关与模式，可选 `auto`、`light`、`dark`。
-3. `quota.enabled` / `quota.showOtherPools`：底栏额度监控开关与悬浮卡片是否展示其他模型池。
-4. `actions.enabled`：面板快捷操作开关，默认开启（当前提供上下文区一键压缩 `/compact`，并预留多动作扩展结构）。
+3. `i18n.enabled`：中文界面翻译开关，默认关闭；设为 `true` 后开启，可在 `~/.antigravity-theme/i18n.override.json` 中按 `{ "English": "中文" }` 追加或覆盖词条，保存后自动热重载。
+4. `toolbar`：输入框底栏胶囊与悬浮面板开关，可分别控制 `enabled`、`context`（当前会话上下文）、`quota`（5h / 7d 额度）、`showOtherPools`（其他模型池）与 `actions`（快捷操作，如一键 `/compact`）。
 5. `cdp.portFile` / `cdp.fallbackPort` / `cdp.autoRelaunch`：自定义 `DevToolsActivePort` 路径、回退端口与冷启动自动补参开关。
 
 ## 本地开发命令
@@ -128,19 +142,23 @@ pnpm build               # 打包到 dist/ 并生成 dist/manifest.json
 pnpm test                # 运行单元测试
 pnpm dev                 # 监听源码改动并热重注入
 pnpm doctor              # 诊断环境、安装完整性、服务与 CDP 状态
+pnpm i18n:extract        # 从当前 Antigravity 前端产物执行 AST 抽词与词典 Diff
 pnpm pack:release        # 构建并输出 release/ 发布资产与 .tar.gz 离线包
+pnpm release             # 按提交前缀自动算版本号、校验测试并打 tag 触发 GitHub Release
 ```
 
 ## 目录结构
 
 ```text
 src/
-  shared/     统一应用标识 app-meta.ts、配置归一化、快捷动作注册、上下文与 5h/7d 额度纯逻辑
-  runtime/    注入渲染进程的模块：adapter.ts、action-runner.ts、theme.ts、quota.ts
-  styles/     亮暗主题令牌 themes/、基础样式 base.css 与组件样式 components/quota.css
+  i18n/       内置简体中文静态词典 zh-CN.json
+  shared/     统一应用标识 app-meta.ts、配置归一化 config.ts、i18n.ts、context.ts、quota.ts 与 actions.ts
+  runtime/    注入渲染进程的模块：adapter.ts、action-runner.ts、theme.ts、i18n.ts 与按界面区域组织的 toolbar/
+  styles/     亮暗主题令牌 themes/、基础样式 base.css 与按区域对应的 toolbar.css
   daemon/     路径与节点解析、产物校验部署、冷启动补参、跨平台服务、CDP 桥与在线更新
   cli/        命令行入口（install / update / rollback / uninstall / relaunch / doctor）
-scripts/      构建脚本 build.mjs、发布打包 pack-release.mjs 与开发监听 dev.mjs
+scripts/      构建脚本 build.mjs、离线 AST 抽词 extract-i18n.mjs、发布打包 pack-release.mjs、自动发版 release.mjs 与开发监听 dev.mjs
+install.mjs   零依赖 GitHub Release 一行引导安装脚本
 tests/        基于 node --test 的单元测试
 ```
 

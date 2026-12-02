@@ -320,7 +320,6 @@ export function matchActiveQuotaGroupIndex(groups: QuotaGroup[], modelLabel: str
 
   if (bestIdx >= 0) return bestIdx;
 
-  // Fallback by vendor keyword in group display name
   const lower = rawLabel.toLowerCase();
   if (/gemini/i.test(lower)) {
     const idx = groups.findIndex((g) => /gemini/i.test(g.displayName));

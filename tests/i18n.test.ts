@@ -1,0 +1,412 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { loadI18nOverrides } from '../src/daemon/config-store.ts';
+import { BASE_ZH_CN_DICT, mountI18n } from '../src/runtime/i18n.ts';
+import {
+  createTextTranslator,
+  normalizeOverrideDict,
+} from '../src/shared/i18n.ts';
+import {
+  diffAgainstDictionary,
+  extractUiStringsFromSource,
+} from '../scripts/extract-i18n.mjs';
+
+test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', () => {
+  const entries = Object.entries(BASE_ZH_CN_DICT);
+  assert.ok(entries.length >= 1500, `expected >= 1500 entries, got ${entries.length}`);
+
+  for (const [k, v] of entries) {
+    assert.ok(k.trim().length > 0, 'dictionary key must not be empty');
+    assert.ok(!k.startsWith('_'), `comment key leaked into dictionary: ${k}`);
+    assert.ok(!k.startsWith('/'), `slash command must not be translated: ${k}`);
+    assert.equal(typeof v, 'string');
+    assert.ok(v.trim().length > 0, `empty translation for key: ${k}`);
+  }
+
+  // Composer permission labels should stay compact so they do not crowd the bottom toolbar.
+  assert.equal(BASE_ZH_CN_DICT['Turbo'], '全自动');
+  assert.equal(BASE_ZH_CN_DICT['Auto'], '自动');
+  assert.equal(BASE_ZH_CN_DICT['Strict'], '严格');
+});
+
+test('normalizeOverrideDict filters comment keys, slash commands, and non-strings', () => {
+  assert.deepEqual(normalizeOverrideDict(null), {});
+  assert.deepEqual(normalizeOverrideDict(['a']), {});
+
+  const cleaned = normalizeOverrideDict({
+    _comment: 'ignored',
+    '/compact': '绝不应翻译',
+    '': 'empty key',
+    Settings: '  偏好设置  ',
+    InvalidNum: 123,
+    EmptyVal: '   ',
+  });
+  assert.deepEqual(cleaned, { Settings: '偏好设置' });
+});
+
+test('createTextTranslator handles exact, multi-word case fallback, period fallback, and overrides', () => {
+  const tr = createTextTranslator(
+    {
+      Settings: '系统设置',
+      'New Conversation': '新建对话',
+      'Clear Search': '清除搜索',
+    },
+    {
+      Settings: '自定义设置',
+    }
+  );
+
+  assert.equal(tr.translate('Settings'), '自定义设置');
+  assert.equal(tr.translate('Settings.'), '自定义设置。');
+  assert.equal(tr.translate('New conversation'), '新建对话');
+  assert.equal(tr.translate('Clear search'), '清除搜索');
+  assert.equal(tr.translate('/compact'), null);
+  assert.equal(tr.translate('12345'), null);
+  assert.equal(tr.translate('  New Conversation  '), '  新建对话  ');
+});
+
+test('createTextTranslator translates high-frequency dynamic templates', () => {
+  const tr = createTextTranslator({
+    Auto: '自动',
+    Default: '默认',
+  });
+
+  assert.equal(tr.translate('12m ago'), '12 分钟前');
+  assert.equal(tr.translate('85% left'), '85% 剩余');
+  assert.equal(tr.translate('5h limit, resets in 2h 15m'), '5 小时限额，2 小时 15 分钟后重置');
+  assert.equal(tr.translate('Weekly limit, resets in <1m'), '每周限额，不到 1 分钟后重置');
+  assert.equal(tr.translate('3 files changed'), '3 个文件变更');
+  assert.equal(tr.translate('2/5 steps'), '2/5 步');
+  assert.equal(tr.translate('Thought for 42s'), '已思考 42s');
+  assert.equal(tr.translate('Thinking for 5s'), '正在思考 5s');
+  assert.equal(tr.translate('Worked for 6m'), '已工作 6m');
+  assert.equal(tr.translate('Worked for 12s · 4 updates'), '已工作 12s · 4 条进展');
+  assert.equal(tr.translate('Running for 8s'), '已运行 8s');
+  assert.equal(tr.translate('See all (12)'), '查看全部 (12)');
+  assert.equal(tr.translate('+3 more'), '另外 3 项');
+  assert.equal(tr.translate('Show 3 more subagents'), '显示另外 3 个子智能体');
+  assert.equal(tr.translate('Open Subagent: research'), '打开子智能体：research');
+  assert.equal(tr.translate('More actions for Foo'), 'Foo 的更多操作');
+  assert.equal(tr.translate('Failed to update "my-plugin"'), '更新“my-plugin”失败');
+  assert.equal(tr.translate('Deleted "draft".'), '已删除“draft”。');
+  assert.equal(tr.translate('Unfold lines 10-25'), '展开第 10-25 行');
+  assert.equal(tr.translate('12 lines added, 4 lines removed'), '新增 12 行，删除 4 行');
+  assert.equal(tr.translate('Version 2.37.0'), '版本 2.37.0');
+  assert.equal(tr.translate('Exited with code 1.'), '退出码 1。');
+  assert.equal(tr.translate('Explored 2 files, ran 1 command'), '已探索 2 个文件、已运行 1 条命令');
+  assert.equal(tr.translate('Auto (default)'), '自动（默认）');
+  assert.equal(tr.translate('Voice (experimental)'), 'Voice（实验性）');
+});
+
+test('loadI18nOverrides reads valid files and degrades safely on missing or broken JSON', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-i18n-test-'));
+  try {
+    const missing = path.join(dir, 'i18n.override.json');
+    assert.deepEqual(loadI18nOverrides(missing), {});
+
+    fs.writeFileSync(
+      missing,
+      JSON.stringify({ _note: 'user override', Settings: '偏好设置', '/plan': 'skip' }),
+      'utf8'
+    );
+    assert.deepEqual(loadI18nOverrides(missing), { Settings: '偏好设置' });
+
+    fs.writeFileSync(missing, '{ broken json', 'utf8');
+    assert.deepEqual(loadI18nOverrides(missing), {});
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mountI18n translates UI, respects exclusions and protected aria-labels, and restores cleanly', () => {
+  interface MockEl {
+    nodeType: 1;
+    tagName: string;
+    attrs: Map<string, string>;
+    parentElement: MockEl | null;
+    parentNode: MockEl | null;
+    isConnected: boolean;
+    textContent: string;
+    matchTokens: string[];
+    closest: (sel: string) => MockEl | null;
+    matches: (sel: string) => boolean;
+    getAttribute: (k: string) => string | null;
+    setAttribute: (k: string, v: string) => void;
+    removeAttribute: (k: string) => void;
+    hasAttribute: (k: string) => boolean;
+    querySelectorAll: (sel: string) => MockEl[];
+  }
+
+  interface MockText {
+    nodeType: 3;
+    nodeValue: string;
+    parentElement: MockEl;
+    parentNode: MockEl;
+    isConnected: boolean;
+  }
+
+  const mkEl = (
+    tagName: string,
+    opts?: { attrs?: Record<string, string>; matchTokens?: string[]; parent?: MockEl | null; textContent?: string }
+  ): MockEl => {
+    const attrs = new Map(Object.entries(opts?.attrs ?? {}));
+    const matchTokens = opts?.matchTokens ?? [];
+    const parent = opts?.parent ?? null;
+    const el: MockEl = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      attrs,
+      parentElement: parent,
+      parentNode: parent,
+      isConnected: true,
+      textContent: opts?.textContent ?? '',
+      matchTokens,
+      matches(sel: string) {
+        const parts = sel.split(',').map((s) => s.trim());
+        for (const p of parts) {
+          if (p.toLowerCase() === el.tagName.toLowerCase()) return true;
+          for (const tok of matchTokens) {
+            if (p === tok || p.includes(tok)) return true;
+          }
+        }
+        return false;
+      },
+      closest(sel: string) {
+        if (el.matches(sel)) return el;
+        return parent ? parent.closest(sel) : null;
+      },
+      getAttribute(k: string) {
+        return attrs.has(k) ? attrs.get(k)! : null;
+      },
+      setAttribute(k: string, v: string) {
+        attrs.set(k, String(v));
+      },
+      removeAttribute(k: string) {
+        attrs.delete(k);
+      },
+      hasAttribute(k: string) {
+        return attrs.has(k);
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    return el;
+  };
+
+  const mkText = (text: string, parent: MockEl): MockText => {
+    parent.textContent = text;
+    return {
+      nodeType: 3,
+      nodeValue: text,
+      parentElement: parent,
+      parentNode: parent,
+      isConnected: true,
+    };
+  };
+
+  const normalBtn = mkEl('SPAN');
+  const normalText = mkText('Settings', normalBtn);
+
+  const dialog = mkEl('DIV', { matchTokens: ['[role="dialog"]'] });
+  const planSpan = mkEl('SPAN', { parent: dialog });
+  const planText = mkText('Plan', planSpan);
+
+  const codeBlock = mkEl('CODE');
+  const codeText = mkText('Settings', codeBlock);
+
+  const toolbarCard = mkEl('DIV', { matchTokens: ['#agt-toolbar-card'] });
+  const toolbarText = mkText('Settings', toolbarCard);
+
+  const projectHeader = mkEl('DIV', { matchTokens: ['[data-testid="project-header"]'] });
+  const projectNameText = mkText('Review', projectHeader);
+
+  const normalAriaBtn = mkEl('BUTTON', { attrs: { 'aria-label': 'More options', title: 'Settings' } });
+  const protectedCancelBtn = mkEl('BUTTON', {
+    attrs: { 'aria-label': 'Cancel', title: 'Cancel' },
+    matchTokens: ['[data-testid="input-cancel-button"]'],
+  });
+  const searchInput = mkEl('INPUT', {
+    attrs: { placeholder: 'Search settings', 'aria-label': 'Message input' },
+  });
+
+  const allEls = [
+    normalBtn,
+    dialog,
+    planSpan,
+    codeBlock,
+    toolbarCard,
+    projectHeader,
+    normalAriaBtn,
+    protectedCancelBtn,
+    searchInput,
+  ];
+  const allTexts = [normalText, planText, codeText, toolbarText, projectNameText];
+  const walkSequence: Array<MockEl | MockText> = [
+    normalBtn,
+    normalText,
+    planSpan,
+    planText,
+    codeBlock,
+    codeText,
+    toolbarCard,
+    toolbarText,
+    projectHeader,
+    projectNameText,
+    normalAriaBtn,
+    protectedCancelBtn,
+    searchInput,
+  ];
+
+  const bodyEl = mkEl('BODY');
+  bodyEl.querySelectorAll = () =>
+    allEls.filter(
+      (el) =>
+        el.hasAttribute('data-agt-i18n-orig-title') ||
+        el.hasAttribute('data-agt-i18n-orig-placeholder') ||
+        el.hasAttribute('data-agt-i18n-orig-aria-label')
+    );
+
+  let disconnected = false;
+  class MockMutationObserver {
+    observe() {}
+    disconnect() {
+      disconnected = true;
+    }
+  }
+
+  const prevDoc = globalThis.document;
+  const prevNodeFilter = globalThis.NodeFilter;
+  const prevObserver = globalThis.MutationObserver;
+
+  try {
+    (globalThis as Record<string, unknown>).NodeFilter = {
+      SHOW_ELEMENT: 1,
+      SHOW_TEXT: 4,
+      FILTER_ACCEPT: 1,
+      FILTER_REJECT: 2,
+      FILTER_SKIP: 3,
+    };
+    (globalThis as Record<string, unknown>).MutationObserver = MockMutationObserver;
+    (globalThis as Record<string, unknown>).document = {
+      body: bodyEl,
+      createTreeWalker(_root: unknown, whatToShow: number, filter?: { acceptNode: (n: unknown) => number }) {
+        const list = whatToShow === 4 ? allTexts : walkSequence;
+        let idx = -1;
+        let rejectedParent: MockEl | null = null;
+        return {
+          currentNode: null as unknown,
+          nextNode() {
+            while (idx + 1 < list.length) {
+              idx += 1;
+              const n = list[idx];
+              if (rejectedParent && n.parentElement === rejectedParent) {
+                continue;
+              }
+              rejectedParent = null;
+              if (!filter) {
+                this.currentNode = n;
+                return true;
+              }
+              const verdict = filter.acceptNode(n);
+              if (verdict === 2 && n.nodeType === 1) {
+                rejectedParent = n;
+                continue;
+              }
+              if (verdict === 1) {
+                this.currentNode = n;
+                return true;
+              }
+            }
+            return false;
+          },
+        };
+      },
+    };
+
+    const cleanup = mountI18n({
+      baseDict: {
+        Settings: '系统设置',
+        Plan: '计划',
+        Review: '代码审查',
+        'More options': '更多选项',
+        Cancel: '取消',
+        'Search settings': '搜索设置',
+        'Message input': '消息输入框',
+      },
+    });
+
+    // Translated UI & contextual disambiguation
+    assert.equal(normalText.nodeValue, '系统设置');
+    assert.equal(planText.nodeValue, '方案套餐');
+
+    // Exclusions & dynamic entity protection
+    assert.equal(codeText.nodeValue, 'Settings');
+    assert.equal(toolbarText.nodeValue, 'Settings');
+    assert.equal(projectNameText.nodeValue, 'Review');
+
+    // Attributes & protected aria-label
+    assert.equal(normalAriaBtn.getAttribute('aria-label'), '更多选项');
+    assert.equal(normalAriaBtn.getAttribute('title'), '系统设置');
+    assert.equal(protectedCancelBtn.getAttribute('aria-label'), 'Cancel');
+    assert.equal(protectedCancelBtn.getAttribute('title'), '取消');
+    assert.equal(searchInput.getAttribute('placeholder'), '搜索设置');
+    assert.equal(searchInput.getAttribute('aria-label'), 'Message input');
+
+    // Teardown restores everything cleanly
+    cleanup();
+    assert.equal(disconnected, true);
+    assert.equal(normalText.nodeValue, 'Settings');
+    assert.equal(planText.nodeValue, 'Plan');
+    assert.equal(normalAriaBtn.getAttribute('aria-label'), 'More options');
+    assert.equal(normalAriaBtn.getAttribute('title'), 'Settings');
+    assert.equal(protectedCancelBtn.getAttribute('title'), 'Cancel');
+    assert.equal(searchInput.getAttribute('placeholder'), 'Search settings');
+    assert.equal(normalAriaBtn.hasAttribute('data-agt-i18n-orig-aria-label'), false);
+    assert.equal(searchInput.hasAttribute('data-agt-i18n-orig-placeholder'), false);
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).NodeFilter = prevNodeFilter;
+    (globalThis as Record<string, unknown>).MutationObserver = prevObserver;
+  }
+});
+
+test('extract-i18n AST extractor collects UI slots and templates while filtering styling noise', () => {
+  const sampleJs = `
+    function Panel({ title = "Settings" }) {
+      const menu = [{ label: "New Conversation", description: "Start fresh" }];
+      return F.createElement(
+        "div",
+        { className: "flex items-center gap-2 text-sm bg-muted", "data-testid": "panel-root" },
+        F.createElement("button", { "aria-label": \`More actions for \${name}\`, title: "Copy link" }, "Save"),
+        F.createElement("svg", { d: "M10 10 L20 20 Z", viewBox: "0 0 24 24" })
+      );
+    }
+  `;
+
+  const extracted = extractUiStringsFromSource(sampleJs, { fileName: 'sample.js' });
+  const texts = new Set(extracted.strings.map((s) => s.text));
+  const tpls = new Set(extracted.templates.map((t) => t.template));
+
+  assert.ok(texts.has('Settings'));
+  assert.ok(texts.has('New Conversation'));
+  assert.ok(texts.has('Start fresh'));
+  assert.ok(texts.has('Copy link'));
+  assert.ok(texts.has('Save'));
+  assert.ok(!texts.has('flex items-center gap-2 text-sm bg-muted'));
+  assert.ok(!texts.has('panel-root'));
+  assert.ok(!texts.has('M10 10 L20 20 Z'));
+  assert.ok(tpls.has('More actions for {0}'));
+
+  const diff = diffAgainstDictionary(extracted.strings, {
+    Settings: '系统设置',
+    'Copy Link': '复制链接',
+    LegacyOldKey: '旧文案',
+  });
+  assert.equal(diff.coveredCount, 2); // Settings + Copy link (case-insensitive multi-word match)
+  assert.equal(diff.missingCount, 3);
+  assert.deepEqual(diff.stale, ['LegacyOldKey']);
+});

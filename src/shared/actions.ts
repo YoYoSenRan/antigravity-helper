@@ -1,6 +1,6 @@
-import type { ContextSnapshot } from './context-logic.ts';
+import type { ContextSnapshot } from './context.ts';
 
-export type QuickActionPlacement = 'context-inline' | 'tray-footer';
+export type QuickActionPlacement = 'toolbar-context' | 'toolbar-footer';
 export type QuickActionTone = 'subtle' | 'warn' | 'accent';
 export type QuickActionIcon = 'compact' | 'spark' | 'command';
 
@@ -64,14 +64,14 @@ export function matchSlashOptionText(optionText: string, command: string): boole
 }
 
 /**
- * Built-in quick action registry. New actions appended here with placement 'tray-footer'
- * render automatically in the floating tray footer without changing UI wiring.
+ * Built-in quick action registry. New actions appended here with placement 'toolbar-footer'
+ * render automatically in the floating card footer without changing UI wiring.
  */
 export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
   {
     id: 'compact',
     icon: 'compact',
-    placement: 'context-inline',
+    placement: 'toolbar-context',
     kind: { type: 'slash-command', command: 'compact', mode: 'send' },
     closeOnRun: true,
     isSupported: (env) => env.hasComposer && env.hasEditor,

@@ -6,7 +6,7 @@ import {
   computeModelUsageContextTokens,
   formatTokenCount,
   parseContextSnapshot,
-} from '../src/shared/context-logic.ts';
+} from '../src/shared/context.ts';
 
 test('classifyContextLevel applies 70% warn and 85% low thresholds', () => {
   assert.equal(classifyContextLevel(0), 'ok');

@@ -6,12 +6,15 @@ export interface ThemeConfig {
     enabled: boolean;
     mode: ThemeMode;
   };
-  quota: {
+  i18n: {
     enabled: boolean;
-    showOtherPools: boolean;
   };
-  actions: {
+  toolbar: {
     enabled: boolean;
+    context: boolean;
+    quota: boolean;
+    showOtherPools: boolean;
+    actions: boolean;
   };
   cdp: {
     portFile: string;
@@ -26,12 +29,15 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     enabled: true,
     mode: 'auto',
   },
-  quota: {
-    enabled: true,
-    showOtherPools: true,
+  i18n: {
+    enabled: false,
   },
-  actions: {
+  toolbar: {
     enabled: true,
+    context: true,
+    quota: true,
+    showOtherPools: true,
+    actions: true,
   },
   cdp: {
     portFile: '',
@@ -52,8 +58,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function normalizeConfig(raw: unknown): ThemeConfig {
   const obj = isRecord(raw) ? raw : {};
   const rawTheme = isRecord(obj.theme) ? obj.theme : {};
-  const rawQuota = isRecord(obj.quota) ? obj.quota : {};
-  const rawActions = isRecord(obj.actions) ? obj.actions : {};
+  const rawI18n = isRecord(obj.i18n) ? obj.i18n : {};
+  const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
@@ -74,16 +80,28 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
       enabled: typeof rawTheme.enabled === 'boolean' ? rawTheme.enabled : DEFAULT_CONFIG.theme.enabled,
       mode,
     },
-    quota: {
-      enabled: typeof rawQuota.enabled === 'boolean' ? rawQuota.enabled : DEFAULT_CONFIG.quota.enabled,
-      showOtherPools:
-        typeof rawQuota.showOtherPools === 'boolean'
-          ? rawQuota.showOtherPools
-          : DEFAULT_CONFIG.quota.showOtherPools,
+    i18n: {
+      enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
     },
-    actions: {
+    toolbar: {
       enabled:
-        typeof rawActions.enabled === 'boolean' ? rawActions.enabled : DEFAULT_CONFIG.actions.enabled,
+        typeof rawToolbar.enabled === 'boolean'
+          ? rawToolbar.enabled
+          : DEFAULT_CONFIG.toolbar.enabled,
+      context:
+        typeof rawToolbar.context === 'boolean'
+          ? rawToolbar.context
+          : DEFAULT_CONFIG.toolbar.context,
+      quota:
+        typeof rawToolbar.quota === 'boolean' ? rawToolbar.quota : DEFAULT_CONFIG.toolbar.quota,
+      showOtherPools:
+        typeof rawToolbar.showOtherPools === 'boolean'
+          ? rawToolbar.showOtherPools
+          : DEFAULT_CONFIG.toolbar.showOtherPools,
+      actions:
+        typeof rawToolbar.actions === 'boolean'
+          ? rawToolbar.actions
+          : DEFAULT_CONFIG.toolbar.actions,
     },
     cdp: {
       portFile,

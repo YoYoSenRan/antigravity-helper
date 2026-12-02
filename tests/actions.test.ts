@@ -8,7 +8,7 @@ import {
   type QuickActionDef,
   type QuickActionEnv,
 } from '../src/shared/actions.ts';
-import type { ContextSnapshot } from '../src/shared/context-logic.ts';
+import type { ContextSnapshot } from '../src/shared/context.ts';
 
 function makeContext(overrides: Partial<ContextSnapshot> = {}): ContextSnapshot {
   const pct = overrides.pct ?? 42;
@@ -47,18 +47,18 @@ test('matchSlashOptionText matches exact slash command prefix without false posi
 
 test('compact action hides cleanly when unsupported, missing context, or freshly compacted', () => {
   assert.equal(
-    resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ hasEditor: false }), 'context-inline').length,
+    resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ hasEditor: false }), 'toolbar-context').length,
     0
   );
   assert.equal(
-    resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ context: null }), 'context-inline').length,
+    resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ context: null }), 'toolbar-context').length,
     0
   );
   assert.equal(
     resolveQuickActions(
       BUILTIN_ACTIONS,
       makeEnv({ context: makeContext({ pct: 18, compacted: true }) }),
-      'context-inline'
+      'toolbar-context'
     ).length,
     0
   );
@@ -66,7 +66,7 @@ test('compact action hides cleanly when unsupported, missing context, or freshly
   const highAfterCompact = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ context: makeContext({ pct: 76, compacted: true }) }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(highAfterCompact.length, 1);
   assert.equal(highAfterCompact[0].state.enabled, true);
@@ -77,7 +77,7 @@ test('compact action enforces running and draft guards and scales tone with usag
   const running = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ isRunning: true }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(running[0].state.enabled, false);
   assert.match(running[0].state.title, /生成中/);
@@ -85,7 +85,7 @@ test('compact action enforces running and draft guards and scales tone with usag
   const draft = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ hasDraft: true }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(draft[0].state.enabled, false);
   assert.match(draft[0].state.title, /未发内容/);
@@ -93,7 +93,7 @@ test('compact action enforces running and draft guards and scales tone with usag
   const lowUsage = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ context: makeContext({ pct: LOW_CONTEXT_CONFIRM_THRESHOLD_PCT - 5 }) }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(lowUsage[0].state.enabled, true);
   assert.equal(lowUsage[0].state.confirmRequired, true);
@@ -102,7 +102,7 @@ test('compact action enforces running and draft guards and scales tone with usag
   const warnUsage = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ context: makeContext({ pct: 74 }) }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(warnUsage[0].state.tone, 'warn');
   assert.equal(warnUsage[0].state.label, '压缩上下文');
@@ -111,15 +111,15 @@ test('compact action enforces running and draft guards and scales tone with usag
   const highUsage = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ context: makeContext({ pct: 88 }) }),
-    'context-inline'
+    'toolbar-context'
   );
   assert.equal(highUsage[0].state.tone, 'accent');
   assert.equal(highUsage[0].state.confirmRequired, undefined);
 });
 
-test('resolveQuickActions separates placements and supports extensible tray-footer actions', () => {
+test('resolveQuickActions separates placements and supports extensible toolbar-footer actions', () => {
   assert.equal(
-    resolveQuickActions(BUILTIN_ACTIONS, makeEnv(), 'tray-footer').length,
+    resolveQuickActions(BUILTIN_ACTIONS, makeEnv(), 'toolbar-footer').length,
     0
   );
 
@@ -128,7 +128,7 @@ test('resolveQuickActions separates placements and supports extensible tray-foot
     {
       id: 'new-chat',
       icon: 'spark',
-      placement: 'tray-footer',
+      placement: 'toolbar-footer',
       kind: { type: 'dom-click', selectors: ['[data-testid="new-conversation-button"]'] },
       closeOnRun: true,
       isSupported: (env) => env.hasDomTarget(['[data-testid="new-conversation-button"]']),
@@ -142,14 +142,14 @@ test('resolveQuickActions separates placements and supports extensible tray-foot
     },
   ];
 
-  const footerOn = resolveQuickActions(customRegistry, makeEnv(), 'tray-footer');
+  const footerOn = resolveQuickActions(customRegistry, makeEnv(), 'toolbar-footer');
   assert.equal(footerOn.length, 1);
   assert.equal(footerOn[0].def.id, 'new-chat');
 
   const footerUnsupported = resolveQuickActions(
     customRegistry,
     makeEnv({ hasDomTarget: () => false }),
-    'tray-footer'
+    'toolbar-footer'
   );
   assert.equal(footerUnsupported.length, 0);
 });

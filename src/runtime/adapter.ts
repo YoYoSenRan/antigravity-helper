@@ -1,5 +1,5 @@
-import { parseContextSnapshot, type ContextSnapshot } from '../shared/context-logic.ts';
-import { cleanModelLabel } from '../shared/quota-logic.ts';
+import { parseContextSnapshot, type ContextSnapshot } from '../shared/context.ts';
+import { cleanModelLabel } from '../shared/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -37,7 +37,7 @@ export interface AgentStateManager {
   peek(conversationId: string): AgentStateProvider | null | undefined;
 }
 
-export interface ComposerQuotaMount {
+export interface ToolbarMount {
   anchor: HTMLElement;
   parent: HTMLElement;
   composerBox: HTMLElement | null;
@@ -47,7 +47,7 @@ export interface ComposerQuotaMount {
  * Finds the active composer's permissions trigger (left insertion anchor) and enclosing input box.
  * Prioritizes the focused pane / URL-matched conversation when multiple split panes are visible.
  */
-export function findComposerQuotaMount(): ComposerQuotaMount | null {
+export function findToolbarMount(): ToolbarMount | null {
   try {
     const triggers = Array.from(
       document.querySelectorAll<HTMLElement>(SELECTORS.permissionsTrigger)
