@@ -1,16 +1,41 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { APP_META, type AppIdentity } from '../shared/app-meta.ts';
 import type { ThemeConfig } from '../shared/config.ts';
 
 export interface ResolvedPaths {
   home: string;
   configDir: string;
   configFile: string;
+  runtimeDir: string;
+  backupDir: string;
+  stateDir: string;
+  pidFile: string;
+  relaunchGuardFile: string;
+  conversationsDir: string;
   defaultPortFile: string;
   portFile: string;
   argvFile: string;
   launchAgentPlist: string;
+  linuxServiceFile: string;
+  winVbsFile: string;
+  macLauncherApp: string;
   logFile: string;
+}
+
+export interface ResolvePathOptions {
+  homeDir?: string;
+  baseDir?: string;
+  platform?: NodeJS.Platform;
+  meta?: AppIdentity;
+}
+
+export interface NodeExecResolution {
+  nodePath: string;
+  isVersionManager: boolean;
+  managerName: string | null;
+  warning: string | null;
 }
 
 /**
@@ -23,13 +48,90 @@ export function parsePortFileContent(content: string): number | null {
   return port;
 }
 
-export function resolvePaths(config?: ThemeConfig): ResolvedPaths {
-  const home = os.homedir();
-  const configDir = path.join(home, '.antigravity-theme');
+export function parseSemverTuple(raw: string): [number, number, number] | null {
+  const m = String(raw || '')
+    .trim()
+    .replace(/^v/i, '')
+    .match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+export function isNodeVersionSupported(
+  currentVersion = process.versions.node,
+  minVersion = APP_META.minNodeVersion
+): boolean {
+  const cur = parseSemverTuple(currentVersion);
+  const min = parseSemverTuple(minVersion);
+  if (!cur || !min) return false;
+  return compareSemver(currentVersion, minVersion) >= 0;
+}
+
+/**
+ * Resolves a stable Node executable path for background services (normalizes Homebrew symlinks
+ * on macOS and detects version-manager paths like nvm/fnm/volta that can break after Node upgrades).
+ */
+export function resolveStableNodeExecPath(
+  execPath = process.execPath,
+  platform: NodeJS.Platform = process.platform
+): NodeExecResolution {
+  let nodePath = execPath;
+  if (platform === 'darwin') {
+    try {
+      const realCurrent = fs.realpathSync(execPath);
+      for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) {
+        if (fs.existsSync(candidate) && fs.realpathSync(candidate) === realCurrent) {
+          nodePath = candidate;
+          break;
+        }
+      }
+    } catch {
+      // Fall back to execPath if realpath lookup fails.
+    }
+  }
+
+  const managerMatch = nodePath.match(/[\\/](?:\.(nvm|fnm|volta|asdf|mise)|fnm_multishells)[\\/]/i);
+  const managerName = managerMatch
+    ? (managerMatch[1] || 'fnm').toLowerCase()
+    : null;
+  const isVersionManager = managerName !== null;
+  const warning = isVersionManager
+    ? `Node executable is managed by ${managerName} (${nodePath}); after switching or removing this Node version, rerun "${APP_META.appId} install" to refresh the background service.`
+    : null;
+
+  return {
+    nodePath,
+    isVersionManager,
+    managerName,
+    warning,
+  };
+}
+
+export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions): ResolvedPaths {
+  const meta = options?.meta ?? APP_META;
+  const platform = options?.platform ?? process.platform;
+  const home = options?.homeDir || os.homedir();
+  const configDir = options?.baseDir || path.join(home, meta.homeDirName);
   const configFile = path.join(configDir, 'config.json');
+  const runtimeDir = path.join(configDir, meta.runtimeDirName);
+  const backupDir = path.join(configDir, meta.backupDirName);
+  const stateDir = path.join(configDir, meta.stateDirName);
+  const pidFile = path.join(stateDir, 'daemon.pid');
+  const relaunchGuardFile = path.join(stateDir, 'relaunch-guard.json');
+  const conversationsDir = path.join(home, '.gemini', 'antigravity', 'conversations');
 
   let defaultPortFile: string;
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     defaultPortFile = path.join(
       home,
       'Library',
@@ -37,7 +139,7 @@ export function resolvePaths(config?: ThemeConfig): ResolvedPaths {
       'Antigravity',
       'DevToolsActivePort'
     );
-  } else if (process.platform === 'win32') {
+  } else if (platform === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     defaultPortFile = path.join(appData, 'Antigravity', 'DevToolsActivePort');
   } else {
@@ -48,25 +150,32 @@ export function resolvePaths(config?: ThemeConfig): ResolvedPaths {
   const customPortFile = config?.cdp.portFile.trim() || '';
   const portFile = customPortFile || defaultPortFile;
   const argvFile = path.join(home, '.antigravity', 'argv.json');
-  const launchAgentPlist = path.join(
-    home,
-    'Library',
-    'LaunchAgents',
-    'com.antigravity-theme.daemon.plist'
-  );
+  const launchAgentPlist = path.join(home, 'Library', 'LaunchAgents', meta.launchAgentPlistName);
+  const linuxServiceFile = path.join(home, '.config', 'systemd', 'user', meta.linuxServiceName);
+  const winVbsFile = path.join(runtimeDir, meta.winVbsName);
+  const macLauncherApp = path.join(home, 'Applications', meta.macLauncherAppName);
   const logFile =
-    process.platform === 'darwin'
-      ? path.join(home, 'Library', 'Logs', 'antigravity-theme.log')
+    platform === 'darwin'
+      ? path.join(home, 'Library', 'Logs', meta.macLogFileName)
       : path.join(configDir, 'daemon.log');
 
   return {
     home,
     configDir,
     configFile,
+    runtimeDir,
+    backupDir,
+    stateDir,
+    pidFile,
+    relaunchGuardFile,
+    conversationsDir,
     defaultPortFile,
     portFile,
     argvFile,
     launchAgentPlist,
+    linuxServiceFile,
+    winVbsFile,
+    macLauncherApp,
     logFile,
   };
 }

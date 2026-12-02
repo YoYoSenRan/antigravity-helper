@@ -1,8 +1,11 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP_META, type AppIdentity } from '../shared/app-meta.ts';
+import { isPidAlive, relaunchAntigravitySafely, sleepSync } from './cdp-relaunch.ts';
+import { resolvePaths, resolveStableNodeExecPath, type ResolvedPaths } from './paths.ts';
 
-export const LAUNCH_AGENT_LABEL = 'com.antigravity-theme.daemon';
+export const LAUNCH_AGENT_LABEL = APP_META.launchAgentLabel;
 
 export interface PlistParams {
   label: string;
@@ -10,6 +13,22 @@ export interface PlistParams {
   daemonPath: string;
   logPath: string;
   cwd: string;
+}
+
+export interface SystemdUnitParams {
+  description: string;
+  nodePath: string;
+  daemonPath: string;
+  cwd: string;
+}
+
+export interface ServiceInstallResult {
+  platform: NodeJS.Platform;
+  method: 'launchd' | 'systemd-user' | 'schtasks' | 'registry-run' | 'detached' | 'unsupported';
+  serviceFile: string | null;
+  nodePath: string;
+  nodeWarning: string | null;
+  restartedInPlace: boolean;
 }
 
 function escXml(value: string): string {
@@ -38,10 +57,17 @@ export function generateLaunchAgentPlist(params: PlistParams): string {
   </array>
   <key>WorkingDirectory</key>
   <string>${escXml(params.cwd)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
   <key>StandardOutPath</key>
   <string>${escXml(params.logPath)}</string>
   <key>StandardErrorPath</key>
@@ -49,6 +75,28 @@ export function generateLaunchAgentPlist(params: PlistParams): string {
 </dict>
 </plist>
 `;
+}
+
+export function generateSystemdUserUnit(params: SystemdUnitParams): string {
+  return `[Unit]
+Description=${params.description}
+After=default.target
+
+[Service]
+WorkingDirectory=${params.cwd}
+ExecStart="${params.nodePath}" "${params.daemonPath}"
+Restart=always
+RestartSec=3
+KillMode=process
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+export function generateWindowsVbsLauncher(nodePath: string, daemonPath: string): string {
+  const cmd = `""${nodePath}"" ""${daemonPath}""`;
+  return `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
 }
 
 export async function probeCdpVersion(
@@ -68,7 +116,77 @@ export async function probeCdpVersion(
   }
 }
 
-export function installLaunchAgent(plistPath: string, params: PlistParams): void {
+export function readDaemonPid(pidFile: string): number | null {
+  try {
+    if (!fs.existsSync(pidFile)) return null;
+    const pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeDaemonPid(pidFile: string, pid = process.pid): void {
+  fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+  fs.writeFileSync(pidFile, `${pid}\n`, 'utf8');
+}
+
+export function removeDaemonPid(pidFile: string, expectedPid?: number): void {
+  try {
+    if (!fs.existsSync(pidFile)) return;
+    if (expectedPid !== undefined) {
+      const current = readDaemonPid(pidFile);
+      if (current !== null && current !== expectedPid) return;
+    }
+    fs.unlinkSync(pidFile);
+  } catch {
+    // Ignore pid cleanup failures.
+  }
+}
+
+export function isDaemonRunning(pidFile: string): { running: boolean; pid: number | null } {
+  const pid = readDaemonPid(pidFile);
+  if (pid === null) return { running: false, pid: null };
+  if (!isPidAlive(pid)) return { running: false, pid };
+  return { running: true, pid };
+}
+
+export function stopDaemonByPidFile(pidFile: string, excludePid = process.pid): boolean {
+  const pid = readDaemonPid(pidFile);
+  if (pid === null || pid === excludePid) return false;
+  if (!isPidAlive(pid)) {
+    removeDaemonPid(pidFile, pid);
+    return false;
+  }
+
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    // Ignore already stopped process.
+  }
+  for (let i = 0; i < 20 && isPidAlive(pid); i += 1) {
+    sleepSync(100);
+  }
+  if (isPidAlive(pid)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignore kill errors.
+    }
+    for (let i = 0; i < 10 && isPidAlive(pid); i += 1) {
+      sleepSync(80);
+    }
+  }
+  removeDaemonPid(pidFile, pid);
+  return true;
+}
+
+function isMacLaunchAgentLoaded(uid: number, label: string): boolean {
+  const res = spawnSync('launchctl', ['print', `gui/${uid}/${label}`], { stdio: 'ignore' });
+  return res.status === 0;
+}
+
+export function installLaunchAgent(plistPath: string, params: PlistParams): boolean {
   if (process.platform !== 'darwin') {
     throw new Error('launchd service installation is only supported on macOS');
   }
@@ -77,13 +195,28 @@ export function installLaunchAgent(plistPath: string, params: PlistParams): void
   fs.writeFileSync(plistPath, generateLaunchAgentPlist(params), 'utf8');
 
   const uid = process.getuid?.();
-  if (uid === undefined) return;
+  if (uid === undefined) return false;
+
+  const runningInsideSelf = String(process.env.XPC_SERVICE_NAME || '').trim() === params.label;
+  if (runningInsideSelf && isMacLaunchAgentLoaded(uid, params.label)) {
+    const kick = spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`], {
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+    if (kick.status === 0) return true;
+  }
+
   try {
     execFileSync('launchctl', ['bootout', `gui/${uid}`, plistPath], { stdio: 'ignore' });
   } catch {
     // Ignore if not previously loaded.
   }
   execFileSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'inherit' });
+  spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`], {
+    stdio: 'ignore',
+    timeout: 5000,
+  });
+  return false;
 }
 
 export function uninstallLaunchAgent(plistPath: string): void {
@@ -103,17 +236,223 @@ export function uninstallLaunchAgent(plistPath: string): void {
   }
 }
 
-export function relaunchAntigravityWithDebugPort(port = 0): void {
-  if (process.platform !== 'darwin') {
-    throw new Error('relaunch helper currently targets macOS Antigravity.app');
+export function installBackgroundService(
+  paths: ResolvedPaths,
+  options?: { daemonPath?: string; cwd?: string; meta?: AppIdentity }
+): ServiceInstallResult {
+  const meta = options?.meta ?? APP_META;
+  const daemonPath = options?.daemonPath || path.join(paths.runtimeDir, 'daemon.mjs');
+  const cwd = options?.cwd || paths.runtimeDir;
+  const nodeInfo = resolveStableNodeExecPath();
+  const platform = process.platform;
+
+  if (platform === 'darwin') {
+    const restartedInPlace = installLaunchAgent(paths.launchAgentPlist, {
+      label: meta.launchAgentLabel,
+      nodePath: nodeInfo.nodePath,
+      daemonPath,
+      logPath: paths.logFile,
+      cwd,
+    });
+    return {
+      platform,
+      method: 'launchd',
+      serviceFile: paths.launchAgentPlist,
+      nodePath: nodeInfo.nodePath,
+      nodeWarning: nodeInfo.warning,
+      restartedInPlace,
+    };
   }
-  const appPath = '/Applications/Antigravity.app';
-  if (!fs.existsSync(appPath)) {
-    throw new Error(`Antigravity.app not found at ${appPath}`);
+
+  if (platform === 'linux') {
+    fs.mkdirSync(path.dirname(paths.linuxServiceFile), { recursive: true });
+    fs.writeFileSync(
+      paths.linuxServiceFile,
+      generateSystemdUserUnit({
+        description: `${meta.displayName} CDP Daemon`,
+        nodePath: nodeInfo.nodePath,
+        daemonPath,
+        cwd,
+      }),
+      'utf8'
+    );
+    spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' });
+    const enableRes = spawnSync(
+      'systemctl',
+      ['--user', 'enable', '--now', meta.linuxServiceName],
+      { stdio: 'ignore' }
+    );
+    if (enableRes.status === 0) {
+      spawnSync('systemctl', ['--user', 'restart', meta.linuxServiceName], { stdio: 'ignore' });
+      return {
+        platform,
+        method: 'systemd-user',
+        serviceFile: paths.linuxServiceFile,
+        nodePath: nodeInfo.nodePath,
+        nodeWarning: nodeInfo.warning,
+        restartedInPlace: false,
+      };
+    }
+
+    stopDaemonByPidFile(paths.pidFile);
+    const child = spawn(nodeInfo.nodePath, [daemonPath], {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    return {
+      platform,
+      method: 'detached',
+      serviceFile: paths.linuxServiceFile,
+      nodePath: nodeInfo.nodePath,
+      nodeWarning: nodeInfo.warning,
+      restartedInPlace: false,
+    };
   }
-  const child = spawn('open', ['-n', '-a', appPath, '--args', `--remote-debugging-port=${port}`], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
+
+  if (platform === 'win32') {
+    stopDaemonByPidFile(paths.pidFile);
+    fs.mkdirSync(path.dirname(paths.winVbsFile), { recursive: true });
+    fs.writeFileSync(
+      paths.winVbsFile,
+      generateWindowsVbsLauncher(nodeInfo.nodePath, daemonPath),
+      'utf16le'
+    );
+
+    const createRes = spawnSync(
+      'schtasks',
+      [
+        '/Create',
+        '/TN',
+        meta.winTaskName,
+        '/SC',
+        'ONLOGON',
+        '/TR',
+        `wscript.exe //B //NoLogo "${paths.winVbsFile}"`,
+        '/F',
+      ],
+      { stdio: 'ignore', windowsHide: true }
+    );
+
+    let method: ServiceInstallResult['method'] = 'detached';
+    let started = false;
+    if (createRes.status === 0) {
+      method = 'schtasks';
+      const runRes = spawnSync('schtasks', ['/Run', '/TN', meta.winTaskName], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      started = runRes.status === 0;
+    } else {
+      const regRes = spawnSync(
+        'reg',
+        [
+          'add',
+          'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+          '/v',
+          meta.winTaskName,
+          '/t',
+          'REG_SZ',
+          '/d',
+          `wscript.exe //B //NoLogo "${paths.winVbsFile}"`,
+          '/f',
+        ],
+        { stdio: 'ignore', windowsHide: true }
+      );
+      if (regRes.status === 0) method = 'registry-run';
+    }
+
+    if (!started) {
+      const child = spawn(nodeInfo.nodePath, [daemonPath], {
+        cwd,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    }
+
+    return {
+      platform,
+      method,
+      serviceFile: paths.winVbsFile,
+      nodePath: nodeInfo.nodePath,
+      nodeWarning: nodeInfo.warning,
+      restartedInPlace: false,
+    };
+  }
+
+  return {
+    platform,
+    method: 'unsupported',
+    serviceFile: null,
+    nodePath: nodeInfo.nodePath,
+    nodeWarning: nodeInfo.warning,
+    restartedInPlace: false,
+  };
+}
+
+export function isServiceInstalled(paths: ResolvedPaths): boolean {
+  if (process.platform === 'darwin') return fs.existsSync(paths.launchAgentPlist);
+  if (process.platform === 'linux') return fs.existsSync(paths.linuxServiceFile);
+  if (process.platform === 'win32') return fs.existsSync(paths.winVbsFile);
+  return false;
+}
+
+export function restartBackgroundService(
+  paths: ResolvedPaths,
+  options?: { daemonPath?: string; cwd?: string; meta?: AppIdentity }
+): ServiceInstallResult | null {
+  if (!isServiceInstalled(paths)) return null;
+  return installBackgroundService(paths, options);
+}
+
+export function uninstallBackgroundService(
+  paths: ResolvedPaths,
+  meta: AppIdentity = APP_META
+): void {
+  if (process.platform === 'darwin') {
+    uninstallLaunchAgent(paths.launchAgentPlist);
+  } else if (process.platform === 'linux') {
+    spawnSync('systemctl', ['--user', 'disable', '--now', meta.linuxServiceName], {
+      stdio: 'ignore',
+    });
+    if (fs.existsSync(paths.linuxServiceFile)) {
+      fs.unlinkSync(paths.linuxServiceFile);
+    }
+    spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' });
+  } else if (process.platform === 'win32') {
+    spawnSync('schtasks', ['/End', '/TN', meta.winTaskName], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    spawnSync('schtasks', ['/Delete', '/TN', meta.winTaskName, '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    spawnSync(
+      'reg',
+      [
+        'delete',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+        '/v',
+        meta.winTaskName,
+        '/f',
+      ],
+      { stdio: 'ignore', windowsHide: true }
+    );
+    if (fs.existsSync(paths.winVbsFile)) {
+      fs.unlinkSync(paths.winVbsFile);
+    }
+  }
+
+  stopDaemonByPidFile(paths.pidFile);
+}
+
+export function relaunchAntigravityWithDebugPort(port = 0, force = false): void {
+  const result = relaunchAntigravitySafely({ paths: resolvePaths(), port, force });
+  if (!result.ok) {
+    throw new Error(result.error || 'Failed to relaunch Antigravity');
+  }
 }

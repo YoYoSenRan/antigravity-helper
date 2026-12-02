@@ -1,5 +1,4 @@
 export type ThemeMode = 'auto' | 'light' | 'dark';
-export type QuotaStyle = 'segments' | 'bar' | 'compact';
 
 export interface ThemeConfig {
   enabled: boolean;
@@ -9,12 +8,15 @@ export interface ThemeConfig {
   };
   quota: {
     enabled: boolean;
-    style: QuotaStyle;
     showOtherPools: boolean;
+  };
+  actions: {
+    enabled: boolean;
   };
   cdp: {
     portFile: string;
     fallbackPort: number;
+    autoRelaunch: boolean;
   };
 }
 
@@ -26,17 +28,19 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   },
   quota: {
     enabled: true,
-    style: 'segments',
     showOtherPools: true,
+  },
+  actions: {
+    enabled: true,
   },
   cdp: {
     portFile: '',
     fallbackPort: 9222,
+    autoRelaunch: true,
   },
 };
 
 const VALID_THEME_MODES: ReadonlySet<string> = new Set(['auto', 'light', 'dark']);
-const VALID_QUOTA_STYLES: ReadonlySet<string> = new Set(['segments', 'bar', 'compact']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -49,15 +53,11 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const obj = isRecord(raw) ? raw : {};
   const rawTheme = isRecord(obj.theme) ? obj.theme : {};
   const rawQuota = isRecord(obj.quota) ? obj.quota : {};
+  const rawActions = isRecord(obj.actions) ? obj.actions : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
   const mode: ThemeMode = VALID_THEME_MODES.has(rawMode) ? (rawMode as ThemeMode) : DEFAULT_CONFIG.theme.mode;
-
-  const rawStyle = typeof rawQuota.style === 'string' ? rawQuota.style.trim().toLowerCase() : '';
-  const style: QuotaStyle = VALID_QUOTA_STYLES.has(rawStyle)
-    ? (rawStyle as QuotaStyle)
-    : DEFAULT_CONFIG.quota.style;
 
   const rawPort = Number(rawCdp.fallbackPort);
   const fallbackPort =
@@ -76,15 +76,22 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     },
     quota: {
       enabled: typeof rawQuota.enabled === 'boolean' ? rawQuota.enabled : DEFAULT_CONFIG.quota.enabled,
-      style,
       showOtherPools:
         typeof rawQuota.showOtherPools === 'boolean'
           ? rawQuota.showOtherPools
           : DEFAULT_CONFIG.quota.showOtherPools,
     },
+    actions: {
+      enabled:
+        typeof rawActions.enabled === 'boolean' ? rawActions.enabled : DEFAULT_CONFIG.actions.enabled,
+    },
     cdp: {
       portFile,
       fallbackPort,
+      autoRelaunch:
+        typeof rawCdp.autoRelaunch === 'boolean'
+          ? rawCdp.autoRelaunch
+          : DEFAULT_CONFIG.cdp.autoRelaunch,
     },
   };
 }

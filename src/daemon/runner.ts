@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BootPayload } from '../runtime/index.ts';
-import { createCdpBridge } from './cdp-bridge.ts';
+import { APP_META } from '../shared/app-meta.ts';
+import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './cdp-bridge.ts';
+import { createColdStartRelaunchController } from './cdp-relaunch.ts';
 import { ensureConfigFile, loadConfig } from './config-store.ts';
+import { removeDaemonPid, stopDaemonByPidFile, writeDaemonPid } from './launcher.ts';
 import { resolvePaths } from './paths.ts';
 
 function readTextSafe(filePath: string): string {
@@ -14,8 +17,70 @@ function readTextSafe(filePath: string): string {
   }
 }
 
-export function startDaemon(): void {
-  const distDir = path.dirname(fileURLToPath(import.meta.url));
+export interface StartDaemonOptions {
+  once?: boolean;
+  cleanupOnly?: boolean;
+  distDir?: string;
+}
+
+export async function runDaemonOneShot(options?: {
+  cleanupOnly?: boolean;
+  distDir?: string;
+}): Promise<CdpOneShotResult> {
+  const distDir = options?.distDir || path.dirname(fileURLToPath(import.meta.url));
+  const currentConfig = loadConfig(resolvePaths().configFile);
+  const currentPaths = resolvePaths(currentConfig);
+
+  if (options?.cleanupOnly) {
+    return runCdpOneShot({
+      paths: currentPaths,
+      config: currentConfig,
+      mode: 'cleanup',
+    });
+  }
+
+  const runtimePath = path.join(distDir, 'runtime.bundle.js');
+  const stylesPath = path.join(distDir, 'styles.bundle.css');
+  const runtimeJs = readTextSafe(runtimePath);
+  const cssText = readTextSafe(stylesPath);
+  if (!runtimeJs) {
+    throw new Error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
+  }
+
+  return runCdpOneShot({
+    paths: currentPaths,
+    config: currentConfig,
+    mode: 'inject',
+    payload: {
+      boot: { config: currentConfig, cssText } satisfies BootPayload,
+      runtimeJs,
+    },
+  });
+}
+
+export function startDaemon(options?: StartDaemonOptions): void {
+  const distDir = options?.distDir || path.dirname(fileURLToPath(import.meta.url));
+
+  if (options?.cleanupOnly || options?.once) {
+    void runDaemonOneShot({ cleanupOnly: options.cleanupOnly, distDir })
+      .then((res) => {
+        if (options.cleanupOnly) {
+          console.log(
+            `${APP_META.logPrefix} Cleanup complete (reachable=${res.reachable}, cleaned=${res.affectedCount}/${res.targetCount})`
+          );
+        } else {
+          console.log(
+            `${APP_META.logPrefix} One-shot inject complete (reachable=${res.reachable}, injected=${res.affectedCount}/${res.targetCount})`
+          );
+        }
+      })
+      .catch((err) => {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      });
+    return;
+  }
+
   const runtimePath = path.join(distDir, 'runtime.bundle.js');
   const stylesPath = path.join(distDir, 'styles.bundle.css');
 
@@ -27,14 +92,19 @@ export function startDaemon(): void {
   let cssText = readTextSafe(stylesPath);
 
   if (!runtimeJs) {
-    console.error(`[antigravity-theme] Missing ${runtimePath}. Run "pnpm build" first.`);
+    console.error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
     process.exit(1);
   }
 
   const log = (msg: string) => {
     const ts = new Date().toISOString();
-    console.log(`[${ts}] ${msg}`);
+    console.log(`[${ts}] ${APP_META.logPrefix} ${msg}`);
   };
+
+  stopDaemonByPidFile(currentPaths.pidFile, process.pid);
+  writeDaemonPid(currentPaths.pidFile, process.pid);
+
+  const relaunchCtrl = createColdStartRelaunchController(log);
 
   const bridge = createCdpBridge({
     getPayload: () => ({
@@ -44,10 +114,22 @@ export function startDaemon(): void {
     getPaths: () => currentPaths,
     getConfig: () => currentConfig,
     log,
+    onAttached: () => {
+      relaunchCtrl.markCdpAttached(currentPaths.relaunchGuardFile);
+    },
+    onScanComplete: ({ portReachable }) => {
+      if (!portReachable) {
+        relaunchCtrl.maybeRelaunch({
+          config: currentConfig,
+          paths: currentPaths,
+          hasReachableCdp: false,
+        });
+      }
+    },
   });
 
   bridge.start();
-  log(`Daemon started (config: ${currentPaths.configFile})`);
+  log(`Daemon started (pid: ${process.pid}, config: ${currentPaths.configFile})`);
 
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   const scheduleReload = (reason: string) => {
@@ -96,9 +178,16 @@ export function startDaemon(): void {
     }
     log('Stopping daemon and cleaning up injected UI...');
     await bridge.stop();
+    removeDaemonPid(currentPaths.pidFile, process.pid);
     process.exit(0);
   };
 
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
+}
+
+export function startDaemonFromArgv(argv = process.argv.slice(2)): void {
+  const once = argv.includes('--once');
+  const cleanupOnly = argv.includes('--cleanup-only');
+  startDaemon({ once, cleanupOnly });
 }

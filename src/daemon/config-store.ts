@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP_META } from '../shared/app-meta.ts';
 import { DEFAULT_CONFIG, normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 
 export function loadConfig(configFile: string): ThemeConfig {
@@ -7,7 +8,9 @@ export function loadConfig(configFile: string): ThemeConfig {
     if (!fs.existsSync(configFile)) return structuredClone(DEFAULT_CONFIG);
     const raw = fs.readFileSync(configFile, 'utf8');
     return normalizeConfig(JSON.parse(raw));
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`${APP_META.logPrefix} Failed to read ${configFile} (${msg}); using defaults.`);
     return structuredClone(DEFAULT_CONFIG);
   }
 }

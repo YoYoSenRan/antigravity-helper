@@ -1,12 +1,41 @@
+import { parseContextSnapshot, type ContextSnapshot } from '../shared/context-logic.ts';
 import { cleanModelLabel } from '../shared/quota-logic.ts';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 export const SELECTORS = {
   permissionsTrigger: '[data-testid="permissions-selector-trigger"]',
   composerBox: '[data-testid="agent-input-box"]',
   composerSurface: '.surface-composer',
   composerFooter: '.agy-composer-footer',
+  conversationView: '[data-testid="conversation-view"]',
   modelTrigger: '[data-testid="model-selector-trigger"]',
+  composerEditors: [
+    '[role="combobox"][contenteditable="true"]',
+    '[aria-label="Message input"]',
+    '[contenteditable="true"]',
+    'textarea',
+  ],
+  sendButtons: [
+    '[data-testid="send-button"]',
+    'button[aria-label*="Send" i]',
+  ],
+  cancelButtons: [
+    '[data-testid="input-cancel-button"]',
+    'button[aria-label^="Cancel"]',
+    'button[aria-label*="Stop generating" i]',
+  ],
 } as const;
+
+export interface AgentStateProvider {
+  getState(): Record<string, unknown> | null | undefined;
+  onDidChange?: (listener: () => void) => { dispose(): void } | (() => void) | void;
+}
+
+export interface AgentStateManager {
+  peek(conversationId: string): AgentStateProvider | null | undefined;
+}
 
 export interface ComposerQuotaMount {
   anchor: HTMLElement;
@@ -16,6 +45,7 @@ export interface ComposerQuotaMount {
 
 /**
  * Finds the active composer's permissions trigger (left insertion anchor) and enclosing input box.
+ * Prioritizes the focused pane / URL-matched conversation when multiple split panes are visible.
  */
 export function findComposerQuotaMount(): ComposerQuotaMount | null {
   try {
@@ -24,24 +54,40 @@ export function findComposerQuotaMount(): ComposerQuotaMount | null {
     );
     if (triggers.length === 0) return null;
 
-    let anchor: HTMLElement | null = null;
+    const urlCid = window.location?.pathname?.match(PATH_UUID_RE)?.[1]?.toLowerCase() ?? '';
+    const activeEl = document.activeElement;
+
+    let bestAnchor: HTMLElement | null = null;
+    let bestBox: HTMLElement | null = null;
+    let bestScore = -1;
+
     for (const candidate of triggers) {
+      const parent = candidate.parentElement;
+      if (!parent) continue;
       const rect = candidate.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        anchor = candidate;
-        break;
+      const visible = rect.width > 0 && rect.height > 0;
+      const box =
+        candidate.closest<HTMLElement>(SELECTORS.composerBox) ??
+        candidate.closest<HTMLElement>(SELECTORS.composerSurface) ??
+        candidate.closest<HTMLElement>(SELECTORS.composerFooter);
+
+      let score = visible ? 10 : 0;
+      if (activeEl && box && box.contains(activeEl)) score += 100;
+      if (urlCid) {
+        const cid = box?.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim().toLowerCase();
+        if (cid && cid === urlCid) score += 50;
+      }
+      if (visible && !candidate.closest('[data-pane-unfocused]')) score += 20;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestAnchor = candidate;
+        bestBox = box;
       }
     }
-    if (!anchor) anchor = triggers[0];
-    const parent = anchor.parentElement;
-    if (!parent) return null;
 
-    const composerBox =
-      anchor.closest<HTMLElement>(SELECTORS.composerBox) ??
-      anchor.closest<HTMLElement>(SELECTORS.composerSurface) ??
-      anchor.closest<HTMLElement>(SELECTORS.composerFooter);
-
-    return { anchor, parent, composerBox };
+    if (!bestAnchor || !bestAnchor.parentElement) return null;
+    return { anchor: bestAnchor, parent: bestAnchor.parentElement, composerBox: bestBox };
   } catch {
     return null;
   }
@@ -51,13 +97,29 @@ export interface CloudCodeService {
   retrieveUserQuotaSummary(forceRefresh?: boolean): Promise<unknown>;
 }
 
+export interface CommandsService {
+  hasHandler?(commandId: string): boolean;
+  executeCommand(commandId: string, ...args: unknown[]): unknown;
+}
+
+interface HostCore {
+  cloudCodeService?: CloudCodeService;
+  commandsService?: CommandsService;
+}
+
 interface ReactFiberNode {
   return?: ReactFiberNode | null;
+  dependencies?: {
+    firstContext?: {
+      memoizedValue?: unknown;
+      next?: unknown;
+    } | null;
+  } | null;
   memoizedProps?: {
-    value?: {
-      core?: {
-        cloudCodeService?: CloudCodeService;
-      };
+    cascadeId?: unknown;
+    value?: Record<string, unknown> & {
+      cascadeId?: unknown;
+      core?: HostCore;
     };
     ['aria-label']?: string;
   };
@@ -73,10 +135,7 @@ function getReactFiber(el: Element): ReactFiberNode | null {
   return node && typeof node === 'object' ? (node as ReactFiberNode) : null;
 }
 
-/**
- * Locates Antigravity's native cloudCodeService by walking React Fiber contexts.
- */
-export function findCloudCodeService(): CloudCodeService | null {
+function findHostCore(): HostCore | null {
   try {
     const els = document.querySelectorAll('body *');
     const limit = Math.min(els.length, 300);
@@ -85,14 +144,139 @@ export function findCloudCodeService(): CloudCodeService | null {
       if (!el) continue;
       let fiber = getReactFiber(el);
       for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-        const svc = fiber.memoizedProps?.value?.core?.cloudCodeService;
-        if (svc && typeof svc.retrieveUserQuotaSummary === 'function') {
-          return svc;
+        const core = fiber.memoizedProps?.value?.core;
+        if (core && typeof core === 'object') {
+          return core;
         }
       }
     }
   } catch {
     // Host DOM may still be mounting during startup.
+  }
+  return null;
+}
+
+/**
+ * Locates Antigravity's native cloudCodeService by walking React Fiber contexts.
+ */
+export function findCloudCodeService(): CloudCodeService | null {
+  const svc = findHostCore()?.cloudCodeService;
+  return svc && typeof svc.retrieveUserQuotaSummary === 'function' ? svc : null;
+}
+
+/**
+ * Locates Antigravity's native commandsService for fallback host-command actions.
+ */
+export function findCommandsService(): CommandsService | null {
+  const svc = findHostCore()?.commandsService;
+  return svc && typeof svc.executeCommand === 'function' ? svc : null;
+}
+
+function isElementVisible(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+/**
+ * Locates the editable input element inside the active composer using semantic selectors.
+ */
+export function findComposerEditor(composerBox?: HTMLElement | null): HTMLElement | null {
+  if (!composerBox || !composerBox.isConnected) return null;
+  try {
+    for (const selector of SELECTORS.composerEditors) {
+      const el = composerBox.querySelector<HTMLElement>(selector);
+      if (el && isElementVisible(el)) return el;
+    }
+  } catch {
+    // Ignore transient DOM errors.
+  }
+  return null;
+}
+
+/**
+ * Reads plain user-authored text from a contenteditable or textarea composer editor.
+ */
+export function readEditorPlainText(editor: HTMLElement | null): string {
+  if (!editor) return '';
+  const raw =
+    editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement
+      ? editor.value
+      : editor.textContent || '';
+  return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+}
+
+/**
+ * Returns true when the active composer contains unsent text or non-button attachments.
+ */
+export function hasComposerDraft(
+  composerBox?: HTMLElement | null,
+  editor?: HTMLElement | null
+): boolean {
+  const targetEditor = editor ?? findComposerEditor(composerBox);
+  if (readEditorPlainText(targetEditor).length > 0) return true;
+  if (targetEditor?.querySelector('[data-lexical-decorator="true"]')) return true;
+  if (!composerBox || !composerBox.isConnected) return false;
+
+  try {
+    const media = composerBox.querySelectorAll<HTMLElement>(
+      '[data-testid*="attachment"], [data-testid*="media"], img'
+    );
+    for (const el of media) {
+      if (el.closest('button')) continue;
+      if (isElementVisible(el)) return true;
+    }
+  } catch {
+    // Ignore malformed selectors or detached nodes.
+  }
+  return false;
+}
+
+/**
+ * Detects whether the active composer is currently running via stable DOM cancel controls.
+ */
+export function isComposerRunning(composerBox?: HTMLElement | null): boolean {
+  if (!composerBox || !composerBox.isConnected) return false;
+  try {
+    for (const selector of SELECTORS.cancelButtons) {
+      const el = composerBox.querySelector<HTMLElement>(selector);
+      if (el && isElementVisible(el)) return true;
+    }
+  } catch {
+    // Ignore transient DOM errors.
+  }
+  return false;
+}
+
+/**
+ * Finds the active composer's submit button using semantic selectors.
+ */
+export function findSendButton(composerBox?: HTMLElement | null): HTMLButtonElement | null {
+  if (!composerBox || !composerBox.isConnected) return null;
+  try {
+    for (const selector of SELECTORS.sendButtons) {
+      const el = composerBox.querySelector<HTMLButtonElement>(selector);
+      if (el && isElementVisible(el)) return el;
+    }
+  } catch {
+    // Ignore transient DOM errors.
+  }
+  return null;
+}
+
+/**
+ * Finds the first visible element matching any selector in the priority list.
+ */
+export function findDomTarget(
+  selectors: readonly string[],
+  scope: ParentNode = document
+): HTMLElement | null {
+  try {
+    for (const selector of selectors) {
+      const el = scope.querySelector<HTMLElement>(selector);
+      if (el && isElementVisible(el)) return el;
+    }
+  } catch {
+    // Ignore invalid selectors.
   }
   return null;
 }
@@ -156,11 +340,13 @@ export function tapCloudCodeService(
 }
 
 /**
- * Reads the currently selected model name from Antigravity's model selector button.
+ * Reads the currently selected model name from the active composer's model selector button.
  */
-export function readSelectedModelLabel(): string {
+export function readSelectedModelLabel(composerBox?: HTMLElement | null): string {
   try {
-    const el = document.querySelector(SELECTORS.modelTrigger);
+    const el =
+      composerBox?.querySelector(SELECTORS.modelTrigger) ??
+      document.querySelector(SELECTORS.modelTrigger);
     if (!el) return '';
 
     const dataLabel = el.getAttribute('data-model-label');
@@ -187,6 +373,118 @@ export function readSelectedModelLabel(): string {
     return cleanModelLabel((el as HTMLElement).innerText || el.textContent || '');
   } catch {
     return '';
+  }
+}
+
+function isAgentStateManager(value: unknown): value is AgentStateManager {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.peek !== 'function') return false;
+  return (
+    typeof rec.dispose === 'function' ||
+    typeof rec._acquire === 'function' ||
+    typeof rec.acquire === 'function'
+  );
+}
+
+/**
+ * Resolves the active conversation UUID bound to the visible composer (never picks background tabs).
+ */
+export function getActiveConversationId(composerBox?: HTMLElement | null): string | null {
+  try {
+    const domAttr = composerBox?.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim();
+    if (domAttr && UUID_RE.test(domAttr)) return domAttr;
+
+    if (composerBox) {
+      let fiber = getReactFiber(composerBox);
+      for (let i = 0; fiber && i < 100; i++, fiber = fiber.return ?? null) {
+        const cid = fiber.memoizedProps?.value?.cascadeId ?? fiber.memoizedProps?.cascadeId;
+        if (typeof cid === 'string' && UUID_RE.test(cid.trim())) {
+          return cid.trim();
+        }
+      }
+    }
+
+    const fromPath = window.location?.pathname?.match(PATH_UUID_RE)?.[1];
+    if (fromPath && UUID_RE.test(fromPath)) return fromPath;
+  } catch {
+    // Ignore transient DOM states during route switches.
+  }
+  return null;
+}
+
+/**
+ * Locates Antigravity's in-memory AgentStateManager via React Fiber contexts (zero RPC/network).
+ */
+export function findAgentStateManager(composerBox?: HTMLElement | null): AgentStateManager | null {
+  try {
+    const roots: Element[] = [];
+    if (composerBox) roots.push(composerBox);
+    const conv = document.querySelector(SELECTORS.conversationView);
+    if (conv && conv !== composerBox) roots.push(conv);
+    const bodyEls = document.querySelectorAll('body *');
+    const limit = Math.min(bodyEls.length, 300);
+    for (let i = 0; i < limit; i++) {
+      const el = bodyEls[i];
+      if (el) roots.push(el);
+    }
+
+    const seen = new Set<unknown>();
+    const checkCandidate = (val: unknown): AgentStateManager | null => {
+      if (!val || typeof val !== 'object' || seen.has(val)) return null;
+      seen.add(val);
+      if (isAgentStateManager(val)) return val;
+      for (const nested of Object.values(val as Record<string, unknown>)) {
+        if (isAgentStateManager(nested)) return nested;
+      }
+      return null;
+    };
+
+    for (const el of roots) {
+      let fiber = getReactFiber(el);
+      for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
+        const hit = checkCandidate(fiber.memoizedProps?.value);
+        if (hit) return hit;
+
+        let dep = fiber.dependencies?.firstContext as
+          | { memoizedValue?: unknown; next?: unknown }
+          | null
+          | undefined;
+        for (let d = 0; dep && d < 16; d++) {
+          const depHit = checkCandidate(dep.memoizedValue);
+          if (depHit) return depHit;
+          dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+        }
+      }
+    }
+  } catch {
+    // Host DOM may still be mounting.
+  }
+  return null;
+}
+
+/**
+ * Reads the current conversation's ContextSnapshot synchronously from an in-memory AgentStateProvider.
+ */
+export function readContextFromProvider(provider: AgentStateProvider): ContextSnapshot | null {
+  try {
+    const state = provider.getState();
+    if (!state || typeof state !== 'object') return null;
+
+    const trajSlice = state.trajectorySlice as Record<string, unknown> | undefined;
+    const steps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : [];
+    let latestUsage: unknown = undefined;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const step = steps[i] as { metadata?: { modelUsage?: unknown } } | null | undefined;
+      if (step?.metadata?.modelUsage) {
+        latestUsage = step.metadata.modelUsage;
+        break;
+      }
+    }
+
+    return parseContextSnapshot(state.contextWindowUsage, latestUsage);
+  } catch {
+    return null;
   }
 }
 

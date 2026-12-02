@@ -1,9 +1,18 @@
 {
   "name": "antigravity-theme",
   "version": "0.1.0",
-  "description": "Lightweight theme sync and 5h/7d quota monitor injected into Antigravity desktop via CDP.",
-  "private": true,
+  "description": "Lightweight theme sync, session context, and 5h/7d quota monitor injected into Antigravity desktop via CDP.",
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "antigravity-theme": "dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SKILL.md",
+    "LICENSE"
+  ],
   "keywords": [
     "antigravity",
     "theme",
@@ -20,11 +29,13 @@
   },
   "packageManager": "pnpm@10.4.1",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
     "dev": "node scripts/dev.mjs",
+    "test": "node --test tests/*.test.ts",
+    "build": "node scripts/build.mjs",
     "doctor": "node scripts/build.mjs && node dist/cli.mjs doctor",
+    "typecheck": "tsc --noEmit",
+    "pack:release": "node scripts/pack-release.mjs",
+    "prepublishOnly": "pnpm typecheck && pnpm build && pnpm test",
     "install:service": "node scripts/build.mjs && node dist/cli.mjs install",
     "uninstall:service": "node scripts/build.mjs && node dist/cli.mjs uninstall"
   },

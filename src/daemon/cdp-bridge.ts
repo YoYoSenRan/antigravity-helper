@@ -16,6 +16,15 @@ export interface CdpBridgeOptions {
   getPaths: () => ResolvedPaths;
   getConfig: () => ThemeConfig;
   log?: (message: string) => void;
+  onAttached?: () => void;
+  onScanComplete?: (status: { portReachable: boolean; targetCount: number }) => void;
+}
+
+export interface CdpOneShotResult {
+  port: number | null;
+  reachable: boolean;
+  targetCount: number;
+  affectedCount: number;
 }
 
 export interface CdpBridge {
@@ -68,6 +77,23 @@ export function discoverCdpPort(paths: ResolvedPaths, config: ThemeConfig): numb
   return Number.isInteger(fallback) && fallback > 0 && fallback <= 65535 ? fallback : null;
 }
 
+const LOCAL_HOST_URL_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)|(?:vscode-file|file):\/\/)/i;
+const ANTIGRAVITY_TITLE_RE = /(?:^|\s[-–—]\s)Antigravity$/i;
+
+/**
+ * Returns true only for Antigravity host renderer pages (excludes built-in browser tabs and splash pages).
+ */
+export function isEligibleAntigravityTarget(t: CdpTarget): boolean {
+  if (!t || t.type !== 'page' || !t.webSocketDebuggerUrl) return false;
+  const url = String(t.url || '').trim();
+  const title = String(t.title || '').trim();
+  if (!url || url === 'about:blank') return false;
+  if (/^(?:devtools|data|chrome|chrome-extension|edge):/i.test(url)) return false;
+  if (title.includes('Launchpad')) return false;
+  if (url.startsWith('vscode-file://')) return true;
+  return LOCAL_HOST_URL_RE.test(url) && ANTIGRAVITY_TITLE_RE.test(title);
+}
+
 export async function listEligibleTargets(port: number): Promise<CdpTarget[]> {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
     signal: AbortSignal.timeout(2500),
@@ -77,14 +103,7 @@ export async function listEligibleTargets(port: number): Promise<CdpTarget[]> {
   }
   const items = (await res.json()) as unknown;
   if (!Array.isArray(items)) return [];
-  return (items as CdpTarget[]).filter((t) => {
-    if (!t || t.type !== 'page' || !t.webSocketDebuggerUrl) return false;
-    const url = String(t.url || '');
-    const title = String(t.title || '');
-    if (url.startsWith('devtools://') || url === 'about:blank') return false;
-    if (title.includes('Launchpad')) return false;
-    return true;
-  });
+  return (items as CdpTarget[]).filter(isEligibleAntigravityTarget);
 }
 
 function buildEffectiveScript(payload: { boot: BootPayload; runtimeJs: string }): string {
@@ -223,6 +242,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           .catch(() => {})
           .then(() => entry.inject())
           .then(() => {
+            options.onAttached?.();
             log(`Injected into target ${target.id} (${target.title || target.url || 'page'})`);
           })
           .catch((err) => {
@@ -249,12 +269,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
   const scan = async (): Promise<void> => {
     if (stopped || scanning) return;
     scanning = true;
+    let portReachable = false;
+    let targetCount = 0;
     try {
       const port = discoverCdpPort(options.getPaths(), options.getConfig());
       if (port === null) return;
 
       const targets = await listEligibleTargets(port).catch(() => null);
       if (!targets) return;
+
+      portReachable = true;
+      targetCount = targets.length;
 
       const liveIds = new Set(targets.map((t) => t.id));
       for (const [id, entry] of attached) {
@@ -273,6 +298,9 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       }
     } finally {
       scanning = false;
+      if (!stopped) {
+        options.onScanComplete?.({ portReachable, targetCount });
+      }
     }
   };
 
@@ -305,4 +333,98 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       return attached.size;
     },
   };
+}
+
+function evalOnceOnTarget(wsUrl: string, expression: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(ok);
+      }
+    };
+
+    const ws = new WebSocket(wsUrl);
+    const timeout = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      finish(false);
+    }, 5000);
+
+    ws.addEventListener('open', () => {
+      ws.send(
+        JSON.stringify({
+          id: 1,
+          method: 'Runtime.evaluate',
+          params: { expression, awaitPromise: false },
+        })
+      );
+    });
+
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as { id?: number; error?: unknown };
+        if (msg.id === 1) {
+          clearTimeout(timeout);
+          try {
+            ws.close();
+          } catch {}
+          finish(!msg.error);
+        }
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      clearTimeout(timeout);
+      finish(false);
+    });
+
+    ws.addEventListener('close', () => {
+      clearTimeout(timeout);
+      finish(false);
+    });
+  });
+}
+
+/**
+ * Runs a single CDP pass to either inject the latest payload or invoke in-page cleanup without staying attached.
+ */
+export async function runCdpOneShot(options: {
+  paths: ResolvedPaths;
+  config: ThemeConfig;
+  mode: 'inject' | 'cleanup';
+  payload?: { boot: BootPayload; runtimeJs: string };
+}): Promise<CdpOneShotResult> {
+  const port = discoverCdpPort(options.paths, options.config);
+  if (port === null) {
+    return { port: null, reachable: false, targetCount: 0, affectedCount: 0 };
+  }
+
+  const targets = await listEligibleTargets(port).catch(() => null);
+  if (!targets) {
+    return { port, reachable: false, targetCount: 0, affectedCount: 0 };
+  }
+
+  const expression =
+    options.mode === 'cleanup'
+      ? 'try { globalThis.__AGT_CLEANUP__?.(); } catch {}'
+      : options.payload
+        ? buildEffectiveScript(options.payload)
+        : '';
+  if (!expression) {
+    return { port, reachable: true, targetCount: targets.length, affectedCount: 0 };
+  }
+
+  let affectedCount = 0;
+  for (const target of targets) {
+    if (!target.webSocketDebuggerUrl) continue;
+    const ok = await evalOnceOnTarget(target.webSocketDebuggerUrl, expression);
+    if (ok) affectedCount += 1;
+  }
+
+  return { port, reachable: true, targetCount: targets.length, affectedCount };
 }
