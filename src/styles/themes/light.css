@@ -1,0 +1,16 @@
+html[data-agt-theme='light'] {
+  color-scheme: light;
+
+  --agt-bg: #ffffff;
+  --agt-surface: #f7f8fa;
+  --agt-surface-hover: #eef1f5;
+  --agt-border: rgba(15, 23, 42, 0.1);
+  --agt-text: #111827;
+  --agt-muted: #6b7280;
+  --agt-accent: #2563eb;
+  --agt-ok: #16a34a;
+  --agt-warn: #d97706;
+  --agt-low: #dc2626;
+  --agt-track: rgba(15, 23, 42, 0.08);
+  --agt-radius: 10px;
+}

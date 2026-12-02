@@ -1,0 +1,41 @@
+{
+  "name": "antigravity-theme",
+  "version": "0.1.0",
+  "description": "Lightweight theme sync and 5h/7d quota monitor injected into Antigravity desktop via CDP.",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "antigravity",
+    "theme",
+    "quota",
+    "cdp",
+    "typescript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YoYoSenRan/antigravity-theme.git"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "packageManager": "pnpm@10.4.1",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "dev": "node scripts/dev.mjs",
+    "doctor": "node scripts/build.mjs && node dist/cli.mjs doctor",
+    "install:service": "node scripts/build.mjs && node dist/cli.mjs install",
+    "uninstall:service": "node scripts/build.mjs && node dist/cli.mjs uninstall"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

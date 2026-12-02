@@ -1,0 +1,4 @@
+/* Shared non-intrusive base styles scoped to html[data-agt-theme] */
+html[data-agt-theme] ::selection {
+  background: color-mix(in srgb, var(--agt-accent) 24%, transparent);
+}
