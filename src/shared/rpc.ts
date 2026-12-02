@@ -2,12 +2,36 @@ import { normalizeConfig, type ThemeConfig } from './config.ts';
 
 export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
 export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
+export const RPC_UPDATE_EVENT_CALLBACK = '__AGT_UPDATE_RECV__';
 
 export type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends Record<string, unknown> ? DeepPartial<T[K]> : T[K];
 };
 
 export type ConfigPatch = DeepPartial<ThemeConfig>;
+
+export interface UpdateStatusSnapshot {
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  hashChanged: boolean;
+  releaseUrl: string;
+  checkedAt: number | null;
+  dismissedVersion: string | null;
+}
+
+export function hasPendingUpdate(status: UpdateStatusSnapshot | null | undefined): boolean {
+  if (!status) return false;
+  return Boolean(status.updateAvailable || status.hashChanged);
+}
+
+export function shouldShowToolbarUpdateNotice(
+  status: UpdateStatusSnapshot | null | undefined
+): boolean {
+  if (!status || !hasPendingUpdate(status)) return false;
+  if (status.latestVersion && status.dismissedVersion === status.latestVersion) return false;
+  return true;
+}
 
 export interface RpcUpdateCheckSummary {
   ok: boolean;
@@ -16,6 +40,8 @@ export interface RpcUpdateCheckSummary {
   updateAvailable: boolean;
   hashChanged: boolean;
   releaseUrl: string;
+  checkedAt: number | null;
+  dismissedVersion: string | null;
   error?: string;
 }
 
@@ -46,6 +72,7 @@ export interface RpcContract {
       config: ThemeConfig;
       version: string | null;
       backupVersion: string | null;
+      updateStatus: UpdateStatusSnapshot | null;
     };
   };
   'config.update': {
@@ -66,6 +93,12 @@ export interface RpcContract {
     req: undefined;
     res: RpcRollbackSummary;
   };
+  'update.dismiss': {
+    req: { version?: string } | undefined;
+    res: {
+      updateStatus: UpdateStatusSnapshot | null;
+    };
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -76,6 +109,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'update.check',
   'update.apply',
   'update.rollback',
+  'update.dismiss',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
@@ -84,6 +118,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'update.check': 15_000,
   'update.apply': 30_000,
   'update.rollback': 10_000,
+  'update.dismiss': 5_000,
 };
 
 export interface RpcRequestEnvelope {

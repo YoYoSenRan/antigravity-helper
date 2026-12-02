@@ -1,4 +1,15 @@
 export type ThemeMode = 'auto' | 'light' | 'dark';
+export type UpdateCheckInterval = 'off' | '6h' | '24h' | '7d';
+
+export const UPDATE_CHECK_INTERVALS: readonly UpdateCheckInterval[] = ['off', '6h', '24h', '7d'];
+
+export const UPDATE_CHECK_INTERVAL_MS: Readonly<
+  Record<Exclude<UpdateCheckInterval, 'off'>, number>
+> = {
+  '6h': 6 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+};
 
 export interface ThemeConfig {
   enabled: boolean;
@@ -21,6 +32,9 @@ export interface ThemeConfig {
   };
   sidebar: {
     enabled: boolean;
+  };
+  updates: {
+    checkInterval: UpdateCheckInterval;
   };
   cdp: {
     portFile: string;
@@ -51,6 +65,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   sidebar: {
     enabled: true,
   },
+  updates: {
+    checkInterval: '24h',
+  },
   cdp: {
     portFile: '',
     fallbackPort: 9222,
@@ -74,10 +91,21 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
   const rawMenu = isRecord(obj.menu) ? obj.menu : {};
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
+  const rawUpdates = isRecord(obj.updates) ? obj.updates : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
   const mode: ThemeMode = VALID_THEME_MODES.has(rawMode) ? (rawMode as ThemeMode) : DEFAULT_CONFIG.theme.mode;
+
+  const rawInterval =
+    typeof rawUpdates.checkInterval === 'string'
+      ? rawUpdates.checkInterval.trim().toLowerCase()
+      : '';
+  const checkInterval: UpdateCheckInterval = (
+    UPDATE_CHECK_INTERVALS as readonly string[]
+  ).includes(rawInterval)
+    ? (rawInterval as UpdateCheckInterval)
+    : DEFAULT_CONFIG.updates.checkInterval;
 
   const rawPort = Number(rawCdp.fallbackPort);
   const fallbackPort =
@@ -126,6 +154,9 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawSidebar.enabled === 'boolean'
           ? rawSidebar.enabled
           : DEFAULT_CONFIG.sidebar.enabled,
+    },
+    updates: {
+      checkInterval,
     },
     cdp: {
       portFile,

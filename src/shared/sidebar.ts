@@ -5,6 +5,7 @@ const CLOCK_SKEW_TOLERANCE_MS = 5_000;
 const COLD_START_MAX_INPUT_AGE_MS = 6 * 60 * 60 * 1_000;
 const STALE_INPUT_GAP_MS = 30 * 60 * 1_000;
 const MAX_PERSISTED_AGE_MS = 24 * 60 * 60 * 1_000;
+const COMPLETION_LAG_THRESHOLD_MS = 5_000;
 
 export interface TrajectorySummaryLike {
   status?: unknown;
@@ -18,9 +19,16 @@ export interface RunningConversationMeta {
   lastModifiedMs: number | null;
 }
 
+export interface CompletedRunRecord {
+  durationMs: number;
+  completedAtMs: number;
+}
+
 export interface ReconcileStartsOptions {
   running: ReadonlyMap<string, RunningConversationMeta>;
   currentStarts: ReadonlyMap<string, number>;
+  currentCompleted?: ReadonlyMap<string, CompletedRunRecord>;
+  summaryModifiedMs?: ReadonlyMap<string, number>;
   persistedStarts?: ReadonlyMap<string, number>;
   isInitialSync: boolean;
   nowMs: number;
@@ -28,7 +36,9 @@ export interface ReconcileStartsOptions {
 
 export interface ReconcileStartsResult {
   starts: Map<string, number>;
+  completed: Map<string, CompletedRunRecord>;
   changed: boolean;
+  completedChanged: boolean;
 }
 
 /**
@@ -147,7 +157,45 @@ export function extractRunningFromStoreState(
   return result;
 }
 
-function isReasonableStartMs(startMs: number | undefined, nowMs: number, maxAgeMs: number): startMs is number {
+/**
+ * Reads lastModifiedTime (epoch ms) for specific conversation IDs from Redux store state.
+ */
+export function extractSummaryModifiedMap(
+  storeState: unknown,
+  cids: Iterable<string>
+): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!storeState || typeof storeState !== 'object') return out;
+  const ts = (storeState as { trajectorySummaries?: unknown }).trajectorySummaries;
+  const summaries =
+    ts && typeof ts === 'object' ? (ts as { summaries?: unknown }).summaries : undefined;
+  if (!summaries || typeof summaries !== 'object') return out;
+  const map = summaries as Record<string, unknown>;
+  for (const cid of cids) {
+    const raw = map[cid] as TrajectorySummaryLike | undefined;
+    const modMs = parseProtobufTimestampMs(raw?.lastModifiedTime);
+    if (modMs !== null) out.set(cid, modMs);
+  }
+  return out;
+}
+
+/**
+ * Extracts local last-viewed timestamps (epoch ms) from Redux conversation state.
+ */
+export function extractLastViewedMs(storeState: unknown, cid: string): number | null {
+  if (!storeState || typeof storeState !== 'object' || !cid) return null;
+  const conv = (storeState as { conversation?: unknown }).conversation;
+  if (!conv || typeof conv !== 'object') return null;
+  const times = (conv as { localLastViewedTimes?: unknown }).localLastViewedTimes;
+  if (!times || typeof times !== 'object') return null;
+  return parseProtobufTimestampMs((times as Record<string, unknown>)[cid]);
+}
+
+function isReasonableStartMs(
+  startMs: number | undefined,
+  nowMs: number,
+  maxAgeMs: number
+): startMs is number {
   if (typeof startMs !== 'number' || !Number.isFinite(startMs) || startMs <= 0) return false;
   if (startMs > nowMs + CLOCK_SKEW_TOLERANCE_MS) return false;
   return nowMs - startMs <= maxAgeMs;
@@ -191,12 +239,49 @@ function resolveStartTime(
   return nowMs;
 }
 
+function resolveCompletedDurationMs(
+  startMs: number,
+  lastModifiedMs: number | undefined,
+  nowMs: number
+): number {
+  if (
+    typeof lastModifiedMs === 'number' &&
+    Number.isFinite(lastModifiedMs) &&
+    lastModifiedMs >= startMs &&
+    lastModifiedMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
+    nowMs - lastModifiedMs > COMPLETION_LAG_THRESHOLD_MS
+  ) {
+    return Math.max(0, lastModifiedMs - startMs);
+  }
+  return Math.max(0, nowMs - startMs);
+}
+
 /**
- * Reconciles active run start timestamps against the latest running conversation snapshot.
+ * Reconciles active run starts and freezes final durations when conversations finish running.
  */
 export function reconcileRunningStarts(opts: ReconcileStartsOptions): ReconcileStartsResult {
   const next = new Map<string, number>();
+  const nextCompleted = new Map<string, CompletedRunRecord>();
   let changed = false;
+  let completedChanged = false;
+
+  if (opts.currentCompleted) {
+    for (const [cid, rec] of opts.currentCompleted) {
+      if (opts.running.has(cid)) {
+        // Conversation resumed working: clear stale completed duration.
+        completedChanged = true;
+        continue;
+      }
+      if (
+        Number.isFinite(rec.completedAtMs) &&
+        opts.nowMs - rec.completedAtMs <= MAX_PERSISTED_AGE_MS
+      ) {
+        nextCompleted.set(cid, rec);
+      } else {
+        completedChanged = true;
+      }
+    }
+  }
 
   for (const [cid, meta] of opts.running) {
     const existing = opts.currentStarts.get(cid);
@@ -210,11 +295,28 @@ export function reconcileRunningStarts(opts: ReconcileStartsOptions): ReconcileS
     changed = true;
   }
 
+  // Conversations that were running previously and just finished freeze their elapsed duration.
+  for (const [cid, prevStartMs] of opts.currentStarts) {
+    if (!next.has(cid)) {
+      changed = true;
+      const durationMs = resolveCompletedDurationMs(
+        prevStartMs,
+        opts.summaryModifiedMs?.get(cid),
+        opts.nowMs
+      );
+      nextCompleted.set(cid, {
+        durationMs,
+        completedAtMs: opts.nowMs,
+      });
+      completedChanged = true;
+    }
+  }
+
   if (!changed && next.size !== opts.currentStarts.size) {
     changed = true;
   }
 
-  return { starts: next, changed };
+  return { starts: next, completed: nextCompleted, changed, completedChanged };
 }
 
 /**
@@ -246,6 +348,61 @@ export function serializePersistedRunStarts(starts: ReadonlyMap<string, number>)
   for (const [cid, startMs] of starts) {
     if (cid && Number.isFinite(startMs) && startMs > 0) {
       obj[cid] = startMs;
+    }
+  }
+  return JSON.stringify(obj);
+}
+
+/**
+ * Parses persisted completed run durations from sessionStorage JSON, discarding malformed or expired entries.
+ */
+export function parsePersistedCompletedRuns(
+  raw: string | null,
+  nowMs: number
+): Map<string, CompletedRunRecord> {
+  const result = new Map<string, CompletedRunRecord>();
+  if (!raw) return result;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
+    for (const [cid, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!cid || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const rec = value as { durationMs?: unknown; completedAtMs?: unknown };
+      if (
+        typeof rec.durationMs === 'number' &&
+        Number.isFinite(rec.durationMs) &&
+        rec.durationMs >= 0 &&
+        typeof rec.completedAtMs === 'number' &&
+        isReasonableStartMs(rec.completedAtMs, nowMs, MAX_PERSISTED_AGE_MS)
+      ) {
+        result.set(cid, {
+          durationMs: rec.durationMs,
+          completedAtMs: rec.completedAtMs,
+        });
+      }
+    }
+  } catch {
+    // Ignore corrupted storage payloads.
+  }
+  return result;
+}
+
+/**
+ * Serializes completed run durations for sessionStorage persistence across hot reloads.
+ */
+export function serializePersistedCompletedRuns(
+  completed: ReadonlyMap<string, CompletedRunRecord>
+): string {
+  const obj: Record<string, CompletedRunRecord> = {};
+  for (const [cid, rec] of completed) {
+    if (
+      cid &&
+      Number.isFinite(rec.durationMs) &&
+      rec.durationMs >= 0 &&
+      Number.isFinite(rec.completedAtMs) &&
+      rec.completedAtMs > 0
+    ) {
+      obj[cid] = { durationMs: rec.durationMs, completedAtMs: rec.completedAtMs };
     }
   }
   return JSON.stringify(obj);

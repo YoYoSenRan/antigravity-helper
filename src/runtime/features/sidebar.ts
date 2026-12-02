@@ -1,10 +1,15 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
+  extractLastViewedMs,
   extractRunningFromStoreState,
+  extractSummaryModifiedMap,
   formatElapsedClock,
+  parsePersistedCompletedRuns,
   parsePersistedRunStarts,
   reconcileRunningStarts,
+  serializePersistedCompletedRuns,
   serializePersistedRunStarts,
+  type CompletedRunRecord,
   type RunningConversationMeta,
 } from '../../shared/sidebar.ts';
 import {
@@ -14,8 +19,10 @@ import {
 } from '../host/adapter.ts';
 
 export const SIDEBAR_TIMER_ATTR = 'data-agt-sidebar-timer';
+const SIDEBAR_TIMER_STATE_ATTR = 'data-agt-sidebar-state';
 const SIDEBAR_TIMER_SELECTOR = `[${SIDEBAR_TIMER_ATTR}="true"]`;
-const STORAGE_KEY = 'agt:sidebar-run-starts:v1';
+const STARTS_STORAGE_KEY = 'agt:sidebar-run-starts:v1';
+const COMPLETED_STORAGE_KEY = 'agt:sidebar-completed-runs:v1';
 const RETRY_DISCOVER_MS = 1_000;
 const TICK_INTERVAL_MS = 1_000;
 
@@ -25,7 +32,10 @@ export interface MountSidebarOptions {
 
 function readPersistedStarts(nowMs: number): Map<string, number> {
   try {
-    return parsePersistedRunStarts(Storage.prototype.getItem.call(sessionStorage, STORAGE_KEY), nowMs);
+    return parsePersistedRunStarts(
+      Storage.prototype.getItem.call(sessionStorage, STARTS_STORAGE_KEY),
+      nowMs
+    );
   } catch {
     return new Map();
   }
@@ -34,9 +44,40 @@ function readPersistedStarts(nowMs: number): Map<string, number> {
 function writePersistedStarts(starts: ReadonlyMap<string, number>): void {
   try {
     if (starts.size === 0) {
-      Storage.prototype.removeItem.call(sessionStorage, STORAGE_KEY);
+      Storage.prototype.removeItem.call(sessionStorage, STARTS_STORAGE_KEY);
     } else {
-      Storage.prototype.setItem.call(sessionStorage, STORAGE_KEY, serializePersistedRunStarts(starts));
+      Storage.prototype.setItem.call(
+        sessionStorage,
+        STARTS_STORAGE_KEY,
+        serializePersistedRunStarts(starts)
+      );
+    }
+  } catch {
+    // Ignore storage quota or restricted-context errors.
+  }
+}
+
+function readPersistedCompleted(nowMs: number): Map<string, CompletedRunRecord> {
+  try {
+    return parsePersistedCompletedRuns(
+      Storage.prototype.getItem.call(sessionStorage, COMPLETED_STORAGE_KEY),
+      nowMs
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+function writePersistedCompleted(completed: ReadonlyMap<string, CompletedRunRecord>): void {
+  try {
+    if (completed.size === 0) {
+      Storage.prototype.removeItem.call(sessionStorage, COMPLETED_STORAGE_KEY);
+    } else {
+      Storage.prototype.setItem.call(
+        sessionStorage,
+        COMPLETED_STORAGE_KEY,
+        serializePersistedCompletedRuns(completed)
+      );
     }
   } catch {
     // Ignore storage quota or restricted-context errors.
@@ -50,8 +91,19 @@ function removeAllTimers(): void {
   }
 }
 
+function setTimerText(timerEl: HTMLSpanElement, nextText: string): void {
+  const textNode =
+    timerEl.firstChild && timerEl.firstChild.nodeType === 3
+      ? (timerEl.firstChild as Text)
+      : timerEl.appendChild(document.createTextNode(''));
+  if (textNode.nodeValue !== nextText) {
+    textNode.nodeValue = nextText;
+  }
+}
+
 /**
- * Mounts live elapsed-duration indicators beside Antigravity's native working animation in the sidebar.
+ * Mounts live working timers beside Antigravity's native spinner and freezes the final duration
+ * beside the unread dot until the conversation is viewed.
  */
 export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}): () => void {
   let disposed = false;
@@ -59,6 +111,7 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
   let unsubscribeStore: (() => void) | null = null;
   let lastTrajectoryRef: unknown = undefined;
   let lastSideBarRef: unknown = undefined;
+  let lastConversationRef: unknown = undefined;
   let hasSyncedStoreOnce = false;
 
   let listEl: HTMLElement | null = null;
@@ -68,8 +121,10 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
   let rafId: number | null = null;
   let isSyncingDom = false;
 
+  const bootNow = Date.now();
   let activeStarts = new Map<string, number>();
-  const initialPersisted = readPersistedStarts(Date.now());
+  let completedRuns = readPersistedCompleted(bootNow);
+  const initialPersistedStarts = readPersistedStarts(bootNow);
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
@@ -133,21 +188,57 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
 
   const applyRunningSnapshot = (
     running: ReadonlyMap<string, RunningConversationMeta>,
-    isInitialSync: boolean
+    isInitialSync: boolean,
+    storeState?: unknown
   ) => {
     const nowMs = Date.now();
+    // On initial hydration, pass persisted starts as previous starts so runs that finished
+    // across a reload boundary cleanly carry over into completedRuns.
+    const prevStarts = isInitialSync ? initialPersistedStarts : activeStarts;
+    const finishedCandidates: string[] = [];
+    for (const cid of prevStarts.keys()) {
+      if (!running.has(cid)) finishedCandidates.push(cid);
+    }
+    const summaryModifiedMs =
+      storeState && finishedCandidates.length > 0
+        ? extractSummaryModifiedMap(storeState, finishedCandidates)
+        : undefined;
+
     const reconciled = reconcileRunningStarts({
       running,
-      currentStarts: activeStarts,
-      persistedStarts: isInitialSync ? initialPersisted : undefined,
+      currentStarts: prevStarts,
+      currentCompleted: completedRuns,
+      summaryModifiedMs,
+      persistedStarts: isInitialSync ? initialPersistedStarts : undefined,
       isInitialSync,
       nowMs,
     });
     activeStarts = reconciled.starts;
+    completedRuns = reconciled.completed;
+
     if (reconciled.changed || isInitialSync) {
       writePersistedStarts(activeStarts);
     }
+    if (reconciled.completedChanged || isInitialSync) {
+      writePersistedCompleted(completedRuns);
+    }
     syncTickLifecycle();
+  };
+
+  const pruneViewedCompletedFromStore = (state: Record<string, unknown>): boolean => {
+    if (completedRuns.size === 0) return false;
+    let removed = false;
+    for (const [cid, rec] of completedRuns) {
+      const viewedMs = extractLastViewedMs(state, cid);
+      if (viewedMs !== null && viewedMs >= rec.completedAtMs - 1_000) {
+        completedRuns.delete(cid);
+        removed = true;
+      }
+    }
+    if (removed) {
+      writePersistedCompleted(completedRuns);
+    }
+    return removed;
   };
 
   const syncFromStore = (force = false) => {
@@ -162,21 +253,28 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
 
     const trajRef = state.trajectorySummaries;
     const sideBarRef = state.sideBar;
+    const convRef = state.conversation;
     const trajChanged = force || !hasSyncedStoreOnce || trajRef !== lastTrajectoryRef;
     const sideBarChanged = sideBarRef !== lastSideBarRef;
+    const convChanged = convRef !== lastConversationRef;
 
-    if (!trajChanged && !sideBarChanged && listEl?.isConnected) {
+    if (!trajChanged && !sideBarChanged && !(convChanged && completedRuns.size > 0) && listEl?.isConnected) {
       return;
     }
 
     lastTrajectoryRef = trajRef;
     lastSideBarRef = sideBarRef;
+    lastConversationRef = convRef;
 
     if (trajChanged) {
       const isInitial = !hasSyncedStoreOnce;
       hasSyncedStoreOnce = true;
       const running = extractRunningFromStoreState(state);
-      applyRunningSnapshot(running, isInitial);
+      applyRunningSnapshot(running, isInitial, state);
+    }
+
+    if (convChanged || trajChanged) {
+      pruneViewedCompletedFromStore(state);
     }
 
     if (sideBarChanged || !listEl?.isConnected) {
@@ -197,7 +295,7 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
         running.set(cid, { lastUserInputMs: null, lastModifiedMs: null });
       }
     }
-    applyRunningSnapshot(running, activeStarts.size === 0 && initialPersisted.size > 0);
+    applyRunningSnapshot(running, activeStarts.size === 0 && initialPersistedStarts.size > 0);
   };
 
   const createTimerNode = (): HTMLSpanElement => {
@@ -206,50 +304,81 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     el.setAttribute(SIDEBAR_TIMER_ATTR, 'true');
     el.setAttribute('data-agt-i18n-ignore', 'true');
     el.setAttribute('aria-hidden', 'true');
+    el.appendChild(document.createTextNode(''));
     return el;
   };
 
-  const syncRow = (rowEl: HTMLElement, nowMs: number) => {
+  const mountTimerAfterAnchor = (
+    statusEl: HTMLElement,
+    timerEl: HTMLSpanElement,
+    anchor: HTMLElement | null
+  ): void => {
+    if (anchor && anchor.parentElement === statusEl) {
+      if (timerEl.parentElement !== statusEl || anchor.nextSibling !== timerEl) {
+        statusEl.insertBefore(timerEl, anchor.nextSibling);
+      }
+    } else if (timerEl.parentElement !== statusEl || statusEl.lastChild !== timerEl) {
+      statusEl.appendChild(timerEl);
+    }
+  };
+
+  const syncRow = (rowEl: HTMLElement, nowMs: number): boolean => {
     const cid = rowEl.getAttribute('data-cascade-id')?.trim();
     const statusEl = rowEl.querySelector<HTMLElement>(SELECTORS.sidebarRowStatus);
     const existing = rowEl.querySelector<HTMLSpanElement>(SIDEBAR_TIMER_SELECTOR);
 
     if (!cid || !statusEl) {
       existing?.remove();
-      return;
+      return false;
     }
 
     const startMs = activeStarts.get(cid);
-    if (startMs === undefined) {
+    if (startMs !== undefined) {
+      const spinner = statusEl.querySelector<HTMLElement>(SELECTORS.sidebarSpinner);
+      if (!spinner) {
+        const hasIdleOrUnread = Boolean(
+          statusEl.querySelector(SELECTORS.sidebarIdleTime) ||
+            statusEl.querySelector(SELECTORS.sidebarUnreadDot)
+        );
+        if (hasIdleOrUnread) {
+          existing?.remove();
+          return false;
+        }
+      }
+
+      const timerEl = existing ?? createTimerNode();
+      if (timerEl.getAttribute(SIDEBAR_TIMER_STATE_ATTR) !== 'running') {
+        timerEl.setAttribute(SIDEBAR_TIMER_STATE_ATTR, 'running');
+      }
+      setTimerText(timerEl, formatElapsedClock(nowMs - startMs));
+      mountTimerAfterAnchor(statusEl, timerEl, spinner);
+      return false;
+    }
+
+    const completed = completedRuns.get(cid);
+    if (completed !== undefined) {
+      const unreadDot = statusEl.querySelector<HTMLElement>(SELECTORS.sidebarUnreadDot);
+      if (unreadDot) {
+        const timerEl = existing ?? createTimerNode();
+        if (timerEl.getAttribute(SIDEBAR_TIMER_STATE_ATTR) !== 'completed') {
+          timerEl.setAttribute(SIDEBAR_TIMER_STATE_ATTR, 'completed');
+        }
+        setTimerText(timerEl, formatElapsedClock(completed.durationMs));
+        mountTimerAfterAnchor(statusEl, timerEl, unreadDot);
+        return false;
+      }
+
       existing?.remove();
-      return;
-    }
-
-    const spinner = statusEl.querySelector<HTMLElement>(SELECTORS.sidebarSpinner);
-    if (!spinner) {
-      const hasIdleOrUnread = Boolean(
-        statusEl.querySelector(SELECTORS.sidebarIdleTime) ||
-          statusEl.querySelector(SELECTORS.sidebarUnreadDot)
-      );
-      if (hasIdleOrUnread) {
-        existing?.remove();
-        return;
+      // Only evict once host renders the idle relative timestamp (confirmed read, not mid-transition).
+      if (statusEl.querySelector(SELECTORS.sidebarIdleTime)) {
+        completedRuns.delete(cid);
+        return true;
       }
+      return false;
     }
 
-    const timerEl = existing ?? createTimerNode();
-    const nextText = formatElapsedClock(nowMs - startMs);
-    if (timerEl.textContent !== nextText) {
-      timerEl.textContent = nextText;
-    }
-
-    if (spinner && spinner.parentElement === statusEl) {
-      if (timerEl.parentElement !== statusEl || spinner.nextSibling !== timerEl) {
-        statusEl.insertBefore(timerEl, spinner.nextSibling);
-      }
-    } else if (timerEl.parentElement !== statusEl || statusEl.lastChild !== timerEl) {
-      statusEl.appendChild(timerEl);
-    }
+    existing?.remove();
+    return false;
   };
 
   const syncAllRows = () => {
@@ -266,15 +395,24 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     const root: ParentNode = listEl && listEl.isConnected ? listEl : document;
     const rows = root.querySelectorAll<HTMLElement>(SELECTORS.sidebarRow);
     const nowMs = Date.now();
+    let completedPruned = false;
 
     isSyncingDom = true;
     try {
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i];
-        if (row) syncRow(row, nowMs);
+        if (row && syncRow(row, nowMs)) {
+          completedPruned = true;
+        }
       }
     } finally {
+      // Drain self-inflicted DOM mutations synchronously before releasing the guard.
+      listObserver?.takeRecords();
       isSyncingDom = false;
+    }
+
+    if (completedPruned) {
+      writePersistedCompleted(completedRuns);
     }
   };
 
@@ -333,7 +471,8 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     if (hasList) {
       syncAllRows();
     }
-    if (hasStore && hasList) {
+    const sideBarState = store?.getState()?.sideBar as { isOpen?: unknown } | undefined;
+    if (hasStore && (hasList || sideBarState?.isOpen === false)) {
       stopDiscoverTimer();
     }
   };

@@ -14,6 +14,7 @@ export interface ResolvedPaths {
   stateDir: string;
   pidFile: string;
   relaunchGuardFile: string;
+  updateStateFile: string;
   conversationsDir: string;
   defaultPortFile: string;
   portFile: string;
@@ -130,6 +131,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
   const stateDir = path.join(configDir, meta.stateDirName);
   const pidFile = path.join(stateDir, 'daemon.pid');
   const relaunchGuardFile = path.join(stateDir, 'relaunch-guard.json');
+  const updateStateFile = path.join(stateDir, 'update-state.json');
   const conversationsDir = path.join(home, '.gemini', 'antigravity', 'conversations');
 
   let defaultPortFile: string;
@@ -171,6 +173,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
     stateDir,
     pidFile,
     relaunchGuardFile,
+    updateStateFile,
     conversationsDir,
     defaultPortFile,
     portFile,

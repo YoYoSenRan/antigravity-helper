@@ -135,7 +135,7 @@ node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
 2. `theme.enabled` / `theme.mode`：主题开关与模式，可选 `auto`、`light`、`dark`。
 3. `i18n.enabled`：中文界面翻译开关，默认关闭；设为 `true` 后开启，可在 `~/.antigravity-theme/i18n.override.json` 中按 `{ "English": "中文" }` 追加或覆盖词条，保存后自动热重载。
 4. `toolbar`：输入框底栏胶囊与悬浮面板开关，可分别控制 `enabled`、`context`（当前会话上下文）、`quota`（5h / 7d 额度）、`showOtherPools`（其他模型池）与 `actions`（快捷操作，如一键 `/compact`）。
-5. `menu.enabled`：右键快捷菜单开关，默认开启（支持在底栏胶囊及对话区空白处右键快捷调用 `/compact`、`/learn`、`/plan`、`/grill-me`、`/boost`、`/goal`、`/teamwork`、`/browser`、`/schedule`，按住 `Shift + 右键` 放行原生菜单）。
+5. `menu.enabled`：右键快捷菜单开关，默认开启（支持在底栏胶囊及对话区空白处右键快捷调用 `/compact`、`/learn`、`/btw`、`/plan`、`/grill-me`、`/boost`、`/goal`、`/teamwork`、`/browser`、`/schedule`，按住 `Shift + 右键` 放行原生菜单）。
 6. `cdp.portFile` / `cdp.fallbackPort` / `cdp.autoRelaunch`：自定义 `DevToolsActivePort` 路径、回退端口与冷启动自动补参开关。
 
 ## 本地开发命令

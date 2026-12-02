@@ -14,16 +14,26 @@ import {
 } from '../src/node/manifest.ts';
 import { resolvePaths } from '../src/node/paths.ts';
 import { createDaemonRpcHandlers } from '../src/node/runner.ts';
-import type { FetchLike } from '../src/node/updater.ts';
-import { callDaemon, isDaemonRpcAvailable, mountRpc } from '../src/runtime/host/rpc.ts';
+import { createUpdateCoordinator, type FetchLike } from '../src/node/updater.ts';
+import {
+  callDaemon,
+  getLatestUpdateStatus,
+  isDaemonRpcAvailable,
+  mountRpc,
+  subscribeUpdateStatus,
+} from '../src/runtime/host/rpc.ts';
 import { APP_BUNDLE_FILES, type AppBundleFileName } from '../src/shared/meta.ts';
 import { DEFAULT_CONFIG, type ThemeConfig } from '../src/shared/config.ts';
 import {
+  hasPendingUpdate,
   mergeConfigPatch,
   parseRpcRequest,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
+  RPC_UPDATE_EVENT_CALLBACK,
+  shouldShowToolbarUpdateNotice,
   type RpcResponseEnvelope,
+  type UpdateStatusSnapshot,
 } from '../src/shared/rpc.ts';
 
 function toArrayBuffer(buf: Buffer): ArrayBuffer {
@@ -121,10 +131,23 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     };
 
     let restartRequestedCount = 0;
+    const pushedEvents: Array<UpdateStatusSnapshot | null> = [];
+    const coordinator = createUpdateCoordinator({
+      getConfig: () => activeConfig,
+      getPaths: () => paths,
+      fetchImpl: mockFetch,
+      onStatusChanged: (st) => {
+        const pushFn = g[RPC_UPDATE_EVENT_CALLBACK] as
+          | ((status: UpdateStatusSnapshot | null) => void)
+          | undefined;
+        pushFn?.(st);
+      },
+    });
     const handlers = createDaemonRpcHandlers({
       distDir: srcV1,
       getConfig: () => activeConfig,
       getPaths: () => paths,
+      updateCoordinator: coordinator,
       onConfigUpdated: (next) => {
         activeConfig = next;
       },
@@ -141,6 +164,7 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
 
     // Wire simulated CDP Runtime.addBinding -> Runtime.evaluate response loop
     disposeRpc = mountRpc();
+    const unsub = subscribeUpdateStatus((st) => pushedEvents.push(st));
     g[RPC_SEND_BINDING] = (rawPayload: string) => {
       void dispatchRpcPayload(rawPayload, handlers).then((envelope) => {
         if (!envelope) return;
@@ -155,21 +179,31 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     assert.equal(state.version, '0.1.0');
     assert.equal(state.backupVersion, null);
     assert.equal(state.config.i18n.enabled, false);
+    assert.equal(state.updateStatus, null);
 
     // 2. config.update persists to disk and updates in-memory state
     const updated = await callDaemon('config.update', {
       i18n: { enabled: true },
       theme: { mode: 'dark' },
+      updates: { checkInterval: '6h' },
     });
     assert.equal(updated.config.i18n.enabled, true);
     assert.equal(updated.config.theme.mode, 'dark');
-    assert.equal(loadConfig(paths.configFile).i18n.enabled, true);
+    assert.equal(updated.config.updates.checkInterval, '6h');
+    assert.equal(loadConfig(paths.configFile).updates.checkInterval, '6h');
 
-    // 3. update.check + update.apply
+    // 3. update.check + update.dismiss + update.apply
     const checkRes = await callDaemon('update.check', undefined);
     assert.equal(checkRes.ok, true);
     assert.equal(checkRes.latestVersion, '0.2.0');
     assert.equal(checkRes.updateAvailable, true);
+    assert.equal(hasPendingUpdate(getLatestUpdateStatus()), true);
+    assert.equal(shouldShowToolbarUpdateNotice(getLatestUpdateStatus()), true);
+
+    const dismissRes = await callDaemon('update.dismiss', { version: '0.2.0' });
+    assert.equal(dismissRes.updateStatus?.dismissedVersion, '0.2.0');
+    assert.equal(hasPendingUpdate(dismissRes.updateStatus), true);
+    assert.equal(shouldShowToolbarUpdateNotice(dismissRes.updateStatus), false);
 
     const applyRes = await callDaemon('update.apply', undefined);
     assert.equal(applyRes.ok, true);
@@ -178,6 +212,7 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     assert.equal(applyRes.backupCreated, true);
     assert.equal(applyRes.restarting, true);
     assert.equal(restartRequestedCount, 1);
+    assert.equal(hasPendingUpdate(getLatestUpdateStatus()), false);
 
     // 4. update.rollback
     const rbRes = await callDaemon('update.rollback');
@@ -185,6 +220,9 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     assert.equal(rbRes.restoredVersion, '0.1.0');
     assert.equal(rbRes.restarting, true);
     assert.equal(restartRequestedCount, 2);
+    assert.ok(pushedEvents.length >= 3);
+    unsub();
+    coordinator.stop();
 
     // 5. Unsupported method returns error envelope instead of throwing
     const invalidRes = await dispatchRpcPayload(
@@ -209,10 +247,12 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     disposeRpc = null;
     await assert.rejects(() => inflight, /disposed/);
     assert.equal(g[RPC_RECV_CALLBACK], undefined);
+    assert.equal(g[RPC_UPDATE_EVENT_CALLBACK], undefined);
   } finally {
     disposeRpc?.();
     delete g[RPC_SEND_BINDING];
     delete g[RPC_RECV_CALLBACK];
+    delete g[RPC_UPDATE_EVENT_CALLBACK];
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

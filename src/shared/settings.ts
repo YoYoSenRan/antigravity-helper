@@ -1,5 +1,5 @@
 import { APP_META } from './meta.ts';
-import type { ThemeConfig, ThemeMode } from './config.ts';
+import type { ThemeConfig, ThemeMode, UpdateCheckInterval } from './config.ts';
 
 export type SettingsLocale = 'en' | 'zh';
 
@@ -42,6 +42,14 @@ export interface SettingsStrings {
   versionUnknown: string;
   backupPrefix: string;
   noBackup: string;
+  lastCheckedPrefix: string;
+  neverChecked: string;
+  updateCheckIntervalLabel: string;
+  updateCheckIntervals: Record<UpdateCheckInterval, string>;
+  updateCheckIntervalDescs: Record<UpdateCheckInterval, string>;
+  updateAvailableBadge: (latest: string) => string;
+  upToDateBadge: string;
+  dismissedToolbarNote: string;
   checkUpdateBtn: string;
   checkingUpdateBtn: string;
   applyUpdateBtn: string;
@@ -105,13 +113,31 @@ const EN_STRINGS: SettingsStrings = {
   menuEnabledDesc: 'Enable the custom quick action menu on the toolbar and safe conversation areas.',
   sidebarEnabledLabel: 'Sidebar working timer',
   sidebarEnabledDesc:
-    'Show live elapsed time (MM:SS) beside the native animation for actively working conversations.',
+    'Show live elapsed time (MM:SS) beside the working spinner and keep it frozen beside the unread dot until viewed.',
 
   secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
   versionUnknown: 'Development build',
   backupPrefix: 'Backup',
   noBackup: 'No backup available',
+  lastCheckedPrefix: 'Last checked',
+  neverChecked: 'Not checked yet',
+  updateCheckIntervalLabel: 'Automatic update checks',
+  updateCheckIntervals: {
+    off: 'Off',
+    '6h': '6h',
+    '24h': 'Daily',
+    '7d': 'Weekly',
+  },
+  updateCheckIntervalDescs: {
+    off: 'Only check GitHub Releases when you click Check for updates.',
+    '6h': 'Silently check for new releases every 6 hours (notify only).',
+    '24h': 'Silently check for new releases every 24 hours (notify only).',
+    '7d': 'Silently check for new releases once a week (notify only).',
+  },
+  updateAvailableBadge: (latest) => `v${latest} available`,
+  upToDateBadge: 'Up to date',
+  dismissedToolbarNote: 'Dismissed in toolbar · still available here',
   checkUpdateBtn: 'Check for updates',
   checkingUpdateBtn: 'Checking…',
   applyUpdateBtn: 'Update now',
@@ -177,13 +203,32 @@ const ZH_STRINGS: SettingsStrings = {
   menuEnabledLabel: '右键快捷菜单',
   menuEnabledDesc: '在工具条及安全对话区域启用轻量右键快捷操作菜单。',
   sidebarEnabledLabel: '侧边栏工作时长',
-  sidebarEnabledDesc: '在正在工作的会话右侧动画旁显示实时工作时长（如 03:12），悬停时自动隐藏。',
+  sidebarEnabledDesc:
+    '在工作动画旁实时计时（如 03:12），完成后在未读圆点旁定格显示，查看已读或悬停时自动隐藏。',
 
   secUpdates: '版本与更新',
   versionLabel: '当前版本',
   versionUnknown: '本地开发版',
   backupPrefix: '上一版备份',
   noBackup: '暂无可用备份',
+  lastCheckedPrefix: '上次检查',
+  neverChecked: '尚未检查',
+  updateCheckIntervalLabel: '自动检查更新',
+  updateCheckIntervals: {
+    off: '关闭',
+    '6h': '6小时',
+    '24h': '每天',
+    '7d': '每周',
+  },
+  updateCheckIntervalDescs: {
+    off: '已关闭自动检查，仅在手动点击时联网检测。',
+    '6h': '每 6 小时静默检查一次新版本，仅提示不自动安装。',
+    '24h': '每 24 小时静默检查一次新版本，仅提示不自动安装。',
+    '7d': '每 7 天静默检查一次新版本，仅提示不自动安装。',
+  },
+  updateAvailableBadge: (latest) => `发现 v${latest}`,
+  upToDateBadge: '已是最新',
+  dismissedToolbarNote: '底栏已忽略，仍可在此更新',
   checkUpdateBtn: '检查更新',
   checkingUpdateBtn: '检查中…',
   applyUpdateBtn: '立即更新',
@@ -215,6 +260,30 @@ export function resolveSettingsLocale(config: ThemeConfig): SettingsLocale {
 
 export function getSettingsStrings(locale: SettingsLocale): SettingsStrings {
   return locale === 'zh' ? ZH_STRINGS : EN_STRINGS;
+}
+
+export function formatRelativeCheckTime(
+  checkedAt: number | null,
+  nowMs: number,
+  locale: SettingsLocale
+): string {
+  if (!checkedAt || !Number.isFinite(checkedAt)) {
+    return locale === 'zh' ? ZH_STRINGS.neverChecked : EN_STRINGS.neverChecked;
+  }
+  const diffSec = Math.max(0, Math.floor((nowMs - checkedAt) / 1000));
+  if (diffSec < 60) {
+    return locale === 'zh' ? '刚刚' : 'just now';
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return locale === 'zh' ? `${diffMin} 分钟前` : `${diffMin}m ago`;
+  }
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) {
+    return locale === 'zh' ? `${diffHours} 小时前` : `${diffHours}h ago`;
+  }
+  const diffDays = Math.floor(diffHours / 24);
+  return locale === 'zh' ? `${diffDays} 天前` : `${diffDays}d ago`;
 }
 
 export interface CdpDraftValidation {

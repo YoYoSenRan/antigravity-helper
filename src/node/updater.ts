@@ -1,3 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  UPDATE_CHECK_INTERVAL_MS,
+  type ThemeConfig,
+  type UpdateCheckInterval,
+} from '../shared/config.ts';
 import {
   APP_BUNDLE_FILES,
   APP_META,
@@ -5,6 +12,7 @@ import {
   type AppBundleFileName,
   type AppIdentity,
 } from '../shared/meta.ts';
+import type { UpdateStatusSnapshot } from '../shared/rpc.ts';
 import {
   deployFromMemoryBuffers,
   isValidManifest,
@@ -254,4 +262,428 @@ export async function applyReleaseUpdate(options: {
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export interface PersistedUpdateState {
+  lastCheckedAt: number | null;
+  lastAttemptAt: number | null;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  hashChanged: boolean;
+  releaseUrl: string;
+  dismissedVersion: string | null;
+}
+
+const DEFAULT_STARTUP_CHECK_DELAY_MS = 20_000;
+const DEFAULT_ERROR_BACKOFF_MS = 60 * 60 * 1000;
+const MAX_SCHEDULER_SLEEP_MS = 30 * 60 * 1000;
+
+function parseOptionalTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
+function parseOptionalVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function readUpdateState(filePath: string): PersistedUpdateState | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    return {
+      lastCheckedAt: parseOptionalTimestamp(raw.lastCheckedAt),
+      lastAttemptAt: parseOptionalTimestamp(raw.lastAttemptAt),
+      currentVersion: parseOptionalVersion(raw.currentVersion),
+      latestVersion: parseOptionalVersion(raw.latestVersion),
+      updateAvailable: raw.updateAvailable === true,
+      hashChanged: raw.hashChanged === true,
+      releaseUrl:
+        typeof raw.releaseUrl === 'string' && raw.releaseUrl.trim()
+          ? raw.releaseUrl.trim()
+          : `${APP_META.releaseDownloadBaseUrl}/latest`,
+      dismissedVersion: parseOptionalVersion(raw.dismissedVersion),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeUpdateState(filePath: string, state: PersistedUpdateState): void {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Best-effort state persistence; never crash daemon on disk error.
+  }
+}
+
+/**
+ * Reconciles persisted check state against the live installed runtime version so CLI upgrades
+ * or rollbacks never leave stale "update available" badges behind.
+ */
+export function toUpdateStatusSnapshot(
+  state: PersistedUpdateState | null,
+  installedVersion: string | null
+): UpdateStatusSnapshot | null {
+  if (!state || (!state.lastCheckedAt && !state.latestVersion)) return null;
+
+  const currentVersion = installedVersion ?? state.currentVersion;
+  let updateAvailable = state.updateAvailable;
+  let hashChanged = state.hashChanged;
+  let dismissedVersion = state.dismissedVersion;
+
+  if (installedVersion && state.latestVersion) {
+    const cmp = compareSemver(state.latestVersion, installedVersion);
+    if (state.currentVersion !== installedVersion) {
+      updateAvailable = cmp > 0;
+      hashChanged = false;
+    } else if (cmp <= 0) {
+      updateAvailable = false;
+    }
+    if (!updateAvailable && !hashChanged) {
+      dismissedVersion = null;
+    }
+  }
+
+  return {
+    currentVersion,
+    latestVersion: state.latestVersion,
+    updateAvailable,
+    hashChanged,
+    releaseUrl: state.releaseUrl,
+    checkedAt: state.lastCheckedAt,
+    dismissedVersion,
+  };
+}
+
+/**
+ * Computes when the next automatic check is due (ms from nowMs), or null when auto-check is off.
+ * Enforces an error backoff floor after failed attempts to prevent retry storms.
+ */
+export function computeNextAutoCheckDelayMs(options: {
+  interval: UpdateCheckInterval;
+  state: PersistedUpdateState | null;
+  nowMs: number;
+  isInitialSchedule?: boolean;
+  startupDelayMs?: number;
+  errorBackoffMs?: number;
+}): number | null {
+  if (options.interval === 'off') return null;
+
+  const intervalMs = UPDATE_CHECK_INTERVAL_MS[options.interval];
+  const startupDelayMs = options.startupDelayMs ?? DEFAULT_STARTUP_CHECK_DELAY_MS;
+  const errorBackoffMs = Math.min(intervalMs, options.errorBackoffMs ?? DEFAULT_ERROR_BACKOFF_MS);
+  const { state, nowMs } = options;
+
+  let nextDueAt: number;
+  if (state?.lastCheckedAt) {
+    nextDueAt = state.lastCheckedAt + intervalMs;
+  } else {
+    nextDueAt = nowMs + (options.isInitialSchedule ? startupDelayMs : 0);
+  }
+
+  if (state?.lastAttemptAt && (!state.lastCheckedAt || state.lastAttemptAt > state.lastCheckedAt)) {
+    nextDueAt = Math.max(nextDueAt, state.lastAttemptAt + errorBackoffMs);
+  }
+
+  const remaining = nextDueAt - nowMs;
+  if (remaining <= 0) {
+    return options.isInitialSchedule ? startupDelayMs : 0;
+  }
+  return remaining;
+}
+
+export interface UpdateCoordinatorOptions {
+  getConfig: () => ThemeConfig;
+  getPaths: () => ResolvedPaths;
+  onStatusChanged?: (status: UpdateStatusSnapshot | null) => void;
+  log?: (message: string) => void;
+  fetchImpl?: FetchLike;
+  meta?: AppIdentity;
+  now?: () => number;
+  startupDelayMs?: number;
+  errorBackoffMs?: number;
+  maxSleepMs?: number;
+}
+
+export interface UpdateCoordinator {
+  getSnapshot: () => UpdateStatusSnapshot | null;
+  checkNow: (opts?: { tag?: string; source?: 'manual' | 'auto' }) => Promise<
+    UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }
+  >;
+  dismiss: (version?: string) => UpdateStatusSnapshot | null;
+  recordApplied: (newVersion: string | null) => UpdateStatusSnapshot | null;
+  recordRolledBack: (restoredVersion: string | null) => UpdateStatusSnapshot | null;
+  start: () => void;
+  reschedule: () => void;
+  stop: () => void;
+}
+
+/**
+ * Daemon-side single-flight update coordinator managing persisted state, scheduled checks,
+ * version-scoped dismissal, and live change notifications.
+ */
+export function createUpdateCoordinator(options: UpdateCoordinatorOptions): UpdateCoordinator {
+  const log = options.log ?? (() => {});
+  const nowFn = options.now ?? (() => Date.now());
+  const maxSleepMs = options.maxSleepMs ?? MAX_SCHEDULER_SLEEP_MS;
+
+  let stopped = false;
+  let started = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlightLatest: Promise<
+    UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }
+  > | null = null;
+
+  const readInstalledVersion = (paths: ResolvedPaths): string | null =>
+    readManifest(paths.runtimeDir)?.version ?? null;
+
+  const loadState = (): PersistedUpdateState | null =>
+    readUpdateState(options.getPaths().updateStateFile);
+
+  const getSnapshot = (): UpdateStatusSnapshot | null => {
+    const paths = options.getPaths();
+    return toUpdateStatusSnapshot(readUpdateState(paths.updateStateFile), readInstalledVersion(paths));
+  };
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const scheduleNext = (isInitialSchedule: boolean) => {
+    clearTimer();
+    if (stopped || !started) return;
+
+    const config = options.getConfig();
+    if (!config.enabled || config.updates.checkInterval === 'off') return;
+
+    const paths = options.getPaths();
+    // Only auto-check for real installed runtimes (skip un-installed local dev builds).
+    if (!readInstalledVersion(paths)) return;
+
+    const delay = computeNextAutoCheckDelayMs({
+      interval: config.updates.checkInterval,
+      state: readUpdateState(paths.updateStateFile),
+      nowMs: nowFn(),
+      isInitialSchedule,
+      startupDelayMs: options.startupDelayMs,
+      errorBackoffMs: options.errorBackoffMs,
+    });
+    if (delay === null) return;
+
+    // Cap single sleep so macOS sleep/wake stays accurate against wall-clock time.
+    const sleepMs = Math.min(delay, maxSleepMs);
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped || !started) return;
+
+      const latestCfg = options.getConfig();
+      const latestPaths = options.getPaths();
+      if (!latestCfg.enabled || latestCfg.updates.checkInterval === 'off') return;
+      if (!readInstalledVersion(latestPaths)) return;
+
+      const dueNow = computeNextAutoCheckDelayMs({
+        interval: latestCfg.updates.checkInterval,
+        state: readUpdateState(latestPaths.updateStateFile),
+        nowMs: nowFn(),
+        isInitialSchedule: false,
+        startupDelayMs: options.startupDelayMs,
+        errorBackoffMs: options.errorBackoffMs,
+      });
+      if (dueNow === null) return;
+      if (dueNow > 0) {
+        scheduleNext(false);
+        return;
+      }
+
+      void checkNow({ source: 'auto' }).finally(() => {
+        if (!stopped && started) {
+          scheduleNext(false);
+        }
+      });
+    }, sleepMs);
+  };
+
+  const runCheck = async (
+    tag: string | undefined,
+    source: 'manual' | 'auto'
+  ): Promise<UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }> => {
+    const paths = options.getPaths();
+    const res = await checkForUpdate({
+      paths,
+      tag,
+      meta: options.meta,
+      fetchImpl: options.fetchImpl,
+    });
+
+    const prev = readUpdateState(paths.updateStateFile);
+    const ts = nowFn();
+
+    if (tag) {
+      return {
+        ...res,
+        checkedAt: res.ok ? ts : (prev?.lastCheckedAt ?? null),
+        dismissedVersion: prev?.dismissedVersion ?? null,
+      };
+    }
+
+    if (res.ok) {
+      const dismissedVersion =
+        prev?.dismissedVersion && res.latestVersion && prev.dismissedVersion === res.latestVersion
+          ? prev.dismissedVersion
+          : null;
+      const nextState: PersistedUpdateState = {
+        lastCheckedAt: ts,
+        lastAttemptAt: ts,
+        currentVersion: res.currentVersion,
+        latestVersion: res.latestVersion,
+        updateAvailable: res.updateAvailable,
+        hashChanged: res.hashChanged,
+        releaseUrl: res.releaseUrl,
+        dismissedVersion,
+      };
+      writeUpdateState(paths.updateStateFile, nextState);
+      const snapshot = toUpdateStatusSnapshot(nextState, readInstalledVersion(paths));
+      options.onStatusChanged?.(snapshot);
+      if (source === 'auto' && (res.updateAvailable || res.hashChanged)) {
+        log(`Update available: v${res.latestVersion} (installed: ${res.currentVersion ?? 'none'})`);
+      }
+      if (started && !stopped) {
+        scheduleNext(false);
+      }
+      return {
+        ...res,
+        checkedAt: ts,
+        dismissedVersion,
+      };
+    }
+
+    const failedState: PersistedUpdateState = {
+      lastCheckedAt: prev?.lastCheckedAt ?? null,
+      lastAttemptAt: ts,
+      currentVersion: res.currentVersion ?? prev?.currentVersion ?? null,
+      latestVersion: prev?.latestVersion ?? null,
+      updateAvailable: prev?.updateAvailable ?? false,
+      hashChanged: prev?.hashChanged ?? false,
+      releaseUrl: prev?.releaseUrl ?? res.releaseUrl,
+      dismissedVersion: prev?.dismissedVersion ?? null,
+    };
+    writeUpdateState(paths.updateStateFile, failedState);
+    if (source === 'auto') {
+      log(`Background update check failed (will back off): ${res.error || 'unknown error'}`);
+    }
+    return {
+      ...res,
+      checkedAt: failedState.lastCheckedAt,
+      dismissedVersion: failedState.dismissedVersion,
+    };
+  };
+
+  const checkNow: UpdateCoordinator['checkNow'] = async (opts) => {
+    const tag = opts?.tag?.trim() || undefined;
+    const source = opts?.source ?? 'manual';
+    if (!tag) {
+      if (inFlightLatest) return inFlightLatest;
+      const promise = runCheck(undefined, source).finally(() => {
+        if (inFlightLatest === promise) inFlightLatest = null;
+      });
+      inFlightLatest = promise;
+      return promise;
+    }
+    return runCheck(tag, source);
+  };
+
+  const dismiss: UpdateCoordinator['dismiss'] = (version) => {
+    const paths = options.getPaths();
+    const prev = loadState();
+    const targetVersion = parseOptionalVersion(version) ?? prev?.latestVersion ?? null;
+    if (!prev || !targetVersion) {
+      return getSnapshot();
+    }
+    const nextState: PersistedUpdateState = {
+      ...prev,
+      dismissedVersion: targetVersion,
+    };
+    writeUpdateState(paths.updateStateFile, nextState);
+    const snapshot = toUpdateStatusSnapshot(nextState, readInstalledVersion(paths));
+    options.onStatusChanged?.(snapshot);
+    return snapshot;
+  };
+
+  const recordApplied: UpdateCoordinator['recordApplied'] = (newVersion) => {
+    const paths = options.getPaths();
+    const prev = loadState();
+    const ts = nowFn();
+    const installed = newVersion ?? readInstalledVersion(paths);
+    const nextState: PersistedUpdateState = {
+      lastCheckedAt: prev?.lastCheckedAt ?? ts,
+      lastAttemptAt: ts,
+      currentVersion: installed,
+      latestVersion: installed ?? prev?.latestVersion ?? null,
+      updateAvailable: false,
+      hashChanged: false,
+      releaseUrl: prev?.releaseUrl ?? `${(options.meta ?? APP_META).releaseDownloadBaseUrl}/latest`,
+      dismissedVersion: null,
+    };
+    writeUpdateState(paths.updateStateFile, nextState);
+    const snapshot = toUpdateStatusSnapshot(nextState, installed);
+    options.onStatusChanged?.(snapshot);
+    return snapshot;
+  };
+
+  const recordRolledBack: UpdateCoordinator['recordRolledBack'] = (restoredVersion) => {
+    const paths = options.getPaths();
+    const prev = loadState();
+    const installed = restoredVersion ?? readInstalledVersion(paths);
+    if (!prev) {
+      options.onStatusChanged?.(null);
+      return null;
+    }
+    const latestVersion = prev.latestVersion;
+    const updateAvailable = Boolean(
+      installed && latestVersion && compareSemver(latestVersion, installed) > 0
+    );
+    const nextState: PersistedUpdateState = {
+      ...prev,
+      currentVersion: installed,
+      updateAvailable,
+      hashChanged: false,
+      dismissedVersion: updateAvailable ? prev.dismissedVersion : null,
+    };
+    writeUpdateState(paths.updateStateFile, nextState);
+    const snapshot = toUpdateStatusSnapshot(nextState, installed);
+    options.onStatusChanged?.(snapshot);
+    return snapshot;
+  };
+
+  return {
+    getSnapshot,
+    checkNow,
+    dismiss,
+    recordApplied,
+    recordRolledBack,
+    start() {
+      if (stopped || started) return;
+      started = true;
+      scheduleNext(true);
+    },
+    reschedule() {
+      if (stopped || !started) return;
+      scheduleNext(false);
+    },
+    stop() {
+      stopped = true;
+      started = false;
+      clearTimer();
+    },
+  };
 }

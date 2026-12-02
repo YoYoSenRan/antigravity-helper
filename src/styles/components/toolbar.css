@@ -1,6 +1,7 @@
 /* ===== Composer Toolbar Trigger (native twin of permissions-selector-trigger) ===== */
 
 .agt-toolbar-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   height: 28px;
@@ -35,6 +36,18 @@
 .agt-toolbar-btn:focus-visible {
   outline: 2px solid var(--primary, var(--agt-accent));
   outline-offset: 1px;
+}
+
+.agt-toolbar-update-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--primary, var(--agt-accent));
+  box-shadow: 0 0 0 1.5px var(--card, var(--agt-surface));
+  pointer-events: none;
 }
 
 .agt-toolbar-gauge {
@@ -1004,4 +1017,111 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--card-border, var(--agt-border));
+}
+
+/* ===== Inline Update Notice Bar ===== */
+
+.agt-update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--card-border, var(--agt-border));
+  font-variant-numeric: tabular-nums;
+}
+
+.agt-update-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.agt-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--primary, var(--agt-accent));
+  flex: none;
+}
+
+.agt-update-bar[data-tone='error'] .agt-update-dot {
+  background: var(--agt-low);
+}
+
+.agt-update-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground, var(--agt-text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agt-update-bar[data-tone='error'] .agt-update-text {
+  color: var(--agt-low);
+}
+
+.agt-update-cur {
+  font-size: 11px;
+  color: var(--muted-foreground, var(--agt-muted));
+  white-space: nowrap;
+  flex: none;
+}
+
+.agt-toolbar-card[data-narrow='true'] .agt-update-cur {
+  display: none;
+}
+
+.agt-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.agt-update-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.agt-update-btn:hover:not(:disabled) {
+  background: var(--secondary, var(--agt-surface-hover));
+  color: var(--foreground, var(--agt-text));
+}
+
+.agt-update-btn[data-variant='primary'] {
+  background: var(--primary, var(--agt-accent));
+  color: var(--primary-foreground, #ffffff);
+}
+
+.agt-update-btn[data-variant='primary']:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.agt-update-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.agt-update-btn:focus-visible {
+  outline: 2px solid var(--primary, var(--agt-accent));
+  outline-offset: 1px;
 }

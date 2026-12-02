@@ -5,9 +5,11 @@ import {
   parseRpcRequest,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
+  RPC_UPDATE_EVENT_CALLBACK,
   type RpcHandlerMap,
   type RpcRequestEnvelope,
   type RpcResponseEnvelope,
+  type UpdateStatusSnapshot,
 } from '../shared/rpc.ts';
 import { parsePortFileContent, type ResolvedPaths } from './paths.ts';
 
@@ -78,6 +80,7 @@ export interface CdpOneShotResult {
 export interface CdpBridge {
   start: () => void;
   reloadAll: () => Promise<void>;
+  broadcastUpdateStatus: (status: UpdateStatusSnapshot | null) => Promise<void>;
   stop: () => Promise<void>;
   attachedCount: () => number;
 }
@@ -404,6 +407,16 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           log(`Reload failed on ${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
         });
       }
+    },
+    async broadcastUpdateStatus(status) {
+      const expr = `try { globalThis.${RPC_UPDATE_EVENT_CALLBACK}?.(${JSON.stringify(status)}); } catch {}`;
+      await Promise.all(
+        Array.from(attached.values()).map((entry) =>
+          entry.ws.readyState === WebSocket.OPEN
+            ? entry.send('Runtime.evaluate', { expression: expr, awaitPromise: false }).catch(() => {})
+            : Promise.resolve()
+        )
+      );
     },
     async stop() {
       stopped = true;

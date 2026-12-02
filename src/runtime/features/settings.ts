@@ -1,12 +1,29 @@
-import type { ThemeConfig, ThemeMode } from '../../shared/config.ts';
-import type { ConfigPatch, RpcUpdateCheckSummary } from '../../shared/rpc.ts';
 import {
+  normalizeConfig,
+  UPDATE_CHECK_INTERVALS,
+  type ThemeConfig,
+  type ThemeMode,
+  type UpdateCheckInterval,
+} from '../../shared/config.ts';
+import {
+  hasPendingUpdate,
+  type ConfigPatch,
+  type UpdateStatusSnapshot,
+} from '../../shared/rpc.ts';
+import {
+  formatRelativeCheckTime,
   getSettingsStrings,
   resolveSettingsLocale,
   validateCdpDraft,
   type SettingsStrings,
 } from '../../shared/settings.ts';
-import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
+import {
+  callDaemon,
+  emitLocalUpdateStatus,
+  getLatestUpdateStatus,
+  isDaemonRpcAvailable,
+  subscribeUpdateStatus,
+} from '../host/rpc.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
 export const SETTINGS_NAV_BTN_ID = 'agt-settings-nav-btn';
@@ -37,7 +54,7 @@ interface SettingsRuntimeState {
   saveIndicator: 'idle' | 'saving' | 'saved';
   errorBanner: string;
   updatePhase: UpdateBusyPhase;
-  updateCheck: RpcUpdateCheckSummary | null;
+  updateStatus: UpdateStatusSnapshot | null;
   updateStatusText: string;
   updateStatusTone: 'neutral' | 'ok' | 'warn' | 'error';
   advancedOpen: boolean;
@@ -124,16 +141,17 @@ function renderSwitchRowHtml(opts: {
  */
 export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOptions = {}): () => void {
   const persisted = globalThis.__AGT_SETTINGS_UI_STATE__;
+  const initialUpdateStatus = getLatestUpdateStatus();
   const state: SettingsRuntimeState = {
     config: structuredClone(initialConfig),
-    version: null,
+    version: initialUpdateStatus?.currentVersion ?? null,
     backupVersion: null,
     metaLoadState: 'idle',
     saving: false,
     saveIndicator: 'idle',
     errorBanner: '',
     updatePhase: 'idle',
-    updateCheck: null,
+    updateStatus: initialUpdateStatus,
     updateStatusText: '',
     updateStatusTone: 'neutral',
     advancedOpen: Boolean(persisted?.advancedOpen),
@@ -186,7 +204,20 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       heading.textContent = s.navGroupTitle;
     }
     if (btn) {
-      if (btn.textContent !== s.navItemLabel) btn.textContent = s.navItemLabel;
+      const labelEl = btn.querySelector<HTMLElement>('.agt-s-nav-label');
+      const dotEl = btn.querySelector<HTMLElement>('.agt-s-nav-dot');
+      if (labelEl && labelEl.textContent !== s.navItemLabel) {
+        labelEl.textContent = s.navItemLabel;
+      }
+      const pendingUpdate = hasPendingUpdate(state.updateStatus);
+      if (dotEl && dotEl.hidden !== !pendingUpdate) {
+        dotEl.hidden = !pendingUpdate;
+      }
+      const latest = state.updateStatus?.latestVersion;
+      const nextTitle = pendingUpdate && latest ? s.updateAvailableBadge(latest) : '';
+      if (btn.title !== nextTitle) {
+        btn.title = nextTitle;
+      }
       btn.setAttribute('data-active', isActive ? 'true' : 'false');
     }
   };
@@ -221,9 +252,47 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const backupDisplay = state.backupVersion
       ? `${s.backupPrefix}: v${state.backupVersion}`
       : s.noBackup;
-    const showApplyBtn = Boolean(
-      state.updateCheck?.ok && (state.updateCheck.updateAvailable || state.updateCheck.hashChanged)
+    const locale = resolveSettingsLocale(cfg);
+    const pendingUpdate = hasPendingUpdate(state.updateStatus);
+    const latestVer = state.updateStatus?.latestVersion ?? null;
+    const showApplyBtn = pendingUpdate;
+    const lastCheckedLabel = `${s.lastCheckedPrefix}: ${formatRelativeCheckTime(
+      state.updateStatus?.checkedAt ?? null,
+      Date.now(),
+      locale
+    )}`;
+    const versionMetaDisplay = `${lastCheckedLabel} · ${backupDisplay}`;
+    const isDismissedInToolbar = Boolean(
+      pendingUpdate &&
+        latestVer &&
+        state.updateStatus?.dismissedVersion === latestVer
     );
+
+    const intervalButtons = UPDATE_CHECK_INTERVALS.map((interval) => {
+      const selected = cfg.updates.checkInterval === interval;
+      return (
+        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-update-interval="${interval}" ` +
+        `aria-checked="${selected ? 'true' : 'false'}"${controlsDisabled ? ' disabled' : ''}>` +
+        `${escHtml(s.updateCheckIntervals[interval])}</button>`
+      );
+    }).join('');
+
+    const sectionUpdatePillHtml = pendingUpdate && latestVer
+      ? `<span class="agt-s-update-pill" data-tone="update"><span class="agt-s-dot" aria-hidden="true"></span>${escHtml(
+          s.updateAvailableBadge(latestVer)
+        )}</span>`
+      : state.updateStatus?.checkedAt && !pendingUpdate
+        ? `<span class="agt-s-update-pill" data-tone="ok">${escHtml(s.upToDateBadge)}</span>`
+        : '';
+
+    const effectiveStatusText =
+      state.updateStatusText ||
+      (pendingUpdate && latestVer ? s.statusUpdateAvailable(latestVer) : '');
+    const effectiveStatusTone = state.updateStatusText
+      ? state.updateStatusTone
+      : pendingUpdate
+        ? 'warn'
+        : 'neutral';
 
     const checkBtnLabel =
       state.updatePhase === 'checking' ? s.checkingUpdateBtn : s.checkUpdateBtn;
@@ -340,23 +409,31 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       `</section>` +
       // Section 3: Version & Updates
       `<section class="agt-s-section">` +
+      `<div class="agt-s-section-head">` +
       `<h3 class="agt-s-section-title">${escHtml(s.secUpdates)}</h3>` +
+      sectionUpdatePillHtml +
+      `</div>` +
       `<div class="agt-s-card">` +
       `<div class="agt-s-row">` +
       `<div class="agt-s-row-info">` +
+      `<div class="agt-s-ver-line">` +
       `<span class="agt-s-row-label">${escHtml(s.versionLabel)}</span>` +
-      `<span class="agt-s-row-desc">${escHtml(backupDisplay)}</span>` +
+      `<span class="agt-s-badge">${escHtml(versionDisplay)}</span>` +
+      (pendingUpdate && latestVer
+        ? `<span class="agt-s-ver-arrow">→ v${escHtml(latestVer)}</span>`
+        : '') +
+      `</div>` +
+      `<span class="agt-s-row-desc">${escHtml(versionMetaDisplay)}</span>` +
       `</div>` +
       `<div class="agt-s-row-control">` +
-      `<span class="agt-s-badge">${escHtml(versionDisplay)}</span>` +
-      `<button type="button" class="agt-s-btn" data-agt-cmd="update.check"${
-        !rpcOk || updateBusy ? ' disabled' : ''
-      }>${escHtml(checkBtnLabel)}</button>` +
       (showApplyBtn
         ? `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="update.apply"${
             !rpcOk || updateBusy ? ' disabled' : ''
           }>${escHtml(applyBtnLabel)}</button>`
         : '') +
+      `<button type="button" class="agt-s-btn" data-agt-cmd="update.check"${
+        !rpcOk || updateBusy ? ' disabled' : ''
+      }>${escHtml(checkBtnLabel)}</button>` +
       (state.backupVersion
         ? `<button type="button" class="agt-s-btn" data-agt-cmd="update.rollback"${
             !rpcOk || updateBusy ? ' disabled' : ''
@@ -364,10 +441,24 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         : '') +
       `</div>` +
       `</div>` +
-      (state.updateStatusText
-        ? `<div class="agt-s-status" data-tone="${state.updateStatusTone}">${escHtml(
-            state.updateStatusText
-          )}</div>`
+      `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+      `<div class="agt-s-row-info">` +
+      `<span class="agt-s-row-label" id="agt-s-lbl-update-interval">${escHtml(
+        s.updateCheckIntervalLabel
+      )}</span>` +
+      `<span class="agt-s-row-desc">${escHtml(
+        s.updateCheckIntervalDescs[cfg.updates.checkInterval]
+      )}</span>` +
+      `</div>` +
+      `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-interval">${intervalButtons}</div></div>` +
+      `</div>` +
+      (effectiveStatusText
+        ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
+          `<span>${escHtml(effectiveStatusText)}</span>` +
+          (isDismissedInToolbar
+            ? `<span class="agt-s-status-note">${escHtml(s.dismissedToolbarNote)}</span>`
+            : '') +
+          `</div>`
         : '') +
       `</div>` +
       `</section>` +
@@ -454,11 +545,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const res = await callDaemon('config.get');
       if (isStale()) return;
       state.metaLoadState = 'loaded';
-      state.config = res.config;
+      state.config = normalizeConfig(res.config);
       state.version = res.version;
       state.backupVersion = res.backupVersion;
-      state.cdpPortDraft = String(res.config.cdp.fallbackPort);
-      state.cdpPathDraft = res.config.cdp.portFile;
+      state.updateStatus = res.updateStatus;
+      state.cdpPortDraft = String(state.config.cdp.fallbackPort);
+      state.cdpPathDraft = state.config.cdp.portFile;
+      emitLocalUpdateStatus(res.updateStatus);
       renderNav();
       renderPane();
     } catch {
@@ -495,9 +588,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     try {
       const res = await callDaemon('config.update', patch);
       if (isStale()) return;
-      state.config = res.config;
-      state.cdpPortDraft = String(res.config.cdp.fallbackPort);
-      state.cdpPathDraft = res.config.cdp.portFile;
+      state.config = normalizeConfig(res.config);
+      state.cdpPortDraft = String(state.config.cdp.fallbackPort);
+      state.cdpPathDraft = state.config.cdp.portFile;
       state.saving = false;
       state.saveIndicator = 'saved';
       renderNav();
@@ -579,18 +672,31 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const res = await callDaemon('update.check', undefined);
         if (isStale()) return;
         state.updatePhase = 'idle';
-        state.updateCheck = res;
         if (res.currentVersion) state.version = res.currentVersion;
         if (!res.ok) {
           state.updateStatusText = res.error || 'Update check failed.';
           state.updateStatusTone = 'error';
-        } else if (res.updateAvailable || res.hashChanged) {
-          state.updateStatusText = s.statusUpdateAvailable(res.latestVersion || 'latest');
-          state.updateStatusTone = 'warn';
         } else {
-          state.updateStatusText = s.statusUpToDate(res.currentVersion || res.latestVersion || '');
-          state.updateStatusTone = 'ok';
+          const nextStatus: UpdateStatusSnapshot = {
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion,
+            updateAvailable: res.updateAvailable,
+            hashChanged: res.hashChanged,
+            releaseUrl: res.releaseUrl,
+            checkedAt: res.checkedAt,
+            dismissedVersion: res.dismissedVersion,
+          };
+          state.updateStatus = nextStatus;
+          emitLocalUpdateStatus(nextStatus);
+          if (res.updateAvailable || res.hashChanged) {
+            state.updateStatusText = s.statusUpdateAvailable(res.latestVersion || 'latest');
+            state.updateStatusTone = 'warn';
+          } else {
+            state.updateStatusText = s.statusUpToDate(res.currentVersion || res.latestVersion || '');
+            state.updateStatusTone = 'ok';
+          }
         }
+        renderNav();
         renderPane();
       } catch (err) {
         if (isStale()) return;
@@ -615,12 +721,23 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         } else {
           if (res.version) state.version = res.version;
           if (res.backupCreated && res.previousVersion) state.backupVersion = res.previousVersion;
-          state.updateCheck = null;
+          const clearedStatus: UpdateStatusSnapshot = {
+            currentVersion: res.version ?? state.version,
+            latestVersion: res.version ?? state.updateStatus?.latestVersion ?? null,
+            updateAvailable: false,
+            hashChanged: false,
+            releaseUrl: state.updateStatus?.releaseUrl ?? '',
+            checkedAt: state.updateStatus?.checkedAt ?? Date.now(),
+            dismissedVersion: null,
+          };
+          state.updateStatus = clearedStatus;
+          emitLocalUpdateStatus(clearedStatus);
           state.updateStatusText = res.restarting
             ? s.statusAppliedRestarting(res.version || '')
             : s.statusAppliedReloaded(res.version || '');
           state.updateStatusTone = 'ok';
         }
+        renderNav();
         renderPane();
       } catch (err) {
         if (isStale()) return;
@@ -674,6 +791,19 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (mode !== state.config.theme.mode) {
           state.config.theme.mode = mode;
           void submitConfigPatch({ theme: { mode } });
+        }
+        return;
+      }
+
+      const intervalBtn = target.closest<HTMLButtonElement>('[data-agt-update-interval]');
+      if (intervalBtn && !intervalBtn.disabled) {
+        const interval = intervalBtn.getAttribute('data-agt-update-interval') as UpdateCheckInterval;
+        if (
+          (UPDATE_CHECK_INTERVALS as readonly string[]).includes(interval) &&
+          interval !== state.config.updates.checkInterval
+        ) {
+          state.config.updates.checkInterval = interval;
+          void submitConfigPatch({ updates: { checkInterval: interval } });
         }
         return;
       }
@@ -802,6 +932,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     document.getElementById(SETTINGS_PANE_ID)?.remove();
 
     const s = getStrings();
+    const pendingUpdate = hasPendingUpdate(state.updateStatus);
+    const latestVer = state.updateStatus?.latestVersion;
+    const navTitle = pendingUpdate && latestVer ? s.updateAvailableBadge(latestVer) : '';
     navEl = document.createElement('div');
     navEl.id = SETTINGS_NAV_ID;
     navEl.className = 'agt-s-nav-group';
@@ -809,9 +942,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     navEl.innerHTML =
       `<h2 class="agt-s-nav-heading">${escHtml(s.navGroupTitle)}</h2>` +
       `<div class="agt-s-nav-item-wrap">` +
-      `<button type="button" id="${SETTINGS_NAV_BTN_ID}" class="agt-s-nav-btn" data-active="false">${escHtml(
-        s.navItemLabel
-      )}</button>` +
+      `<button type="button" id="${SETTINGS_NAV_BTN_ID}" class="agt-s-nav-btn" data-active="false"${
+        navTitle ? ` title="${escHtml(navTitle)}"` : ''
+      }>` +
+      `<span class="agt-s-nav-label">${escHtml(s.navItemLabel)}</span>` +
+      `<span class="agt-s-nav-dot" aria-hidden="true"${pendingUpdate ? '' : ' hidden'}></span>` +
+      `</button>` +
       `</div>`;
 
     const navBtn = navEl.querySelector<HTMLButtonElement>(`#${SETTINGS_NAV_BTN_ID}`);
@@ -926,6 +1062,22 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }, 100);
   };
 
+  const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
+    if (isStale()) return;
+    state.updateStatus = nextStatus;
+    if (nextStatus?.currentVersion) {
+      state.version = nextStatus.currentVersion;
+    }
+    if (!hasPendingUpdate(nextStatus) && state.updateStatusTone === 'warn') {
+      state.updateStatusText = '';
+      state.updateStatusTone = 'neutral';
+    }
+    renderNav();
+    if (isActive) {
+      renderPane();
+    }
+  });
+
   if (document.body) {
     checkAndSyncModal();
     bodyObserver = new MutationObserver((mutations) => {
@@ -955,6 +1107,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     // Preserve active tab & scroll position if the Settings modal is still open during hot-reload.
     persistUiState();
     disposed = true;
+    unsubscribeUpdate();
     clearSavedPillTimer();
     if (syncTimer !== null) {
       clearTimeout(syncTimer);

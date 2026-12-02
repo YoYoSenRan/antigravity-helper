@@ -8,7 +8,7 @@ export type QuickActionIcon = 'compact' | 'spark' | 'command';
 export type QuickActionKind =
   | { type: 'slash-command'; command: string; mode: 'send' | 'prefill' }
   | { type: 'dom-click'; selectors: readonly string[] }
-  | { type: 'host-command'; commandId: string }
+  | { type: 'host-command'; commandId: string; followClick?: readonly string[] }
   | { type: 'prompt-snippet'; text: string; mode: 'prefill' | 'send' };
 
 export interface QuickActionEnv {
@@ -89,7 +89,7 @@ function createPrefillSlashAction(options: {
           visible: true,
           enabled: false,
           label: options.label,
-          subLabel: '有未发内容',
+          subLabel: slashLabel,
           title: '输入框有未发内容，请先清空或发送',
           tone: 'subtle',
         };
@@ -170,7 +170,7 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
           visible: true,
           enabled: false,
           label: isMenu ? '压缩会话' : '压缩',
-          subLabel: '有未发内容',
+          subLabel: '/compact',
           title: '输入框有未发内容，请先清空或发送',
           tone: 'subtle',
         };
@@ -257,7 +257,7 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
           visible: true,
           enabled: false,
           label: '提炼经验',
-          subLabel: '有未发内容',
+          subLabel: '/learn',
           title: '输入框有未发内容，请先清空或发送',
           tone: 'subtle',
         };
@@ -268,6 +268,41 @@ export const BUILTIN_ACTIONS: readonly QuickActionDef[] = [
         label: '提炼经验',
         subLabel: '/learn',
         title: '复盘本段会话并提炼为 Skill 或规则（/learn）',
+        tone: 'subtle',
+      };
+    },
+  },
+  {
+    id: 'btw',
+    icon: 'command',
+    group: 'session',
+    placements: ['context-menu'],
+    // Native flow: open a new aux tab, then pick its "Side Question" card.
+    kind: {
+      type: 'host-command',
+      commandId: 'openNewAuxTab',
+      followClick: ['[data-testid="new-tab-card-side-question"]'],
+    },
+    // Keep focus in the side question composer instead of returning to the main composer.
+    closeOnRun: false,
+    isSupported: (env) => env.hasHostCommand('openNewAuxTab'),
+    evaluate: (env) => {
+      if (!env.context) {
+        return {
+          visible: true,
+          enabled: false,
+          label: '旁路提问',
+          subLabel: '需先发消息',
+          title: '主会话发送过消息后才能发起旁路提问',
+          tone: 'subtle',
+        };
+      }
+      return {
+        visible: true,
+        enabled: true,
+        label: '旁路提问',
+        subLabel: '/btw',
+        title: '在侧边面板打开旁路提问，不打断主会话',
         tone: 'subtle',
       };
     },

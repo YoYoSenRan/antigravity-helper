@@ -9,6 +9,7 @@ import {
   type QuotaGroup,
   type QuotaLevel,
 } from '../../shared/quota.ts';
+import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
 import type { SyncStatusKind } from './poller.ts';
 
 export const TOOLBAR_BTN_ID = 'agt-toolbar-btn';
@@ -23,6 +24,13 @@ export interface ActionUiState {
   phase: ActionUiPhase;
   hint?: string;
   timer: number | null;
+}
+
+export type ToolbarUpdatePhase = 'idle' | 'applying' | 'error';
+
+export interface ToolbarUpdateUiState {
+  phase: ToolbarUpdatePhase;
+  error?: string;
 }
 
 function escHtml(value: string): string {
@@ -134,29 +142,38 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
   return parts.join(`<span class="agt-toolbar-sep" aria-hidden="true">·</span>`);
 }
 
-export function renderTriggerHtml(group: QuotaGroup | null, context: ContextSnapshot | null): string {
+export function renderTriggerHtml(
+  group: QuotaGroup | null,
+  context: ContextSnapshot | null,
+  hasUpdateNotice = false
+): string {
+  const dotHtml = hasUpdateNotice
+    ? `<span class="agt-toolbar-update-dot" aria-hidden="true"></span>`
+    : '';
   if (context) {
     const ctxHtml =
       buildGaugeSvg(context.pct, context.level) +
       `<span class="agt-toolbar-ctx" data-level="${context.level}">${context.pct}%</span>`;
-    if (!group) return ctxHtml;
+    if (!group) return ctxHtml + dotHtml;
     const quotaHtml = renderQuotaTriggerParts(group);
     return (
       ctxHtml +
       `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
-      `<span class="agt-toolbar-quota">${quotaHtml}</span>`
+      `<span class="agt-toolbar-quota">${quotaHtml}</span>` +
+      dotHtml
     );
   }
 
   if (!group) return '';
   const tight = getTightestBucket(group);
   const overallLevel = tight ? classifyQuotaLevel(tight.pct, tight.disabled) : 'ok';
-  return buildGaugeSvg(tight?.pct ?? 100, overallLevel) + renderQuotaTriggerParts(group);
+  return buildGaugeSvg(tight?.pct ?? 100, overallLevel) + renderQuotaTriggerParts(group) + dotHtml;
 }
 
 export function formatTriggerAriaLabel(
   group: QuotaGroup | null,
-  context: ContextSnapshot | null
+  context: ContextSnapshot | null,
+  updateVersion?: string | null
 ): string {
   const sections: string[] = [];
   if (context) {
@@ -169,6 +186,9 @@ export function formatTriggerAriaLabel(
     if (group.fiveHour) parts.push(`5h ${group.fiveHour.pct}%`);
     if (group.weekly) parts.push(`7d ${group.weekly.pct}%`);
     sections.push(`${group.shortLabel} 额度 ${parts.join('，')}`);
+  }
+  if (updateVersion) {
+    sections.push(`发现新版本 v${updateVersion}`);
   }
   return sections.join('；');
 }
@@ -563,6 +583,44 @@ function renderQuotaSection(
   return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>`;
 }
 
+function renderUpdateBanner(
+  updateStatus: UpdateStatusSnapshot | null | undefined,
+  updateUi: ToolbarUpdateUiState | undefined,
+  rpcAvailable: boolean
+): string {
+  if (!shouldShowToolbarUpdateNotice(updateStatus) || !updateStatus) return '';
+  const latest = updateStatus.latestVersion;
+  const current = updateStatus.currentVersion;
+  const applying = updateUi?.phase === 'applying';
+  const hasError = updateUi?.phase === 'error' && Boolean(updateUi.error);
+  const titleText = hasError
+    ? updateUi?.error || '更新失败'
+    : latest
+      ? `发现新版本 v${latest}`
+      : '发现新版本';
+  const curMeta =
+    !hasError && current
+      ? `<span class="agt-update-cur">当前 v${escHtml(current)}</span>`
+      : '';
+  const disabledAttr = applying || !rpcAvailable ? ' disabled' : '';
+
+  return (
+    `<div class="agt-update-bar"${hasError ? ' data-tone="error"' : ''}>` +
+    `<div class="agt-update-info">` +
+    `<span class="agt-update-dot" aria-hidden="true"></span>` +
+    `<span class="agt-update-text" title="${escHtml(titleText)}">${escHtml(titleText)}</span>` +
+    curMeta +
+    `</div>` +
+    `<div class="agt-update-actions">` +
+    `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>忽略此版</button>` +
+    `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${
+      applying ? '更新中…' : '立即更新'
+    }</button>` +
+    `</div>` +
+    `</div>`
+  );
+}
+
 export function renderCardHtml(
   groups: QuotaGroup[] | null,
   activeIdx: number,
@@ -574,7 +632,10 @@ export function renderCardHtml(
   syncStatus: SyncStatusKind,
   inlineActions: readonly ResolvedQuickAction[],
   footerActions: readonly ResolvedQuickAction[],
-  actionUiStates: ReadonlyMap<string, ActionUiState>
+  actionUiStates: ReadonlyMap<string, ActionUiState>,
+  updateStatus?: UpdateStatusSnapshot | null,
+  updateUi?: ToolbarUpdateUiState,
+  rpcAvailable = true
 ): string {
   const hasQuota = Boolean(groups && groups.length > 0 && groups[activeIdx]);
   const ctxHtml = context
@@ -608,5 +669,6 @@ export function renderCardHtml(
           .join('') +
         `</div>`
       : '';
-  return ctxHtml + quotaHtml + footerHtml;
+  const updateHtml = renderUpdateBanner(updateStatus, updateUi, rpcAvailable);
+  return ctxHtml + quotaHtml + footerHtml + updateHtml;
 }

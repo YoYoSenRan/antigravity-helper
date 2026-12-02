@@ -1,5 +1,6 @@
 import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import type { I18nDict } from '../shared/i18n.ts';
+import type { UpdateStatusSnapshot } from '../shared/rpc.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
 import { mountSettings } from './features/settings.ts';
@@ -12,6 +13,7 @@ export interface BootPayload {
   config: ThemeConfig;
   cssText: string;
   i18nOverrides?: I18nDict;
+  updateStatus?: UpdateStatusSnapshot | null;
 }
 
 declare global {
@@ -55,7 +57,7 @@ function main(): void {
 
   // Register cleanup immediately so partial failures never orphan earlier modules.
   globalThis.__AGT_CLEANUP__ = runCleanups;
-  cleanups.push(mountRpc());
+  cleanups.push(mountRpc(boot.updateStatus ?? null));
 
   cleanups.push(mountTheme(config, boot.cssText || ''));
   if (config.i18n.enabled) {

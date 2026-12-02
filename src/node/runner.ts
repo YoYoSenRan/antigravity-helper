@@ -18,7 +18,15 @@ import {
 } from './service.ts';
 import { readManifest, rollbackBundles } from './manifest.ts';
 import { resolvePaths, type ResolvedPaths } from './paths.ts';
-import { applyReleaseUpdate, checkForUpdate, type FetchLike } from './updater.ts';
+import {
+  applyReleaseUpdate,
+  checkForUpdate,
+  createUpdateCoordinator,
+  readUpdateState,
+  toUpdateStatusSnapshot,
+  type FetchLike,
+  type UpdateCoordinator,
+} from './updater.ts';
 
 function readTextSafe(filePath: string): string {
   try {
@@ -41,6 +49,7 @@ export interface DaemonRpcContext {
   onConfigUpdated: (nextConfig: ThemeConfig) => void;
   onBundleChanged?: () => void;
   scheduleServiceRestart?: () => boolean;
+  updateCoordinator?: UpdateCoordinator;
   fetchImpl?: FetchLike;
 }
 
@@ -53,10 +62,17 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       const paths = ctx.getPaths();
       const installed = readManifest(paths.runtimeDir) ?? readManifest(ctx.distDir);
       const backup = readManifest(paths.backupDir);
+      const updateStatus = ctx.updateCoordinator
+        ? ctx.updateCoordinator.getSnapshot()
+        : toUpdateStatusSnapshot(
+            readUpdateState(paths.updateStateFile),
+            readManifest(paths.runtimeDir)?.version ?? null
+          );
       return {
         config: ctx.getConfig(),
         version: installed?.version ?? null,
         backupVersion: backup?.version ?? null,
+        updateStatus,
       };
     },
 
@@ -69,6 +85,23 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
     },
 
     'update.check': async (params) => {
+      if (ctx.updateCoordinator) {
+        const res = await ctx.updateCoordinator.checkNow({
+          tag: params?.tag,
+          source: 'manual',
+        });
+        return {
+          ok: res.ok,
+          currentVersion: res.currentVersion,
+          latestVersion: res.latestVersion,
+          updateAvailable: res.updateAvailable,
+          hashChanged: res.hashChanged,
+          releaseUrl: res.releaseUrl,
+          checkedAt: res.checkedAt,
+          dismissedVersion: res.dismissedVersion,
+          error: res.error,
+        };
+      }
       const res = await checkForUpdate({
         paths: ctx.getPaths(),
         tag: params?.tag,
@@ -81,6 +114,8 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         updateAvailable: res.updateAvailable,
         hashChanged: res.hashChanged,
         releaseUrl: res.releaseUrl,
+        checkedAt: res.ok ? Date.now() : null,
+        dismissedVersion: null,
         error: res.error,
       };
     },
@@ -94,6 +129,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       });
       let restarting = false;
       if (res.ok && res.applied) {
+        ctx.updateCoordinator?.recordApplied(res.version);
         restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
         if (!restarting) {
           ctx.onBundleChanged?.();
@@ -116,6 +152,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       try {
         const paths = ctx.getPaths();
         const res = rollbackBundles(paths.runtimeDir, paths.backupDir);
+        ctx.updateCoordinator?.recordRolledBack(res.restoredVersion);
         const restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
         if (!restarting) {
           ctx.onBundleChanged?.();
@@ -135,6 +172,13 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           error: err instanceof Error ? err.message : String(err),
         };
       }
+    },
+
+    'update.dismiss': (params) => {
+      const updateStatus = ctx.updateCoordinator
+        ? ctx.updateCoordinator.dismiss(params?.version)
+        : null;
+      return { updateStatus };
     },
   };
 }
@@ -164,12 +208,17 @@ export async function runDaemonOneShot(options?: {
     throw new Error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
   }
 
+  const updateStatus = toUpdateStatusSnapshot(
+    readUpdateState(currentPaths.updateStateFile),
+    readManifest(currentPaths.runtimeDir)?.version ?? null
+  );
+
   return runCdpOneShot({
     paths: currentPaths,
     config: currentConfig,
     mode: 'inject',
     payload: {
-      boot: { config: currentConfig, cssText, i18nOverrides } satisfies BootPayload,
+      boot: { config: currentConfig, cssText, i18nOverrides, updateStatus } satisfies BootPayload,
       runtimeJs,
     },
   });
@@ -227,14 +276,26 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let scheduleReload = (_reason: string) => {};
+  let broadcastUpdate = (_status: ReturnType<UpdateCoordinator['getSnapshot']>) => {};
+
+  const updateCoordinator = createUpdateCoordinator({
+    getConfig: () => currentConfig,
+    getPaths: () => currentPaths,
+    log,
+    onStatusChanged: (status) => {
+      broadcastUpdate(status);
+    },
+  });
 
   const rpcHandlers = createDaemonRpcHandlers({
     distDir,
     getConfig: () => currentConfig,
     getPaths: () => currentPaths,
+    updateCoordinator,
     onConfigUpdated: (nextConfig) => {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
+      updateCoordinator.reschedule();
       scheduleReload('rpc:config.update');
     },
     onBundleChanged: () => {
@@ -259,7 +320,12 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   const bridge = createCdpBridge({
     getPayload: () => ({
-      boot: { config: currentConfig, cssText, i18nOverrides } satisfies BootPayload,
+      boot: {
+        config: currentConfig,
+        cssText,
+        i18nOverrides,
+        updateStatus: updateCoordinator.getSnapshot(),
+      } satisfies BootPayload,
       runtimeJs,
     }),
     getPaths: () => currentPaths,
@@ -279,6 +345,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
       }
     },
   });
+
+  broadcastUpdate = (status) => {
+    void bridge.broadcastUpdateStatus(status);
+  };
 
   const computeReloadSignature = () =>
     crypto
@@ -300,6 +370,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       reloadTimer = null;
       currentConfig = loadConfig(currentPaths.configFile);
       currentPaths = resolvePaths(currentConfig);
+      updateCoordinator.reschedule();
       runtimeJs = readTextSafe(runtimePath) || runtimeJs;
       cssText = readTextSafe(stylesPath);
       i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
@@ -314,6 +385,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   };
 
   bridge.start();
+  updateCoordinator.start();
   log(`Daemon started (pid: ${process.pid}, config: ${currentPaths.configFile})`);
 
   const watchers: fs.FSWatcher[] = [];
@@ -342,6 +414,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    updateCoordinator.stop();
     if (reloadTimer) clearTimeout(reloadTimer);
     if (restartTimer) clearTimeout(restartTimer);
     for (const w of watchers) {

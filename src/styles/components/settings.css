@@ -48,6 +48,7 @@
 .agt-s-nav-btn {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   width: 100%;
   padding: 4px 8px;
@@ -64,6 +65,26 @@
   outline: none;
   user-select: none;
   transition: background-color 150ms ease, color 150ms ease;
+}
+
+.agt-s-nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agt-s-nav-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--primary, var(--agt-accent));
+  flex-shrink: 0;
+}
+
+.agt-s-nav-dot[hidden] {
+  display: none;
 }
 
 .agt-s-nav-btn:hover {
@@ -179,12 +200,66 @@
   margin-top: 8px;
 }
 
+.agt-s-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .agt-s-section-title {
   margin: 0;
   font-size: 1em;
   font-weight: 500;
   line-height: 1.4286;
   color: var(--foreground, var(--agt-text));
+}
+
+.agt-s-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 0.8571em;
+  font-weight: 500;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.agt-s-update-pill[data-tone='update'] {
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary, var(--agt-accent)) 34%, transparent);
+  color: var(--primary, var(--agt-accent));
+}
+
+.agt-s-update-pill[data-tone='ok'] {
+  background: color-mix(in srgb, var(--agt-ok) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agt-ok) 30%, transparent);
+  color: var(--agt-ok);
+}
+
+.agt-s-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.agt-s-ver-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.agt-s-ver-arrow {
+  font-size: 0.9286em;
+  font-weight: 500;
+  color: var(--primary, var(--agt-accent));
+  font-variant-numeric: tabular-nums;
 }
 
 .agt-s-card {
@@ -424,6 +499,11 @@ html[data-agt-theme='light'] .agt-s-seg-btn[aria-checked='true'] {
 }
 
 .agt-s-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   padding: 8px 12px;
   border-top: 1px solid var(--border, var(--agt-border));
   font-size: 0.8571em;
@@ -436,11 +516,17 @@ html[data-agt-theme='light'] .agt-s-seg-btn[aria-checked='true'] {
 }
 
 .agt-s-status[data-tone='warn'] {
-  color: var(--agt-warn);
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 8%, transparent);
+  color: var(--foreground, var(--agt-text));
 }
 
 .agt-s-status[data-tone='error'] {
   color: var(--agt-low);
+}
+
+.agt-s-status-note {
+  color: var(--muted-foreground, var(--agt-muted));
+  flex-shrink: 0;
 }
 
 /* Collapsible Advanced toggle & inputs */

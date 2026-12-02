@@ -6,8 +6,12 @@ import {
   SETTINGS_NAV_ID,
   SETTINGS_PANE_ID,
 } from '../src/runtime/features/settings.ts';
+import { mountRpc } from '../src/runtime/host/rpc.ts';
+import { renderCardHtml, renderTriggerHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
+import type { UpdateStatusSnapshot } from '../src/shared/rpc.ts';
 import {
+  formatRelativeCheckTime,
   getSettingsStrings,
   resolveSettingsLocale,
   validateCdpDraft,
@@ -27,6 +31,8 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(en.navGroupTitle, 'Plugins');
   assert.equal(en.navItemLabel, 'Antigravity Theme');
   assert.equal(en.themeModes.auto, 'Auto');
+  assert.equal(en.updateCheckIntervals['24h'], 'Daily');
+  assert.ok(en.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(en.statusUpToDate('0.2.0').includes('0.2.0'));
   assert.ok(en.statusUpdateAvailable('0.3.0').includes('0.3.0'));
   assert.ok(en.statusAppliedRestarting('0.3.0').includes('0.3.0'));
@@ -35,10 +41,19 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.navGroupTitle, '插件');
   assert.equal(zh.navItemLabel, 'Antigravity 主题');
   assert.equal(zh.themeModes.auto, '自动');
+  assert.equal(zh.updateCheckIntervals['24h'], '每天');
+  assert.ok(zh.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(zh.statusUpToDate('0.2.0').includes('0.2.0'));
   assert.ok(zh.statusUpdateAvailable('0.3.0').includes('0.3.0'));
   assert.ok(zh.statusAppliedReloaded('0.3.0').includes('0.3.0'));
   assert.ok(zh.statusRolledBack('0.1.0', false).includes('0.1.0'));
+
+  const now = 1_700_000_000_000;
+  assert.equal(formatRelativeCheckTime(null, now, 'zh'), '尚未检查');
+  assert.equal(formatRelativeCheckTime(now - 20_000, now, 'zh'), '刚刚');
+  assert.equal(formatRelativeCheckTime(now - 12 * 60_000, now, 'zh'), '12 分钟前');
+  assert.equal(formatRelativeCheckTime(now - 3 * 3600_000, now, 'en'), '3h ago');
+  assert.equal(formatRelativeCheckTime(now - 2 * 86400_000, now, 'en'), '2d ago');
 });
 
 test('validateCdpDraft validates port range and detects dirty changes', () => {
@@ -323,4 +338,72 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     (globalThis as Record<string, unknown>).MutationObserver = prevObs;
     globalThis.__AGT_SETTINGS_UI_STATE__ = prevState;
   }
+});
+
+test('toolbar render helpers show update dot and banner only while undismissed', () => {
+  const pending: UpdateStatusSnapshot = {
+    currentVersion: '0.3.0',
+    latestVersion: '0.4.0',
+    updateAvailable: true,
+    hashChanged: false,
+    releaseUrl: 'https://example.com/releases/latest',
+    checkedAt: 1_700_000_000_000,
+    dismissedVersion: null,
+  };
+  const dismissed: UpdateStatusSnapshot = { ...pending, dismissedVersion: '0.4.0' };
+  const ctx = {
+    usedTokens: 200_000,
+    maxTokens: 512_000,
+    remainingTokens: 312_000,
+    pct: 39,
+    level: 'ok' as const,
+    compacted: false,
+    categories: [],
+  };
+
+  assert.match(renderTriggerHtml(null, ctx, true), /agt-toolbar-update-dot/);
+  assert.doesNotMatch(renderTriggerHtml(null, ctx, false), /agt-toolbar-update-dot/);
+
+  const cardWithNotice = renderCardHtml(
+    null,
+    -1,
+    '',
+    ctx,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map(),
+    pending,
+    { phase: 'idle' },
+    true
+  );
+  assert.match(cardWithNotice, /agt-update-bar/);
+  assert.match(cardWithNotice, /v0\.4\.0/);
+  assert.match(cardWithNotice, /data-agt-toolbar-cmd="update-apply"/);
+  assert.match(cardWithNotice, /data-agt-toolbar-cmd="update-dismiss"/);
+
+  const cardDismissed = renderCardHtml(
+    null,
+    -1,
+    '',
+    ctx,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map(),
+    dismissed,
+    { phase: 'idle' },
+    true
+  );
+  assert.doesNotMatch(cardDismissed, /agt-update-bar/);
+
+  // mountRpc seeds cached status and cleans up cleanly
+  const disposeRpc = mountRpc(dismissed);
+  disposeRpc();
 });

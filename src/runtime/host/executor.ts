@@ -378,6 +378,7 @@ function runDomClickAction(selectors: readonly string[]): ActionRunResult {
 
 async function runHostCommandAction(
   commandId: string,
+  followClick: readonly string[] | undefined,
   getCommandsService?: () => CommandsService | null
 ): Promise<ActionRunResult> {
   const svc = getCommandsService ? getCommandsService() : findCommandsService();
@@ -389,10 +390,21 @@ async function runHostCommandAction(
   }
   try {
     await svc.executeCommand(commandId);
-    return { ok: true };
   } catch {
     return { ok: false, reason: '命令执行失败' };
   }
+  if (!followClick || followClick.length === 0) {
+    return { ok: true };
+  }
+  const target = await waitFor(() => findDomTarget(followClick), 800, 24);
+  if (!target) {
+    return { ok: false, reason: '当前页面未找到对应入口' };
+  }
+  if ((target as HTMLButtonElement).disabled || target.getAttribute('aria-disabled') === 'true') {
+    return { ok: false, reason: '该入口当前不可用' };
+  }
+  target.click();
+  return { ok: true };
 }
 
 /**
@@ -408,7 +420,7 @@ export async function executeQuickAction(
     case 'dom-click':
       return runDomClickAction(action.kind.selectors);
     case 'host-command':
-      return runHostCommandAction(action.kind.commandId, ctx.getCommandsService);
+      return runHostCommandAction(action.kind.commandId, action.kind.followClick, ctx.getCommandsService);
     case 'prompt-snippet':
       return runPromptSnippetAction(ctx.composerBox, action.kind.text, action.kind.mode);
   }

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  extractLastViewedMs,
   extractRunningFromStoreState,
+  extractSummaryModifiedMap,
   formatElapsedClock,
   isRunningSummary,
+  parsePersistedCompletedRuns,
   parsePersistedRunStarts,
   parseProtobufTimestampMs,
   reconcileRunningStarts,
+  serializePersistedCompletedRuns,
   serializePersistedRunStarts,
 } from '../src/shared/sidebar.ts';
 
@@ -39,17 +43,23 @@ test('parseProtobufTimestampMs handles protobuf objects, numbers, and ISO string
   assert.equal(parseProtobufTimestampMs('not-a-date'), null);
 });
 
-test('extractRunningFromStoreState selects only status=2 summaries and active index entries', () => {
+test('extractRunningFromStoreState, extractSummaryModifiedMap, and extractLastViewedMs read store slices', () => {
   assert.equal(isRunningSummary({ status: 2 }), true);
   assert.equal(isRunningSummary({ status: 1 }), false);
   assert.equal(isRunningSummary(null), false);
 
-  const running = extractRunningFromStoreState({
+  const storeState = {
+    conversation: {
+      localLastViewedTimes: {
+        'cid-idle': 1796201433.717,
+      },
+    },
     trajectorySummaries: {
       summaries: {
         'cid-idle': {
           status: 1,
           lastUserInputTime: { seconds: '1796200000', nanos: 0 },
+          lastModifiedTime: { seconds: '1796200120', nanos: 0 },
         },
         'cid-running': {
           status: 2,
@@ -65,8 +75,9 @@ test('extractRunningFromStoreState selects only status=2 summaries and active in
         },
       },
     },
-  });
+  };
 
+  const running = extractRunningFromStoreState(storeState);
   assert.equal(running.size, 2);
   assert.equal(running.has('cid-idle'), false);
   assert.deepEqual(running.get('cid-running'), {
@@ -77,9 +88,16 @@ test('extractRunningFromStoreState selects only status=2 summaries and active in
     lastUserInputMs: null,
     lastModifiedMs: null,
   });
+
+  const modifiedMap = extractSummaryModifiedMap(storeState, ['cid-idle', 'cid-missing']);
+  assert.equal(modifiedMap.get('cid-idle'), 1796200120000);
+  assert.equal(modifiedMap.has('cid-missing'), false);
+
+  assert.equal(extractLastViewedMs(storeState, 'cid-idle'), 1796201433717);
+  assert.equal(extractLastViewedMs(storeState, 'cid-running'), null);
 });
 
-test('reconcileRunningStarts handles initial hydration, live transitions, background wakes, and cleanup', () => {
+test('reconcileRunningStarts handles hydration, live transitions, completion freezing, and resume clearing', () => {
   const now = 1_796_201_500_000;
 
   // Cold start: prefers persisted timestamp, then reasonable lastUserInputTime
@@ -95,11 +113,12 @@ test('reconcileRunningStarts handles initial hydration, live transitions, backgr
     nowMs: now,
   });
   assert.equal(cold.changed, true);
+  assert.equal(cold.completedChanged, false);
   assert.equal(cold.starts.get('cid-persisted'), now - 45_000);
   assert.equal(cold.starts.get('cid-fresh-cold'), now - 192_000);
   assert.equal(cold.starts.get('cid-stale-wake'), now - 10_000);
 
-  // Live transition: user prompt within 15s aligns to lastUserInputMs; old input wakes start at nowMs
+  // Live transition: cid-persisted finishes -> freezes duration; cid-stale-wake finishes with lag -> uses lastModifiedMs
   const t2 = now + 20_000;
   const live = reconcileRunningStarts({
     running: new Map([
@@ -108,41 +127,91 @@ test('reconcileRunningStarts handles initial hydration, live transitions, backgr
       ['cid-bg-wake', { lastUserInputMs: t2 - 900_000, lastModifiedMs: t2 - 1_000 }],
     ]),
     currentStarts: cold.starts,
+    currentCompleted: cold.completed,
+    summaryModifiedMs: new Map([
+      ['cid-persisted', t2 - 1_000], // within 5s lag -> keeps seamless nowMs - startMs (65s)
+      ['cid-stale-wake', now + 5_000], // 15s lag -> uses lastModifiedMs - startMs (15s)
+    ]),
     isInitialSync: false,
     nowMs: t2,
   });
   assert.equal(live.changed, true);
+  assert.equal(live.completedChanged, true);
   assert.equal(live.starts.has('cid-persisted'), false);
   assert.equal(live.starts.get('cid-fresh-cold'), now - 192_000);
   assert.equal(live.starts.get('cid-new-prompt'), t2 - 3_000);
   assert.equal(live.starts.get('cid-bg-wake'), t2);
+  assert.deepEqual(live.completed.get('cid-persisted'), {
+    durationMs: 65_000,
+    completedAtMs: t2,
+  });
+  assert.deepEqual(live.completed.get('cid-stale-wake'), {
+    durationMs: 15_000,
+    completedAtMs: t2,
+  });
 
-  // Steady state produces changed = false
-  const steady = reconcileRunningStarts({
+  // Resuming cid-persisted clears its frozen completed duration
+  const t3 = t2 + 10_000;
+  const resumed = reconcileRunningStarts({
     running: new Map([
-      ['cid-fresh-cold', { lastUserInputMs: t2, lastModifiedMs: t2 + 1_000 }],
-      ['cid-new-prompt', { lastUserInputMs: t2 - 3_000, lastModifiedMs: t2 + 1_000 }],
-      ['cid-bg-wake', { lastUserInputMs: t2 - 900_000, lastModifiedMs: t2 + 1_000 }],
+      ['cid-fresh-cold', { lastUserInputMs: now - 192_000, lastModifiedMs: t3 }],
+      ['cid-new-prompt', { lastUserInputMs: t2 - 3_000, lastModifiedMs: t3 }],
+      ['cid-bg-wake', { lastUserInputMs: t2 - 900_000, lastModifiedMs: t3 }],
+      ['cid-persisted', { lastUserInputMs: t3 - 1_000, lastModifiedMs: t3 }],
     ]),
     currentStarts: live.starts,
+    currentCompleted: live.completed,
     isInitialSync: false,
-    nowMs: t2 + 5_000,
+    nowMs: t3,
+  });
+  assert.equal(resumed.completedChanged, true);
+  assert.equal(resumed.completed.has('cid-persisted'), false);
+  assert.equal(resumed.completed.has('cid-stale-wake'), true);
+  assert.equal(resumed.starts.get('cid-persisted'), t3 - 1_000);
+
+  // Steady state produces changed = false and completedChanged = false
+  const steady = reconcileRunningStarts({
+    running: new Map([
+      ['cid-fresh-cold', { lastUserInputMs: t3, lastModifiedMs: t3 + 1_000 }],
+      ['cid-new-prompt', { lastUserInputMs: t2 - 3_000, lastModifiedMs: t3 + 1_000 }],
+      ['cid-bg-wake', { lastUserInputMs: t2 - 900_000, lastModifiedMs: t3 + 1_000 }],
+      ['cid-persisted', { lastUserInputMs: t3 - 1_000, lastModifiedMs: t3 + 1_000 }],
+    ]),
+    currentStarts: resumed.starts,
+    currentCompleted: resumed.completed,
+    isInitialSync: false,
+    nowMs: t3 + 5_000,
   });
   assert.equal(steady.changed, false);
-  assert.equal(steady.starts.get('cid-fresh-cold'), now - 192_000);
+  assert.equal(steady.completedChanged, false);
 });
 
-test('persisted run starts serialize cleanly and discard malformed or expired records', () => {
+test('persisted run starts and completed durations serialize cleanly and discard malformed or expired records', () => {
   const now = 1_796_201_500_000;
-  const raw = serializePersistedRunStarts(
+  const rawStarts = serializePersistedRunStarts(
     new Map([
       ['cid-a', now - 12_000],
       ['cid-expired', now - 30 * 3_600_000],
     ])
   );
-  const restored = parsePersistedRunStarts(raw, now);
-  assert.equal(restored.size, 1);
-  assert.equal(restored.get('cid-a'), now - 12_000);
+  const restoredStarts = parsePersistedRunStarts(rawStarts, now);
+  assert.equal(restoredStarts.size, 1);
+  assert.equal(restoredStarts.get('cid-a'), now - 12_000);
   assert.equal(parsePersistedRunStarts('not-json', now).size, 0);
   assert.equal(parsePersistedRunStarts('[]', now).size, 0);
+
+  const rawCompleted = serializePersistedCompletedRuns(
+    new Map([
+      ['cid-done', { durationMs: 192_000, completedAtMs: now - 30_000 }],
+      ['cid-old', { durationMs: 60_000, completedAtMs: now - 30 * 3_600_000 }],
+    ])
+  );
+  const restoredCompleted = parsePersistedCompletedRuns(rawCompleted, now);
+  assert.equal(restoredCompleted.size, 1);
+  assert.deepEqual(restoredCompleted.get('cid-done'), {
+    durationMs: 192_000,
+    completedAtMs: now - 30_000,
+  });
+  assert.equal(parsePersistedCompletedRuns('{"bad":true}', now).size, 0);
+  assert.equal(parsePersistedCompletedRuns('not-json', now).size, 0);
 });

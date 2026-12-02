@@ -13,8 +13,20 @@ import {
   type AppManifest,
 } from '../src/node/manifest.ts';
 import { resolvePaths } from '../src/node/paths.ts';
-import { applyReleaseUpdate, buildReleaseAssetUrl, type FetchLike } from '../src/node/updater.ts';
+import {
+  applyReleaseUpdate,
+  buildReleaseAssetUrl,
+  computeNextAutoCheckDelayMs,
+  createUpdateCoordinator,
+  readUpdateState,
+  toUpdateStatusSnapshot,
+  writeUpdateState,
+  type FetchLike,
+  type PersistedUpdateState,
+} from '../src/node/updater.ts';
+import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import { APP_BUNDLE_FILES, type AppBundleFileName } from '../src/shared/meta.ts';
+import type { UpdateStatusSnapshot } from '../src/shared/rpc.ts';
 
 function toArrayBuffer(buf: Buffer): ArrayBuffer {
   const copy = new Uint8Array(buf.byteLength);
@@ -158,6 +170,173 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
       buildReleaseAssetUrl('manifest.json'),
       /\/releases\/latest\/download\/manifest\.json$/
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('computeNextAutoCheckDelayMs respects interval, startup delay, and error backoff', () => {
+  const now = 1_700_000_000_000;
+
+  assert.equal(
+    computeNextAutoCheckDelayMs({ interval: 'off', state: null, nowMs: now }),
+    null
+  );
+
+  // First run waits startupDelayMs
+  assert.equal(
+    computeNextAutoCheckDelayMs({
+      interval: '24h',
+      state: null,
+      nowMs: now,
+      isInitialSchedule: true,
+      startupDelayMs: 20_000,
+    }),
+    20_000
+  );
+
+  // Checked 2h ago on 6h interval -> 4h remaining
+  const recentState: PersistedUpdateState = {
+    lastCheckedAt: now - 2 * 3600_000,
+    lastAttemptAt: now - 2 * 3600_000,
+    currentVersion: '0.3.0',
+    latestVersion: '0.3.0',
+    updateAvailable: false,
+    hashChanged: false,
+    releaseUrl: 'https://example.com/latest',
+    dismissedVersion: null,
+  };
+  assert.equal(
+    computeNextAutoCheckDelayMs({ interval: '6h', state: recentState, nowMs: now }),
+    4 * 3600_000
+  );
+
+  // Failed attempt 10m ago with overdue lastCheckedAt -> backs off for remaining 50m (1h floor)
+  const failedState: PersistedUpdateState = {
+    ...recentState,
+    lastCheckedAt: now - 48 * 3600_000,
+    lastAttemptAt: now - 10 * 60_000,
+  };
+  assert.equal(
+    computeNextAutoCheckDelayMs({
+      interval: '24h',
+      state: failedState,
+      nowMs: now,
+      errorBackoffMs: 60 * 60_000,
+    }),
+    50 * 60_000
+  );
+});
+
+test('toUpdateStatusSnapshot reconciles stale persisted cache after external CLI upgrade', () => {
+  const cached: PersistedUpdateState = {
+    lastCheckedAt: 1_700_000_000_000,
+    lastAttemptAt: 1_700_000_000_000,
+    currentVersion: '0.3.0',
+    latestVersion: '0.4.0',
+    updateAvailable: true,
+    hashChanged: true,
+    releaseUrl: 'https://example.com/latest',
+    dismissedVersion: '0.4.0',
+  };
+
+  const stillOld = toUpdateStatusSnapshot(cached, '0.3.0');
+  assert.equal(stillOld?.updateAvailable, true);
+  assert.equal(stillOld?.dismissedVersion, '0.4.0');
+
+  const upgraded = toUpdateStatusSnapshot(cached, '0.4.0');
+  assert.equal(upgraded?.currentVersion, '0.4.0');
+  assert.equal(upgraded?.updateAvailable, false);
+  assert.equal(upgraded?.hashChanged, false);
+  assert.equal(upgraded?.dismissedVersion, null);
+});
+
+test('createUpdateCoordinator dedupes concurrent checks, persists dismiss per version, and reconciles apply/rollback', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-coord-test-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-theme');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.3.0', 'v3');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    let remoteVersion = '0.4.0';
+    let fetchCalls = 0;
+    const mockFetch: FetchLike = async () => {
+      fetchCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      const release = makeFakePayload(remoteVersion, `marker-${remoteVersion}`);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => release.manifest,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    let nowMs = 1_700_000_000_000;
+    const notifications: Array<UpdateStatusSnapshot | null> = [];
+    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { checkInterval: '24h' } });
+
+    const coord = createUpdateCoordinator({
+      getConfig: () => cfg,
+      getPaths: () => paths,
+      fetchImpl: mockFetch,
+      now: () => nowMs,
+      onStatusChanged: (st) => notifications.push(st),
+    });
+
+    // Single-flight deduplication: two parallel checks hit fetch only once
+    const [r1, r2] = await Promise.all([coord.checkNow(), coord.checkNow()]);
+    assert.equal(fetchCalls, 1);
+    assert.equal(r1.latestVersion, '0.4.0');
+    assert.equal(r2.latestVersion, '0.4.0');
+    assert.equal(r1.updateAvailable, true);
+    assert.equal(readUpdateState(paths.updateStateFile)?.latestVersion, '0.4.0');
+
+    // Dismissing v0.4.0 persists and broadcasts
+    const dismissed = coord.dismiss('0.4.0');
+    assert.equal(dismissed?.dismissedVersion, '0.4.0');
+    assert.equal(readUpdateState(paths.updateStateFile)?.dismissedVersion, '0.4.0');
+
+    // Re-checking while still on v0.4.0 preserves dismissedVersion
+    nowMs += 60_000;
+    const r3 = await coord.checkNow();
+    assert.equal(r3.dismissedVersion, '0.4.0');
+
+    // When v0.5.0 ships, dismissedVersion resets automatically
+    remoteVersion = '0.5.0';
+    nowMs += 60_000;
+    const r4 = await coord.checkNow();
+    assert.equal(r4.latestVersion, '0.5.0');
+    assert.equal(r4.dismissedVersion, null);
+
+    // Applying v0.5.0 clears pending update
+    const applied = coord.recordApplied('0.5.0');
+    assert.equal(applied?.updateAvailable, false);
+    assert.equal(applied?.currentVersion, '0.5.0');
+
+    // Rolling back to v0.3.0 re-surfaces v0.5.0 as available
+    const rolled = coord.recordRolledBack('0.3.0');
+    assert.equal(rolled?.currentVersion, '0.3.0');
+    assert.equal(rolled?.updateAvailable, true);
+
+    assert.ok(notifications.length >= 4);
+    coord.stop();
+
+    // Verify writeUpdateState / readUpdateState round-trip directly
+    writeUpdateState(paths.updateStateFile, {
+      lastCheckedAt: nowMs,
+      lastAttemptAt: nowMs,
+      currentVersion: '0.5.0',
+      latestVersion: '0.5.0',
+      updateAvailable: false,
+      hashChanged: false,
+      releaseUrl: 'https://example.com/latest',
+      dismissedVersion: null,
+    });
+    assert.equal(readUpdateState(paths.updateStateFile)?.currentVersion, '0.5.0');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

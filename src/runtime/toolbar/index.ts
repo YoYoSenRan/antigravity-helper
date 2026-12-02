@@ -6,6 +6,7 @@ import {
 import type { ThemeConfig } from '../../shared/config.ts';
 import type { ContextSnapshot } from '../../shared/context.ts';
 import { matchActiveQuotaGroupIndex } from '../../shared/quota.ts';
+import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
 import {
   findAgentStateManager,
   findCommandsService,
@@ -23,6 +24,13 @@ import {
   type CommandsService,
 } from '../host/adapter.ts';
 import { executeQuickAction } from '../host/executor.ts';
+import {
+  callDaemon,
+  emitLocalUpdateStatus,
+  getLatestUpdateStatus,
+  isDaemonRpcAvailable,
+  subscribeUpdateStatus,
+} from '../host/rpc.ts';
 import { createHoverController } from './hover.ts';
 import { createQuotaPoller, type SyncStatusKind } from './poller.ts';
 import {
@@ -35,6 +43,7 @@ import {
   TOOLBAR_BTN_ID,
   TOOLBAR_CARD_ID,
   type ActionUiState,
+  type ToolbarUpdateUiState,
 } from './render.ts';
 
 const TICK_INTERVAL_MS = 30_000;
@@ -69,6 +78,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let unsubscribeProvider: () => void = () => {};
 
   const actionUiStates = new Map<string, ActionUiState>();
+  let updateStatus: UpdateStatusSnapshot | null = getLatestUpdateStatus();
+  let updateUi: ToolbarUpdateUiState = { phase: 'idle' };
+  let updateErrTimer: number | null = null;
   let lastActionEnvSig = '';
   let lastContext: ContextSnapshot | null = null;
   let lastContextSig = '';
@@ -114,6 +126,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   };
 
   const hasBusyAction = (): boolean => {
+    if (updateUi.phase === 'applying') return true;
     for (const state of actionUiStates.values()) {
       if (state.phase === 'running') return true;
     }
@@ -478,6 +491,81 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     patchLiveActionButton(actionId);
   };
 
+  const handleToolbarUpdateDismiss = async (): Promise<void> => {
+    if (disposed || updateUi.phase === 'applying' || !updateStatus) return;
+    const targetVer = updateStatus.latestVersion;
+    if (targetVer) {
+      updateStatus = { ...updateStatus, dismissedVersion: targetVer };
+      emitLocalUpdateStatus(updateStatus);
+      render();
+    }
+    if (!isDaemonRpcAvailable()) return;
+    try {
+      const res = await callDaemon('update.dismiss', { version: targetVer ?? undefined });
+      if (disposed) return;
+      if (res.updateStatus) {
+        updateStatus = res.updateStatus;
+        emitLocalUpdateStatus(res.updateStatus);
+        render();
+      }
+    } catch {
+      // Keep optimistic local dismissal if RPC fails transiently.
+    }
+  };
+
+  const handleToolbarUpdateApply = async (): Promise<void> => {
+    if (disposed || updateUi.phase === 'applying' || !isDaemonRpcAvailable()) return;
+    if (updateErrTimer !== null) {
+      window.clearTimeout(updateErrTimer);
+      updateErrTimer = null;
+    }
+    updateUi = { phase: 'applying' };
+    render();
+    try {
+      const res = await callDaemon('update.apply', undefined);
+      if (disposed) return;
+      if (res.ok) {
+        updateUi = { phase: 'idle' };
+        const cleared: UpdateStatusSnapshot = {
+          currentVersion: res.version ?? updateStatus?.currentVersion ?? null,
+          latestVersion: res.version ?? updateStatus?.latestVersion ?? null,
+          updateAvailable: false,
+          hashChanged: false,
+          releaseUrl: updateStatus?.releaseUrl ?? '',
+          checkedAt: updateStatus?.checkedAt ?? Date.now(),
+          dismissedVersion: null,
+        };
+        updateStatus = cleared;
+        emitLocalUpdateStatus(cleared);
+        render();
+        return;
+      }
+      updateUi = { phase: 'error', error: res.error || res.message || '更新失败' };
+      render();
+      updateErrTimer = window.setTimeout(() => {
+        updateErrTimer = null;
+        if (!disposed && updateUi.phase === 'error') {
+          updateUi = { phase: 'idle' };
+          render();
+        }
+      }, 3_500);
+    } catch (err) {
+      if (disposed) return;
+      updateUi = {
+        phase: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      };
+      render();
+      updateErrTimer = window.setTimeout(() => {
+        updateErrTimer = null;
+        if (!disposed && updateUi.phase === 'error') {
+          updateUi = { phase: 'idle' };
+          render();
+        }
+      }, 3_500);
+    }
+  };
+
   const ensureElements = (): { triggerEl: HTMLButtonElement; cardEl: HTMLDivElement } | null => {
     const mount = findToolbarMount();
     if (!mount) {
@@ -535,8 +623,19 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       cardEl.addEventListener('click', (e) => {
         e.stopPropagation();
         const target = e.target as HTMLElement | null;
-        if (target?.closest('[data-agt-toolbar-cmd="refresh"]')) {
+        const toolbarCmd = target
+          ?.closest<HTMLElement>('[data-agt-toolbar-cmd]')
+          ?.getAttribute('data-agt-toolbar-cmd');
+        if (toolbarCmd === 'refresh') {
           void poller?.manualRefresh();
+          return;
+        }
+        if (toolbarCmd === 'update-dismiss') {
+          void handleToolbarUpdateDismiss();
+          return;
+        }
+        if (toolbarCmd === 'update-apply') {
+          void handleToolbarUpdateApply();
           return;
         }
         const actionBtn = target?.closest<HTMLElement>('[data-agt-quick-action]');
@@ -581,9 +680,20 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (!els) return;
 
     const nowMs = Date.now();
-    els.triggerEl.setAttribute('aria-label', formatTriggerAriaLabel(activeGroup, lastContext));
-    els.triggerEl.innerHTML = renderTriggerHtml(activeGroup, lastContext);
-    if (!(poller?.isManualRefreshing() ?? false) && !hasBusyAction()) {
+    const showUpdateNotice = shouldShowToolbarUpdateNotice(updateStatus);
+    els.triggerEl.setAttribute(
+      'aria-label',
+      formatTriggerAriaLabel(
+        activeGroup,
+        lastContext,
+        showUpdateNotice ? updateStatus?.latestVersion : null
+      )
+    );
+    els.triggerEl.innerHTML = renderTriggerHtml(activeGroup, lastContext, showUpdateNotice);
+    const hasBusyQuickAction = Array.from(actionUiStates.values()).some(
+      (st) => st.phase === 'running'
+    );
+    if (!(poller?.isManualRefreshing() ?? false) && !hasBusyQuickAction) {
       const actionEnv = config.toolbar.actions
         ? buildActionEnv(mount?.composerBox ?? currentComposerBox)
         : null;
@@ -607,7 +717,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         poller?.getSyncStatus() ?? 'idle',
         inlineActions,
         footerActions,
-        actionUiStates
+        actionUiStates,
+        updateStatus,
+        updateUi,
+        isDaemonRpcAvailable()
       );
     }
     positionCard();
@@ -755,9 +868,19 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (!disposed) positionCard();
   };
 
+  const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
+    if (isInactive()) return;
+    updateStatus = nextStatus;
+    if (!shouldShowToolbarUpdateNotice(nextStatus) && updateUi.phase !== 'idle') {
+      updateUi = { phase: 'idle' };
+    }
+    render();
+  });
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    unsubscribeUpdate();
     poller?.dispose();
     detachContextProvider();
     observer.disconnect();
@@ -765,6 +888,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     composerResizeObserver = null;
     hover.clearAll();
     clearAllActionTimers();
+    if (updateErrTimer !== null) {
+      window.clearTimeout(updateErrTimer);
+      updateErrTimer = null;
+    }
     if (tickTimer !== null) {
       window.clearInterval(tickTimer);
       tickTimer = null;

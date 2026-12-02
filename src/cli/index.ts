@@ -135,7 +135,7 @@ async function runDoctor(sourceDistDir: string): Promise<void> {
     `Source bundles: ${sourceDistDir} (${sourceCheck.ok ? `ok, v${sourceCheck.manifest?.version}` : 'incomplete or unverified'})`
   );
   console.log(
-    `Config file:    ${paths.configFile} (${configExists ? 'exists' : 'using defaults'}, i18n=${config.i18n.enabled}, autoRelaunch=${config.cdp.autoRelaunch})`
+    `Config file:    ${paths.configFile} (${configExists ? 'exists' : 'using defaults'}, i18n=${config.i18n.enabled}, updates=${config.updates.checkInterval}, autoRelaunch=${config.cdp.autoRelaunch})`
   );
   const overrideExists = fs.existsSync(paths.i18nOverrideFile);
   const overrideCount = overrideExists ? Object.keys(loadI18nOverrides(paths.i18nOverrideFile)).length : 0;

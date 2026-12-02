@@ -133,13 +133,14 @@ test('compact action enforces compacting, running and draft guards and scales to
   assert.equal(highUsage[0].state.confirmRequired, undefined);
 });
 
-test('context-menu exposes all 9 grouped slash actions with accurate guards', () => {
+test('context-menu exposes all 10 grouped quick actions with accurate guards', () => {
   const menuItems = resolveQuickActions(BUILTIN_ACTIONS, makeEnv(), 'context-menu');
   assert.deepEqual(
     menuItems.map((it) => [it.def.id, it.def.group, it.state.label, it.state.subLabel]),
     [
       ['compact', 'session', '压缩会话', '/compact'],
       ['learn', 'session', '提炼经验', '/learn'],
+      ['btw', 'session', '旁路提问', '/btw'],
       ['plan', 'mode', '任务规划', '/plan'],
       ['grill-me', 'mode', '需求对齐', '/grill-me'],
       ['boost', 'mode', '深度模式', '/boost'],
@@ -173,17 +174,45 @@ test('context-menu exposes all 9 grouped slash actions with accurate guards', ()
   assert.equal(whileRunning[1].state.enabled, false);
   assert.equal(whileRunning[1].state.subLabel, '运行中');
   assert.equal(whileRunning[2].state.enabled, true);
+  assert.equal(whileRunning[2].def.id, 'btw');
   assert.equal(whileRunning[4].state.enabled, true);
 
-  // With unsent draft: all 9 disable cleanly to protect draft text
+  // With unsent draft: composer-writing actions disable while preserving their /command subLabels;
+  // side question stays usable (it never touches the main composer).
   const withDraft = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ hasDraft: true }),
     'context-menu'
   );
   assert.equal(
-    withDraft.every((it) => it.state.enabled === false && it.state.subLabel === '有未发内容'),
+    withDraft
+      .filter((it) => it.def.id !== 'btw')
+      .every(
+        (it) =>
+          it.state.enabled === false &&
+          Boolean(it.state.subLabel?.startsWith('/')) &&
+          it.state.title.includes('未发内容')
+      ),
     true
+  );
+  assert.equal(withDraft.find((it) => it.def.id === 'btw')?.state.enabled, true);
+
+  // Side question opens natively via openNewAuxTab and needs an existing conversation
+  const btwDef = BUILTIN_ACTIONS.find((a) => a.id === 'btw');
+  assert.deepEqual(btwDef?.kind, {
+    type: 'host-command',
+    commandId: 'openNewAuxTab',
+    followClick: ['[data-testid="new-tab-card-side-question"]'],
+  });
+  assert.equal(btwDef?.closeOnRun, false);
+  const btwNoConv = resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ context: null }), 'context-menu')
+    .find((it) => it.def.id === 'btw');
+  assert.equal(btwNoConv?.state.enabled, false);
+  assert.equal(btwNoConv?.state.subLabel, '需先发消息');
+  assert.equal(
+    resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ hasHostCommand: () => false }), 'context-menu')
+      .some((it) => it.def.id === 'btw'),
+    false
   );
 
   // Freshly compacted: compact shows disabled in context-menu while others stay available

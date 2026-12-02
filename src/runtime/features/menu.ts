@@ -240,17 +240,33 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
       const isPrefill =
         (item.def.kind.type === 'slash-command' || item.def.kind.type === 'prompt-snippet') &&
         item.def.kind.mode === 'prefill';
+      const isOpenAction =
+        item.def.kind.type === 'host-command' || item.def.kind.type === 'dom-click';
 
       if (phase === 'confirm') {
         label = item.state.confirmLabel || '确认执行？';
         sub = '再点一次';
         title = '再次点击确认执行';
       } else if (phase === 'running') {
-        label = item.def.id === 'compact' ? '压缩中…' : isPrefill ? '填入中…' : '发送中…';
+        label =
+          item.def.id === 'compact'
+            ? '压缩中…'
+            : isOpenAction
+              ? '打开中…'
+              : isPrefill
+                ? '填入中…'
+                : '发送中…';
         sub = '';
         title = label;
       } else if (phase === 'error') {
-        label = item.def.id === 'compact' ? '压缩失败' : isPrefill ? '填入失败' : '发送失败';
+        label =
+          item.def.id === 'compact'
+            ? '压缩失败'
+            : isOpenAction
+              ? '打开失败'
+              : isPrefill
+                ? '填入失败'
+                : '发送失败';
         sub = rt?.hint || '';
         title = rt?.hint || '执行失败';
       }
