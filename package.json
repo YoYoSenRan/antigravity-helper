@@ -1,6 +1,6 @@
 {
   "name": "antigravity-theme",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lightweight theme sync, session context, and 5h/7d quota monitor injected into Antigravity desktop via CDP.",
   "license": "MIT",
   "type": "module",
