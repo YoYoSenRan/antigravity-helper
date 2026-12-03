@@ -19,6 +19,7 @@ import {
 } from '../host/adapter.ts';
 
 export const SIDEBAR_TIMER_ATTR = 'data-agt-sidebar-timer';
+export const PROJECT_MASK_ATTR = 'data-agt-mask-projects';
 const SIDEBAR_TIMER_STATE_ATTR = 'data-agt-sidebar-state';
 const SIDEBAR_TIMER_SELECTOR = `[${SIDEBAR_TIMER_ATTR}="true"]`;
 const STARTS_STORAGE_KEY = 'agt:sidebar-run-starts:v1';
@@ -541,5 +542,21 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
       runningStartMs: activeStarts.get(cascadeId) ?? null,
       completedDurationMs: completedRuns.get(cascadeId)?.durationMs ?? null,
     }),
+  };
+}
+
+/**
+ * Synchronizes the root attribute driving continuous blur masking for sidebar and top breadcrumb project names.
+ */
+export function mountProjectMask(enabled: boolean): () => void {
+  const root = document.documentElement;
+  if (!root) return () => {};
+  if (enabled) {
+    root.setAttribute(PROJECT_MASK_ATTR, 'true');
+  } else {
+    root.removeAttribute(PROJECT_MASK_ATTR);
+  }
+  return () => {
+    root.removeAttribute(PROJECT_MASK_ATTR);
   };
 }

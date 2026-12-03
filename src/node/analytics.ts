@@ -373,6 +373,7 @@ function loadDiskCache(cacheFile: string): Map<string, ConversationAnalyticsReco
 
 function saveDiskCache(cacheFile: string, records: Map<string, ConversationAnalyticsRecord>): void {
   if (!cacheFile) return;
+  const tmpPath = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     const payload: DiskCacheEnvelope = {
@@ -380,10 +381,14 @@ function saveDiskCache(cacheFile: string, records: Map<string, ConversationAnaly
       updatedAtMs: Date.now(),
       records: Object.fromEntries(records),
     };
-    const tmpPath = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > MAX_CACHE_FILE_BYTES) return;
+    fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, cacheFile);
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
     // Ignore read-only or transient filesystem errors; in-memory cache remains valid.
   }
 }
@@ -398,6 +403,8 @@ export interface HomeAnalyticsReader {
   clear(): void;
 }
 
+const FAILED_DB_RETRY_COOLDOWN_MS = 60_000;
+
 /**
  * Creates a read-only local SQLite home-intensity aggregator with persistent per-file incremental caching
  * and single-flight refresh protection.
@@ -406,6 +413,7 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
   let cacheKeyDir = '';
   let cacheLoaded = false;
   let records = new Map<string, ConversationAnalyticsRecord>();
+  let failedSignatures = new Map<string, { signature: string; failedAtMs: number }>();
   let inflightRefresh: Promise<{ ok: boolean; error?: string }> | null = null;
 
   const ensureRefreshed = async (
@@ -416,6 +424,7 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
       cacheKeyDir = conversationsDir;
       cacheLoaded = false;
       records = new Map();
+      failedSignatures = new Map();
     }
     if (!cacheLoaded) {
       records = cacheFile ? loadDiskCache(cacheFile) : new Map();
@@ -433,6 +442,7 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code === 'ENOENT' || code === 'ENOTDIR') {
+          failedSignatures.clear();
           if (records.size > 0) {
             records.clear();
             if (cacheFile) saveDiskCache(cacheFile, records);
@@ -464,12 +474,26 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
           dirty = true;
         }
       }
+      for (const failedId of [...failedSignatures.keys()]) {
+        if (!presentIds.has(failedId)) {
+          failedSignatures.delete(failedId);
+        }
+      }
 
+      const scanNowMs = Date.now();
       // Identify stale or newly-added DB files (including fork-cutoff changes when parent DBs appear/disappear)
       const toParse: Array<{ cascadeId: string; dbPath: string; signature: string; mtimeMs: number }> = [];
       for (const item of dbFiles) {
         const sigInfo = getDbFileSignature(item.dbPath);
         if (!sigInfo) continue;
+        const failed = failedSignatures.get(item.cascadeId);
+        if (
+          failed &&
+          failed.signature === sigInfo.signature &&
+          scanNowMs - failed.failedAtMs < FAILED_DB_RETRY_COOLDOWN_MS
+        ) {
+          continue;
+        }
         const cached = records.get(item.cascadeId);
         const expectedCutoff = cached
           ? computeForeignForkCutoff(cached.parentRefs, item.cascadeId, presentIds)
@@ -505,8 +529,14 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
             presentIds
           );
           if (parsed) {
+            failedSignatures.delete(item.cascadeId);
             records.set(item.cascadeId, parsed);
             dirty = true;
+          } else {
+            failedSignatures.set(item.cascadeId, {
+              signature: item.signature,
+              failedAtMs: Date.now(),
+            });
           }
           if (toParse.length > 1) {
             await yieldEventLoop();
@@ -554,6 +584,7 @@ export function createHomeAnalyticsReader(): HomeAnalyticsReader {
     },
     clear() {
       records.clear();
+      failedSignatures.clear();
       cacheLoaded = false;
       cacheKeyDir = '';
     },

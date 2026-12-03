@@ -2,23 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import {
+  classifyPromptReaction,
   classifyToolMood,
   DEFAULT_PET_CONFIG,
   derivePetState,
   extractAgentPetSignals,
   isNightHour,
   normalizePetConfig,
+  PET_ACTOR_PROFILES,
   PET_CELEBRATE_WINDOW_MS,
   PET_ERROR_WINDOW_MS,
   PET_PRESETS,
+  PET_REACTION_LINES,
   PET_SKITS,
   PET_SLANG_LINES,
   PET_SLEEP_IDLE_MS,
   PET_SPRITES,
   PET_TYPING_WINDOW_MS,
+  pickPetReactionLine,
   pickPetSlangLine,
   pickRandomPetSkit,
   type PetSignalInput,
+  type PetUserReactionKind,
 } from '../src/shared/pet.ts';
 import { mergeConfigPatch } from '../src/shared/rpc.ts';
 import { mountPet, PET_MENU_ID, PET_STAGE_ID } from '../src/runtime/features/pet.ts';
@@ -110,8 +115,9 @@ test('normalizeConfig and mergeConfigPatch preserve and merge partial pet patche
 
 test('all pixel sprite matrices have exact declared dimensions and valid palette keys', () => {
   for (const [key, sp] of Object.entries(PET_SPRITES)) {
-    assert.ok(sp.frames.length >= 2, `${key} should have at least 2 animation frames`);
-    sp.frames.forEach((frame, fi) => {
+    assert.ok(sp.frames.length >= 4, `${key} should have at least 4 animation frames`);
+    const allFrames = sp.sleepFrame ? [...sp.frames, sp.sleepFrame] : [...sp.frames];
+    allFrames.forEach((frame, fi) => {
       assert.equal(frame.length, sp.h, `${key}[${fi}] height mismatch`);
       frame.forEach((row, ri) => {
         assert.equal(row.length, sp.w, `${key}[${fi}].row[${ri}] width mismatch`);
@@ -301,16 +307,25 @@ test('derivePetState enforces mood priority, sidekick clamping, and night/contex
   assert.equal(typing.mood, 'typing');
 });
 
-test('slang pool and multi-pet skits include expected lines and valid cue schedules', () => {
+test('slang pool, actor personalities, and multi-pet skits include expected lines and valid cue schedules', () => {
   assert.ok(PET_SLANG_LINES.idle.zh.includes('咕咕嘎嘎'));
   assert.ok(PET_SLANG_LINES.streaming.zh.includes('我超威！'));
+  assert.ok(PET_SLANG_LINES.drag.zh.length >= 3);
+  assert.ok(PET_SLANG_LINES.toss_hit.zh.length >= 3);
+  assert.ok(PET_SLANG_LINES.ball_hit.zh.length >= 3);
+  assert.ok(PET_SLANG_LINES.food_win.zh.length >= 3);
+  assert.ok(PET_SLANG_LINES.work_banter.zh.length >= 4);
+
+  // Penguin is fastest for snacks; cat is fastest for yarn/tease chasing
+  assert.ok(PET_ACTOR_PROFILES[1].chaseSpeed > PET_ACTOR_PROFILES[0].chaseSpeed);
+  assert.ok(PET_ACTOR_PROFILES[2].foodSpeed > PET_ACTOR_PROFILES[1].foodSpeed);
 
   const first = pickPetSlangLine('pat', 'zh', 0);
   const second = pickPetSlangLine('pat', 'zh', 0, first);
   assert.ok(first.length > 0 && second.length > 0);
   assert.notEqual(first, second);
 
-  assert.ok(PET_SKITS.length >= 6);
+  assert.ok(PET_SKITS.length >= 10);
   for (const skit of PET_SKITS) {
     assert.ok(skit.durationMs >= 3_000, `${skit.id} duration too short`);
     assert.ok(skit.cues.length >= 2, `${skit.id} needs multiple cues`);
@@ -325,6 +340,36 @@ test('slang pool and multi-pet skits include expected lines and valid cue schedu
   assert.ok(picked2 && picked2.minActors <= 2);
   const picked3 = pickRandomPetSkit(3, 0, picked2.id);
   assert.ok(picked3 && picked3.id !== picked2.id);
+});
+
+test('classifyPromptReaction detects easter eggs, praise, bugs, scolding, and reaction lines cover all kinds', () => {
+  assert.deepEqual(classifyPromptReaction('给猫猫扔个毛线球吧'), {
+    reaction: 'prompt_summon',
+    autoToy: 'yarn',
+  });
+  assert.deepEqual(classifyPromptReaction('想要小鱼干吗'), {
+    reaction: 'prompt_summon',
+    autoToy: 'fish',
+  });
+  assert.deepEqual(classifyPromptReaction('来杯冰美式提提神'), {
+    reaction: 'prompt_summon',
+    autoToy: 'coffee',
+  });
+  assert.deepEqual(classifyPromptReaction('小企鹅好可爱'), { reaction: 'prompt_summon' });
+  assert.deepEqual(classifyPromptReaction('太棒了，谢谢！'), { reaction: 'prompt_praise' });
+  assert.deepEqual(classifyPromptReaction('这里有报错和 bug 修一下'), { reaction: 'prompt_bug' });
+  assert.deepEqual(classifyPromptReaction('这个不对，重写一下'), { reaction: 'prompt_scold' });
+  assert.equal(classifyPromptReaction('整理一下路由配置文件'), null);
+
+  const kinds = Object.keys(PET_REACTION_LINES) as PetUserReactionKind[];
+  assert.equal(kinds.length, 17);
+  for (const kind of kinds) {
+    const zh = pickPetReactionLine(kind, 'zh', 0);
+    const zh2 = pickPetReactionLine(kind, 'zh', 0, zh);
+    const en = pickPetReactionLine(kind, 'en', 0);
+    assert.ok(zh.length > 0 && en.length > 0, `${kind} should provide zh/en lines`);
+    assert.notEqual(zh, zh2, `${kind} should avoid repeating immediate last line`);
+  }
 });
 
 test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer when enabled, and tears down on dispose', () => {
@@ -552,12 +597,16 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     assert.equal(findById(body, PET_MENU_ID), null);
     assert.equal(moCreated, 0);
 
-    // 2. Dynamically enable -> mounts inside .surface-composer
+    // 2. Dynamically enable -> mounts full-width track + 3 independent hitboxes inside .surface-composer
     handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: true, preset: 'oat' });
     const stage = findById(body, PET_STAGE_ID);
     const menu = findById(body, PET_MENU_ID);
     assert.ok(stage, 'expected pet stage to mount when enabled');
     assert.equal(stage.parentElement, surface);
+    const track = stage.children.find((ch) => ch.className === 'agt-pet-track');
+    assert.ok(track, 'expected full-width track inside pet stage');
+    const hitboxes = track.children.filter((ch) => ch.className === 'agt-pet-hitbox');
+    assert.equal(hitboxes.length, 3, 'expected 3 independent per-actor hitboxes');
     assert.ok(menu, 'expected pet context menu to mount when enabled');
     assert.ok(moCreated > 0);
 

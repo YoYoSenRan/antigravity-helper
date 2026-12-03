@@ -1,12 +1,113 @@
-import type { TextTranslator } from './i18n.ts';
+import type { TextTranslator, UiLocale } from './i18n.ts';
 import { parseProtobufTimestampMs } from './sidebar.ts';
 
 export type TurnProgressPhase = 'running' | 'waiting' | 'compacting' | 'error' | 'done';
 export type ProgressStepState = 'running' | 'waiting' | 'error' | 'done';
 export type PlanStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
 
+export interface ProgressStrings {
+  sectionTitle: string;
+  compactingTitle: string;
+  compactingSubtitle: string;
+  waitingTitle: string;
+  waitingConfirmSubtitle: string;
+  stoppingTitle: string;
+  subagentRunningTitle: string;
+  runningTitle: string;
+  thinkingTitle: string;
+  canceledTitle: string;
+  failedTitle: string;
+  failedStepsSubtitle: (count: number) => string;
+  doneTitle: string;
+  initializingHint: string;
+  retryingModel: (waitSec: number, suffix: string) => string;
+  collapseSteps: string;
+  expandAllSteps: (count: number) => string;
+  footerTools: (total: number, failed: number) => string;
+  footerElapsed: (clock: string) => string;
+  stepStateRunning: string;
+  stepStateWaiting: string;
+  stepStateError: string;
+}
+
+const EN_PROGRESS_STRINGS: ProgressStrings = {
+  sectionTitle: 'Task Progress',
+  compactingTitle: 'Compacting',
+  compactingSubtitle: 'Summarizing context…',
+  waitingTitle: 'Awaiting approval',
+  waitingConfirmSubtitle: 'Waiting for confirmation',
+  stoppingTitle: 'Stopping',
+  subagentRunningTitle: 'Subagent running',
+  runningTitle: 'Running',
+  thinkingTitle: 'Thinking',
+  canceledTitle: 'Stopped',
+  failedTitle: 'Failed',
+  failedStepsSubtitle: (n) => (n === 1 ? '1 step failed' : `${n} steps failed`),
+  doneTitle: 'Completed',
+  initializingHint: 'Initializing',
+  retryingModel: (waitSec, suffix) =>
+    waitSec > 0 ? `Retrying model · ${waitSec}s${suffix}` : `Retrying model${suffix}`,
+  collapseSteps: 'Show fewer steps',
+  expandAllSteps: (n) => `Show all ${n} steps`,
+  footerTools: (total, failed) =>
+    failed > 0
+      ? `${total} tool calls · ${failed} failed`
+      : total === 1
+        ? '1 tool call'
+        : `${total} tool calls`,
+  footerElapsed: (clock) => `Elapsed ${clock}`,
+  stepStateRunning: 'Running',
+  stepStateWaiting: 'Awaiting approval',
+  stepStateError: 'Failed',
+};
+
+const ZH_PROGRESS_STRINGS: ProgressStrings = {
+  sectionTitle: '任务进度',
+  compactingTitle: '正在压缩',
+  compactingSubtitle: '整理上下文摘要…',
+  waitingTitle: '等待审批',
+  waitingConfirmSubtitle: '等待确认操作',
+  stoppingTitle: '正在中止',
+  subagentRunningTitle: '子智能体运行中',
+  runningTitle: '执行中',
+  thinkingTitle: '思考中',
+  canceledTitle: '已中止',
+  failedTitle: '执行失败',
+  failedStepsSubtitle: (n) => `${n} 个步骤失败`,
+  doneTitle: '已完成',
+  initializingHint: '正在初始化',
+  retryingModel: (waitSec, suffix) =>
+    waitSec > 0 ? `模型重试中 · ${waitSec}s${suffix}` : `模型重试中${suffix}`,
+  collapseSteps: '收起较早步骤',
+  expandAllSteps: (n) => `展开全部 ${n} 条步骤`,
+  footerTools: (total, failed) =>
+    failed > 0 ? `工具调用 ${total} · ${failed} 失败` : `工具调用 ${total}`,
+  footerElapsed: (clock) => `用时 ${clock}`,
+  stepStateRunning: '运行中',
+  stepStateWaiting: '等待审批',
+  stepStateError: '失败',
+};
+
+export function getProgressStrings(locale: UiLocale): ProgressStrings {
+  return locale === 'zh' ? ZH_PROGRESS_STRINGS : EN_PROGRESS_STRINGS;
+}
+
+export interface TurnProgressLiveSummary {
+  status?: unknown;
+  notFullyIdle?: unknown;
+  killed?: unknown;
+  hasRunningSubagents?: unknown;
+  hasActiveSubagents?: unknown;
+  waitingSteps?: unknown;
+  backgroundTaskCount?: unknown;
+  lastUserInputTime?: unknown;
+  interrupted?: unknown;
+}
+
 export interface ExtractTurnProgressOptions {
+  locale?: UiLocale;
   translator?: TextTranslator | null;
+  liveSummary?: TurnProgressLiveSummary | null;
 }
 
 export interface PlanStepItem {
@@ -23,12 +124,29 @@ export interface PlanProgressSnapshot {
   activeTitle: string;
 }
 
+export interface ProgressStepPopoverData {
+  toolName: string;
+  startedAtMs: number | null;
+  filePath: string;
+  lineRange: string;
+  diffAdded: number | null;
+  diffRemoved: number | null;
+  command: string;
+  cwd: string;
+  exitCode: number | null;
+  outputLines: string[];
+  errorCode: string;
+  errorMessage: string;
+  note: string;
+}
+
 export interface ProgressStepItem {
   id: string;
   label: string;
   detail: string;
   state: ProgressStepState;
   durationMs: number | null;
+  popover: ProgressStepPopoverData;
 }
 
 export interface TurnProgressSnapshot {
@@ -57,10 +175,43 @@ const IGNORED_META_TOOLS = new Set<string>(['update_focus', 'update_steps']);
 const GENERIC_SUMMARY_RE = /^(?:running|run|execute|executing)?\s*(?:a\s*)?(?:shell\s*|bash\s*|terminal\s*)?command(?:s)?$/i;
 
 const ACTIVE_STATUS_NUMS = new Set<number>([1, 2, 8, 9, 11]);
+const QUEUED_STATUS_NUM = 11;
 const WAITING_STATUS_NUM = 9;
 const DONE_STATUS_NUM = 3;
 const DROPPED_STATUS_NUMS = new Set<number>([4, 5]);
 const ERROR_STATUS_NUMS = new Set<number>([6, 7, 12]);
+
+type CascadeRunStatusKind = 'unspecified' | 'idle' | 'running' | 'canceling' | 'busy';
+
+function normalizeRunStatus(status: unknown): CascadeRunStatusKind {
+  if (typeof status === 'number' || typeof status === 'bigint') {
+    const n = Number(status);
+    if (n === 1) return 'idle';
+    if (n === 2) return 'running';
+    if (n === 3) return 'canceling';
+    if (n === 4) return 'busy';
+    return 'unspecified';
+  }
+  if (typeof status === 'string') {
+    const upper = status.trim().toUpperCase();
+    if (!upper || upper.includes('UNSPECIFIED')) return 'unspecified';
+    if (upper.includes('CANCEL')) return 'canceling';
+    if (upper.includes('RUNNING')) return 'running';
+    if (upper.includes('BUSY')) return 'busy';
+    if (upper.includes('IDLE')) return 'idle';
+  }
+  return 'unspecified';
+}
+
+function isQueuedStepStatus(status: unknown): boolean {
+  if (typeof status === 'number' || typeof status === 'bigint') {
+    return Number(status) === QUEUED_STATUS_NUM;
+  }
+  if (typeof status === 'string') {
+    return status.trim().toUpperCase().includes('QUEUED');
+  }
+  return false;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -489,18 +640,122 @@ function extractRenderInfoParts(
   return rawTitle ? { prefix, body, rawTitle } : null;
 }
 
+const PROGRESS_ERROR_GERUND_TO_BASE: Readonly<Record<string, string>> = {
+  analyzing: 'Analyze',
+  editing: 'Edit',
+  reading: 'Read',
+  viewing: 'View',
+  creating: 'Create',
+  writing: 'Write',
+  running: 'Run',
+  executing: 'Execute',
+  searching: 'Search',
+  listing: 'List',
+  finding: 'Find',
+  exploring: 'Explore',
+  deleting: 'Delete',
+  removing: 'Remove',
+  updating: 'Update',
+  checking: 'Check',
+  verifying: 'Verify',
+  inspecting: 'Inspect',
+  invoking: 'Invoke',
+  calling: 'Call',
+  fetching: 'Fetch',
+  opening: 'Open',
+  browsing: 'Browse',
+  navigating: 'Navigate',
+  building: 'Build',
+  testing: 'Test',
+  installing: 'Install',
+  starting: 'Start',
+  stopping: 'Stop',
+  restarting: 'Restart',
+  fixing: 'Fix',
+  adding: 'Add',
+  copying: 'Copy',
+  moving: 'Move',
+  renaming: 'Rename',
+  downloading: 'Download',
+  uploading: 'Upload',
+  querying: 'Query',
+  scanning: 'Scan',
+  parsing: 'Parse',
+  comparing: 'Compare',
+  sampling: 'Sample',
+};
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ERROR_CODE_PREFIX_RE = /^([A-Z][A-Z0-9_]{2,20})\s*[:\-]\s*(.+)$/;
+const PROJECT_ROOT_SEGMENTS = new Set<string>([
+  'src',
+  'tests',
+  'test',
+  'packages',
+  'apps',
+  'app',
+  'lib',
+  'scripts',
+  'docs',
+]);
+
+function normalizeErrorGerundWord(word: string): string {
+  const mapped = PROGRESS_ERROR_GERUND_TO_BASE[word.toLowerCase()];
+  if (!mapped) return word;
+  return word[0] === word[0]?.toLowerCase() ? mapped.toLowerCase() : mapped;
+}
+
+function normalizeFailedLabelText(text: string): string {
+  if (text.startsWith('正在') && text.length > 2) {
+    return text.slice(2);
+  }
+  return text;
+}
+
 function formatRenderInfoTitle(
   info: { prefix: string; body: string; rawTitle: string },
-  translator: TextTranslator | null
+  translator: TextTranslator | null,
+  state?: ProgressStepState
 ): string {
-  if (!translator) return info.rawTitle;
-  if (info.prefix) {
-    const full = translator.translate(info.rawTitle)?.trim();
-    if (full && full !== info.rawTitle) return full;
-    const displayPrefix = translateActionPrefix(info.prefix, translator, info.body.length > 0);
-    return info.body ? `${displayPrefix} ${info.body}` : displayPrefix;
+  const effectivePrefix =
+    state === 'error' && info.prefix ? normalizeErrorGerundWord(info.prefix) : info.prefix;
+  const effectiveRawTitle =
+    effectivePrefix && info.body
+      ? `${effectivePrefix} ${info.body}`
+      : effectivePrefix || info.body;
+
+  if (!translator) return effectiveRawTitle;
+  if (effectivePrefix) {
+    const full = translator.translate(effectiveRawTitle)?.trim();
+    if (full && full !== effectiveRawTitle) {
+      return state === 'error' ? normalizeFailedLabelText(full) : full;
+    }
+    const displayPrefix = translateActionPrefix(effectivePrefix, translator, info.body.length > 0);
+    const out = info.body ? `${displayPrefix} ${info.body}` : displayPrefix;
+    return state === 'error' ? normalizeFailedLabelText(out) : out;
   }
-  return localizeSummaryText(info.body, translator);
+  const out = localizeSummaryText(info.body, translator);
+  return state === 'error' ? normalizeFailedLabelText(out) : out;
+}
+
+function localizeStepSummary(
+  text: string,
+  translator: TextTranslator | null,
+  state?: ProgressStepState
+): string {
+  if (!text) return text;
+  let source = text;
+  if (state === 'error') {
+    const m = source.match(LEADING_VERB_RE);
+    if (m) {
+      const normalized = normalizeErrorGerundWord(m[1]);
+      if (normalized !== m[1]) {
+        source = `${normalized} ${m[2]}`;
+      }
+    }
+  }
+  const localized = localizeSummaryText(source, translator);
+  return state === 'error' ? normalizeFailedLabelText(localized) : localized;
 }
 
 function parseToolArgs(step: Record<string, unknown>): Record<string, unknown> | null {
@@ -523,9 +778,283 @@ function firstLine(raw: string): string {
   return line.trim();
 }
 
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function normalizePathText(raw: string): string {
+  let cleaned = raw.replace(/^file:\/\//i, '').replace(/^"|"$/g, '').trim();
+  if (!cleaned) return '';
+  if (cleaned.includes('%')) {
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // Keep original string on malformed URI escape.
+    }
+  }
+  return cleaned.replace(/\\/g, '/').replace(/\/+$/g, '');
+}
+
+function formatCompactFilePath(raw: string): string {
+  const normalized = normalizePathText(raw);
+  if (!normalized) return '';
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 2) return parts.join('/');
+
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    if (PROJECT_ROOT_SEGMENTS.has(parts[i])) {
+      return parts.slice(i).join('/');
+    }
+  }
+
+  return parts.length > 3 ? parts.slice(-3).join('/') : parts.join('/');
+}
+
+/**
+ * Splits a compact file path into a muted directory prefix and highlighted filename.
+ */
+export function splitCompactFilePath(filePath: string): { dir: string; file: string } {
+  const trimmed = filePath.trim();
+  if (!trimmed) return { dir: '', file: '' };
+  const slashIdx = trimmed.lastIndexOf('/');
+  if (slashIdx < 0) return { dir: '', file: trimmed };
+  return {
+    dir: trimmed.slice(0, slashIdx + 1),
+    file: trimmed.slice(slashIdx + 1),
+  };
+}
+
+function readPositiveInt(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'bigint') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+}
+
+function readNonNegativeInt(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'bigint') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
+function formatLineRangeText(start: number | null, end: number | null): string {
+  if (start === null) return '';
+  if (end !== null && end > start) return `${start}–${end}`;
+  if (end !== null && end === start) return String(start);
+  return `${start}+`;
+}
+
+function extractTailOutputLines(raw: string, maxLines = 2): string[] {
+  if (!raw) return [];
+  const cleaned = raw.replace(ANSI_ESCAPE_RE, '');
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  return lines.slice(-maxLines).map((line) => truncateText(line, 140));
+}
+
+function extractStepPopoverData(
+  step: Record<string, unknown>,
+  args: Record<string, unknown> | null,
+  startMs: number | null,
+  state: ProgressStepState,
+  label: string
+): ProgressStepPopoverData {
+  const stepCase = getStepCase(step);
+  const val = getStepValue(step);
+  const rawToolName = getToolName(step);
+  const toolName = rawToolName || (stepCase && stepCase !== 'generic' ? stepCase : '');
+
+  const result = val && isRecord(val.result) ? val.result : null;
+  const renderInfo = result && isRecord(result.stepRenderInfo) ? result.stepRenderInfo : null;
+
+  let rawFilePath = '';
+  let startLine: number | null = null;
+  let endLine: number | null = null;
+  let diffAdded: number | null = null;
+  let diffRemoved: number | null = null;
+  let agentSubtitle = '';
+
+  if (Array.isArray(renderInfo?.titleParts)) {
+    for (const partWrap of renderInfo.titleParts) {
+      if (!isRecord(partWrap) || !isRecord(partWrap.part)) continue;
+      const pCase = readTrimmedString(partWrap.part.case);
+      const pVal = partWrap.part.value;
+      if ((pCase === 'file' || pCase === 'fileDiff') && isRecord(pVal)) {
+        const uri = readTrimmedString(pVal.uri);
+        if (uri && !rawFilePath) rawFilePath = uri;
+        if (pCase === 'file') {
+          startLine ??= readPositiveInt(pVal.startLine);
+          endLine ??= readPositiveInt(pVal.endLine);
+        } else if (isRecord(pVal.diffStats)) {
+          diffAdded ??= readNonNegativeInt(pVal.diffStats.additions);
+          diffRemoved ??= readNonNegativeInt(pVal.diffStats.deletions);
+        }
+      } else if (pCase === 'agent' && isRecord(pVal) && !agentSubtitle) {
+        agentSubtitle = readTrimmedString(pVal.subtitle);
+      }
+    }
+  }
+
+  let command = '';
+  let rawCwd = '';
+  let exitCode: number | null = null;
+  let rawOutput = '';
+  let markdownNote = '';
+
+  if (Array.isArray(renderInfo?.contentBlocks)) {
+    for (const blockWrap of renderInfo.contentBlocks) {
+      if (!isRecord(blockWrap) || !isRecord(blockWrap.block)) continue;
+      const bCase = readTrimmedString(blockWrap.block.case);
+      const bVal = blockWrap.block.value;
+      if (bCase === 'terminal' && isRecord(bVal)) {
+        if (!command) command = readTrimmedString(bVal.command);
+        if (!rawCwd) rawCwd = readTrimmedString(bVal.cwd);
+        if (exitCode === null && typeof bVal.exitCode === 'number' && Number.isFinite(bVal.exitCode)) {
+          exitCode = Math.trunc(bVal.exitCode);
+        }
+        if (!rawOutput && typeof bVal.output === 'string') {
+          rawOutput = bVal.output;
+        }
+      } else if (bCase === 'markdown' && typeof bVal === 'string' && !markdownNote) {
+        markdownNote = firstLine(bVal).replace(/^#+\s*/, '').trim();
+      } else if (bCase === 'agent' && isRecord(bVal) && !agentSubtitle) {
+        agentSubtitle = readTrimmedString(bVal.subtitle);
+      }
+    }
+  }
+
+  if (!markdownNote && typeof renderInfo?.markdown === 'string') {
+    markdownNote = firstLine(renderInfo.markdown).replace(/^#+\s*/, '').trim();
+  }
+
+  if (stepCase === 'runCommand' || rawToolName === 'run_command' || command) {
+    command =
+      command ||
+      readTrimmedString(val?.commandLine) ||
+      readTrimmedString(args?.CommandLine) ||
+      readTrimmedString(args?.commandLine) ||
+      readTrimmedString(args?.command);
+    rawCwd =
+      rawCwd ||
+      readTrimmedString(val?.cwd) ||
+      readTrimmedString(args?.Cwd) ||
+      readTrimmedString(args?.cwd);
+    if (exitCode === null && typeof val?.exitCode === 'number' && Number.isFinite(val.exitCode)) {
+      exitCode = Math.trunc(val.exitCode);
+    }
+    if (!rawOutput) {
+      const combined = val && isRecord(val.combinedOutput) ? val.combinedOutput : null;
+      rawOutput =
+        (typeof combined?.full === 'string' ? combined.full : '') ||
+        (typeof val?.output === 'string' ? val.output : '');
+    }
+  }
+
+  if (!rawFilePath) {
+    rawFilePath =
+      readTrimmedString(val?.filePath) ||
+      readTrimmedString(val?.absolutePathUri) ||
+      readTrimmedString(val?.directoryPathUri) ||
+      readTrimmedString(args?.Path) ||
+      readTrimmedString(args?.AbsolutePath) ||
+      readTrimmedString(args?.TargetFile) ||
+      readTrimmedString(args?.DirectoryPath);
+  }
+  startLine ??= readPositiveInt(val?.startLine ?? args?.StartLine ?? args?.startLine);
+  endLine ??= readPositiveInt(val?.endLine ?? args?.EndLine ?? args?.endLine);
+
+  const errObj = isRecord(step.error)
+    ? step.error
+    : val && isRecord(val.error)
+      ? val.error
+      : null;
+
+  let errorCode = '';
+  let errorMessage = '';
+  if (errObj) {
+    const rawErrMsg =
+      readTrimmedString(errObj.userErrorMessage) ||
+      readTrimmedString(errObj.shortError) ||
+      firstLine(readTrimmedString(errObj.fullError)) ||
+      readTrimmedString(errObj.message);
+
+    if (rawErrMsg) {
+      const codeMatch = rawErrMsg.match(ERROR_CODE_PREFIX_RE);
+      if (codeMatch) {
+        errorCode = codeMatch[1];
+        errorMessage = truncateText(codeMatch[2].trim(), 240);
+      } else {
+        errorMessage = truncateText(rawErrMsg.replace(/\s+/g, ' '), 240);
+      }
+    }
+
+    if (!errorCode) {
+      const rawCode = errObj.errorCode;
+      if (typeof rawCode === 'string' && rawCode.trim()) {
+        const trimmedCode = rawCode.trim();
+        if (!errorMessage.includes(trimmedCode)) errorCode = trimmedCode;
+      } else if (typeof rawCode === 'number' && Number.isFinite(rawCode) && rawCode > 0) {
+        const codeStr = String(Math.trunc(rawCode));
+        if (!errorMessage.includes(codeStr)) errorCode = codeStr;
+      }
+    }
+  }
+
+  let note = '';
+  if (state === 'waiting') {
+    const req = isRecord(step.requestedInteraction) ? step.requestedInteraction : null;
+    const interaction = req && isRecord(req.interaction) ? req.interaction : null;
+    if (interaction?.case === 'permission' && isRecord(interaction.value)) {
+      note = readTrimmedString(interaction.value.actionDescription);
+    }
+    if (!note) {
+      note = readTrimmedString(args?.Description) || readTrimmedString(args?.description);
+    }
+  } else if (!errorMessage && !command && !rawFilePath) {
+    const candidate =
+      readTrimmedString(val?.query) ||
+      readTrimmedString(val?.pattern) ||
+      readTrimmedString(args?.Query) ||
+      readTrimmedString(args?.query) ||
+      readTrimmedString(args?.Pattern) ||
+      readTrimmedString(args?.Url) ||
+      readTrimmedString(args?.url) ||
+      agentSubtitle ||
+      markdownNote;
+    if (candidate && candidate !== label) {
+      note = candidate;
+    }
+  }
+
+  const normalizedCommand = command ? truncateText(command.replace(/\s*\r?\n\s*/g, ' '), 260) : '';
+  const compactCwd = rawCwd ? basenameOfPath(normalizePathText(rawCwd)) : '';
+  const outputLines = extractTailOutputLines(rawOutput, 2);
+
+  return {
+    toolName,
+    startedAtMs: startMs,
+    filePath: formatCompactFilePath(rawFilePath),
+    lineRange: formatLineRangeText(startLine, endLine),
+    diffAdded,
+    diffRemoved,
+    command: normalizedCommand,
+    cwd: compactCwd,
+    exitCode,
+    outputLines,
+    errorCode,
+    errorMessage,
+    note: note ? truncateText(note.replace(/\s+/g, ' '), 200) : '',
+  };
+}
+
 function extractStepLabel(
   step: Record<string, unknown>,
-  translator: TextTranslator | null
+  translator: TextTranslator | null,
+  state?: ProgressStepState,
+  parsedArgs?: Record<string, unknown> | null
 ): { label: string; detail: string } {
   const meta = isRecord(step.metadata) ? step.metadata : null;
   const taskDetails = isRecord(step.taskDetails) ? step.taskDetails : null;
@@ -535,13 +1064,13 @@ function extractStepLabel(
 
   const summary = readTrimmedString(meta?.toolSummary);
   if (isUsefulSummary(summary)) {
-    const label = localizeSummaryText(summary, translator);
+    const label = localizeStepSummary(summary, translator, state);
     return { label, detail: toolName && toolName !== summary ? `${label} (${toolName})` : label };
   }
 
   const action = readTrimmedString(meta?.toolAction);
   if (isUsefulSummary(action)) {
-    const label = localizeSummaryText(action, translator);
+    const label = localizeStepSummary(action, translator, state);
     return { label, detail: toolName && toolName !== action ? `${label} (${toolName})` : label };
   }
 
@@ -553,20 +1082,20 @@ function extractStepLabel(
     taskTitle !== `Task "${taskId}"` &&
     isUsefulSummary(taskTitle)
   ) {
-    const label = localizeSummaryText(taskTitle, translator);
+    const label = localizeStepSummary(taskTitle, translator, state);
     return { label, detail: label };
   }
 
   const renderInfo = extractRenderInfoParts(val);
   if (renderInfo && isUsefulSummary(renderInfo.rawTitle)) {
-    const label = formatRenderInfoTitle(renderInfo, translator);
+    const label = formatRenderInfoTitle(renderInfo, translator, state);
     return {
       label,
       detail: toolName && !label.includes(toolName) ? `${label} (${toolName})` : label,
     };
   }
 
-  const args = parseToolArgs(step);
+  const args = parsedArgs !== undefined ? parsedArgs : parseToolArgs(step);
 
   if (stepCase === 'runCommand' || toolName === 'run_command') {
     const cmd =
@@ -669,9 +1198,14 @@ function extractExecutionId(step: Record<string, unknown>): string {
 function computeTurnElapsedMs(
   turnSteps: readonly Record<string, unknown>[],
   isActive: boolean,
-  nowMs: number
+  nowMs: number,
+  fallbackStartMs: number | null = null
 ): number {
-  if (turnSteps.length === 0) return 0;
+  if (turnSteps.length === 0) {
+    return isActive && fallbackStartMs !== null && nowMs > fallbackStartMs
+      ? Math.max(0, nowMs - fallbackStartMs)
+      : 0;
+  }
 
   let totalMs = 0;
   let groupStartIdx = 0;
@@ -698,7 +1232,100 @@ function computeTurnElapsedMs(
     groupStartIdx = i;
   }
 
+  if (totalMs === 0 && isActive && fallbackStartMs !== null && nowMs > fallbackStartMs) {
+    return Math.max(0, nowMs - fallbackStartMs);
+  }
+
   return Math.max(0, totalMs);
+}
+
+function extractExecutionStatusHint(
+  state: Record<string, unknown>,
+  nowMs: number,
+  translator: TextTranslator | null,
+  strings: ProgressStrings
+): string {
+  const execStatus = isRecord(state.executionStatus) ? state.executionStatus : null;
+  const inner = execStatus && isRecord(execStatus.status) ? execStatus.status : null;
+  if (!inner) return '';
+
+  const statusCase = readTrimmedString(inner.case);
+  if (statusCase === 'initialization') {
+    const raw = readTrimmedString(inner.value);
+    return raw ? localizeSummaryText(raw, translator) : strings.initializingHint;
+  }
+  if (statusCase === 'modelRequest') {
+    const val = isRecord(inner.value) ? inner.value : null;
+    const attempt = val ? Number(val.attempt) || 0 : 0;
+    const maxAttempts = val ? Number(val.maxAttempts) || 0 : 0;
+    const retryAtMs = val ? parseProtobufTimestampMs(val.retryAt) : null;
+    const waitSec = retryAtMs !== null ? Math.max(0, Math.ceil((retryAtMs - nowMs) / 1000)) : 0;
+    const suffix = attempt > 0 && maxAttempts > 0 ? ` (${attempt}/${maxAttempts})` : '';
+    return strings.retryingModel(waitSec, suffix);
+  }
+  return '';
+}
+
+function extractTurnFallbackStartMs(
+  state: Record<string, unknown>,
+  lastUserStep: Record<string, unknown> | null,
+  liveSummary: TurnProgressLiveSummary | null
+): number | null {
+  const fromUserStep = lastUserStep ? extractStepStartMs(lastUserStep) : null;
+  if (fromUserStep !== null) return fromUserStep;
+
+  if (Array.isArray(state.turns) && state.turns.length > 0) {
+    for (let i = state.turns.length - 1; i >= 0; i -= 1) {
+      const turn = state.turns[i];
+      if (!isRecord(turn)) continue;
+      const startMs = parseProtobufTimestampMs(turn.startTimeMs ?? turn.startTime);
+      if (startMs !== null) return startMs;
+    }
+  }
+
+  return liveSummary ? parseProtobufTimestampMs(liveSummary.lastUserInputTime) : null;
+}
+
+function extractSummaryWaitingLabel(
+  liveSummary: TurnProgressLiveSummary | null,
+  translator: TextTranslator | null
+): string {
+  if (!liveSummary || !Array.isArray(liveSummary.waitingSteps) || liveSummary.waitingSteps.length === 0) {
+    return '';
+  }
+  for (let i = 0; i < liveSummary.waitingSteps.length; i += 1) {
+    const entry = liveSummary.waitingSteps[i];
+    if (!isRecord(entry)) continue;
+    const step = isRecord(entry.step) ? entry.step : entry;
+    const label = extractStepLabel(step, translator).label;
+    if (label && label !== '工具调用' && label !== 'Tool call') {
+      return label;
+    }
+  }
+  return '';
+}
+
+function findCurrentTurnUserIdx(validSteps: readonly Record<string, unknown>[]): number {
+  let queuedFallbackIdx = -1;
+  let hasResponseAfter = false;
+
+  for (let i = validSteps.length - 1; i >= 0; i -= 1) {
+    const step = validSteps[i];
+    const stepCase = getStepCase(step);
+    const statusKind = normalizeStatusCode(step.status);
+    if (statusKind === 'dropped') continue;
+
+    if (stepCase === 'userInput') {
+      if (isQueuedStepStatus(step.status) && !hasResponseAfter) {
+        if (queuedFallbackIdx < 0) queuedFallbackIdx = i;
+        continue;
+      }
+      return i;
+    }
+    hasResponseAfter = true;
+  }
+
+  return queuedFallbackIdx;
 }
 
 function extractLatestFocusSubtitle(
@@ -724,10 +1351,12 @@ function extractLatestFocusSubtitle(
 
 function isStateCompacting(
   state: Record<string, unknown>,
-  turnSteps: readonly Record<string, unknown>[]
+  turnSteps: readonly Record<string, unknown>[],
+  allowStepFallback = true
 ): boolean {
   const activeHook = isRecord(state.activeHook) ? state.activeHook : null;
   if (activeHook?.hookName === 'context_summary') return true;
+  if (!allowStepFallback) return false;
   const last = turnSteps[turnSteps.length - 1];
   if (!last) return false;
   if (getStepCase(last) === 'checkpoint') {
@@ -767,6 +1396,19 @@ export function formatProgressTurnClock(elapsedMs: number): string {
     return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
   }
   return `${minutes}:${ss}`;
+}
+
+/**
+ * Formats a step start timestamp as local HH:MM:SS.
+ */
+export function formatProgressClockTime(epochMs: number | null): string {
+  if (epochMs === null || !Number.isFinite(epochMs) || epochMs <= 0) return '';
+  const d = new Date(epochMs);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
 }
 
 const VALID_PLAN_STATUSES = new Set<PlanStepStatus>([
@@ -930,7 +1572,8 @@ function isCanceledOrInterruptedStatus(status: unknown): boolean {
 
 /**
  * Extracts a current/latest-turn Task Progress snapshot from an in-memory host AgentState object.
- * Returns null when the latest turn has no tool calls and is not actively compacting.
+ * Aligns active/idle status with host CascadeRunStatus, executorLoopStatus, executionStatus,
+ * and optional Redux trajectory summary signals; returns null when an idle turn has no tools or plan.
  */
 export function extractTurnProgressSnapshot(
   rawState: unknown,
@@ -939,29 +1582,69 @@ export function extractTurnProgressSnapshot(
 ): TurnProgressSnapshot | null {
   if (!isRecord(rawState)) return null;
   const translator = opts?.translator ?? null;
+  const locale: UiLocale = opts?.locale ?? (translator ? 'zh' : 'en');
+  const strings = getProgressStrings(locale);
+  const liveSummary = opts?.liveSummary ?? null;
+
+  const loopStatus = normalizeRunStatus(rawState.executorLoopStatus);
+  const topStatus = normalizeRunStatus(rawState.status);
+  const effectiveRunStatus = loopStatus !== 'unspecified' ? loopStatus : topStatus;
+  const hasExplicitRunStatus = effectiveRunStatus !== 'unspecified';
+  const isRunCanceling = effectiveRunStatus === 'canceling' || topStatus === 'canceling';
+  const isRunBusyOrRunning =
+    effectiveRunStatus === 'running' ||
+    effectiveRunStatus === 'busy' ||
+    topStatus === 'running' ||
+    topStatus === 'busy';
+
+  const summaryKilled = Boolean(liveSummary?.killed);
+  const summaryHasRunningSubagents =
+    !summaryKilled &&
+    Boolean(liveSummary?.hasRunningSubagents || liveSummary?.hasActiveSubagents);
+  const summaryWaitingCount =
+    !summaryKilled && Array.isArray(liveSummary?.waitingSteps)
+      ? liveSummary.waitingSteps.length
+      : 0;
+  const summaryRunStatus = !summaryKilled ? normalizeRunStatus(liveSummary?.status) : 'unspecified';
+  const summaryIsCanceling = !summaryKilled && summaryRunStatus === 'canceling';
+  const summaryIsWorking =
+    !summaryKilled &&
+    (summaryRunStatus === 'running' ||
+      summaryRunStatus === 'busy' ||
+      summaryRunStatus === 'canceling');
+
+  const isCanceling = isRunCanceling || (!hasExplicitRunStatus && summaryIsCanceling);
+  const hasActiveStepHooks =
+    isRecord(rawState.stepHooks) && Object.keys(rawState.stepHooks).length > 0;
+  const executionHint = extractExecutionStatusHint(rawState, nowMs, translator, strings);
+  const isRunActive =
+    isRunBusyOrRunning ||
+    isCanceling ||
+    (!hasExplicitRunStatus && summaryIsWorking) ||
+    hasActiveStepHooks ||
+    Boolean(executionHint);
+  const isExplicitlyFullyIdle =
+    hasExplicitRunStatus &&
+    effectiveRunStatus === 'idle' &&
+    !isRunActive &&
+    rawState.fullyIdle === true &&
+    !summaryHasRunningSubagents &&
+    summaryWaitingCount === 0;
+
   const trajSlice = isRecord(rawState.trajectorySlice) ? rawState.trajectorySlice : null;
-  const rawSteps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : null;
-  if (!rawSteps || rawSteps.length === 0) return null;
+  const rawSteps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : [];
 
   const validSteps: Record<string, unknown>[] = [];
   for (let i = 0; i < rawSteps.length; i += 1) {
     const item = rawSteps[i];
     if (isRecord(item)) validSteps.push(item);
   }
-  if (validSteps.length === 0) return null;
 
-  let lastUserIdx = -1;
-  for (let i = validSteps.length - 1; i >= 0; i -= 1) {
-    if (getStepCase(validSteps[i]) === 'userInput') {
-      lastUserIdx = i;
-      break;
-    }
-  }
-
+  const lastUserIdx = findCurrentTurnUserIdx(validSteps);
+  const lastUserStep = lastUserIdx >= 0 ? validSteps[lastUserIdx] : null;
   const turnSteps = lastUserIdx >= 0 ? validSteps.slice(lastUserIdx + 1) : validSteps;
-  if (turnSteps.length === 0) return null;
 
-  const compacting = isStateCompacting(rawState, turnSteps);
+  const compacting = isStateCompacting(rawState, turnSteps, !isExplicitlyFullyIdle);
   const steps: ProgressStepItem[] = [];
   let failedCount = 0;
   let waitingStepLabel = '';
@@ -974,9 +1657,9 @@ export function extractTurnProgressSnapshot(
     const statusKind = normalizeStatusCode(step.status);
     const hasError = Boolean(step.error) || statusKind === 'error';
     let state: ProgressStepState;
-    if (statusKind === 'waiting') {
+    if (!isExplicitlyFullyIdle && statusKind === 'waiting') {
       state = 'waiting';
-    } else if (statusKind === 'active') {
+    } else if (!isExplicitlyFullyIdle && statusKind === 'active') {
       state = 'running';
     } else if (hasError) {
       state = 'error';
@@ -985,7 +1668,8 @@ export function extractTurnProgressSnapshot(
       state = 'done';
     }
 
-    const { label, detail } = extractStepLabel(step, translator);
+    const parsedArgs = parseToolArgs(step);
+    const { label, detail } = extractStepLabel(step, translator, state, parsedArgs);
     if (state === 'waiting') waitingStepLabel = label;
     if (state === 'running') runningStepLabel = label;
 
@@ -1000,31 +1684,40 @@ export function extractTurnProgressSnapshot(
     const srcInfo = meta && isRecord(meta.sourceTrajectoryStepInfo) ? meta.sourceTrajectoryStepInfo : null;
     const stepIndex = srcInfo?.stepIndex;
     const id = stepIndex !== undefined && stepIndex !== null ? `step-${String(stepIndex)}` : `idx-${i}`;
+    const popover = extractStepPopoverData(step, parsedArgs, startMs, state, label);
 
-    steps.push({ id, label, detail, state, durationMs });
+    steps.push({ id, label, detail, state, durationMs, popover });
   }
 
   const plan = extractPlanProgress(turnSteps);
 
-  if (steps.length === 0 && !compacting && !plan) {
-    return null;
-  }
-
   let hasAnyWaiting = false;
   let hasAnyRunning = false;
+  let lastTurnStep: Record<string, unknown> | null = null;
   for (let i = 0; i < turnSteps.length; i += 1) {
     const step = turnSteps[i];
+    const stepCase = getStepCase(step);
+    const kind = normalizeStatusCode(step.status);
+    if (stepCase === 'userInput' || kind === 'dropped') continue;
+    lastTurnStep = step;
+
+    if (isExplicitlyFullyIdle) continue;
     const hasMovedBg = Boolean(
       isRecord(step.taskDetails) &&
         parseProtobufTimestampMs(step.taskDetails.movedToBackgroundAt) !== null
     );
     if (hasMovedBg) continue;
-    const kind = normalizeStatusCode(step.status);
     if (kind === 'waiting') hasAnyWaiting = true;
     else if (kind === 'active') hasAnyRunning = true;
   }
 
-  const lastTurnStep = turnSteps[turnSteps.length - 1];
+  const hasWaiting = hasAnyWaiting || summaryWaitingCount > 0;
+  const hasRunning = hasAnyRunning || isRunActive || summaryHasRunningSubagents;
+
+  if (steps.length === 0 && !compacting && !plan && !hasWaiting && !hasRunning) {
+    return null;
+  }
+
   const lastStepCase = lastTurnStep ? getStepCase(lastTurnStep) : '';
   const lastStepKind = lastTurnStep ? normalizeStatusCode(lastTurnStep.status) : 'unknown';
   const lastTurnErrored =
@@ -1035,9 +1728,9 @@ export function extractTurnProgressSnapshot(
   let phase: TurnProgressPhase;
   if (compacting) {
     phase = 'compacting';
-  } else if (hasAnyWaiting) {
+  } else if (hasWaiting) {
     phase = 'waiting';
-  } else if (hasAnyRunning) {
+  } else if (hasRunning) {
     phase = 'running';
   } else if (lastTurnErrored) {
     phase = 'error';
@@ -1046,30 +1739,55 @@ export function extractTurnProgressSnapshot(
   }
 
   const isActive = phase === 'running' || phase === 'waiting' || phase === 'compacting';
-  const elapsedMs = computeTurnElapsedMs(turnSteps, isActive, nowMs);
+  const fallbackStartMs = extractTurnFallbackStartMs(rawState, lastUserStep, liveSummary);
+  const elapsedMs = computeTurnElapsedMs(turnSteps, isActive, nowMs, fallbackStartMs);
 
   let statusTitle: string;
   let subtitle = '';
   if (phase === 'compacting') {
-    statusTitle = '正在压缩';
-    subtitle = '整理上下文摘要…';
+    statusTitle = strings.compactingTitle;
+    subtitle = strings.compactingSubtitle;
   } else if (phase === 'waiting') {
-    statusTitle = '等待审批';
-    subtitle = waitingStepLabel || '等待确认操作';
+    statusTitle = strings.waitingTitle;
+    subtitle =
+      waitingStepLabel ||
+      extractSummaryWaitingLabel(liveSummary, translator) ||
+      strings.waitingConfirmSubtitle;
   } else if (phase === 'running') {
-    if (plan?.activeTitle) {
+    const focus = extractLatestFocusSubtitle(rawState, turnSteps, translator);
+    if (isCanceling) {
+      statusTitle = strings.stoppingTitle;
+      subtitle = runningStepLabel;
+    } else if (executionHint) {
+      statusTitle = executionHint;
+      subtitle = plan?.activeTitle || runningStepLabel;
+    } else if (plan?.activeTitle) {
       statusTitle = plan.activeTitle;
-      const liveDetail = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
+      const liveDetail =
+        runningStepLabel || focus || (summaryHasRunningSubagents ? strings.subagentRunningTitle : '');
       subtitle = liveDetail && liveDetail !== statusTitle ? liveDetail : '';
+    } else if (runningStepLabel) {
+      statusTitle = strings.runningTitle;
+      subtitle = runningStepLabel;
+    } else if (summaryHasRunningSubagents) {
+      statusTitle = strings.subagentRunningTitle;
+      subtitle = focus;
+    } else if (focus) {
+      statusTitle = strings.runningTitle;
+      subtitle = focus;
     } else {
-      statusTitle = '执行中';
-      subtitle = runningStepLabel || extractLatestFocusSubtitle(rawState, turnSteps, translator);
+      statusTitle = strings.thinkingTitle;
     }
   } else if (phase === 'error') {
-    statusTitle = isCanceledOrInterruptedStatus(lastTurnStep?.status) ? '已中止' : '执行失败';
-    subtitle = failedCount > 0 ? `${failedCount} 个步骤失败` : '';
+    const execMeta = isRecord(rawState.executorMetadata) ? rawState.executorMetadata : null;
+    const isCanceled =
+      isCanceledOrInterruptedStatus(lastTurnStep?.status) ||
+      Number(execMeta?.terminationReason) === 2 ||
+      Boolean(liveSummary?.interrupted);
+    statusTitle = isCanceled ? strings.canceledTitle : strings.failedTitle;
+    subtitle = failedCount > 0 ? strings.failedStepsSubtitle(failedCount) : '';
   } else {
-    statusTitle = '已完成';
+    statusTitle = strings.doneTitle;
   }
 
   return {

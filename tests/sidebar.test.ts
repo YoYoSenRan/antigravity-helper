@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { mountProjectMask, PROJECT_MASK_ATTR } from '../src/runtime/features/sidebar.ts';
 import {
   extractLastViewedMs,
   extractRunningFromStoreState,
@@ -214,4 +217,50 @@ test('persisted run starts and completed durations serialize cleanly and discard
   });
   assert.equal(parsePersistedCompletedRuns('{"bad":true}', now).size, 0);
   assert.equal(parsePersistedCompletedRuns('not-json', now).size, 0);
+});
+
+test('mountProjectMask toggles root attribute and restores cleanly on dispose', () => {
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const attrs = new Map<string, string>();
+  const mockRoot = {
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    removeAttribute(k: string) {
+      attrs.delete(k);
+    },
+    getAttribute(k: string) {
+      return attrs.get(k) ?? null;
+    },
+  };
+  (globalThis as Record<string, unknown>).document = { documentElement: mockRoot };
+
+  try {
+    const disposeOn = mountProjectMask(true);
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), 'true');
+
+    disposeOn();
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+
+    mockRoot.setAttribute(PROJECT_MASK_ATTR, 'true');
+    const disposeOff = mountProjectMask(false);
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+    disposeOff();
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+
+  const sidebarCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/styles/components/sidebar.css'),
+    'utf8'
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-projects='true'\]\s+\[data-testid='settings-sidebar'\][\s\S]*button\[data-testid\^='settings-nav-item-'\]\s+>\s+span/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-projects='true'\]\s+\[data-testid='settings-nav-item-Account'\]\s+>\s+div/
+  );
 });

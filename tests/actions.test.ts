@@ -73,8 +73,15 @@ test('compact action hides cleanly in toolbar when unsupported, missing context,
   );
   assert.equal(highAfterCompact.length, 1);
   assert.equal(highAfterCompact[0].state.enabled, true);
-  assert.equal(highAfterCompact[0].state.label, '压缩会话');
+  assert.equal(highAfterCompact[0].state.label, 'Compact Session');
   assert.equal(highAfterCompact[0].state.tone, 'warn');
+
+  const highAfterCompactZh = resolveQuickActions(
+    BUILTIN_ACTIONS,
+    makeEnv({ locale: 'zh', context: makeContext({ pct: 76, compacted: true }) }),
+    'toolbar-context'
+  );
+  assert.equal(highAfterCompactZh[0].state.label, '压缩会话');
 });
 
 test('compact action enforces compacting, running and draft guards and scales tone with usage', () => {
@@ -85,9 +92,18 @@ test('compact action enforces compacting, running and draft guards and scales to
   );
   assert.equal(compacting.length, 1);
   assert.equal(compacting[0].state.enabled, false);
-  assert.equal(compacting[0].state.label, '压缩中');
-  assert.equal(compacting[0].state.subLabel, '压缩中');
-  assert.match(compacting[0].state.title, /压缩/);
+  assert.equal(compacting[0].state.label, 'Compacting');
+  assert.equal(compacting[0].state.subLabel, 'Compacting');
+  assert.match(compacting[0].state.title, /compacting/i);
+
+  const compactingZh = resolveQuickActions(
+    BUILTIN_ACTIONS,
+    makeEnv({ locale: 'zh', isRunning: true, isCompacting: true, context: makeContext({ pct: 20, compacted: true }) }),
+    'toolbar-context'
+  );
+  assert.equal(compactingZh[0].state.label, '压缩中');
+  assert.equal(compactingZh[0].state.subLabel, '压缩中');
+  assert.match(compactingZh[0].state.title, /压缩/);
 
   const running = resolveQuickActions(
     BUILTIN_ACTIONS,
@@ -95,8 +111,8 @@ test('compact action enforces compacting, running and draft guards and scales to
     'toolbar-context'
   );
   assert.equal(running[0].state.enabled, false);
-  assert.equal(running[0].state.subLabel, '运行中');
-  assert.match(running[0].state.title, /运行中/);
+  assert.equal(running[0].state.subLabel, 'Running');
+  assert.match(running[0].state.title, /running/i);
 
   const draft = resolveQuickActions(
     BUILTIN_ACTIONS,
@@ -104,7 +120,7 @@ test('compact action enforces compacting, running and draft guards and scales to
     'toolbar-context'
   );
   assert.equal(draft[0].state.enabled, false);
-  assert.match(draft[0].state.title, /未发内容/);
+  assert.match(draft[0].state.title, /draft/i);
 
   const lowUsage = resolveQuickActions(
     BUILTIN_ACTIONS,
@@ -121,8 +137,8 @@ test('compact action enforces compacting, running and draft guards and scales to
     'toolbar-context'
   );
   assert.equal(warnUsage[0].state.tone, 'warn');
-  assert.equal(warnUsage[0].state.label, '压缩会话');
-  assert.equal(warnUsage[0].state.compactLabel, '压缩');
+  assert.equal(warnUsage[0].state.label, 'Compact Session');
+  assert.equal(warnUsage[0].state.compactLabel, 'Compact');
 
   const highUsage = resolveQuickActions(
     BUILTIN_ACTIONS,
@@ -130,7 +146,7 @@ test('compact action enforces compacting, running and draft guards and scales to
     'toolbar-context'
   );
   assert.equal(highUsage[0].state.tone, 'accent');
-  assert.equal(highUsage[0].state.label, '压缩会话');
+  assert.equal(highUsage[0].state.label, 'Compact Session');
   assert.equal(highUsage[0].state.confirmRequired, undefined);
 });
 
@@ -138,6 +154,27 @@ test('context-menu exposes all 10 grouped quick actions with accurate guards', (
   const menuItems = resolveQuickActions(BUILTIN_ACTIONS, makeEnv(), 'context-menu');
   assert.deepEqual(
     menuItems.map((it) => [it.def.id, it.def.group, it.state.label, it.state.subLabel]),
+    [
+      ['compact', 'session', 'Compact Session', '/compact'],
+      ['learn', 'session', 'Capture Learnings', '/learn'],
+      ['btw', 'session', 'Side Question', '/btw'],
+      ['plan', 'mode', 'Plan', '/plan'],
+      ['grill-me', 'mode', 'Align Requirements', '/grill-me'],
+      ['boost', 'mode', 'Boost Mode', '/boost'],
+      ['goal', 'mode', 'Goal Mode', '/goal'],
+      ['teamwork', 'mode', 'Teamwork Mode', '/teamwork'],
+      ['browser', 'tool', 'Browser Task', '/browser'],
+      ['schedule', 'tool', 'Schedule Task', '/schedule'],
+    ]
+  );
+  assert.equal(
+    menuItems.every((it) => !/[\u4e00-\u9fff]/.test(`${it.state.label}${it.state.subLabel ?? ''}${it.state.title}`)),
+    true
+  );
+
+  const menuItemsZh = resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ locale: 'zh' }), 'context-menu');
+  assert.deepEqual(
+    menuItemsZh.map((it) => [it.def.id, it.def.group, it.state.label, it.state.subLabel]),
     [
       ['compact', 'session', '压缩会话', '/compact'],
       ['learn', 'session', '提炼经验', '/learn'],
@@ -152,28 +189,28 @@ test('context-menu exposes all 10 grouped quick actions with accurate guards', (
     ]
   );
 
-  // While compacting: send-mode actions report 压缩中 while prefill actions stay usable
+  // While compacting: send-mode actions report Compacting while prefill actions stay usable
   const whileCompacting = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ isRunning: true, isCompacting: true }),
     'context-menu'
   );
   assert.equal(whileCompacting[0].state.enabled, false);
-  assert.equal(whileCompacting[0].state.subLabel, '压缩中');
+  assert.equal(whileCompacting[0].state.subLabel, 'Compacting');
   assert.equal(whileCompacting[1].state.enabled, false);
-  assert.equal(whileCompacting[1].state.subLabel, '压缩中');
+  assert.equal(whileCompacting[1].state.subLabel, 'Compacting');
   assert.equal(whileCompacting[2].state.enabled, true);
 
-  // While running (non-compacting): send-mode actions disable with 运行中, prefill actions stay usable
+  // While running (non-compacting): send-mode actions disable with Running, prefill actions stay usable
   const whileRunning = resolveQuickActions(
     BUILTIN_ACTIONS,
     makeEnv({ isRunning: true }),
     'context-menu'
   );
   assert.equal(whileRunning[0].state.enabled, false);
-  assert.equal(whileRunning[0].state.subLabel, '运行中');
+  assert.equal(whileRunning[0].state.subLabel, 'Running');
   assert.equal(whileRunning[1].state.enabled, false);
-  assert.equal(whileRunning[1].state.subLabel, '运行中');
+  assert.equal(whileRunning[1].state.subLabel, 'Running');
   assert.equal(whileRunning[2].state.enabled, true);
   assert.equal(whileRunning[2].def.id, 'btw');
   assert.equal(whileRunning[4].state.enabled, true);
@@ -192,7 +229,7 @@ test('context-menu exposes all 10 grouped quick actions with accurate guards', (
         (it) =>
           it.state.enabled === false &&
           Boolean(it.state.subLabel?.startsWith('/')) &&
-          it.state.title.includes('未发内容')
+          /draft/i.test(it.state.title)
       ),
     true
   );
@@ -209,7 +246,7 @@ test('context-menu exposes all 10 grouped quick actions with accurate guards', (
   const btwNoConv = resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ context: null }), 'context-menu')
     .find((it) => it.def.id === 'btw');
   assert.equal(btwNoConv?.state.enabled, false);
-  assert.equal(btwNoConv?.state.subLabel, '需先发消息');
+  assert.equal(btwNoConv?.state.subLabel, 'Send a msg first');
   assert.equal(
     resolveQuickActions(BUILTIN_ACTIONS, makeEnv({ hasHostCommand: () => false }), 'context-menu')
       .some((it) => it.def.id === 'btw'),
@@ -223,7 +260,7 @@ test('context-menu exposes all 10 grouped quick actions with accurate guards', (
     'context-menu'
   );
   assert.equal(compacted[0].state.enabled, false);
-  assert.equal(compacted[0].state.subLabel, '已压缩');
+  assert.equal(compacted[0].state.subLabel, 'Compacted');
   assert.equal(compacted[1].state.enabled, true);
 });
 

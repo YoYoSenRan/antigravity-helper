@@ -1,3 +1,5 @@
+import type { UiLocale } from './i18n.ts';
+
 export type ContextLevel = 'ok' | 'warn' | 'low';
 export type ContextCategoryKey = 'chat' | 'tools' | 'skills' | 'system';
 
@@ -59,14 +61,15 @@ const INACTIVE_STEP_STATUS_RE = /PENDING|RUNNING|GENERATING|WAITING|QUEUED|INVAL
 
 interface RawCategoryMeta {
   key: ContextCategoryKey;
-  label: string;
+  labelEn: string;
+  labelZh: string;
 }
 
 const CATEGORY_ORDER: readonly RawCategoryMeta[] = [
-  { key: 'chat', label: '对话' },
-  { key: 'tools', label: '工具/MCP' },
-  { key: 'skills', label: '技能/代理' },
-  { key: 'system', label: '系统/规则' },
+  { key: 'chat', labelEn: 'Chat', labelZh: '对话' },
+  { key: 'tools', labelEn: 'Tools/MCP', labelZh: '工具/MCP' },
+  { key: 'skills', labelEn: 'Skills/Agents', labelZh: '技能/代理' },
+  { key: 'system', labelEn: 'System/Rules', labelZh: '系统/规则' },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -340,35 +343,40 @@ export function parseSessionPerfSnapshot(rawSteps: unknown): SessionPerfSnapshot
   };
 }
 
-function mapRawTokenGroup(name: string, type: unknown): { cat: ContextCategoryKey; label: string } {
+function mapRawTokenGroup(
+  name: string,
+  type: unknown,
+  locale: UiLocale
+): { cat: ContextCategoryKey; label: string } {
   const lower = String(name || '').trim().toLowerCase();
   const typeNum = typeof type === 'number' ? type : -1;
+  const isZh = locale === 'zh';
 
   if (lower.includes('chat') || lower.includes('message') || typeNum === 7) {
-    return { cat: 'chat', label: '对话消息' };
+    return { cat: 'chat', label: isZh ? '对话消息' : 'Chat Messages' };
   }
   if (lower.includes('mcp') || typeNum === 4) {
-    return { cat: 'tools', label: 'MCP 工具' };
+    return { cat: 'tools', label: isZh ? 'MCP 工具' : 'MCP Tools' };
   }
   if (lower.includes('tool') || typeNum === 2) {
-    return { cat: 'tools', label: '内置工具' };
+    return { cat: 'tools', label: isZh ? '内置工具' : 'Built-in Tools' };
   }
   if (lower.includes('skill') || typeNum === 5) {
     return { cat: 'skills', label: 'Skills' };
   }
   if (lower.includes('subagent') || typeNum === 6) {
-    return { cat: 'skills', label: '子代理' };
+    return { cat: 'skills', label: isZh ? '子代理' : 'Subagents' };
   }
   if (lower.includes('plugin') || typeNum === 9) {
-    return { cat: 'skills', label: '插件描述' };
+    return { cat: 'skills', label: isZh ? '插件描述' : 'Plugins' };
   }
   if (lower.includes('rule') || typeNum === 3) {
-    return { cat: 'system', label: '用户规则' };
+    return { cat: 'system', label: isZh ? '用户规则' : 'User Rules' };
   }
   if (lower.includes('system') || typeNum === 1) {
-    return { cat: 'system', label: '系统提示' };
+    return { cat: 'system', label: isZh ? '系统提示' : 'System Prompt' };
   }
-  return { cat: 'system', label: name.trim() || '其他' };
+  return { cat: 'system', label: name.trim() || (isZh ? '其他' : 'Other') };
 }
 
 /**
@@ -393,11 +401,20 @@ export function computeModelUsageContextTokens(rawUsage: unknown): number | null
 /**
  * Aggregates raw host tokenGroups into 4 calm visual categories while preserving exact item breakdowns.
  */
-export function aggregateTokenGroups(rawGroups: unknown): ContextCategoryBucket[] {
+export function aggregateTokenGroups(
+  rawGroups: unknown,
+  locale: UiLocale = 'en'
+): ContextCategoryBucket[] {
   if (!Array.isArray(rawGroups) || rawGroups.length === 0) return [];
+  const isZh = locale === 'zh';
   const map = new Map<ContextCategoryKey, ContextCategoryBucket>();
   for (const meta of CATEGORY_ORDER) {
-    map.set(meta.key, { key: meta.key, label: meta.label, tokens: 0, items: [] });
+    map.set(meta.key, {
+      key: meta.key,
+      label: isZh ? meta.labelZh : meta.labelEn,
+      tokens: 0,
+      items: [],
+    });
   }
 
   for (const item of rawGroups) {
@@ -405,7 +422,7 @@ export function aggregateTokenGroups(rawGroups: unknown): ContextCategoryBucket[
     const tokens = parseNonNegInt(item.numTokens);
     if (tokens === null || tokens <= 0) continue;
     const rawName = typeof item.name === 'string' ? item.name : '';
-    const mapped = mapRawTokenGroup(rawName, item.type);
+    const mapped = mapRawTokenGroup(rawName, item.type, locale);
     const bucket = map.get(mapped.cat);
     if (!bucket) continue;
     bucket.tokens += tokens;
@@ -454,7 +471,8 @@ export function parseContextSnapshot(
   rawContextWindowUsage: unknown,
   latestModelUsage?: unknown,
   perf: SessionPerfSnapshot | null = null,
-  rawCompactionCount?: unknown
+  rawCompactionCount?: unknown,
+  locale: UiLocale = 'en'
 ): ContextSnapshot | null {
   if (!isRecord(rawContextWindowUsage)) return null;
   const estUsed = parseNonNegInt(rawContextWindowUsage.estimatedTokensUsed);
@@ -474,7 +492,7 @@ export function parseContextSnapshot(
   const pct = Math.min(100, Math.round(ratioPct));
   const pctExact = Math.min(100, Math.round(ratioPct * 10) / 10);
   const level = classifyContextLevel(pct);
-  const categories = aggregateTokenGroups(rawContextWindowUsage.tokenGroups);
+  const categories = aggregateTokenGroups(rawContextWindowUsage.tokenGroups, locale);
   const latestInputCache = !compacted ? parseLatestInputCache(latestModelUsage) : null;
 
   return {

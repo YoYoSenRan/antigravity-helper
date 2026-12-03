@@ -1,10 +1,18 @@
 import {
   normalizeConfig,
   UPDATE_CHECK_INTERVALS,
+  type DisplayCurrency,
   type ThemeConfig,
   type ThemeMode,
   type UpdateCheckInterval,
 } from '../../shared/config.ts';
+import {
+  DISPLAY_CURRENCIES,
+  formatExchangeRate,
+  isDisplayCurrency,
+  shouldAutoRefreshCurrencyRate,
+  validateCnyRateDraft,
+} from '../../shared/currency.ts';
 import {
   hasPendingUpdate,
   type ConfigPatch,
@@ -22,8 +30,13 @@ import {
 import {
   formatRelativeCheckTime,
   getSettingsStrings,
+  isSettingsSectionId,
   resolveSettingsLocale,
+  SETTINGS_LOCALES,
+  SETTINGS_SECTIONS,
   validateCdpDraft,
+  type SettingsLocale,
+  type SettingsSectionId,
   type SettingsStrings,
 } from '../../shared/settings.ts';
 import {
@@ -59,11 +72,14 @@ import type { PetHandle } from './pet.ts';
 import { seedWallpaperBlobCache, type WallpaperHandle } from './wallpaper.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
-export const SETTINGS_NAV_BTN_ID = 'agt-settings-nav-btn';
 export const SETTINGS_PANE_ID = 'agt-settings-pane';
 
+export function getSettingsNavBtnId(section: SettingsSectionId): string {
+  return `agt-settings-nav-btn-${section}`;
+}
+
 interface PersistedSettingsUiState {
-  active: boolean;
+  activeSection: SettingsSectionId | null;
   scrollTop: number;
   advancedOpen: boolean;
 }
@@ -99,6 +115,9 @@ interface SettingsRuntimeState {
   wallpaperUploading: boolean;
   wallpaperError: string;
   advancedOpen: boolean;
+  cnyRateDraft: string;
+  currencyRefreshing: boolean;
+  currencyRefreshError: string;
   cdpPortDraft: string;
   cdpPathDraft: string;
 }
@@ -202,6 +221,7 @@ async function prepareWallpaperUpload(
   }
 
   let rawUrl = '';
+  let finalBlobUrl = '';
   try {
     rawUrl = URL.createObjectURL(file);
     const { img, width, height } = await loadImageDimensions(rawUrl);
@@ -211,7 +231,7 @@ async function prepareWallpaperUpload(
     let finalHeight = height;
     let finalFilename = file.name;
     let finalMime = WALLPAPER_MIME_BY_EXT[ext];
-    let finalBlobUrl = rawUrl;
+    finalBlobUrl = rawUrl;
 
     // Downsample oversized static images on canvas to cap GPU texture memory & speed up RPC transfer.
     const maxEdge = Math.max(width, height);
@@ -267,6 +287,11 @@ async function prepareWallpaperUpload(
     if (rawUrl) {
       try {
         URL.revokeObjectURL(rawUrl);
+      } catch {}
+    }
+    if (finalBlobUrl && finalBlobUrl !== rawUrl) {
+      try {
+        URL.revokeObjectURL(finalBlobUrl);
       } catch {}
     }
     return { ok: false, code: 'decode-failed' };
@@ -380,14 +405,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wallpaperUploading: false,
     wallpaperError: '',
     advancedOpen: Boolean(persisted?.advancedOpen),
+    cnyRateDraft: formatExchangeRate(seededConfig.currency.cnyRate),
+    currencyRefreshing: false,
+    currencyRefreshError: '',
     cdpPortDraft: String(initialConfig.cdp.fallbackPort),
     cdpPathDraft: initialConfig.cdp.portFile,
   };
 
   let disposed = false;
-  let isActive = false;
+  let activeSection: SettingsSectionId | null = null;
+  let openSelectMenu: 'language' | 'currency' | null = null;
+  let selectMenuStyle = '';
+  let selectMenuDir: 'down' | 'up' = 'down';
   let isDraggingWallpaperSlider = false;
   let configOpSeq = 0;
+  let currencyRefreshSeq = 0;
   let wallpaperOpSeq = 0;
   let wallpaperPendingOps = 0;
   let wallpaperSliderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -396,6 +428,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   let currentRightCol: HTMLElement | null = null;
   let currentSearchInput: HTMLInputElement | null = null;
   let navEl: HTMLDivElement | null = null;
+  let navHeadingEl: HTMLElement | null = null;
+  let navUpdateDotEl: HTMLElement | null = null;
+  const navButtons = new Map<SettingsSectionId, HTMLButtonElement>();
+  const navLabels = new Map<SettingsSectionId, HTMLElement>();
   let paneEl: HTMLDivElement | null = null;
   let bodyObserver: MutationObserver | null = null;
   let sidebarObserver: MutationObserver | null = null;
@@ -413,7 +449,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
   const persistUiState = () => {
     globalThis.__AGT_SETTINGS_UI_STATE__ = {
-      active: isActive && Boolean(currentSidebar?.isConnected),
+      activeSection: activeSection && currentSidebar?.isConnected ? activeSection : null,
       scrollTop: paneEl ? paneEl.scrollTop : 0,
       advancedOpen: state.advancedOpen,
     };
@@ -429,108 +465,49 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const renderNav = () => {
     if (!navEl) return;
     const s = getStrings();
-    const heading = navEl.querySelector<HTMLElement>('.agt-s-nav-heading');
-    const btn = navEl.querySelector<HTMLButtonElement>(`#${SETTINGS_NAV_BTN_ID}`);
-    if (heading && heading.textContent !== s.navGroupTitle) {
-      heading.textContent = s.navGroupTitle;
+    if (navHeadingEl && navHeadingEl.textContent !== s.navGroupTitle) {
+      navHeadingEl.textContent = s.navGroupTitle;
     }
-    if (btn) {
-      const labelEl = btn.querySelector<HTMLElement>('.agt-s-nav-label');
-      const dotEl = btn.querySelector<HTMLElement>('.agt-s-nav-dot');
-      if (labelEl && labelEl.textContent !== s.navItemLabel) {
-        labelEl.textContent = s.navItemLabel;
+    const pendingUpdate = hasPendingUpdate(state.updateStatus);
+    const latest = state.updateStatus?.latestVersion;
+    const updateTitle = pendingUpdate && latest ? s.updateAvailableBadge(latest) : '';
+
+    for (const section of SETTINGS_SECTIONS) {
+      const btn = navButtons.get(section);
+      const labelEl = navLabels.get(section);
+      const nextLabel = s.sections[section].navLabel;
+      if (labelEl && labelEl.textContent !== nextLabel) {
+        labelEl.textContent = nextLabel;
       }
-      const pendingUpdate = hasPendingUpdate(state.updateStatus);
-      if (dotEl && dotEl.hidden !== !pendingUpdate) {
-        dotEl.hidden = !pendingUpdate;
+      if (btn) {
+        const isCurrent = activeSection === section;
+        btn.setAttribute('data-active', isCurrent ? 'true' : 'false');
+        if (isCurrent) {
+          btn.setAttribute('aria-current', 'page');
+        } else {
+          btn.removeAttribute('aria-current');
+        }
+        if (section === 'updates') {
+          if (btn.title !== updateTitle) {
+            btn.title = updateTitle;
+          }
+        }
       }
-      const latest = state.updateStatus?.latestVersion;
-      const nextTitle = pendingUpdate && latest ? s.updateAvailableBadge(latest) : '';
-      if (btn.title !== nextTitle) {
-        btn.title = nextTitle;
-      }
-      btn.setAttribute('data-active', isActive ? 'true' : 'false');
+    }
+    if (navUpdateDotEl && navUpdateDotEl.hidden !== !pendingUpdate) {
+      navUpdateDotEl.hidden = !pendingUpdate;
     }
   };
 
-  const renderPane = () => {
-    if (!paneEl) return;
+  const renderPane = (options: { resetScroll?: boolean } = {}) => {
+    if (!paneEl || !activeSection) return;
     const scrollBefore = paneEl.scrollTop;
     const s = getStrings();
     const cfg = state.config;
+    const locale = resolveSettingsLocale(cfg);
     const rpcOk = isDaemonRpcAvailable();
     const controlsDisabled = !rpcOk || state.saving;
-    const themeModeDisabled = controlsDisabled || !cfg.theme.enabled;
-    const toolbarSubDisabled = controlsDisabled || !cfg.toolbar.enabled;
-    const otherPoolsDisabled = toolbarSubDisabled || !cfg.toolbar.quota;
-    const updateBusy = state.updatePhase !== 'idle';
-
-    const cdpValidation = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, cfg.cdp);
-    const cdpCanSave = !controlsDisabled && cdpValidation.ok && cdpValidation.dirty;
-
-    const modeButtons = (['auto', 'light', 'dark'] as const)
-      .map((mode) => {
-        const selected = cfg.theme.mode === mode;
-        return (
-          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-theme-mode="${mode}" ` +
-          `aria-checked="${selected ? 'true' : 'false'}"${themeModeDisabled ? ' disabled' : ''}>` +
-          `${escHtml(s.themeModes[mode])}</button>`
-        );
-      })
-      .join('');
-
-    const versionDisplay = state.version ? `v${state.version}` : s.versionUnknown;
-    const backupDisplay = state.backupVersion
-      ? `${s.backupPrefix}: v${state.backupVersion}`
-      : s.noBackup;
-    const locale = resolveSettingsLocale(cfg);
-    const pendingUpdate = hasPendingUpdate(state.updateStatus);
-    const latestVer = state.updateStatus?.latestVersion ?? null;
-    const showApplyBtn = pendingUpdate;
-    const lastCheckedLabel = `${s.lastCheckedPrefix}: ${formatRelativeCheckTime(
-      state.updateStatus?.checkedAt ?? null,
-      Date.now(),
-      locale
-    )}`;
-    const versionMetaDisplay = `${lastCheckedLabel} · ${backupDisplay}`;
-    const isDismissedInToolbar = Boolean(
-      pendingUpdate &&
-        latestVer &&
-        state.updateStatus?.dismissedVersion === latestVer
-    );
-
-    const intervalButtons = UPDATE_CHECK_INTERVALS.map((interval) => {
-      const selected = cfg.updates.checkInterval === interval;
-      return (
-        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-update-interval="${interval}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${controlsDisabled ? ' disabled' : ''}>` +
-        `${escHtml(s.updateCheckIntervals[interval])}</button>`
-      );
-    }).join('');
-
-    const sectionUpdatePillHtml = pendingUpdate && latestVer
-      ? `<span class="agt-s-update-pill" data-tone="update"><span class="agt-s-dot" aria-hidden="true"></span>${escHtml(
-          s.updateAvailableBadge(latestVer)
-        )}</span>`
-      : state.updateStatus?.checkedAt && !pendingUpdate
-        ? `<span class="agt-s-update-pill" data-tone="ok">${escHtml(s.upToDateBadge)}</span>`
-        : '';
-
-    const effectiveStatusText =
-      state.updateStatusText ||
-      (pendingUpdate && latestVer ? s.statusUpdateAvailable(latestVer) : '');
-    const effectiveStatusTone = state.updateStatusText
-      ? state.updateStatusTone
-      : pendingUpdate
-        ? 'warn'
-        : 'neutral';
-
-    const checkBtnLabel =
-      state.updatePhase === 'checking' ? s.checkingUpdateBtn : s.checkUpdateBtn;
-    const applyBtnLabel =
-      state.updatePhase === 'applying' ? s.applyingUpdateBtn : s.applyUpdateBtn;
-    const rollbackBtnLabel =
-      state.updatePhase === 'rollingBack' ? s.rollingBackBtn : s.rollbackBtn;
+    const sectionMeta = s.sections[activeSection];
 
     const savePillText =
       state.saveIndicator === 'preview'
@@ -541,554 +518,903 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             ? s.savedHint
             : '';
 
-    const wpCfg = cfg.wallpaper;
-    const wpMedia = state.wallpaperMedia;
-    const wpSubDisabled = controlsDisabled || state.wallpaperUploading || !wpMedia;
-    const wpOpacityPct = Math.round(wpCfg.opacity * 100);
-    const wpScrimPct = Math.round(wpCfg.scrim * 100);
-    const wpPreviewStyle =
-      `--agt-wp-opacity:${wpCfg.opacity};` +
-      `--agt-wp-filter:${wpCfg.blurPx > 0 ? `blur(${wpCfg.blurPx}px)` : 'none'};` +
-      `--agt-wp-fit:${wpCfg.fit === 'tile' ? 'cover' : wpCfg.fit};` +
-      `--agt-wp-scrim:${wpCfg.scrim};`;
-    const wpPreviewTileStyle =
-      wpCfg.fit === 'tile' && state.wallpaperPreviewUrl
-        ? `background-image:url('${escHtml(state.wallpaperPreviewUrl.replace(/['\\]/g, '\\$&'))}');`
-        : '';
-    const wpCanPeek = Boolean(opts.wallpaper?.canPeekModal(paneEl));
-    const wpIsDefault = isDefaultWallpaperVisualParams(wpCfg);
-    const wpMetaSummary = wpMedia
-      ? [
-          wpMedia.width && wpMedia.height ? `${wpMedia.width} × ${wpMedia.height}` : '',
-          formatWallpaperBytes(wpMedia.bytes),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : '';
+    const renderAppearanceBody = (): { body: string; overlay: string } => {
+      const themeModeDisabled = controlsDisabled || !cfg.theme.enabled;
+      const modeButtons = (['auto', 'light', 'dark'] as const)
+        .map((mode) => {
+          const selected = cfg.theme.mode === mode;
+          return (
+            `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-theme-mode="${mode}" ` +
+            `aria-checked="${selected ? 'true' : 'false'}"${themeModeDisabled ? ' disabled' : ''}>` +
+            `${escHtml(s.themeModes[mode])}</button>`
+          );
+        })
+        .join('');
 
-    const wpScopeButtons = WALLPAPER_SCOPES.map((scope) => {
-      const selected = wpCfg.scope === scope;
-      return (
-        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-scope="${scope}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
-        `${escHtml(s.wallpaperScopes[scope])}</button>`
-      );
-    }).join('');
+      const checkSvg =
+        `<svg class="agt-s-select-check" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>`;
+      const chevronSvg =
+        `<svg class="agt-s-select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M4.5 6.25L8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>`;
 
-    const wpFitButtons = WALLPAPER_FITS.map((fit) => {
-      const selected = wpCfg.fit === fit;
-      return (
-        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-fit="${fit}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
-        `${escHtml(s.wallpaperFits[fit])}</button>`
-      );
-    }).join('');
+      const langMenuOpen = openSelectMenu === 'language' && !controlsDisabled;
+      const currencyMenuOpen = openSelectMenu === 'currency' && !controlsDisabled;
 
-    const wpHolePillHtml =
-      wpCfg.enabled && wpMedia && state.wallpaperHole
-        ? `<span class="agt-s-update-pill" data-tone="warn">${escHtml(s.wallpaperHoleBadge)}</span>`
-        : '';
+      const langOptionsHtml = SETTINGS_LOCALES.map((loc) => {
+        const selected = locale === loc;
+        return (
+          `<button type="button" role="option" class="agt-s-select-opt" data-agt-lang-option="${loc}" ` +
+          `aria-selected="${selected ? 'true' : 'false'}">` +
+          `<span class="agt-s-select-opt-label">${escHtml(s.languages[loc])}</span>` +
+          (selected ? checkSvg : '') +
+          `</button>`
+        );
+      }).join('');
 
-    const wpBodyHtml = wpCfg.enabled
-      ? `<div class="agt-s-wp-block">` +
-        (wpMedia
-          ? `<div class="agt-s-wp-preview agt-s-wp-drop-target" data-tone="${state.wallpaperTone}" data-fit="${wpCfg.fit}" data-drag="false" style="${wpPreviewStyle}">` +
-            (state.wallpaperPreviewUrl
-              ? `<img class="agt-s-wp-preview-img" src="${escHtml(state.wallpaperPreviewUrl)}" alt="" draggable="false" />` +
-                `<div class="agt-s-wp-preview-tile" aria-hidden="true"${
-                  wpPreviewTileStyle ? ` style="${wpPreviewTileStyle}"` : ''
-                }></div>`
-              : '') +
-            `<div class="agt-s-wp-preview-scrim" aria-hidden="true"></div>` +
-            `<div class="agt-s-wp-preview-content">` +
-            `<div class="agt-s-wp-preview-top">` +
-            `<span class="agt-s-wp-preview-badge">${escHtml(s.wallpaperPreviewBadge)}</span>` +
-            (wpCanPeek
-              ? `<button type="button" class="agt-s-btn agt-s-wp-peek-btn" data-agt-cmd="wp-peek">${escHtml(
-                  s.wallpaperPeekBtn
-                )}</button>`
-              : '') +
+      const currencyOptionsHtml = DISPLAY_CURRENCIES.map((code) => {
+        const selected = cfg.currency.code === code;
+        return (
+          `<button type="button" role="option" class="agt-s-select-opt" data-agt-currency-option="${code}" ` +
+          `aria-selected="${selected ? 'true' : 'false'}">` +
+          `<span class="agt-s-select-opt-label">${escHtml(s.currencies[code])}</span>` +
+          (selected ? checkSvg : '') +
+          `</button>`
+        );
+      }).join('');
+
+      const overlay = langMenuOpen
+        ? `<div id="agt-s-lang-menu" class="agt-s-select-menu" role="listbox" ` +
+          `aria-labelledby="agt-s-lbl-language" data-dir="${selectMenuDir}"${
+            selectMenuStyle ? ` style="${escHtml(selectMenuStyle)}"` : ''
+          }>${langOptionsHtml}</div>`
+        : currencyMenuOpen
+          ? `<div id="agt-s-currency-menu" class="agt-s-select-menu" role="listbox" ` +
+            `aria-labelledby="agt-s-lbl-currency" data-dir="${selectMenuDir}"${
+              selectMenuStyle ? ` style="${escHtml(selectMenuStyle)}"` : ''
+            }>${currencyOptionsHtml}</div>`
+          : '';
+
+      const rateValidation = validateCnyRateDraft(state.cnyRateDraft, cfg.currency.cnyRate);
+      const rateDisabled = controlsDisabled || state.currencyRefreshing;
+      const rateCanSave = !rateDisabled && rateValidation.ok && rateValidation.dirty;
+      const rateBaseDesc =
+        cfg.currency.rateSource === 'manual'
+          ? s.currencyRateManualDesc
+          : cfg.currency.rateUpdatedAt !== null
+            ? s.currencyRateAutoSyncedDesc(
+                formatRelativeCheckTime(cfg.currency.rateUpdatedAt, Date.now(), locale)
+              )
+            : s.currencyRateDesc;
+      const rateDescText = !rateValidation.ok
+        ? s.currencyRateInvalidError
+        : state.currencyRefreshError || rateBaseDesc;
+      const rateDescIsErr = !rateValidation.ok || Boolean(state.currencyRefreshError);
+      const cnyRateRowHtml =
+        cfg.currency.code === 'cny'
+          ? `<div class="agt-s-row agt-s-row-wrap" data-indent="true"${rateDisabled ? ' data-disabled="true"' : ''}>` +
+            `<div class="agt-s-row-info">` +
+            `<label class="agt-s-row-label" for="agt-s-cny-rate">${escHtml(s.currencyRateLabel)}</label>` +
+            `<span class="agt-s-row-desc${rateDescIsErr ? ' agt-s-field-err' : ''}" data-agt-rate-desc="true" data-default-desc="${escHtml(
+              rateBaseDesc
+            )}">${escHtml(rateDescText)}</span>` +
             `</div>` +
-            `<div class="agt-s-wp-preview-mock">` +
-            `<div class="agt-s-wp-mock-bubble-row"><span class="agt-s-wp-mock-bubble">${escHtml(
-              s.wallpaperPreviewBubble
-            )}</span></div>` +
-            `<div class="agt-s-wp-mock-prose">${escHtml(s.wallpaperPreviewProse)}</div>` +
-            `<div class="agt-s-wp-mock-code">const opacity = ${wpCfg.opacity.toFixed(2)};</div>` +
-            `</div>` +
-            `</div>` +
-            `</div>` +
-            `<div class="agt-s-wp-filebar">` +
-            `<div class="agt-s-wp-filemeta">` +
-            `<span class="agt-s-wp-filename">${escHtml(wpMedia.filename)}</span>` +
-            `<span class="agt-s-wp-filesub">${escHtml(
-              state.wallpaperUploading ? s.wallpaperUploadingHint : wpMetaSummary
-            )}</span>` +
-            `</div>` +
-            `<div class="agt-s-row-control">` +
-            `<button type="button" class="agt-s-btn" data-agt-cmd="wp-pick"${
-              controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
-            }>${escHtml(s.wallpaperReplaceBtn)}</button>` +
-            `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-clear"${
-              controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
-            }>${escHtml(s.wallpaperClearBtn)}</button>` +
+            `<div class="agt-s-row-control agt-s-rate-wrap">` +
+            `<span class="agt-s-rate-prefix">1 USD =</span>` +
+            `<input id="agt-s-cny-rate" class="agt-s-input agt-s-input-rate" type="text" inputmode="decimal" value="${escHtml(
+              state.cnyRateDraft
+            )}"${rateDisabled ? ' disabled' : ''} />` +
+            `<span class="agt-s-rate-suffix">CNY</span>` +
+            `<button type="button" class="agt-s-btn" data-agt-cmd="refresh-cny-rate"${
+              rateDisabled ? ' disabled' : ''
+            }>${escHtml(
+              state.currencyRefreshing ? s.currencyRateRefreshingBtn : s.currencyRateRefreshBtn
+            )}</button>` +
+            `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-cny-rate"${
+              rateCanSave ? '' : ' disabled'
+            }>${escHtml(s.saveCdpBtn)}</button>` +
             `</div>` +
             `</div>`
-          : `<div class="agt-s-wp-dropzone agt-s-wp-drop-target" data-agt-cmd="wp-pick" data-drag="false" role="button" tabindex="0"${
-              controlsDisabled || state.wallpaperUploading ? ' data-disabled="true"' : ''
-            }>` +
-            `<span class="agt-s-wp-drop-title">${escHtml(
-              state.wallpaperUploading ? s.wallpaperUploadingHint : s.wallpaperDropTitle
-            )}</span>` +
-            `<span class="agt-s-wp-drop-hint" data-default-hint="${escHtml(s.wallpaperDropHint)}" data-drag-hint="${escHtml(
-              s.wallpaperDropActive
-            )}">${escHtml(s.wallpaperDropHint)}</span>` +
-            `</div>`) +
-        (state.wallpaperError
-          ? `<div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div>`
+          : '';
+
+      const body =
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secThemeLanguage)}</h3>` +
+        `<div class="agt-s-card">` +
+        `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-language">${escHtml(s.languageLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.languageDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control">` +
+        `<button type="button" role="combobox" class="agt-s-select-btn" data-agt-lang-trigger="true" ` +
+        `aria-haspopup="listbox" aria-expanded="${langMenuOpen ? 'true' : 'false'}" ` +
+        `aria-controls="agt-s-lang-menu" aria-labelledby="agt-s-lbl-language"${
+          controlsDisabled ? ' disabled' : ''
+        }>` +
+        `<span class="agt-s-select-value">${escHtml(s.languages[locale])}</span>` +
+        chevronSvg +
+        `</button>` +
+        `</div>` +
+        `</div>` +
+        `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-currency">${escHtml(s.currencyLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.currencyDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control">` +
+        `<button type="button" role="combobox" class="agt-s-select-btn" data-agt-currency-trigger="true" ` +
+        `aria-haspopup="listbox" aria-expanded="${currencyMenuOpen ? 'true' : 'false'}" ` +
+        `aria-controls="agt-s-currency-menu" aria-labelledby="agt-s-lbl-currency"${
+          controlsDisabled ? ' disabled' : ''
+        }>` +
+        `<span class="agt-s-select-value">${escHtml(s.currencies[cfg.currency.code])}</span>` +
+        chevronSvg +
+        `</button>` +
+        `</div>` +
+        `</div>` +
+        cnyRateRowHtml +
+        renderSwitchRowHtml({
+          key: 'theme.enabled',
+          label: s.themeEnabledLabel,
+          desc: s.themeEnabledDesc,
+          checked: cfg.theme.enabled,
+          disabled: controlsDisabled,
+        }) +
+        `<div class="agt-s-row"${themeModeDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-theme-mode">${escHtml(s.themeModeLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.themeModeDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-theme-mode">${modeButtons}</div></div>` +
+        `</div>` +
+        `</div>` +
+        `</section>`;
+
+      return { body, overlay };
+    };
+
+    const renderWallpaperBody = (): { headerBadge: string; body: string } => {
+      const wpCfg = cfg.wallpaper;
+      const wpMedia = state.wallpaperMedia;
+      const wpSubDisabled = controlsDisabled || state.wallpaperUploading || !wpMedia;
+      const wpOpacityPct = Math.round(wpCfg.opacity * 100);
+      const wpScrimPct = Math.round(wpCfg.scrim * 100);
+      const wpPreviewStyle =
+        `--agt-wp-opacity:${wpCfg.opacity};` +
+        `--agt-wp-filter:${wpCfg.blurPx > 0 ? `blur(${wpCfg.blurPx}px)` : 'none'};` +
+        `--agt-wp-fit:${wpCfg.fit === 'tile' ? 'cover' : wpCfg.fit};` +
+        `--agt-wp-scrim:${wpCfg.scrim};`;
+      const wpPreviewTileStyle =
+        wpCfg.fit === 'tile' && state.wallpaperPreviewUrl
+          ? `background-image:url('${escHtml(state.wallpaperPreviewUrl.replace(/['\\]/g, '\\$&'))}');`
+          : '';
+      const wpCanPeek = Boolean(opts.wallpaper?.canPeekModal(paneEl));
+      const wpIsDefault = isDefaultWallpaperVisualParams(wpCfg);
+      const wpMetaSummary = wpMedia
+        ? [
+            wpMedia.width && wpMedia.height ? `${wpMedia.width} × ${wpMedia.height}` : '',
+            formatWallpaperBytes(wpMedia.bytes),
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : '';
+
+      const wpScopeButtons = WALLPAPER_SCOPES.map((scope) => {
+        const selected = wpCfg.scope === scope;
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-scope="${scope}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
+          `${escHtml(s.wallpaperScopes[scope])}</button>`
+        );
+      }).join('');
+
+      const wpFitButtons = WALLPAPER_FITS.map((fit) => {
+        const selected = wpCfg.fit === fit;
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-wp-fit="${fit}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${wpSubDisabled ? ' disabled' : ''}>` +
+          `${escHtml(s.wallpaperFits[fit])}</button>`
+        );
+      }).join('');
+
+      const headerBadge =
+        wpCfg.enabled && wpMedia && state.wallpaperHole
+          ? `<span class="agt-s-update-pill" data-tone="warn">${escHtml(s.wallpaperHoleBadge)}</span>`
+          : '';
+
+      const wpInnerHtml = wpCfg.enabled
+        ? `<div class="agt-s-wp-block">` +
+          (wpMedia
+            ? `<div class="agt-s-wp-preview agt-s-wp-drop-target" data-tone="${state.wallpaperTone}" data-fit="${wpCfg.fit}" data-drag="false" style="${wpPreviewStyle}">` +
+              (state.wallpaperPreviewUrl
+                ? `<img class="agt-s-wp-preview-img" src="${escHtml(state.wallpaperPreviewUrl)}" alt="" draggable="false" />` +
+                  `<div class="agt-s-wp-preview-tile" aria-hidden="true"${
+                    wpPreviewTileStyle ? ` style="${wpPreviewTileStyle}"` : ''
+                  }></div>`
+                : '') +
+              `<div class="agt-s-wp-preview-scrim" aria-hidden="true"></div>` +
+              `<div class="agt-s-wp-preview-content">` +
+              `<div class="agt-s-wp-preview-top">` +
+              `<span class="agt-s-wp-preview-badge">${escHtml(s.wallpaperPreviewBadge)}</span>` +
+              (wpCanPeek
+                ? `<button type="button" class="agt-s-btn agt-s-wp-peek-btn" data-agt-cmd="wp-peek">${escHtml(
+                    s.wallpaperPeekBtn
+                  )}</button>`
+                : '') +
+              `</div>` +
+              `<div class="agt-s-wp-preview-mock">` +
+              `<div class="agt-s-wp-mock-bubble-row"><span class="agt-s-wp-mock-bubble">${escHtml(
+                s.wallpaperPreviewBubble
+              )}</span></div>` +
+              `<div class="agt-s-wp-mock-prose">${escHtml(s.wallpaperPreviewProse)}</div>` +
+              `<div class="agt-s-wp-mock-code">const opacity = ${wpCfg.opacity.toFixed(2)};</div>` +
+              `</div>` +
+              `</div>` +
+              `</div>` +
+              `<div class="agt-s-wp-filebar">` +
+              `<div class="agt-s-wp-filemeta">` +
+              `<span class="agt-s-wp-filename">${escHtml(wpMedia.filename)}</span>` +
+              `<span class="agt-s-wp-filesub">${escHtml(
+                state.wallpaperUploading ? s.wallpaperUploadingHint : wpMetaSummary
+              )}</span>` +
+              `</div>` +
+              `<div class="agt-s-row-control">` +
+              `<button type="button" class="agt-s-btn" data-agt-cmd="wp-pick"${
+                controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
+              }>${escHtml(s.wallpaperReplaceBtn)}</button>` +
+              `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-clear"${
+                controlsDisabled || state.wallpaperUploading ? ' disabled' : ''
+              }>${escHtml(s.wallpaperClearBtn)}</button>` +
+              `</div>` +
+              `</div>`
+            : `<div class="agt-s-wp-dropzone agt-s-wp-drop-target" data-agt-cmd="wp-pick" data-drag="false" role="button" tabindex="0"${
+                controlsDisabled || state.wallpaperUploading ? ' data-disabled="true"' : ''
+              }>` +
+              `<span class="agt-s-wp-drop-title">${escHtml(
+                state.wallpaperUploading ? s.wallpaperUploadingHint : s.wallpaperDropTitle
+              )}</span>` +
+              `<span class="agt-s-wp-drop-hint" data-default-hint="${escHtml(s.wallpaperDropHint)}" data-drag-hint="${escHtml(
+                s.wallpaperDropActive
+              )}">${escHtml(s.wallpaperDropHint)}</span>` +
+              `</div>`) +
+          (state.wallpaperError
+            ? `<div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div>`
+            : '') +
+          `</div>` +
+          `<div class="agt-s-row"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-wp-scope">${escHtml(s.wallpaperScopeLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.wallpaperScopeDescs[wpCfg.scope])}</span>` +
+          `</div>` +
+          `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-scope">${wpScopeButtons}</div></div>` +
+          `</div>` +
+          `<div class="agt-s-row agt-s-row-wrap"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-wp-fit">${escHtml(s.wallpaperFitLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.wallpaperFitDescs[wpCfg.fit])}</span>` +
+          `</div>` +
+          `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-fit">${wpFitButtons}</div></div>` +
+          `</div>` +
+          `<div class="agt-s-wp-sliders"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-wp-slider-item">` +
+          `<div class="agt-s-wp-slider-head">` +
+          `<label class="agt-s-row-label" for="agt-s-wp-opacity">${escHtml(s.wallpaperOpacityLabel)}</label>` +
+          `<span class="agt-s-wp-slider-val" data-agt-wp-val="opacity">${wpOpacityPct}%</span>` +
+          `</div>` +
+          `<input id="agt-s-wp-opacity" class="agt-s-range" type="range" data-agt-wp-slider="opacity" min="${Math.round(
+            WALLPAPER_LIMITS.opacityMin * 100
+          )}" max="${Math.round(WALLPAPER_LIMITS.opacityMax * 100)}" step="1" value="${wpOpacityPct}"${
+            wpSubDisabled ? ' disabled' : ''
+          } />` +
+          `</div>` +
+          `<div class="agt-s-wp-slider-item">` +
+          `<div class="agt-s-wp-slider-head">` +
+          `<label class="agt-s-row-label" for="agt-s-wp-blur">${escHtml(s.wallpaperBlurLabel)}</label>` +
+          `<span class="agt-s-wp-slider-val" data-agt-wp-val="blurPx">${wpCfg.blurPx}px</span>` +
+          `</div>` +
+          `<input id="agt-s-wp-blur" class="agt-s-range" type="range" data-agt-wp-slider="blurPx" min="${WALLPAPER_LIMITS.blurMin}" max="${WALLPAPER_LIMITS.blurMax}" step="1" value="${wpCfg.blurPx}"${
+            wpSubDisabled ? ' disabled' : ''
+          } />` +
+          `</div>` +
+          `<div class="agt-s-wp-slider-item">` +
+          `<div class="agt-s-wp-slider-head">` +
+          `<label class="agt-s-row-label" for="agt-s-wp-scrim">${escHtml(s.wallpaperScrimLabel)}</label>` +
+          `<span class="agt-s-wp-slider-val" data-agt-wp-val="scrim">${wpScrimPct}%</span>` +
+          `</div>` +
+          `<input id="agt-s-wp-scrim" class="agt-s-range" type="range" data-agt-wp-slider="scrim" min="${Math.round(
+            WALLPAPER_LIMITS.scrimMin * 100
+          )}" max="${Math.round(WALLPAPER_LIMITS.scrimMax * 100)}" step="1" value="${wpScrimPct}"${
+            wpSubDisabled ? ' disabled' : ''
+          } />` +
+          `</div>` +
+          `<div class="agt-s-wp-slider-footer">` +
+          `<span class="agt-s-row-desc">${escHtml(s.wallpaperSliderHint)}</span>` +
+          `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-reset"${
+            wpSubDisabled || wpIsDefault ? ' disabled' : ''
+          }>${escHtml(s.wallpaperResetBtn)}</button>` +
+          `</div>` +
+          `</div>`
+        : '';
+
+      const body =
+        `<section class="agt-s-section">` +
+        `<div class="agt-s-section-head">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secWallpaper)}</h3>` +
+        headerBadge +
+        `</div>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'wallpaper.enabled',
+          label: s.wallpaperEnabledLabel,
+          desc: s.wallpaperEnabledDesc,
+          checked: wpCfg.enabled,
+          disabled: controlsDisabled || state.wallpaperUploading,
+        }) +
+        wpInnerHtml +
+        (!wpCfg.enabled && state.wallpaperError
+          ? `<div class="agt-s-wp-error-row"><div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div></div>`
           : '') +
         `</div>` +
-        `<div class="agt-s-row"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-wp-scope">${escHtml(s.wallpaperScopeLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.wallpaperScopeDescs[wpCfg.scope])}</span>` +
-        `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-scope">${wpScopeButtons}</div></div>` +
-        `</div>` +
-        `<div class="agt-s-row agt-s-row-wrap"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-wp-fit">${escHtml(s.wallpaperFitLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.wallpaperFitDescs[wpCfg.fit])}</span>` +
-        `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-fit">${wpFitButtons}</div></div>` +
-        `</div>` +
-        `<div class="agt-s-wp-sliders"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-s-wp-slider-item">` +
-        `<div class="agt-s-wp-slider-head">` +
-        `<label class="agt-s-row-label" for="agt-s-wp-opacity">${escHtml(s.wallpaperOpacityLabel)}</label>` +
-        `<span class="agt-s-wp-slider-val" data-agt-wp-val="opacity">${wpOpacityPct}%</span>` +
-        `</div>` +
-        `<input id="agt-s-wp-opacity" class="agt-s-range" type="range" data-agt-wp-slider="opacity" min="${Math.round(
-          WALLPAPER_LIMITS.opacityMin * 100
-        )}" max="${Math.round(WALLPAPER_LIMITS.opacityMax * 100)}" step="1" value="${wpOpacityPct}"${
-          wpSubDisabled ? ' disabled' : ''
-        } />` +
-        `</div>` +
-        `<div class="agt-s-wp-slider-item">` +
-        `<div class="agt-s-wp-slider-head">` +
-        `<label class="agt-s-row-label" for="agt-s-wp-blur">${escHtml(s.wallpaperBlurLabel)}</label>` +
-        `<span class="agt-s-wp-slider-val" data-agt-wp-val="blurPx">${wpCfg.blurPx}px</span>` +
-        `</div>` +
-        `<input id="agt-s-wp-blur" class="agt-s-range" type="range" data-agt-wp-slider="blurPx" min="${WALLPAPER_LIMITS.blurMin}" max="${WALLPAPER_LIMITS.blurMax}" step="1" value="${wpCfg.blurPx}"${
-          wpSubDisabled ? ' disabled' : ''
-        } />` +
-        `</div>` +
-        `<div class="agt-s-wp-slider-item">` +
-        `<div class="agt-s-wp-slider-head">` +
-        `<label class="agt-s-row-label" for="agt-s-wp-scrim">${escHtml(s.wallpaperScrimLabel)}</label>` +
-        `<span class="agt-s-wp-slider-val" data-agt-wp-val="scrim">${wpScrimPct}%</span>` +
-        `</div>` +
-        `<input id="agt-s-wp-scrim" class="agt-s-range" type="range" data-agt-wp-slider="scrim" min="${Math.round(
-          WALLPAPER_LIMITS.scrimMin * 100
-        )}" max="${Math.round(WALLPAPER_LIMITS.scrimMax * 100)}" step="1" value="${wpScrimPct}"${
-          wpSubDisabled ? ' disabled' : ''
-        } />` +
-        `</div>` +
-        `<div class="agt-s-wp-slider-footer">` +
-        `<span class="agt-s-row-desc">${escHtml(s.wallpaperSliderHint)}</span>` +
-        `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-reset"${
-          wpSubDisabled || wpIsDefault ? ' disabled' : ''
-        }>${escHtml(s.wallpaperResetBtn)}</button>` +
-        `</div>` +
-        `</div>`
-      : '';
+        `</section>`;
 
-    const petCfg = cfg.pet;
-    const petSubDisabled = controlsDisabled || !petCfg.enabled;
-    const petThumbLight =
-      document.documentElement?.getAttribute('data-agt-theme') === 'light' ||
-      state.wallpaperTone === 'light';
-    const petPresetCards = PET_PRESETS.map((preset) => {
-      const selected = petCfg.preset === preset.id;
-      const name = locale === 'zh' ? preset.labelZh : preset.labelEn;
-      const sub = locale === 'zh' ? preset.subZh : preset.subEn;
+      return { headerBadge: '', body };
+    };
+
+    const renderPetBody = (): string => {
+      const petCfg = cfg.pet;
+      const petSubDisabled = controlsDisabled || !petCfg.enabled;
+      const petThumbLight =
+        document.documentElement?.getAttribute('data-agt-theme') === 'light' ||
+        state.wallpaperTone === 'light';
+      const petPresetCards = PET_PRESETS.map((preset) => {
+        const selected = petCfg.preset === preset.id;
+        const name = locale === 'zh' ? preset.labelZh : preset.labelEn;
+        const sub = locale === 'zh' ? preset.subZh : preset.subEn;
+        return (
+          `<button type="button" role="radio" class="agt-s-pet-preset-btn" data-agt-pet-preset="${preset.id}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+          buildPetPresetThumbSvg(preset.sprite, petThumbLight) +
+          `<span class="agt-s-pet-preset-meta">` +
+          `<span class="agt-s-pet-preset-name">${escHtml(name)}</span>` +
+          `<span class="agt-s-pet-preset-sub">${escHtml(sub)}</span>` +
+          `</span>` +
+          `</button>`
+        );
+      }).join('');
+      const petMotionButtons = PET_MOTION_MODES.map((motion) => {
+        const selected = petCfg.motion === motion;
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-motion="${motion}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+          `${escHtml(s.petMotions[motion])}</button>`
+        );
+      }).join('');
+      const petCompanionButtons = PET_COMPANION_MODES.map((comp) => {
+        const selected = petCfg.companions === comp;
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-companions="${comp}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
+          `${escHtml(s.petCompanions[comp])}</button>`
+        );
+      }).join('');
+      const petInnerHtml = petCfg.enabled
+        ? `<div class="agt-s-pet-body">` +
+          `<div class="agt-s-pet-presets-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-pet-preset">${escHtml(s.petPresetLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.petPresetDesc)}</span>` +
+          `</div>` +
+          `<div class="agt-s-pet-presets-grid" role="radiogroup" aria-labelledby="agt-s-lbl-pet-preset">${petPresetCards}</div>` +
+          `</div>` +
+          `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-pet-motion">${escHtml(s.petMotionLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.petMotionDescs[petCfg.motion])}</span>` +
+          `</div>` +
+          `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-motion">${petMotionButtons}</div></div>` +
+          `</div>` +
+          `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-pet-comp">${escHtml(s.petCompanionsLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.petCompanionDescs[petCfg.companions])}</span>` +
+          `</div>` +
+          `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-comp">${petCompanionButtons}</div></div>` +
+          `</div>` +
+          renderSwitchRowHtml({
+            key: 'pet.glow',
+            label: s.petGlowLabel,
+            desc: s.petGlowDesc,
+            checked: petCfg.glow,
+            disabled: petSubDisabled,
+            indent: true,
+          }) +
+          renderSwitchRowHtml({
+            key: 'pet.toast',
+            label: s.petToastLabel,
+            desc: s.petToastDesc,
+            checked: petCfg.toast,
+            disabled: petSubDisabled,
+            indent: true,
+          }) +
+          renderSwitchRowHtml({
+            key: 'pet.interact',
+            label: s.petInteractLabel,
+            desc: s.petInteractDesc,
+            checked: petCfg.interact,
+            disabled: petSubDisabled,
+            indent: true,
+          }) +
+          renderSwitchRowHtml({
+            key: 'pet.nightEaster',
+            label: s.petNightLabel,
+            desc: s.petNightDesc,
+            checked: petCfg.nightEaster,
+            disabled: petSubDisabled,
+            indent: true,
+          }) +
+          `</div>`
+        : '';
+
       return (
-        `<button type="button" role="radio" class="agt-s-pet-preset-btn" data-agt-pet-preset="${preset.id}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
-        buildPetPresetThumbSvg(preset.sprite, petThumbLight) +
-        `<span class="agt-s-pet-preset-meta">` +
-        `<span class="agt-s-pet-preset-name">${escHtml(name)}</span>` +
-        `<span class="agt-s-pet-preset-sub">${escHtml(sub)}</span>` +
-        `</span>` +
-        `</button>`
+        `<section class="agt-s-section">` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'pet.enabled',
+          label: s.petEnabledLabel,
+          desc: s.petEnabledDesc,
+          checked: petCfg.enabled,
+          disabled: controlsDisabled,
+        }) +
+        petInnerHtml +
+        `</div>` +
+        `</section>`
       );
-    }).join('');
-    const petMotionButtons = PET_MOTION_MODES.map((motion) => {
-      const selected = petCfg.motion === motion;
+    };
+
+    const renderToolbarBody = (): string => {
+      const toolbarSubDisabled = controlsDisabled || !cfg.toolbar.enabled;
+      const otherPoolsDisabled = toolbarSubDisabled || !cfg.toolbar.quota;
+
       return (
-        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-motion="${motion}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
-        `${escHtml(s.petMotions[motion])}</button>`
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secToolbarBar)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'toolbar.enabled',
+          label: s.toolbarEnabledLabel,
+          desc: s.toolbarEnabledDesc,
+          checked: cfg.toolbar.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.context',
+          label: s.toolbarContextLabel,
+          desc: s.toolbarContextDesc,
+          checked: cfg.toolbar.context,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.quota',
+          label: s.toolbarQuotaLabel,
+          desc: s.toolbarQuotaDesc,
+          checked: cfg.toolbar.quota,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.showOtherPools',
+          label: s.toolbarOtherPoolsLabel,
+          desc: s.toolbarOtherPoolsDesc,
+          checked: cfg.toolbar.showOtherPools,
+          disabled: otherPoolsDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.actions',
+          label: s.toolbarActionsLabel,
+          desc: s.toolbarActionsDesc,
+          checked: cfg.toolbar.actions,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        `</div>` +
+        `</section>` +
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secToolbarMenu)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'menu.enabled',
+          label: s.menuEnabledLabel,
+          desc: s.menuEnabledDesc,
+          checked: cfg.menu.enabled,
+          disabled: controlsDisabled,
+        }) +
+        `</div>` +
+        `</section>`
       );
-    }).join('');
-    const petCompanionButtons = PET_COMPANION_MODES.map((comp) => {
-      const selected = petCfg.companions === comp;
+    };
+
+    const renderPanelsBody = (): string => {
       return (
-        `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-pet-companions="${comp}" ` +
-        `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
-        `${escHtml(s.petCompanions[comp])}</button>`
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsWorkspace)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'sidebar.enabled',
+          label: s.sidebarEnabledLabel,
+          desc: s.sidebarEnabledDesc,
+          checked: cfg.sidebar.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'sidebar.hoverStats',
+          label: s.sidebarHoverStatsLabel,
+          desc: s.sidebarHoverStatsDesc,
+          checked: cfg.sidebar.hoverStats,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'sidebar.maskProjectNames',
+          label: s.sidebarMaskProjectNamesLabel,
+          desc: s.sidebarMaskProjectNamesDesc,
+          checked: cfg.sidebar.maskProjectNames,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'overview.progress',
+          label: s.overviewProgressLabel,
+          desc: s.overviewProgressDesc,
+          checked: cfg.overview.progress,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'sidebar.overviewStats',
+          label: s.sidebarOverviewStatsLabel,
+          desc: s.sidebarOverviewStatsDesc,
+          checked: cfg.sidebar.overviewStats,
+          disabled: controlsDisabled,
+        }) +
+        `</div>` +
+        `</section>` +
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsAnalytics)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'home.enabled',
+          label: s.homeEnabledLabel,
+          desc: s.homeEnabledDesc,
+          checked: cfg.home.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'monitor.enabled',
+          label: s.monitorEnabledLabel,
+          desc: s.monitorEnabledDesc,
+          checked: cfg.monitor.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'perf.enabled',
+          label: s.perfEnabledLabel,
+          desc: s.perfEnabledDesc,
+          checked: cfg.perf.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'perf.reduceVisualEffects',
+          label: s.perfReliefLabel,
+          desc: s.perfReliefDesc,
+          checked: cfg.perf.reduceVisualEffects,
+          disabled: controlsDisabled,
+        }) +
+        `</div>` +
+        `</section>`
       );
-    }).join('');
-    const petBodyHtml = petCfg.enabled
-      ? `<div class="agt-s-pet-body">` +
-        `<div class="agt-s-pet-presets-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+    };
+
+    const renderUpdatesBody = (): string => {
+      const updateBusy = state.updatePhase !== 'idle';
+      const cdpValidation = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, cfg.cdp);
+      const cdpCanSave = !controlsDisabled && cdpValidation.ok && cdpValidation.dirty;
+
+      const versionDisplay = state.version ? `v${state.version}` : s.versionUnknown;
+      const backupDisplay = state.backupVersion
+        ? `${s.backupPrefix}: v${state.backupVersion}`
+        : s.noBackup;
+      const pendingUpdate = hasPendingUpdate(state.updateStatus);
+      const latestVer = state.updateStatus?.latestVersion ?? null;
+      const showApplyBtn = pendingUpdate;
+      const lastCheckedLabel = `${s.lastCheckedPrefix}: ${formatRelativeCheckTime(
+        state.updateStatus?.checkedAt ?? null,
+        Date.now(),
+        locale
+      )}`;
+      const versionMetaDisplay = `${lastCheckedLabel} · ${backupDisplay}`;
+      const isDismissedInToolbar = Boolean(
+        pendingUpdate &&
+          latestVer &&
+          state.updateStatus?.dismissedVersion === latestVer
+      );
+
+      const intervalButtons = UPDATE_CHECK_INTERVALS.map((interval) => {
+        const selected = cfg.updates.checkInterval === interval;
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-update-interval="${interval}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${controlsDisabled ? ' disabled' : ''}>` +
+          `${escHtml(s.updateCheckIntervals[interval])}</button>`
+        );
+      }).join('');
+
+      const sectionUpdatePillHtml =
+        pendingUpdate && latestVer
+          ? `<span class="agt-s-update-pill" data-tone="update"><span class="agt-s-dot" aria-hidden="true"></span>${escHtml(
+              s.updateAvailableBadge(latestVer)
+            )}</span>`
+          : state.updateStatus?.checkedAt && !pendingUpdate
+            ? `<span class="agt-s-update-pill" data-tone="ok">${escHtml(s.upToDateBadge)}</span>`
+            : '';
+
+      const effectiveStatusText =
+        state.updateStatusText ||
+        (pendingUpdate && latestVer ? s.statusUpdateAvailable(latestVer) : '');
+      const effectiveStatusTone = state.updateStatusText
+        ? state.updateStatusTone
+        : pendingUpdate
+          ? 'warn'
+          : 'neutral';
+
+      const checkBtnLabel =
+        state.updatePhase === 'checking' ? s.checkingUpdateBtn : s.checkUpdateBtn;
+      const applyBtnLabel =
+        state.updatePhase === 'applying' ? s.applyingUpdateBtn : s.applyUpdateBtn;
+      const rollbackBtnLabel =
+        state.updatePhase === 'rollingBack' ? s.rollingBackBtn : s.rollbackBtn;
+
+      return (
+        `<section class="agt-s-section">` +
+        `<div class="agt-s-section-head">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secUpdates)}</h3>` +
+        sectionUpdatePillHtml +
+        `</div>` +
+        `<div class="agt-s-card">` +
+        `<div class="agt-s-row">` +
         `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-pet-preset">${escHtml(s.petPresetLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.petPresetDesc)}</span>` +
+        `<div class="agt-s-ver-line">` +
+        `<span class="agt-s-row-label">${escHtml(s.versionLabel)}</span>` +
+        `<span class="agt-s-badge">${escHtml(versionDisplay)}</span>` +
+        (pendingUpdate && latestVer
+          ? `<span class="agt-s-ver-arrow">→ v${escHtml(latestVer)}</span>`
+          : '') +
         `</div>` +
-        `<div class="agt-s-pet-presets-grid" role="radiogroup" aria-labelledby="agt-s-lbl-pet-preset">${petPresetCards}</div>` +
+        `<span class="agt-s-row-desc">${escHtml(versionMetaDisplay)}</span>` +
         `</div>` +
-        `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-control">` +
+        (showApplyBtn
+          ? `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="update.apply"${
+              !rpcOk || updateBusy ? ' disabled' : ''
+            }>${escHtml(applyBtnLabel)}</button>`
+          : '') +
+        `<button type="button" class="agt-s-btn" data-agt-cmd="update.check"${
+          !rpcOk || updateBusy ? ' disabled' : ''
+        }>${escHtml(checkBtnLabel)}</button>` +
+        (state.backupVersion
+          ? `<button type="button" class="agt-s-btn" data-agt-cmd="update.rollback"${
+              !rpcOk || updateBusy ? ' disabled' : ''
+            }>${escHtml(rollbackBtnLabel)}</button>`
+          : '') +
+        `</div>` +
+        `</div>` +
+        `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-pet-motion">${escHtml(s.petMotionLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.petMotionDescs[petCfg.motion])}</span>` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-update-interval">${escHtml(
+          s.updateCheckIntervalLabel
+        )}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(
+          s.updateCheckIntervalDescs[cfg.updates.checkInterval]
+        )}</span>` +
         `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-motion">${petMotionButtons}</div></div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-interval">${intervalButtons}</div></div>` +
         `</div>` +
-        `<div class="agt-s-row"${petSubDisabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-pet-comp">${escHtml(s.petCompanionsLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.petCompanionDescs[petCfg.companions])}</span>` +
+        (effectiveStatusText
+          ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
+            `<span>${escHtml(effectiveStatusText)}</span>` +
+            (isDismissedInToolbar
+              ? `<span class="agt-s-status-note">${escHtml(s.dismissedToolbarNote)}</span>`
+              : '') +
+            `</div>`
+          : '') +
         `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-comp">${petCompanionButtons}</div></div>` +
-        `</div>` +
-        renderSwitchRowHtml({
-          key: 'pet.glow',
-          label: s.petGlowLabel,
-          desc: s.petGlowDesc,
-          checked: petCfg.glow,
-          disabled: petSubDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'pet.toast',
-          label: s.petToastLabel,
-          desc: s.petToastDesc,
-          checked: petCfg.toast,
-          disabled: petSubDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'pet.interact',
-          label: s.petInteractLabel,
-          desc: s.petInteractDesc,
-          checked: petCfg.interact,
-          disabled: petSubDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'pet.nightEaster',
-          label: s.petNightLabel,
-          desc: s.petNightDesc,
-          checked: petCfg.nightEaster,
-          disabled: petSubDisabled,
-          indent: true,
-        }) +
+        `</section>` +
+        `<div class="agt-s-advanced-wrap">` +
+        `<button type="button" class="agt-s-advanced-btn" data-agt-cmd="toggle-advanced" aria-expanded="${
+          state.advancedOpen ? 'true' : 'false'
+        }">` +
+        `<span>${escHtml(s.advancedToggleLabel)}</span>` +
+        `<svg class="agt-s-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>` +
+        `</button>` +
+        (state.advancedOpen
+          ? `<div class="agt-s-card">` +
+            renderSwitchRowHtml({
+              key: 'cdp.autoRelaunch',
+              label: s.cdpAutoRelaunchLabel,
+              desc: s.cdpAutoRelaunchDesc,
+              checked: cfg.cdp.autoRelaunch,
+              disabled: controlsDisabled,
+            }) +
+            `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+            `<div class="agt-s-row-info">` +
+            `<label class="agt-s-row-label" for="agt-s-cdp-port">${escHtml(s.cdpFallbackPortLabel)}</label>` +
+            `<span class="agt-s-row-desc">${escHtml(s.cdpFallbackPortDesc)}</span>` +
+            `</div>` +
+            `<div class="agt-s-row-control">` +
+            `<input id="agt-s-cdp-port" class="agt-s-input agt-s-input-port" type="text" inputmode="numeric" value="${escHtml(
+              state.cdpPortDraft
+            )}"${controlsDisabled ? ' disabled' : ''} />` +
+            `</div>` +
+            `</div>` +
+            `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+            `<div class="agt-s-row-info">` +
+            `<label class="agt-s-row-label" for="agt-s-cdp-path">${escHtml(s.cdpPortFileLabel)}</label>` +
+            `<span class="agt-s-row-desc">${escHtml(s.cdpPortFileDesc)}</span>` +
+            `</div>` +
+            `<div class="agt-s-row-control">` +
+            `<input id="agt-s-cdp-path" class="agt-s-input agt-s-input-path" type="text" placeholder="${escHtml(
+              s.cdpPortFilePlaceholder
+            )}" value="${escHtml(state.cdpPathDraft)}"${controlsDisabled ? ' disabled' : ''} />` +
+            `</div>` +
+            `</div>` +
+            `<div class="agt-s-cdp-footer">` +
+            `<span class="agt-s-field-err">${
+              !cdpValidation.ok ? escHtml(s.invalidPortError) : ''
+            }</span>` +
+            `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-cdp"${
+              cdpCanSave ? '' : ' disabled'
+            }>${escHtml(s.saveCdpBtn)}</button>` +
+            `</div>` +
+            `</div>`
+          : '') +
         `</div>`
-      : '';
+      );
+    };
+
+    let headerBadgeHtml = '';
+    let bodyHtml = '';
+    let overlayHtml = '';
+    switch (activeSection) {
+      case 'theme': {
+        const appearance = renderAppearanceBody();
+        const wallpaper = renderWallpaperBody();
+        headerBadgeHtml = wallpaper.headerBadge;
+        bodyHtml = appearance.body + wallpaper.body;
+        overlayHtml = appearance.overlay;
+        break;
+      }
+      case 'toolbar':
+        bodyHtml = renderToolbarBody();
+        break;
+      case 'panels':
+        bodyHtml = renderPanelsBody();
+        break;
+      case 'pet':
+        bodyHtml = renderPetBody();
+        break;
+      case 'updates':
+        bodyHtml = renderUpdatesBody();
+        break;
+    }
 
     paneEl.innerHTML =
       `<div class="agt-s-container">` +
       `<div class="agt-s-header">` +
       `<div class="agt-s-header-row">` +
-      `<h2 class="agt-s-title">${escHtml(s.pageTitle)}</h2>` +
+      `<div class="agt-s-header-title-wrap">` +
+      `<h2 class="agt-s-title">${escHtml(sectionMeta.title)}</h2>` +
+      headerBadgeHtml +
+      `</div>` +
       `<span class="agt-s-save-pill" data-state="${state.saveIndicator}">${escHtml(savePillText)}</span>` +
       `</div>` +
-      `<p class="agt-s-subtitle">${escHtml(s.pageSubtitle)}</p>` +
+      `<p class="agt-s-subtitle">${escHtml(sectionMeta.subtitle)}</p>` +
       `</div>` +
       (!rpcOk ? `<div class="agt-s-banner">${escHtml(s.rpcUnavailableBanner)}</div>` : '') +
       (state.errorBanner
         ? `<div class="agt-s-banner" data-tone="error">${escHtml(state.errorBanner)}</div>`
         : '') +
-      // Section 1: Appearance & Language
-      `<section class="agt-s-section">` +
-      `<h3 class="agt-s-section-title">${escHtml(s.secAppearance)}</h3>` +
-      `<div class="agt-s-card">` +
-      renderSwitchRowHtml({
-        key: 'theme.enabled',
-        label: s.themeEnabledLabel,
-        desc: s.themeEnabledDesc,
-        checked: cfg.theme.enabled,
-        disabled: controlsDisabled,
-      }) +
-      `<div class="agt-s-row"${themeModeDisabled ? ' data-disabled="true"' : ''}>` +
-      `<div class="agt-s-row-info">` +
-      `<span class="agt-s-row-label" id="agt-s-lbl-theme-mode">${escHtml(s.themeModeLabel)}</span>` +
-      `<span class="agt-s-row-desc">${escHtml(s.themeModeDesc)}</span>` +
+      bodyHtml +
       `</div>` +
-      `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-theme-mode">${modeButtons}</div></div>` +
-      `</div>` +
-      renderSwitchRowHtml({
-        key: 'i18n.enabled',
-        label: s.i18nEnabledLabel,
-        desc: s.i18nEnabledDesc,
-        checked: cfg.i18n.enabled,
-        disabled: controlsDisabled,
-      }) +
-      `</div>` +
-      `</section>` +
-      // Section 2: Custom Background Image
-      `<section class="agt-s-section">` +
-      `<div class="agt-s-section-head">` +
-      `<h3 class="agt-s-section-title">${escHtml(s.secWallpaper)}</h3>` +
-      wpHolePillHtml +
-      `</div>` +
-      `<div class="agt-s-card">` +
-      renderSwitchRowHtml({
-        key: 'wallpaper.enabled',
-        label: s.wallpaperEnabledLabel,
-        desc: s.wallpaperEnabledDesc,
-        checked: wpCfg.enabled,
-        disabled: controlsDisabled || state.wallpaperUploading,
-      }) +
-      wpBodyHtml +
-      (!wpCfg.enabled && state.wallpaperError
-        ? `<div class="agt-s-wp-error-row"><div class="agt-s-wp-error">${escHtml(state.wallpaperError)}</div></div>`
-        : '') +
-      `</div>` +
-      `</section>` +
-      // Section 3: Composer Pixel Companion
-      `<section class="agt-s-section">` +
-      `<h3 class="agt-s-section-title">${escHtml(s.secPet)}</h3>` +
-      `<div class="agt-s-card">` +
-      renderSwitchRowHtml({
-        key: 'pet.enabled',
-        label: s.petEnabledLabel,
-        desc: s.petEnabledDesc,
-        checked: petCfg.enabled,
-        disabled: controlsDisabled,
-      }) +
-      petBodyHtml +
-      `</div>` +
-      `</section>` +
-      // Section 4: Toolbar & Menu
-      `<section class="agt-s-section">` +
-      `<h3 class="agt-s-section-title">${escHtml(s.secToolbarMenu)}</h3>` +
-      `<div class="agt-s-card">` +
-      renderSwitchRowHtml({
-        key: 'toolbar.enabled',
-        label: s.toolbarEnabledLabel,
-        desc: s.toolbarEnabledDesc,
-        checked: cfg.toolbar.enabled,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'toolbar.context',
-        label: s.toolbarContextLabel,
-        desc: s.toolbarContextDesc,
-        checked: cfg.toolbar.context,
-        disabled: toolbarSubDisabled,
-        indent: true,
-      }) +
-      renderSwitchRowHtml({
-        key: 'toolbar.quota',
-        label: s.toolbarQuotaLabel,
-        desc: s.toolbarQuotaDesc,
-        checked: cfg.toolbar.quota,
-        disabled: toolbarSubDisabled,
-        indent: true,
-      }) +
-      renderSwitchRowHtml({
-        key: 'toolbar.showOtherPools',
-        label: s.toolbarOtherPoolsLabel,
-        desc: s.toolbarOtherPoolsDesc,
-        checked: cfg.toolbar.showOtherPools,
-        disabled: otherPoolsDisabled,
-        indent: true,
-      }) +
-      renderSwitchRowHtml({
-        key: 'toolbar.actions',
-        label: s.toolbarActionsLabel,
-        desc: s.toolbarActionsDesc,
-        checked: cfg.toolbar.actions,
-        disabled: toolbarSubDisabled,
-        indent: true,
-      }) +
-      renderSwitchRowHtml({
-        key: 'menu.enabled',
-        label: s.menuEnabledLabel,
-        desc: s.menuEnabledDesc,
-        checked: cfg.menu.enabled,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'sidebar.enabled',
-        label: s.sidebarEnabledLabel,
-        desc: s.sidebarEnabledDesc,
-        checked: cfg.sidebar.enabled,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'overview.progress',
-        label: s.overviewProgressLabel,
-        desc: s.overviewProgressDesc,
-        checked: cfg.overview.progress,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'home.enabled',
-        label: s.homeEnabledLabel,
-        desc: s.homeEnabledDesc,
-        checked: cfg.home.enabled,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'monitor.enabled',
-        label: s.monitorEnabledLabel,
-        desc: s.monitorEnabledDesc,
-        checked: cfg.monitor.enabled,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'sidebar.overviewStats',
-        label: s.sidebarOverviewStatsLabel,
-        desc: s.sidebarOverviewStatsDesc,
-        checked: cfg.sidebar.overviewStats,
-        disabled: controlsDisabled,
-      }) +
-      renderSwitchRowHtml({
-        key: 'sidebar.hoverStats',
-        label: s.sidebarHoverStatsLabel,
-        desc: s.sidebarHoverStatsDesc,
-        checked: cfg.sidebar.hoverStats,
-        disabled: controlsDisabled,
-      }) +
-      `</div>` +
-      `</section>` +
-      // Section 3: Version & Updates
-      `<section class="agt-s-section">` +
-      `<div class="agt-s-section-head">` +
-      `<h3 class="agt-s-section-title">${escHtml(s.secUpdates)}</h3>` +
-      sectionUpdatePillHtml +
-      `</div>` +
-      `<div class="agt-s-card">` +
-      `<div class="agt-s-row">` +
-      `<div class="agt-s-row-info">` +
-      `<div class="agt-s-ver-line">` +
-      `<span class="agt-s-row-label">${escHtml(s.versionLabel)}</span>` +
-      `<span class="agt-s-badge">${escHtml(versionDisplay)}</span>` +
-      (pendingUpdate && latestVer
-        ? `<span class="agt-s-ver-arrow">→ v${escHtml(latestVer)}</span>`
-        : '') +
-      `</div>` +
-      `<span class="agt-s-row-desc">${escHtml(versionMetaDisplay)}</span>` +
-      `</div>` +
-      `<div class="agt-s-row-control">` +
-      (showApplyBtn
-        ? `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="update.apply"${
-            !rpcOk || updateBusy ? ' disabled' : ''
-          }>${escHtml(applyBtnLabel)}</button>`
-        : '') +
-      `<button type="button" class="agt-s-btn" data-agt-cmd="update.check"${
-        !rpcOk || updateBusy ? ' disabled' : ''
-      }>${escHtml(checkBtnLabel)}</button>` +
-      (state.backupVersion
-        ? `<button type="button" class="agt-s-btn" data-agt-cmd="update.rollback"${
-            !rpcOk || updateBusy ? ' disabled' : ''
-          }>${escHtml(rollbackBtnLabel)}</button>`
-        : '') +
-      `</div>` +
-      `</div>` +
-      `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
-      `<div class="agt-s-row-info">` +
-      `<span class="agt-s-row-label" id="agt-s-lbl-update-interval">${escHtml(
-        s.updateCheckIntervalLabel
-      )}</span>` +
-      `<span class="agt-s-row-desc">${escHtml(
-        s.updateCheckIntervalDescs[cfg.updates.checkInterval]
-      )}</span>` +
-      `</div>` +
-      `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-interval">${intervalButtons}</div></div>` +
-      `</div>` +
-      (effectiveStatusText
-        ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
-          `<span>${escHtml(effectiveStatusText)}</span>` +
-          (isDismissedInToolbar
-            ? `<span class="agt-s-status-note">${escHtml(s.dismissedToolbarNote)}</span>`
-            : '') +
-          `</div>`
-        : '') +
-      `</div>` +
-      `</section>` +
-      // Collapsible Advanced CDP Section
-      `<div class="agt-s-advanced-wrap">` +
-      `<button type="button" class="agt-s-advanced-btn" data-agt-cmd="toggle-advanced" aria-expanded="${
-        state.advancedOpen ? 'true' : 'false'
-      }">` +
-      `<span>${escHtml(s.advancedToggleLabel)}</span>` +
-      `<svg class="agt-s-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
-      `<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `</svg>` +
-      `</button>` +
-      (state.advancedOpen
-        ? `<div class="agt-s-card">` +
-          renderSwitchRowHtml({
-            key: 'cdp.autoRelaunch',
-            label: s.cdpAutoRelaunchLabel,
-            desc: s.cdpAutoRelaunchDesc,
-            checked: cfg.cdp.autoRelaunch,
-            disabled: controlsDisabled,
-          }) +
-          `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
-          `<div class="agt-s-row-info">` +
-          `<label class="agt-s-row-label" for="agt-s-cdp-port">${escHtml(s.cdpFallbackPortLabel)}</label>` +
-          `<span class="agt-s-row-desc">${escHtml(s.cdpFallbackPortDesc)}</span>` +
-          `</div>` +
-          `<div class="agt-s-row-control">` +
-          `<input id="agt-s-cdp-port" class="agt-s-input agt-s-input-port" type="text" inputmode="numeric" value="${escHtml(
-            state.cdpPortDraft
-          )}"${controlsDisabled ? ' disabled' : ''} />` +
-          `</div>` +
-          `</div>` +
-          `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
-          `<div class="agt-s-row-info">` +
-          `<label class="agt-s-row-label" for="agt-s-cdp-path">${escHtml(s.cdpPortFileLabel)}</label>` +
-          `<span class="agt-s-row-desc">${escHtml(s.cdpPortFileDesc)}</span>` +
-          `</div>` +
-          `<div class="agt-s-row-control">` +
-          `<input id="agt-s-cdp-path" class="agt-s-input agt-s-input-path" type="text" placeholder="${escHtml(
-            s.cdpPortFilePlaceholder
-          )}" value="${escHtml(state.cdpPathDraft)}"${controlsDisabled ? ' disabled' : ''} />` +
-          `</div>` +
-          `</div>` +
-          `<div class="agt-s-cdp-footer">` +
-          `<span class="agt-s-field-err">${
-            !cdpValidation.ok ? escHtml(s.invalidPortError) : ''
-          }</span>` +
-          `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-cdp"${
-            cdpCanSave ? '' : ' disabled'
-          }>${escHtml(s.saveCdpBtn)}</button>` +
-          `</div>` +
-          `</div>`
-        : '') +
-      `</div>` +
-      `</div>`;
+      overlayHtml;
 
-    paneEl.scrollTop = scrollBefore;
+    paneEl.scrollTop = options.resetScroll ? 0 : scrollBefore;
   };
 
-  const applyActiveVisualState = (active: boolean) => {
-    isActive = active;
+  const positionSelectMenu = (trigger: HTMLElement | null) => {
+    selectMenuDir = 'down';
+    selectMenuStyle = '';
+    if (!trigger || !paneEl) return;
+    try {
+      const paneRect = paneEl.getBoundingClientRect();
+      const rect = trigger.getBoundingClientRect();
+      if (
+        !Number.isFinite(paneRect.left) ||
+        !Number.isFinite(paneRect.top) ||
+        !Number.isFinite(paneRect.bottom) ||
+        !Number.isFinite(rect.right) ||
+        !Number.isFinite(rect.bottom) ||
+        !Number.isFinite(rect.top) ||
+        !Number.isFinite(rect.width)
+      ) {
+        return;
+      }
+      const menuW = Math.max(Math.round(rect.width), 132);
+      const paneW = paneEl.clientWidth > 0 ? paneEl.clientWidth : Math.round(paneRect.width || 640);
+      const scrollLeft = paneEl.scrollLeft || 0;
+      const scrollTop = paneEl.scrollTop || 0;
+      const rawLeft = Math.round(rect.right - paneRect.left + scrollLeft - menuW);
+      const left = Math.max(8, Math.min(Math.max(8, paneW - menuW - 8), rawLeft));
+      const spaceBelow = paneRect.bottom - rect.bottom;
+      const spaceAbove = rect.top - paneRect.top;
+      if (spaceBelow < 96 && spaceAbove > 96) {
+        selectMenuDir = 'up';
+        const top = Math.max(8, Math.round(rect.top - paneRect.top + scrollTop - 6));
+        selectMenuStyle = `left:${left}px;top:${top}px;min-width:${menuW}px;`;
+      } else {
+        selectMenuDir = 'down';
+        const top = Math.max(8, Math.round(rect.bottom - paneRect.top + scrollTop + 6));
+        selectMenuStyle = `left:${left}px;top:${top}px;min-width:${menuW}px;`;
+      }
+    } catch {
+      selectMenuStyle = '';
+    }
+  };
+
+  const closeSelectMenu = (options: { rerender?: boolean; focusTrigger?: boolean } = {}) => {
+    const prevMenu = openSelectMenu;
+    if (!prevMenu) return;
+    openSelectMenu = null;
+    if (options.rerender !== false && activeSection === 'theme') {
+      renderPane();
+      if (options.focusTrigger) {
+        const triggerSel =
+          prevMenu === 'currency' ? '[data-agt-currency-trigger]' : '[data-agt-lang-trigger]';
+        paneEl?.querySelector<HTMLButtonElement>(triggerSel)?.focus();
+      }
+    }
+  };
+
+  const applyActiveSection = (
+    next: SettingsSectionId | null,
+    options: { resetScroll?: boolean } = {}
+  ) => {
+    const prev = activeSection;
+    if (prev !== next) {
+      openSelectMenu = null;
+    }
+    if (prev !== next && (prev === 'theme' || next === null)) {
+      opts.wallpaper?.setModalPeek(false);
+      isDraggingWallpaperSlider = false;
+    }
+    activeSection = next;
+    const isOpen = next !== null;
     if (currentRightCol) {
-      if (active) currentRightCol.setAttribute('data-agt-settings-active', 'true');
+      if (isOpen) currentRightCol.setAttribute('data-agt-settings-active', 'true');
       else currentRightCol.removeAttribute('data-agt-settings-active');
     }
     if (currentSidebar) {
-      if (active) currentSidebar.setAttribute('data-agt-settings-nav-active', 'true');
+      if (isOpen) currentSidebar.setAttribute('data-agt-settings-nav-active', 'true');
       else currentSidebar.removeAttribute('data-agt-settings-nav-active');
     }
     if (paneEl) {
-      paneEl.setAttribute('data-visible', active ? 'true' : 'false');
+      paneEl.setAttribute('data-visible', isOpen ? 'true' : 'false');
+      if (next) paneEl.setAttribute('data-agt-section', next);
+      else paneEl.removeAttribute('data-agt-section');
+    }
+    if (isOpen) {
+      renderPane({ resetScroll: options.resetScroll });
     }
     renderNav();
     persistUiState();
@@ -1112,6 +1438,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (canSyncCore) {
         const preservedWp = canSyncWp ? remoteCfg.wallpaper : state.config.wallpaper;
         state.config = { ...remoteCfg, wallpaper: preservedWp };
+        state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
         state.cdpPortDraft = String(state.config.cdp.fallbackPort);
         state.cdpPathDraft = state.config.cdp.portFile;
       } else if (canSyncWp) {
@@ -1392,6 +1719,37 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wpFileInput.click();
   };
 
+  const handleCurrencyRateRefresh = async (showSavedPill: boolean) => {
+    if (state.currencyRefreshing || !isDaemonRpcAvailable()) return;
+    const seq = ++currencyRefreshSeq;
+    state.currencyRefreshing = true;
+    state.currencyRefreshError = '';
+    renderPane();
+
+    try {
+      const res = await callDaemon('currency.refreshRate', undefined);
+      if (isStale() || seq !== currencyRefreshSeq) return;
+      state.currencyRefreshing = false;
+      state.config.currency = res.currency;
+      state.cnyRateDraft = formatExchangeRate(res.currency.cnyRate);
+      if (!res.ok) {
+        state.currencyRefreshError = getStrings().currencyRateFetchFailed;
+      } else {
+        state.currencyRefreshError = '';
+        if (showSavedPill) {
+          state.saveIndicator = 'saved';
+          scheduleSavedPillClear();
+        }
+      }
+      renderPane();
+    } catch {
+      if (isStale() || seq !== currencyRefreshSeq) return;
+      state.currencyRefreshing = false;
+      state.currencyRefreshError = getStrings().currencyRateFetchFailed;
+      renderPane();
+    }
+  };
+
   const submitConfigPatch = async (patch: ConfigPatch) => {
     if (state.saving || !isDaemonRpcAvailable()) return;
     configOpSeq += 1;
@@ -1408,6 +1766,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (isStale()) return;
       state.config = normalizeConfig(res.config);
       opts.pet?.setConfig(state.config.pet);
+      state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
       state.cdpPortDraft = String(state.config.cdp.fallbackPort);
       state.cdpPathDraft = state.config.cdp.portFile;
       state.saving = false;
@@ -1420,6 +1779,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         state.saveIndicator = 'idle';
         updateSavePillOnly();
       }, 1500);
+      if (
+        patch.currency?.code === 'cny' &&
+        shouldAutoRefreshCurrencyRate(state.config.currency, Date.now())
+      ) {
+        void handleCurrencyRateRefresh(false);
+      }
     } catch (err) {
       if (isStale()) return;
       state.config = prevConfig;
@@ -1466,10 +1831,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         opts.pet?.setConfig(cfg.pet);
         void submitConfigPatch({ pet: { nightEaster: cfg.pet.nightEaster } });
         return;
-      case 'i18n.enabled':
-        cfg.i18n.enabled = !cfg.i18n.enabled;
-        void submitConfigPatch({ i18n: { enabled: cfg.i18n.enabled } });
-        return;
       case 'toolbar.enabled':
         cfg.toolbar.enabled = !cfg.toolbar.enabled;
         void submitConfigPatch({ toolbar: { enabled: cfg.toolbar.enabled } });
@@ -1510,6 +1871,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.monitor.enabled = !cfg.monitor.enabled;
         void submitConfigPatch({ monitor: { enabled: cfg.monitor.enabled } });
         return;
+      case 'perf.enabled':
+        cfg.perf.enabled = !cfg.perf.enabled;
+        void submitConfigPatch({ perf: { enabled: cfg.perf.enabled } });
+        return;
+      case 'perf.reduceVisualEffects':
+        cfg.perf.reduceVisualEffects = !cfg.perf.reduceVisualEffects;
+        void submitConfigPatch({ perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } });
+        return;
       case 'sidebar.overviewStats':
         cfg.sidebar.overviewStats = !cfg.sidebar.overviewStats;
         void submitConfigPatch({ sidebar: { overviewStats: cfg.sidebar.overviewStats } });
@@ -1517,6 +1886,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       case 'sidebar.hoverStats':
         cfg.sidebar.hoverStats = !cfg.sidebar.hoverStats;
         void submitConfigPatch({ sidebar: { hoverStats: cfg.sidebar.hoverStats } });
+        return;
+      case 'sidebar.maskProjectNames':
+        cfg.sidebar.maskProjectNames = !cfg.sidebar.maskProjectNames;
+        void submitConfigPatch({ sidebar: { maskProjectNames: cfg.sidebar.maskProjectNames } });
         return;
       case 'cdp.autoRelaunch':
         cfg.cdp.autoRelaunch = !cfg.cdp.autoRelaunch;
@@ -1653,6 +2026,61 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       }
 
+      const langTrigger = target.closest<HTMLButtonElement>('[data-agt-lang-trigger]');
+      if (langTrigger && !langTrigger.disabled) {
+        if (openSelectMenu === 'language') {
+          closeSelectMenu();
+        } else {
+          positionSelectMenu(langTrigger);
+          openSelectMenu = 'language';
+          renderPane();
+        }
+        return;
+      }
+
+      const langOpt = target.closest<HTMLButtonElement>('[data-agt-lang-option]');
+      if (langOpt && !langOpt.disabled) {
+        const nextLocale = langOpt.getAttribute('data-agt-lang-option') as SettingsLocale;
+        openSelectMenu = null;
+        if (nextLocale === 'zh' || nextLocale === 'en') {
+          const nextEnabled = nextLocale === 'zh';
+          if (nextEnabled !== state.config.i18n.enabled) {
+            state.config.i18n.enabled = nextEnabled;
+            void submitConfigPatch({ i18n: { enabled: nextEnabled } });
+          } else {
+            renderPane();
+          }
+        } else {
+          renderPane();
+        }
+        return;
+      }
+
+      const currencyTrigger = target.closest<HTMLButtonElement>('[data-agt-currency-trigger]');
+      if (currencyTrigger && !currencyTrigger.disabled) {
+        if (openSelectMenu === 'currency') {
+          closeSelectMenu();
+        } else {
+          positionSelectMenu(currencyTrigger);
+          openSelectMenu = 'currency';
+          renderPane();
+        }
+        return;
+      }
+
+      const currencyOpt = target.closest<HTMLButtonElement>('[data-agt-currency-option]');
+      if (currencyOpt && !currencyOpt.disabled) {
+        const nextCode = currencyOpt.getAttribute('data-agt-currency-option');
+        openSelectMenu = null;
+        if (isDisplayCurrency(nextCode) && nextCode !== state.config.currency.code) {
+          state.config.currency.code = nextCode as DisplayCurrency;
+          void submitConfigPatch({ currency: { code: nextCode } });
+        } else {
+          renderPane();
+        }
+        return;
+      }
+
       const modeBtn = target.closest<HTMLButtonElement>('[data-agt-theme-mode]');
       if (modeBtn && !modeBtn.disabled) {
         const mode = modeBtn.getAttribute('data-agt-theme-mode') as ThemeMode;
@@ -1754,6 +2182,17 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           state.advancedOpen = !state.advancedOpen;
           persistUiState();
           renderPane();
+        } else if (cmd === 'refresh-cny-rate') {
+          void handleCurrencyRateRefresh(true);
+        } else if (cmd === 'save-cny-rate') {
+          const check = validateCnyRateDraft(state.cnyRateDraft, state.config.currency.cnyRate);
+          if (check.ok && check.dirty) {
+            state.config.currency.cnyRate = check.cnyRate;
+            state.config.currency.rateSource = 'manual';
+            state.cnyRateDraft = formatExchangeRate(check.cnyRate);
+            state.currencyRefreshError = '';
+            void submitConfigPatch({ currency: { cnyRate: check.cnyRate, rateSource: 'manual' } });
+          }
         } else if (cmd === 'save-cdp') {
           const check = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, state.config.cdp);
           if (check.ok && check.dirty) {
@@ -1790,6 +2229,63 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if ((e.key === 'Enter' || e.key === ' ') && target.matches('.agt-s-wp-dropzone')) {
         e.preventDefault();
         openWallpaperFilePicker();
+        return;
+      }
+      if (e.key === 'Enter' && target instanceof HTMLInputElement && target.id === 'agt-s-cny-rate') {
+        e.preventDefault();
+        const check = validateCnyRateDraft(state.cnyRateDraft, state.config.currency.cnyRate);
+        if (
+          check.ok &&
+          check.dirty &&
+          isDaemonRpcAvailable() &&
+          !state.saving &&
+          !state.currencyRefreshing
+        ) {
+          state.config.currency.cnyRate = check.cnyRate;
+          state.config.currency.rateSource = 'manual';
+          state.cnyRateDraft = formatExchangeRate(check.cnyRate);
+          state.currencyRefreshError = '';
+          void submitConfigPatch({ currency: { cnyRate: check.cnyRate, rateSource: 'manual' } });
+        }
+        return;
+      }
+      const langTrigger = target.closest<HTMLButtonElement>('[data-agt-lang-trigger]');
+      if (langTrigger && !langTrigger.disabled && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        if (openSelectMenu !== 'language') {
+          positionSelectMenu(langTrigger);
+          openSelectMenu = 'language';
+          renderPane();
+          paneEl?.querySelector<HTMLButtonElement>('[data-agt-lang-option][aria-selected="true"]')?.focus();
+        }
+        return;
+      }
+      const currencyTrigger = target.closest<HTMLButtonElement>('[data-agt-currency-trigger]');
+      if (currencyTrigger && !currencyTrigger.disabled && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        if (openSelectMenu !== 'currency') {
+          positionSelectMenu(currencyTrigger);
+          openSelectMenu = 'currency';
+          renderPane();
+          paneEl
+            ?.querySelector<HTMLButtonElement>('[data-agt-currency-option][aria-selected="true"]')
+            ?.focus();
+        }
+        return;
+      }
+      if (openSelectMenu && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        const optSel =
+          openSelectMenu === 'currency' ? '[data-agt-currency-option]' : '[data-agt-lang-option]';
+        const opt = target.closest<HTMLButtonElement>(optSel);
+        if (opt) {
+          e.preventDefault();
+          const opts = Array.from(paneEl?.querySelectorAll<HTMLButtonElement>(optSel) ?? []);
+          const idx = opts.indexOf(opt);
+          if (opts.length > 0 && idx >= 0) {
+            const nextIdx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+            opts[nextIdx]?.focus();
+          }
+        }
       }
     });
 
@@ -1812,6 +2308,29 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         updateSavePillOnly();
         updateWallpaperMiniPreviewInPlace();
         opts.wallpaper?.preview(patch);
+        return;
+      }
+
+      if (target.id === 'agt-s-cny-rate') {
+        state.cnyRateDraft = target.value;
+        state.currencyRefreshError = '';
+        const s = getStrings();
+        const check = validateCnyRateDraft(state.cnyRateDraft, state.config.currency.cnyRate);
+        const descEl = el.querySelector<HTMLElement>('[data-agt-rate-desc]');
+        const saveBtn = el.querySelector<HTMLButtonElement>('[data-agt-cmd="save-cny-rate"]');
+        if (descEl) {
+          const baseDesc = descEl.getAttribute('data-default-desc') || s.currencyRateDesc;
+          descEl.textContent = check.ok ? baseDesc : s.currencyRateInvalidError;
+          descEl.className = check.ok ? 'agt-s-row-desc' : 'agt-s-row-desc agt-s-field-err';
+        }
+        if (saveBtn) {
+          saveBtn.disabled =
+            !isDaemonRpcAvailable() ||
+            state.saving ||
+            state.currencyRefreshing ||
+            !check.ok ||
+            !check.dirty;
+        }
         return;
       }
 
@@ -1894,7 +2413,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     });
 
     el.addEventListener('scroll', () => {
-      if (isActive) persistUiState();
+      if (openSelectMenu) closeSelectMenu();
+      if (activeSection !== null) persistUiState();
     });
   };
 
@@ -1921,6 +2441,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const detachFromModal = () => {
     opts.wallpaper?.setModalPeek(false);
     isDraggingWallpaperSlider = false;
+    openSelectMenu = null;
     if (sidebarObserver) {
       sidebarObserver.disconnect();
       sidebarObserver = null;
@@ -1948,13 +2469,17 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       navEl.remove();
       navEl = null;
     }
+    navHeadingEl = null;
+    navUpdateDotEl = null;
+    navButtons.clear();
+    navLabels.clear();
     if (paneEl) {
       paneEl.remove();
       paneEl = null;
     }
     currentSidebar = null;
     currentRightCol = null;
-    isActive = false;
+    activeSection = null;
   };
 
   const ensureMountedInSidebar = (sidebar: HTMLElement) => {
@@ -1979,30 +2504,60 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const s = getStrings();
     const pendingUpdate = hasPendingUpdate(state.updateStatus);
     const latestVer = state.updateStatus?.latestVersion;
-    const navTitle = pendingUpdate && latestVer ? s.updateAvailableBadge(latestVer) : '';
+    const updateTitle = pendingUpdate && latestVer ? s.updateAvailableBadge(latestVer) : '';
+
     navEl = document.createElement('div');
     navEl.id = SETTINGS_NAV_ID;
     navEl.className = 'agt-s-nav-group';
     navEl.setAttribute('data-agt-i18n-ignore', 'true');
-    navEl.innerHTML =
-      `<h2 class="agt-s-nav-heading">${escHtml(s.navGroupTitle)}</h2>` +
-      `<div class="agt-s-nav-item-wrap">` +
-      `<button type="button" id="${SETTINGS_NAV_BTN_ID}" class="agt-s-nav-btn" data-active="false"${
-        navTitle ? ` title="${escHtml(navTitle)}"` : ''
-      }>` +
-      `<span class="agt-s-nav-label">${escHtml(s.navItemLabel)}</span>` +
-      `<span class="agt-s-nav-dot" aria-hidden="true"${pendingUpdate ? '' : ' hidden'}></span>` +
-      `</button>` +
-      `</div>`;
 
-    const navBtn = navEl.querySelector<HTMLButtonElement>(`#${SETTINGS_NAV_BTN_ID}`);
-    navBtn?.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      renderPane();
-      applyActiveVisualState(true);
-      void loadRemoteMetadata(true);
-    });
+    const headingEl = document.createElement('h2');
+    headingEl.className = 'agt-s-nav-heading';
+    headingEl.textContent = s.navGroupTitle;
+    navEl.appendChild(headingEl);
+    navHeadingEl = headingEl;
+
+    const listEl = document.createElement('div');
+    listEl.className = 'agt-s-nav-list';
+    navEl.appendChild(listEl);
+
+    for (const section of SETTINGS_SECTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = getSettingsNavBtnId(section);
+      btn.className = 'agt-s-nav-btn';
+      btn.setAttribute('data-agt-section', section);
+      btn.setAttribute('data-active', 'false');
+      if (section === 'updates' && updateTitle) {
+        btn.title = updateTitle;
+      }
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'agt-s-nav-label';
+      labelEl.textContent = s.sections[section].navLabel;
+      btn.appendChild(labelEl);
+      navLabels.set(section, labelEl);
+
+      if (section === 'updates') {
+        const dotEl = document.createElement('span');
+        dotEl.className = 'agt-s-nav-dot';
+        dotEl.setAttribute('aria-hidden', 'true');
+        dotEl.hidden = !pendingUpdate;
+        btn.appendChild(dotEl);
+        navUpdateDotEl = dotEl;
+      }
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const isSwitching = activeSection !== section;
+        applyActiveSection(section, { resetScroll: isSwitching });
+        void loadRemoteMetadata(true);
+      });
+
+      listEl.appendChild(btn);
+      navButtons.set(section, btn);
+    }
 
     scrollArea.insertBefore(navEl, spacer);
 
@@ -2015,11 +2570,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     rightCol.appendChild(paneEl);
 
     sidebarClickHandler = (e: MouseEvent) => {
-      if (!isActive) return;
+      if (activeSection === null) return;
       const target = e.target instanceof Element ? e.target : null;
       if (!target || target.closest(`#${SETTINGS_NAV_ID}`)) return;
       if (target.closest('button, [role="option"], [role="button"]')) {
-        applyActiveVisualState(false);
+        applyActiveSection(null);
       }
     };
     sidebar.addEventListener('click', sidebarClickHandler, true);
@@ -2060,12 +2615,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
     syncSidebarPositionAndVisibility();
 
-    // Restore active state seamlessly across hot-reinjection
+    // Restore active section seamlessly across hot-reinjection
     const saved = globalThis.__AGT_SETTINGS_UI_STATE__;
-    if (saved?.active) {
-      renderPane();
-      applyActiveVisualState(true);
-      if (paneEl && saved.scrollTop > 0) {
+    const restoredSection = isSettingsSectionId(saved?.activeSection) ? saved.activeSection : null;
+    if (restoredSection) {
+      applyActiveSection(restoredSection);
+      if (paneEl && saved && saved.scrollTop > 0) {
         paneEl.scrollTop = saved.scrollTop;
       }
       void loadRemoteMetadata(false);
@@ -2083,7 +2638,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (currentSidebar) {
         detachFromModal();
         if (globalThis.__AGT_SETTINGS_UI_STATE__) {
-          globalThis.__AGT_SETTINGS_UI_STATE__.active = false;
+          globalThis.__AGT_SETTINGS_UI_STATE__.activeSection = null;
         }
       }
       return;
@@ -2118,7 +2673,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.updateStatusTone = 'neutral';
     }
     renderNav();
-    if (isActive && !isDraggingWallpaperSlider) {
+    if (activeSection === 'updates' && !isDraggingWallpaperSlider) {
       renderPane();
     }
   });
@@ -2137,7 +2692,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         state.wallpaperPreviewUrl = snap.previewUrl;
         if (!isDraggingWallpaperSlider) {
           state.config.wallpaper = normalizeWallpaperConfig(snap.config);
-          if (isActive) {
+          if (activeSection === 'theme' || activeSection === 'pet') {
             renderPane();
           }
         }
@@ -2148,7 +2703,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         state.wallpaperMedia = snap.media;
         if (!isDraggingWallpaperSlider) {
           state.config.wallpaper = normalizeWallpaperConfig(snap.config);
-          if (isActive) {
+          if (activeSection === 'theme') {
             renderPane();
           }
         }
@@ -2157,9 +2712,35 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const onWindowPointerRelease = () => {
     isDraggingWallpaperSlider = false;
   };
+  const onDocumentPointerDown = (e: Event) => {
+    if (!openSelectMenu) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (
+      target?.closest(
+        '[data-agt-lang-trigger], #agt-s-lang-menu, [data-agt-currency-trigger], #agt-s-currency-menu'
+      )
+    ) {
+      return;
+    }
+    closeSelectMenu();
+  };
+  const onDocumentKeyDown = (e: KeyboardEvent) => {
+    if (!openSelectMenu) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSelectMenu({ focusTrigger: true });
+    }
+  };
+  const onWindowResize = () => {
+    if (openSelectMenu) closeSelectMenu();
+  };
   try {
     window.addEventListener?.('pointerup', onWindowPointerRelease);
     window.addEventListener?.('pointercancel', onWindowPointerRelease);
+    window.addEventListener?.('resize', onWindowResize);
+    document.addEventListener?.('pointerdown', onDocumentPointerDown, true);
+    document.addEventListener?.('keydown', onDocumentKeyDown, true);
   } catch {
     // Ignore in mocked test environments.
   }
@@ -2207,6 +2788,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     try {
       window.removeEventListener?.('pointerup', onWindowPointerRelease);
       window.removeEventListener?.('pointercancel', onWindowPointerRelease);
+      window.removeEventListener?.('resize', onWindowResize);
+      document.removeEventListener?.('pointerdown', onDocumentPointerDown, true);
+      document.removeEventListener?.('keydown', onDocumentKeyDown, true);
     } catch {
       // Ignore in mocked test environments.
     }

@@ -8,6 +8,7 @@ import { createMonitorDataReader } from '../src/node/monitor.ts';
 import { resolvePaths } from '../src/node/paths.ts';
 import { createDaemonRpcHandlers } from '../src/node/runner.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
+import { resolveUiLocale } from '../src/shared/i18n.ts';
 import {
   aggregateMonitorOverview,
   annotateConversationCacheDrops,
@@ -17,6 +18,7 @@ import {
   detectCacheDrop,
   formatMonitorCost,
   formatMonitorTokens,
+  getMonitorStrings,
   mergeMonitorActiveSec,
   MONITOR_HEATMAP_DAYS,
   MONITOR_MAX_PAGE_SIZE,
@@ -444,4 +446,19 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.equal(formatMonitorCost(0.002, true), '~<$0.01');
   assert.ok(getSettingsStrings('zh').monitorEnabledLabel.length > 0);
   assert.ok(getSettingsStrings('en').monitorEnabledLabel.length > 0);
+
+  // UI locale strictly follows config.i18n.enabled (never falls back to OS language)
+  assert.equal(resolveUiLocale(DEFAULT_CONFIG), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false } }), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: true } }), 'zh');
+  const zhMonitor = getMonitorStrings('zh');
+  assert.equal(zhMonitor.navLabel, '会话调用日志');
+  assert.equal(zhMonitor.pageTitle, '会话调用日志');
+  const enMonitor = getMonitorStrings('en');
+  assert.equal(enMonitor.navLabel, 'Session Call Logs');
+  assert.equal(enMonitor.pageTitle, 'Session Call Logs');
+  assert.doesNotMatch(
+    `${enMonitor.navLabel} ${enMonitor.pageTitle} ${enMonitor.clearSearch} ${enMonitor.colSpeed}`,
+    /[\u4e00-\u9fff]/
+  );
 });

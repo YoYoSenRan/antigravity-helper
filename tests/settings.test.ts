@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  getSettingsNavBtnId,
   mountSettings,
-  SETTINGS_NAV_BTN_ID,
   SETTINGS_NAV_ID,
   SETTINGS_PANE_ID,
 } from '../src/runtime/features/settings.ts';
 import { mountRpc } from '../src/runtime/host/rpc.ts';
 import { renderCardHtml, renderTriggerHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
-import type { UpdateStatusSnapshot } from '../src/shared/rpc.ts';
+import { RPC_SEND_BINDING, type UpdateStatusSnapshot } from '../src/shared/rpc.ts';
 import {
   formatRelativeCheckTime,
   getSettingsStrings,
+  isSettingsSectionId,
   resolveSettingsLocale,
+  SETTINGS_SECTIONS,
   validateCdpDraft,
 } from '../src/shared/settings.ts';
 
@@ -28,14 +30,37 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   const en = getSettingsStrings('en');
   const zh = getSettingsStrings('zh');
 
-  assert.equal(en.navGroupTitle, 'Plugins');
-  assert.equal(en.navItemLabel, 'Antigravity Theme');
+  assert.equal(en.navGroupTitle, 'Helper');
+  assert.equal(en.sections.theme.navLabel, 'Theme & Wallpaper');
+  assert.equal(en.sections.toolbar.navLabel, 'Toolbar & Menu');
+  assert.equal(en.sections.panels.navLabel, 'Panels & Logs');
+  assert.equal(en.sections.pet.navLabel, 'Companion');
+  assert.equal(en.sections.updates.navLabel, 'About & Updates');
+  assert.equal(en.languageLabel, 'Interface language');
+  assert.equal(en.languages.zh, '简体中文');
+  assert.equal(en.languages.en, 'English');
+  assert.ok(en.secThemeLanguage.length > 0);
+  assert.ok(en.secWallpaper.length > 0);
+  assert.ok(en.secToolbarBar.length > 0);
+  assert.ok(en.secToolbarMenu.length > 0);
+  assert.ok(en.secPanelsWorkspace.length > 0);
+  assert.ok(en.secPanelsAnalytics.length > 0);
+  for (const id of SETTINGS_SECTIONS) {
+    assert.equal(isSettingsSectionId(id), true);
+    assert.equal(en.sections[id].title, en.sections[id].navLabel);
+    assert.ok(en.sections[id].subtitle.length > 0);
+    assert.doesNotMatch(
+      `${en.sections[id].navLabel}${en.sections[id].subtitle}`,
+      /[\u4e00-\u9fff]/
+    );
+  }
+  assert.equal(isSettingsSectionId('unknown'), false);
   assert.equal(en.themeModes.auto, 'Auto');
   assert.equal(en.wallpaperScopes.chat, 'Conversation');
   assert.equal(en.wallpaperFits.cover, 'Cover');
   assert.equal(en.wallpaperFits.fill, 'Stretch');
   assert.equal(en.wallpaperFits.tile, 'Tile');
-  assert.equal(en.wallpaperFits.none, 'Center');
+  assert.equal(en.wallpaperFits.none, 'Original');
   assert.ok(en.wallpaperErrors['unsupported-format'].length > 0);
   assert.equal(en.updateCheckIntervals['24h'], 'Daily');
   assert.ok(en.updateAvailableBadge('0.4.0').includes('0.4.0'));
@@ -43,9 +68,28 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.statusUpdateAvailable('0.3.0').includes('0.3.0'));
   assert.ok(en.statusAppliedRestarting('0.3.0').includes('0.3.0'));
   assert.ok(en.statusRolledBack('0.1.0', true).includes('0.1.0'));
+  assert.ok(en.sidebarMaskProjectNamesLabel.length > 0);
+  assert.ok(en.sidebarMaskProjectNamesDesc.length > 0);
 
-  assert.equal(zh.navGroupTitle, '插件');
-  assert.equal(zh.navItemLabel, 'Antigravity 主题');
+  assert.equal(zh.navGroupTitle, '助手');
+  assert.equal(zh.sections.theme.navLabel, '主题与背景');
+  assert.equal(zh.sections.toolbar.navLabel, '工具条与菜单');
+  assert.equal(zh.sections.panels.navLabel, '面板与日志');
+  assert.equal(zh.sections.pet.navLabel, '像素伙伴');
+  assert.equal(zh.sections.updates.navLabel, '关于与更新');
+  assert.equal(zh.languageLabel, '界面语言');
+  assert.equal(zh.languages.zh, '简体中文');
+  assert.equal(zh.languages.en, 'English');
+  assert.equal(zh.secThemeLanguage, '语言与配色');
+  assert.equal(zh.secWallpaper, '背景图');
+  assert.equal(zh.secToolbarBar, '输入框底栏');
+  assert.equal(zh.secToolbarMenu, '快捷菜单');
+  assert.equal(zh.secPanelsWorkspace, '侧边栏与概览');
+  assert.equal(zh.secPanelsAnalytics, '统计与日志');
+  for (const id of SETTINGS_SECTIONS) {
+    assert.equal(zh.sections[id].title, zh.sections[id].navLabel);
+    assert.ok(zh.sections[id].subtitle.length > 0);
+  }
   assert.equal(zh.themeModes.auto, '自动');
   assert.equal(zh.wallpaperScopes.chat, '仅会话区');
   assert.equal(zh.wallpaperFits.cover, '铺满');
@@ -59,6 +103,8 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(zh.statusUpdateAvailable('0.3.0').includes('0.3.0'));
   assert.ok(zh.statusAppliedReloaded('0.3.0').includes('0.3.0'));
   assert.ok(zh.statusRolledBack('0.1.0', false).includes('0.1.0'));
+  assert.ok(zh.sidebarMaskProjectNamesLabel.length > 0);
+  assert.ok(zh.sidebarMaskProjectNamesDesc.length > 0);
 
   const now = 1_700_000_000_000;
   assert.equal(formatRelativeCheckTime(null, now, 'zh'), '尚未检查');
@@ -197,7 +243,22 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     }
 
     getBoundingClientRect() {
-      return { width: this.width, height: 600 };
+      return {
+        left: 200,
+        top: 100,
+        right: 200 + this.width,
+        bottom: 700,
+        width: this.width,
+        height: 600,
+      };
+    }
+
+    get clientWidth(): number {
+      return this.width;
+    }
+
+    get scrollLeft(): number {
+      return 0;
     }
 
     addEventListener(type: string, fn: (e: unknown) => void): void {
@@ -222,8 +283,43 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       }
       if (sel === '[data-testid="settings-search-empty"]') return null;
       if (sel === '[data-testid="settings-search-input"]') return null;
-      if (sel === '.agt-s-nav-heading' || sel === `#${SETTINGS_NAV_BTN_ID}`) return null;
       return null;
+    }
+
+    closest(sel: string): MiniEl | null {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (sel === `#${SETTINGS_NAV_ID}` && cur.id === SETTINGS_NAV_ID) return cur;
+        if (sel === '[data-agt-lang-trigger]' && cur.getAttribute('data-agt-lang-trigger') === 'true') {
+          return cur;
+        }
+        if (sel === '[data-agt-lang-option]' && cur.hasAttribute('data-agt-lang-option')) {
+          return cur;
+        }
+        if (
+          sel === '[data-agt-currency-trigger]' &&
+          cur.getAttribute('data-agt-currency-trigger') === 'true'
+        ) {
+          return cur;
+        }
+        if (sel === '[data-agt-currency-option]' && cur.hasAttribute('data-agt-currency-option')) {
+          return cur;
+        }
+        if (sel.includes('button') && cur.tagName === 'BUTTON') return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    click(): void {
+      const ev = {
+        target: this,
+        preventDefault() {},
+        stopPropagation() {},
+      };
+      for (const fn of this.listeners.get('click') ?? []) {
+        fn(ev);
+      }
     }
   }
 
@@ -292,10 +388,21 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const prevObs = globalThis.MutationObserver;
+  const prevEl = globalThis.Element;
   const prevState = globalThis.__AGT_SETTINGS_UI_STATE__;
+  const prevRpcSend = (globalThis as Record<string, unknown>)[RPC_SEND_BINDING];
+  const sentRpcPayloads: Array<{ method?: string; params?: unknown }> = [];
 
   try {
     globalThis.__AGT_SETTINGS_UI_STATE__ = undefined;
+    (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = (raw: string) => {
+      try {
+        sentRpcPayloads.push(JSON.parse(raw));
+      } catch {
+        // ignore
+      }
+    };
+    (globalThis as Record<string, unknown>).Element = MiniEl;
     (globalThis as Record<string, unknown>).MutationObserver = MockObs;
     (globalThis as Record<string, unknown>).window = {
       requestAnimationFrame(fn: () => void) {
@@ -311,15 +418,149 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       querySelector: (sel: string) => body.querySelector(sel),
     };
 
-    const cleanup = mountSettings(DEFAULT_CONFIG);
+    const disposeRpc = mountRpc(null, null, true);
+    const zhCfg = normalizeConfig({ i18n: { enabled: true } });
+    const cleanup = mountSettings(zhCfg);
     const nav = findByPred(body, (el) => el.id === SETTINGS_NAV_ID);
     const pane = findByPred(body, (el) => el.id === SETTINGS_PANE_ID);
 
     assert.ok(nav, 'settings nav should mount into sidebar');
     assert.ok(pane, 'settings pane should mount into right column');
+    pane.width = 700;
     assert.equal(nav.nextElementSibling, spacer);
     assert.equal(nav.hidden, false);
     assert.equal(nav.hiddenWrites, 0, 'mounting should not perform redundant hidden writes');
+
+    const heading = findByPred(nav, (el) => el.className === 'agt-s-nav-heading');
+    assert.equal(heading?.textContent, '助手');
+
+    const navBtns = SETTINGS_SECTIONS.map((section) => {
+      const btn = findByPred(nav, (el) => el.id === getSettingsNavBtnId(section));
+      assert.ok(btn, `nav button for ${section} should exist`);
+      assert.equal(btn.getAttribute('data-agt-section'), section);
+      const hasDot = Boolean(findByPred(btn, (el) => el.className === 'agt-s-nav-dot'));
+      assert.equal(hasDot, section === 'updates', 'update dot should live only on updates nav item');
+      return { section, btn };
+    });
+
+    // Click theme section -> renders language, theme, and wallpaper cards together
+    navBtns[0].btn.click();
+    assert.equal(rightCol.getAttribute('data-agt-settings-active'), 'true');
+    assert.equal(pane.getAttribute('data-visible'), 'true');
+    assert.equal(pane.getAttribute('data-agt-section'), 'theme');
+    assert.equal(navBtns[0].btn.getAttribute('data-active'), 'true');
+    assert.equal(navBtns[1].btn.getAttribute('data-active'), 'false');
+    assert.match(pane.innerHTML, /data-agt-toggle="theme\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-lang-trigger="true"/);
+    assert.match(pane.innerHTML, /data-agt-currency-trigger="true"/);
+    assert.match(pane.innerHTML, /美元 \(\$\)/);
+    assert.doesNotMatch(pane.innerHTML, /id="agt-s-cny-rate"/);
+    assert.match(pane.innerHTML, /简体中文/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="i18n\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
+
+    // Clicking currency trigger opens USD/CNY dropdown
+    const fakeCurrencyTrigger = new MiniEl('BUTTON');
+    fakeCurrencyTrigger.setAttribute('data-agt-currency-trigger', 'true');
+    fakeCurrencyTrigger.getBoundingClientRect = () => ({
+      left: 740,
+      top: 380,
+      right: 852,
+      bottom: 410,
+      width: 112,
+      height: 30,
+    });
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: fakeCurrencyTrigger, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.match(pane.innerHTML, /id="agt-s-currency-menu"/);
+    assert.match(pane.innerHTML, /data-agt-currency-option="usd"[^>]*aria-selected="true"/);
+    assert.match(pane.innerHTML, /data-agt-currency-option="cny"[^>]*aria-selected="false"/);
+    assert.match(pane.innerHTML, /人民币 \(¥\)/);
+
+    // Clicking language trigger opens dropdown with both 简体中文 and English positioned relative to pane
+    const fakeTrigger = new MiniEl('BUTTON');
+    fakeTrigger.setAttribute('data-agt-lang-trigger', 'true');
+    fakeTrigger.getBoundingClientRect = () => ({
+      left: 740,
+      top: 320,
+      right: 852,
+      bottom: 350,
+      width: 112,
+      height: 30,
+    });
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: fakeTrigger, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.match(pane.innerHTML, /id="agt-s-lang-menu"/);
+    assert.match(pane.innerHTML, /data-agt-lang-option="zh"[^>]*aria-selected="true"/);
+    assert.match(pane.innerHTML, /data-agt-lang-option="en"[^>]*aria-selected="false"/);
+    assert.match(pane.innerHTML, />English</);
+    // Relative to pane (left=200, top=100): left = 852 - 200 - 132 = 520, top = 350 - 100 + 6 = 256
+    assert.match(pane.innerHTML, /style="left:520px;top:256px;min-width:132px;"/);
+
+    // Selecting English closes menu and dispatches config.update { i18n: { enabled: false } }
+    const fakeEnOption = new MiniEl('BUTTON');
+    fakeEnOption.setAttribute('data-agt-lang-option', 'en');
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: fakeEnOption, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.doesNotMatch(pane.innerHTML, /id="agt-s-lang-menu"/);
+    assert.ok(
+      sentRpcPayloads.some(
+        (p) =>
+          p.method === 'config.update' &&
+          JSON.stringify(p.params) === JSON.stringify({ i18n: { enabled: false } })
+      ),
+      'selecting English should dispatch i18n.enabled=false'
+    );
+
+    // Scroll down then switch to toolbar -> scrollTop resets and renders Composer Toolbar + Quick Menu cards in English
+    pane.scrollTop = 240;
+    navBtns[1].btn.click();
+    assert.equal(pane.scrollTop, 0);
+    assert.equal(pane.getAttribute('data-agt-section'), 'toolbar');
+    assert.equal(navBtns[0].btn.getAttribute('data-active'), 'false');
+    assert.equal(navBtns[1].btn.getAttribute('data-active'), 'true');
+    assert.match(pane.innerHTML, /Composer Toolbar/);
+    assert.match(pane.innerHTML, /Quick Menu/);
+    assert.match(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="menu\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="theme\.enabled"/);
+
+    // Switch to panels -> renders Sidebar & Overview + Analytics & Logs cards
+    navBtns[2].btn.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'panels');
+    assert.match(pane.innerHTML, /Sidebar &amp; Overview/);
+    assert.match(pane.innerHTML, /Analytics &amp; Logs/);
+    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="overview\.progress"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="home\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="monitor\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
+
+    // Switch to pet -> renders companion section
+    navBtns[3].btn.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'pet');
+    assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
+
+    // Switch to updates -> renders version & advanced toggle only
+    navBtns[4].btn.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'updates');
+    assert.match(pane.innerHTML, /data-agt-cmd="update\.check"/);
+    assert.match(pane.innerHTML, /data-agt-cmd="toggle-advanced"/);
+
+    // Clicking a native sidebar button deactivates helper settings pane
+    const nativeBtn = new MiniEl('BUTTON');
+    scrollArea.insertBefore(nativeBtn, nav);
+    for (const fn of sidebar.listeners.get('click') ?? []) {
+      fn({ target: nativeBtn });
+    }
+    assert.equal(rightCol.getAttribute('data-agt-settings-active'), null);
+    assert.equal(pane.getAttribute('data-visible'), 'false');
+    assert.equal(navBtns[4].btn.getAttribute('data-active'), 'false');
 
     // Simulate search opening: searchResults becomes visible
     searchResults.hidden = false;
@@ -342,12 +583,15 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.equal(nav.hiddenWrites, 2);
 
     cleanup();
+    disposeRpc();
     assert.equal(findByPred(body, (el) => el.id === SETTINGS_NAV_ID), null);
     assert.equal(findByPred(body, (el) => el.id === SETTINGS_PANE_ID), null);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
     (globalThis as Record<string, unknown>).window = prevWin;
     (globalThis as Record<string, unknown>).MutationObserver = prevObs;
+    (globalThis as Record<string, unknown>).Element = prevEl;
+    (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = prevRpcSend;
     globalThis.__AGT_SETTINGS_UI_STATE__ = prevState;
   }
 });

@@ -126,7 +126,7 @@ test('createWallpaperStore manages uploads, stale cleanup, hash cache hits, syml
   try {
     const paths = resolvePaths(undefined, {
       homeDir: root,
-      baseDir: path.join(root, '.antigravity-theme'),
+      baseDir: path.join(root, '.antigravity-helper'),
       platform: 'darwin',
     });
     const store = createWallpaperStore();
@@ -220,10 +220,23 @@ test('createWallpaperStore manages uploads, stale cleanup, hash cache hits, syml
     // Symlink tampering on media file is blocked by readMeta
     const targetOutside = path.join(root, 'outside.jpg');
     fs.writeFileSync(targetOutside, VALID_JPG);
-    fs.unlinkSync(path.join(paths.wallpaperDir, 'current.jpg'));
-    fs.symlinkSync(targetOutside, path.join(paths.wallpaperDir, 'current.jpg'));
-    assert.equal(store.readMeta(paths), null);
-    fs.unlinkSync(path.join(paths.wallpaperDir, 'current.jpg'));
+    const mediaJpgPath = path.join(paths.wallpaperDir, 'current.jpg');
+    fs.unlinkSync(mediaJpgPath);
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(targetOutside, mediaJpgPath);
+      symlinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      // Non-elevated Windows environments without Developer Mode forbid file symlinks.
+      if (process.platform !== 'win32' || code !== 'EPERM') {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      assert.equal(store.readMeta(paths), null);
+      fs.unlinkSync(mediaJpgPath);
+    }
 
     // Clear removes metadata cleanly
     await store.clear(paths);
@@ -265,7 +278,7 @@ test('computeCoreReloadSignature ignores wallpaper tweaks while RPC wallpaper ac
   try {
     const paths = resolvePaths(undefined, {
       homeDir: root,
-      baseDir: path.join(root, '.antigravity-theme'),
+      baseDir: path.join(root, '.antigravity-helper'),
       platform: 'darwin',
     });
     let activeConfig = ensureConfigFile(paths.configFile);

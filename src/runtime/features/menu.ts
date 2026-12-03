@@ -6,6 +6,7 @@ import {
   type ResolvedQuickAction,
 } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
+import { resolveUiLocale, type UiLocale } from '../../shared/i18n.ts';
 import {
   findAgentStateManager,
   findCommandsService,
@@ -56,6 +57,58 @@ export interface MountMenuOptions {
   onBeforeOpen?: () => void;
 }
 
+interface MenuStrings {
+  ariaLabel: string;
+  confirmFallback: string;
+  confirmSub: string;
+  confirmTitle: string;
+  runningCompact: string;
+  runningOpen: string;
+  runningPrefill: string;
+  runningSend: string;
+  errorCompact: string;
+  errorOpen: string;
+  errorPrefill: string;
+  errorSend: string;
+  errorFallbackTitle: string;
+}
+
+const EN_MENU_STRINGS: MenuStrings = {
+  ariaLabel: 'Quick menu',
+  confirmFallback: 'Confirm?',
+  confirmSub: 'Click again',
+  confirmTitle: 'Click again to confirm',
+  runningCompact: 'Compacting…',
+  runningOpen: 'Opening…',
+  runningPrefill: 'Filling…',
+  runningSend: 'Sending…',
+  errorCompact: 'Compact failed',
+  errorOpen: 'Open failed',
+  errorPrefill: 'Fill failed',
+  errorSend: 'Send failed',
+  errorFallbackTitle: 'Action failed',
+};
+
+const ZH_MENU_STRINGS: MenuStrings = {
+  ariaLabel: '快捷菜单',
+  confirmFallback: '确认执行？',
+  confirmSub: '再点一次',
+  confirmTitle: '再次点击确认执行',
+  runningCompact: '压缩中…',
+  runningOpen: '打开中…',
+  runningPrefill: '填入中…',
+  runningSend: '发送中…',
+  errorCompact: '压缩失败',
+  errorOpen: '打开失败',
+  errorPrefill: '填入失败',
+  errorSend: '发送失败',
+  errorFallbackTitle: '执行失败',
+};
+
+function getMenuStrings(locale: UiLocale): MenuStrings {
+  return locale === 'zh' ? ZH_MENU_STRINGS : EN_MENU_STRINGS;
+}
+
 function escHtml(value: string): string {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -99,6 +152,8 @@ export function resolveMenuTriggerZone(
  * Mounts the minimalist right-click context menu shared across toolbar and safe conversation areas.
  */
 export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () => void {
+  const locale = resolveUiLocale(config);
+  const strings = getMenuStrings(locale);
   let disposed = false;
   let isOpen = false;
   let activeIndex = -1;
@@ -170,7 +225,8 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     const editor = findComposerEditor(composerBox);
     const provider = resolveAgentProvider(composerBox);
     return {
-      context: provider ? readContextFromProvider(provider) : null,
+      context: provider ? readContextFromProvider(provider, locale) : null,
+      locale,
       hasComposer: Boolean(composerBox && composerBox.isConnected),
       hasEditor: Boolean(editor),
       hasDraft: hasComposerDraft(composerBox, editor),
@@ -193,8 +249,9 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     const menuEl = document.createElement('div');
     menuEl.id = MENU_ELEMENT_ID;
     menuEl.className = 'agt-menu';
+    menuEl.setAttribute('data-agt-i18n-ignore', 'true');
     menuEl.setAttribute('role', 'menu');
-    menuEl.setAttribute('aria-label', '快捷菜单');
+    menuEl.setAttribute('aria-label', strings.ariaLabel);
     menuEl.setAttribute('aria-hidden', 'true');
     menuEl.setAttribute('data-open', 'false');
     menuEl.inert = true;
@@ -244,31 +301,31 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
         item.def.kind.type === 'host-command' || item.def.kind.type === 'dom-click';
 
       if (phase === 'confirm') {
-        label = item.state.confirmLabel || '确认执行？';
-        sub = '再点一次';
-        title = '再次点击确认执行';
+        label = item.state.confirmLabel || strings.confirmFallback;
+        sub = strings.confirmSub;
+        title = strings.confirmTitle;
       } else if (phase === 'running') {
         label =
           item.def.id === 'compact'
-            ? '压缩中…'
+            ? strings.runningCompact
             : isOpenAction
-              ? '打开中…'
+              ? strings.runningOpen
               : isPrefill
-                ? '填入中…'
-                : '发送中…';
+                ? strings.runningPrefill
+                : strings.runningSend;
         sub = '';
         title = label;
       } else if (phase === 'error') {
         label =
           item.def.id === 'compact'
-            ? '压缩失败'
+            ? strings.errorCompact
             : isOpenAction
-              ? '打开失败'
+              ? strings.errorOpen
               : isPrefill
-                ? '填入失败'
-                : '发送失败';
+                ? strings.errorPrefill
+                : strings.errorSend;
         sub = rt?.hint || '';
-        title = rt?.hint || '执行失败';
+        title = rt?.hint || strings.errorFallbackTitle;
       }
 
       const phaseAttr = phase === 'idle' ? '' : ` data-phase="${phase}"`;
@@ -376,14 +433,43 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
 
     clearTransientTimer();
     itemStates.set(itemId, { phase: 'running' });
-    renderMenuContent(menuEl);
+    const clickedBtn = menuEl.querySelector<HTMLButtonElement>(
+      `[data-agt-menu-item="${CSS.escape(itemId)}"]`
+    );
+    if (clickedBtn) {
+      const runningLabel =
+        itemId === 'compact'
+          ? strings.runningCompact
+          : def.kind.type === 'host-command' || def.kind.type === 'dom-click'
+            ? strings.runningOpen
+            : isPrefill
+              ? strings.runningPrefill
+              : strings.runningSend;
+      clickedBtn.disabled = true;
+      clickedBtn.setAttribute('data-phase', 'running');
+      clickedBtn.title = runningLabel;
+      const lblEl = clickedBtn.querySelector<HTMLElement>('.agt-menu-label');
+      if (lblEl) lblEl.textContent = runningLabel;
+      clickedBtn.querySelector('.agt-menu-sub')?.remove();
+    } else {
+      renderMenuContent(menuEl);
+    }
 
     const targetBox = activeComposerBox;
-    const result = await executeQuickAction(def, {
-      composerBox: targetBox,
-      getCommandsService: resolveCommandsService,
-    });
-    if (disposed || !isOpen) return;
+    let result: { ok: boolean; reason?: string };
+    try {
+      result = await executeQuickAction(def, {
+        composerBox: targetBox,
+        getCommandsService: resolveCommandsService,
+        locale,
+      });
+    } catch (err) {
+      result = { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (disposed || !isOpen) {
+      itemStates.delete(itemId);
+      return;
+    }
 
     if (result.ok) {
       close();

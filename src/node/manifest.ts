@@ -48,6 +48,39 @@ export interface RollbackResult {
 }
 
 const VALID_BUNDLE_SET: ReadonlySet<string> = new Set(APP_BUNDLE_FILES);
+const WIN_RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RM_RETRY_OPTIONS = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 } as const;
+
+function sleepShortSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // Ignore when SharedArrayBuffer is unavailable.
+  }
+}
+
+/**
+ * Retries transient EPERM/EBUSY/EACCES directory rename errors on Windows NTFS (e.g. AV scans or recently closed watchers).
+ */
+function renameSyncWinSafe(from: string, to: string): void {
+  if (process.platform !== 'win32') {
+    fs.renameSync(from, to);
+    return;
+  }
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (attempt >= maxAttempts || !code || !WIN_RETRYABLE_FS_CODES.has(code)) {
+        throw err;
+      }
+      sleepShortSync(attempt * 60);
+    }
+  }
+}
 
 export function sha256Buffer(buf: Uint8Array): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -213,27 +246,27 @@ function swapStagedDirectory(
   try {
     if (shouldBackup) {
       if (fs.existsSync(backupDir)) {
-        fs.renameSync(backupDir, oldBackupTmp);
+        renameSyncWinSafe(backupDir, oldBackupTmp);
         movedOldBackup = true;
       }
-      fs.renameSync(runtimeDir, backupDir);
+      renameSyncWinSafe(runtimeDir, backupDir);
       backupCreated = true;
     } else if (fs.existsSync(runtimeDir)) {
-      fs.rmSync(runtimeDir, { recursive: true, force: true });
+      fs.rmSync(runtimeDir, RM_RETRY_OPTIONS);
     }
 
-    fs.renameSync(stagingDir, runtimeDir);
+    renameSyncWinSafe(stagingDir, runtimeDir);
 
     if (movedOldBackup) {
-      fs.rmSync(oldBackupTmp, { recursive: true, force: true });
+      fs.rmSync(oldBackupTmp, RM_RETRY_OPTIONS);
     }
   } catch (err) {
     // Attempt rollback of partial directory swap if runtimeDir is missing.
     if (!fs.existsSync(runtimeDir) && backupCreated && fs.existsSync(backupDir)) {
       try {
-        fs.renameSync(backupDir, runtimeDir);
+        renameSyncWinSafe(backupDir, runtimeDir);
         if (movedOldBackup && fs.existsSync(oldBackupTmp)) {
-          fs.renameSync(oldBackupTmp, backupDir);
+          renameSyncWinSafe(oldBackupTmp, backupDir);
         }
       } catch {
         // Best-effort restore.
@@ -304,7 +337,7 @@ export function deployFromMemoryBuffers(
     return swapStagedDirectory(stagingDir, runtimeDir, backupDir, manifest);
   } finally {
     if (fs.existsSync(stagingDir)) {
-      fs.rmSync(stagingDir, { recursive: true, force: true });
+      fs.rmSync(stagingDir, RM_RETRY_OPTIONS);
     }
   }
 }
@@ -379,16 +412,16 @@ export function rollbackBundles(runtimeDir: string, backupDir: string): Rollback
 
   try {
     if (fs.existsSync(absRuntime)) {
-      fs.renameSync(absRuntime, tempDir);
+      renameSyncWinSafe(absRuntime, tempDir);
     }
-    fs.renameSync(absBackup, absRuntime);
+    renameSyncWinSafe(absBackup, absRuntime);
     if (fs.existsSync(tempDir)) {
-      fs.renameSync(tempDir, absBackup);
+      renameSyncWinSafe(tempDir, absBackup);
     }
   } catch (err) {
     if (!fs.existsSync(absRuntime) && fs.existsSync(tempDir)) {
       try {
-        fs.renameSync(tempDir, absRuntime);
+        renameSyncWinSafe(tempDir, absRuntime);
       } catch {
         // Best-effort recovery.
       }

@@ -1,3 +1,8 @@
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  formatMonitorCurrency,
+  type CurrencyDisplayLike,
+} from './currency.ts';
 import { cleanModelLabel } from './quota.ts';
 import type { ParsedParentReference } from './telemetry.ts';
 
@@ -818,14 +823,12 @@ export function formatMonitorTokens(n: number): string {
   return String(Math.round(n));
 }
 
-export function formatMonitorCost(costUsd: number | null, estimated = false): string {
-  if (costUsd === null || !Number.isFinite(costUsd)) return '—';
-  const prefix = estimated ? '~' : '';
-  if (costUsd === 0) return `${prefix}$0.00`;
-  if (costUsd < 0.01) return `${prefix}<$0.01`;
-  if (costUsd >= 1_000) return `${prefix}$${Math.round(costUsd).toLocaleString('en-US')}`;
-  if (costUsd >= 100) return `${prefix}$${costUsd.toFixed(1)}`;
-  return `${prefix}$${costUsd.toFixed(2)}`;
+export function formatMonitorCost(
+  costUsd: number | null,
+  estimated = false,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+): string {
+  return formatMonitorCurrency(costUsd, estimated, currency);
 }
 
 export function formatMonitorTime(ms: number): string {
@@ -850,6 +853,7 @@ export interface MonitorStrings {
   tabOverview: string;
   tabRequests: string;
   refreshTitle: string;
+  clearSearch: string;
   searchPlaceholder: string;
   allModels: string;
   allSessions: string;
@@ -925,12 +929,13 @@ export interface MonitorStrings {
 }
 
 const ZH_STRINGS: MonitorStrings = {
-  navLabel: '用量监控',
-  pageTitle: '用量监控',
+  navLabel: '会话调用日志',
+  pageTitle: '会话调用日志',
   sessionsBadge: (n) => `本地 ${n} 会话`,
   tabOverview: '概览',
   tabRequests: '请求明细',
   refreshTitle: '刷新本地记录',
+  clearSearch: '清除搜索',
   searchPlaceholder: '搜索模型或会话...',
   allModels: '全部模型',
   allSessions: '全部会话',
@@ -953,7 +958,7 @@ const ZH_STRINGS: MonitorStrings = {
   loadingText: '正在读取本地会话记录…',
   errorPrefix: '读取失败：',
   retryBtn: '重试',
-  rpcUnavailable: '后台守护进程未连接，请重启 Antigravity 主题守护进程后重试。',
+  rpcUnavailable: '后台守护进程未连接，请重启 Antigravity 助手守护进程后重试。',
   pageCaption: (from, to, total) => `显示 ${from}–${to} / 共 ${total} 条 · 点击行查看 Token 拆解与定位会话`,
   pageCaptionEmpty: '共 0 条匹配记录',
   prevPage: '上一页',
@@ -1013,12 +1018,13 @@ const ZH_STRINGS: MonitorStrings = {
 };
 
 const EN_STRINGS: MonitorStrings = {
-  navLabel: 'Usage Monitor',
-  pageTitle: 'Usage Monitor',
+  navLabel: 'Session Call Logs',
+  pageTitle: 'Session Call Logs',
   sessionsBadge: (n) => `${n} local sessions`,
   tabOverview: 'Overview',
   tabRequests: 'Requests',
   refreshTitle: 'Refresh local records',
+  clearSearch: 'Clear search',
   searchPlaceholder: 'Search model or session…',
   allModels: 'All models',
   allSessions: 'All sessions',

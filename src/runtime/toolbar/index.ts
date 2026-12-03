@@ -5,6 +5,7 @@ import {
 } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import type { ContextSnapshot } from '../../shared/context.ts';
+import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
   buildQuotaUsageQueryWindows,
   matchActiveQuotaGroupIndex,
@@ -41,6 +42,7 @@ import { createQuotaPoller, type SyncStatusKind } from './poller.ts';
 import {
   formatSyncStatusText,
   formatTriggerAriaLabel,
+  getToolbarStrings,
   LEGACY_TOOLBAR_IDS,
   renderCardHtml,
   renderQuickActionButton,
@@ -85,9 +87,12 @@ export interface ToolbarHandle {
  * Mounts the composer toolbar pill (context + quota summary) and floating detail card.
  */
 export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarHandle {
+  const locale = resolveUiLocale(config);
+  const toolbarStrings = getToolbarStrings(locale);
   let disposed = false;
   let cachedCommandsService: CommandsService | null = null;
   let cachedAgentMgr: AgentStateManager | null = null;
+  let lastAgentMgrProbeAt = 0;
   let subscribedProvider: AgentStateProvider | null = null;
   let unsubscribeProvider: () => void = () => {};
 
@@ -106,6 +111,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let quotaUsageUnsupportedUntilMs = 0;
   let isOpen = false;
   let isPinned = false;
+  let cardDirty = true;
 
   let currentComposerBox: HTMLElement | null = null;
   let composerResizeObserver: ResizeObserver | null = null;
@@ -196,8 +202,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       return false;
     }
 
-    if (!cachedAgentMgr) {
+    const nowMs = Date.now();
+    let refreshedThisCall = false;
+    if (!cachedAgentMgr && nowMs - lastAgentMgrProbeAt >= 1_500) {
+      lastAgentMgrProbeAt = nowMs;
       cachedAgentMgr = findAgentStateManager(composerBox);
+      refreshedThisCall = true;
     }
 
     let provider: AgentStateProvider | null = null;
@@ -209,7 +219,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         cachedAgentMgr = null;
       }
     }
-    if (!provider) {
+    if (!provider && !refreshedThisCall && nowMs - lastAgentMgrProbeAt >= 2_000) {
+      lastAgentMgrProbeAt = nowMs;
       const refreshedMgr = findAgentStateManager(composerBox);
       if (refreshedMgr && refreshedMgr !== cachedAgentMgr) {
         cachedAgentMgr = refreshedMgr;
@@ -241,7 +252,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       }
     }
 
-    const nextCtx = provider ? readContextFromProvider(provider) : null;
+    const nextCtx = provider ? readContextFromProvider(provider, locale) : null;
     const nextCompacting = isComposerCompacting(composerBox, provider);
     const nextSig = contextSignature(cid, nextCtx, nextCompacting);
     if (nextSig !== lastContextSig) {
@@ -265,6 +276,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const editor = findComposerEditor(composerBox);
     return {
       context: lastContext,
+      locale,
       hasComposer: Boolean(composerBox && composerBox.isConnected),
       hasEditor: Boolean(editor),
       hasDraft: hasComposerDraft(composerBox, editor),
@@ -290,14 +302,15 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       lbl.textContent = formatSyncStatusText(
         poller?.getLastFetchAt() ?? 0,
         Date.now(),
-        status
+        status,
+        locale
       );
       if (status === 'idle') lbl.removeAttribute('data-status');
       else lbl.setAttribute('data-status', status);
     }
     if (btn) {
       btn.disabled = loading;
-      btn.title = loading ? '正在刷新额度' : '手动刷新额度';
+      btn.title = loading ? toolbarStrings.refreshingTitle : toolbarStrings.refreshTitle;
       if (loading) btn.setAttribute('aria-busy', 'true');
       else btn.removeAttribute('aria-busy');
     }
@@ -367,7 +380,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         isDisposed: isInactive,
         onDataChange: () => {
           render();
-          if (isOpen) refreshQuotaUsage(true);
+          if (isOpen) refreshQuotaUsage(false);
         },
         onLiveSyncStatus: applyLiveSyncStatus,
         onBeforeManualRefresh: () => syncContextFromHost(currentComposerBox),
@@ -375,6 +388,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     : null;
 
   const positionCard = () => {
+    if (!isOpen) return;
     const cardEl = document.getElementById(TOOLBAR_CARD_ID) as HTMLDivElement | null;
     const triggerEl = document.getElementById(TOOLBAR_BTN_ID) as HTMLButtonElement | null;
     if (!cardEl || !triggerEl) return;
@@ -425,9 +439,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   const setOpen = (next: boolean) => {
     if (disposed) return;
+    isOpen = next;
     if (next) {
       const ctxChanged = syncContextFromHost(currentComposerBox);
-      if (ctxChanged || config.toolbar.actions) {
+      if (cardDirty || ctxChanged || config.toolbar.actions) {
         render();
       }
       refreshQuotaUsage(false);
@@ -435,7 +450,6 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       hover.clearTransit();
       resetConfirmActions();
     }
-    isOpen = next;
     const triggerEl = document.getElementById(TOOLBAR_BTN_ID);
     const cardEl = document.getElementById(TOOLBAR_CARD_ID) as HTMLDivElement | null;
     if (next) positionCard();
@@ -488,7 +502,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const uiState = actionUiStates.get(actionId);
     const variant = placement === 'toolbar-footer' ? 'footer' : 'inline';
     const tmp = document.createElement('div');
-    tmp.innerHTML = renderQuickActionButton({ def, state }, uiState, variant);
+    tmp.innerHTML = renderQuickActionButton({ def, state }, uiState, variant, locale);
     const nextBtn = tmp.firstElementChild;
     if (nextBtn) {
       existing.replaceWith(nextBtn);
@@ -540,10 +554,16 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     actionUiStates.set(actionId, { phase: 'running', timer: null });
     patchLiveActionButton(actionId);
 
-    const result = await executeQuickAction(def, {
-      composerBox: currentComposerBox,
-      getCommandsService: resolveCommandsService,
-    });
+    let result: { ok: boolean; reason?: string };
+    try {
+      result = await executeQuickAction(def, {
+        composerBox: currentComposerBox,
+        getCommandsService: resolveCommandsService,
+        locale,
+      });
+    } catch (err) {
+      result = { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
     if (disposed) return;
 
     if (result.ok) {
@@ -619,7 +639,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         render();
         return;
       }
-      updateUi = { phase: 'error', error: res.error || res.message || '更新失败' };
+      updateUi = {
+        phase: 'error',
+        error: res.error || res.message || toolbarStrings.updateFailed,
+      };
       render();
       updateErrTimer = window.setTimeout(() => {
         updateErrTimer = null;
@@ -664,6 +687,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       triggerEl.id = TOOLBAR_BTN_ID;
       triggerEl.type = 'button';
       triggerEl.className = 'agt-toolbar-btn';
+      triggerEl.setAttribute('data-agt-i18n-ignore', 'true');
       triggerEl.setAttribute('aria-controls', TOOLBAR_CARD_ID);
       triggerEl.setAttribute('aria-expanded', String(isOpen));
       triggerEl.setAttribute('data-open', String(isOpen));
@@ -692,8 +716,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       cardEl = document.createElement('div');
       cardEl.id = TOOLBAR_CARD_ID;
       cardEl.className = 'agt-toolbar-card';
+      cardEl.setAttribute('data-agt-i18n-ignore', 'true');
       cardEl.setAttribute('role', 'dialog');
-      cardEl.setAttribute('aria-label', '上下文与模型额度详情');
+      cardEl.setAttribute('aria-label', toolbarStrings.cardAriaLabel);
       cardEl.setAttribute('aria-hidden', String(!isOpen));
       cardEl.setAttribute('data-open', String(isOpen));
       cardEl.inert = !isOpen;
@@ -790,45 +815,51 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       formatTriggerAriaLabel(
         activeGroup,
         lastContext,
-        showUpdateNotice ? updateStatus?.latestVersion : null
+        showUpdateNotice ? updateStatus?.latestVersion : null,
+        locale
       )
     );
-    els.triggerEl.innerHTML = renderTriggerHtml(activeGroup, lastContext, showUpdateNotice);
+    els.triggerEl.innerHTML = renderTriggerHtml(activeGroup, lastContext, showUpdateNotice, locale);
     const hasBusyQuickAction = Array.from(actionUiStates.values()).some(
       (st) => st.phase === 'running'
     );
     if (!(poller?.isManualRefreshing() ?? false) && !hasBusyQuickAction) {
-      const actionEnv = config.toolbar.actions
-        ? buildActionEnv(mount?.composerBox ?? currentComposerBox)
-        : null;
-      lastActionEnvSig = actionEnv
-        ? `${actionEnv.hasEditor ? 1 : 0}|${actionEnv.hasDraft ? 1 : 0}|${actionEnv.isRunning ? 1 : 0}|${actionEnv.isCompacting ? 1 : 0}`
-        : '';
-      const inlineActions = actionEnv
-        ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-context')
-        : [];
-      const footerActions = actionEnv
-        ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-footer')
-        : [];
-      els.cardEl.innerHTML = renderCardHtml(
-        groups,
-        activeIdx,
-        modelLabel,
-        lastContext,
-        config,
-        poller?.getLastFetchAt() ?? 0,
-        nowMs,
-        poller?.getSyncStatus() ?? 'idle',
-        inlineActions,
-        footerActions,
-        actionUiStates,
-        updateStatus,
-        updateUi,
-        isDaemonRpcAvailable(),
-        lastQuotaUsage
-      );
+      if (!isOpen) {
+        cardDirty = true;
+      } else {
+        cardDirty = false;
+        const actionEnv = config.toolbar.actions
+          ? buildActionEnv(mount?.composerBox ?? currentComposerBox)
+          : null;
+        lastActionEnvSig = actionEnv
+          ? `${actionEnv.hasEditor ? 1 : 0}|${actionEnv.hasDraft ? 1 : 0}|${actionEnv.isRunning ? 1 : 0}|${actionEnv.isCompacting ? 1 : 0}`
+          : '';
+        const inlineActions = actionEnv
+          ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-context')
+          : [];
+        const footerActions = actionEnv
+          ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-footer')
+          : [];
+        els.cardEl.innerHTML = renderCardHtml(
+          groups,
+          activeIdx,
+          modelLabel,
+          lastContext,
+          config,
+          poller?.getLastFetchAt() ?? 0,
+          nowMs,
+          poller?.getSyncStatus() ?? 'idle',
+          inlineActions,
+          footerActions,
+          actionUiStates,
+          updateStatus,
+          updateUi,
+          isDaemonRpcAvailable(),
+          lastQuotaUsage
+        );
+      }
     }
-    positionCard();
+    if (isOpen) positionCard();
   };
 
   const checkDomAndModel = () => {
@@ -970,7 +1001,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       dispose();
       return;
     }
-    if (!disposed) positionCard();
+    if (!disposed && isOpen) positionCard();
   };
 
   const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
@@ -1032,7 +1063,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     window.addEventListener('popstate', onPopState);
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('scroll', onViewportChange, { capture: true, passive: true });
 
     tickTimer = window.setInterval(() => {
       if (isStaleGeneration()) {

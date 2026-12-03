@@ -4,6 +4,7 @@
   position: fixed;
   z-index: 10000;
   box-sizing: border-box;
+  contain: layout style;
   min-width: 176px;
   max-width: 240px;
   padding: 4px;

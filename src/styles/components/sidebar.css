@@ -11,3 +11,26 @@
   user-select: none;
   pointer-events: none;
 }
+
+html[data-agt-mask-projects='true']
+  [data-testid='project-header']:not([data-project-icon='archived']):not(
+    [data-project-label='Standalone' i]
+  ):not([data-project-label='Archived' i])
+  [data-testid='project-header-icon']
+  + span,
+html[data-agt-mask-projects='true']
+  a[data-testid='breadcrumb-segment'][href*='project=']
+  > span,
+html[data-agt-mask-projects='true']
+  [data-testid='settings-sidebar']
+  div:has(> h2)
+  + div:not(:has([data-testid='settings-nav-item-Conversations']))
+  button[data-testid^='settings-nav-item-']
+  > span,
+html[data-agt-mask-projects='true']
+  [data-testid='settings-nav-item-Account']
+  > div {
+  filter: blur(5.5px);
+  user-select: none;
+  -webkit-user-select: none;
+}

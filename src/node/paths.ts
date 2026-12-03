@@ -22,6 +22,7 @@ export interface ResolvedPaths {
   conversationsDir: string;
   defaultPortFile: string;
   portFile: string;
+  portFileCandidates: string[];
   argvFile: string;
   launchAgentPlist: string;
   linuxServiceFile: string;
@@ -143,6 +144,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
   const conversationsDir = path.join(home, '.gemini', 'antigravity', 'conversations');
 
   let defaultPortFile: string;
+  let defaultPortFileCandidates: string[];
   if (platform === 'darwin') {
     defaultPortFile = path.join(
       home,
@@ -151,20 +153,27 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
       'Antigravity',
       'DevToolsActivePort'
     );
+    defaultPortFileCandidates = [defaultPortFile];
   } else if (platform === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     defaultPortFile = path.join(appData, 'Antigravity', 'DevToolsActivePort');
+    const localFallback = path.join(localAppData, 'Antigravity', 'DevToolsActivePort');
+    defaultPortFileCandidates = Array.from(new Set([defaultPortFile, localFallback]));
   } else {
     const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
     defaultPortFile = path.join(xdgConfig, 'Antigravity', 'DevToolsActivePort');
+    defaultPortFileCandidates = [defaultPortFile];
   }
 
   const customPortFile = config?.cdp.portFile.trim() || '';
   const portFile = customPortFile || defaultPortFile;
+  const portFileCandidates = customPortFile ? [customPortFile] : defaultPortFileCandidates;
   const argvFile = path.join(home, '.antigravity', 'argv.json');
   const launchAgentPlist = path.join(home, 'Library', 'LaunchAgents', meta.launchAgentPlistName);
   const linuxServiceFile = path.join(home, '.config', 'systemd', 'user', meta.linuxServiceName);
-  const winVbsFile = path.join(runtimeDir, meta.winVbsName);
+  // Keep the Windows VBS launcher in stateDir so atomic runtimeDir swaps during update/rollback never delete it.
+  const winVbsFile = path.join(stateDir, meta.winVbsName);
   const macLauncherApp = path.join(home, 'Applications', meta.macLauncherAppName);
   const logFile =
     platform === 'darwin'
@@ -189,6 +198,7 @@ export function resolvePaths(config?: ThemeConfig, options?: ResolvePathOptions)
     conversationsDir,
     defaultPortFile,
     portFile,
+    portFileCandidates,
     argvFile,
     launchAgentPlist,
     linuxServiceFile,

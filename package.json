@@ -1,28 +1,33 @@
 {
-  "name": "antigravity-theme",
+  "name": "antigravity-helper",
   "version": "0.5.0",
-  "description": "Native-styled theme, wallpaper, localization, task progress, session stats, and 5h/7d quota monitor for Antigravity desktop via CDP.",
+  "description": "Native-styled desktop helper for Antigravity via CDP: context & 5h/7d quota toolbar, session call logs, home activity analytics, task progress, Chinese localization, theme, wallpaper, and pixel companion.",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "antigravity-theme": "dist/cli.mjs"
+    "antigravity-helper": "dist/cli.mjs"
   },
   "files": [
     "dist",
     "README.md",
+    "README.en.md",
     "SKILL.md",
     "LICENSE"
   ],
   "keywords": [
     "antigravity",
+    "helper",
     "theme",
+    "wallpaper",
+    "i18n",
+    "monitor",
     "quota",
     "cdp",
     "typescript"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/YoYoSenRan/antigravity-theme.git"
+    "url": "https://github.com/YoYoSenRan/antigravity-helper.git"
   },
   "engines": {
     "node": ">=22.13.0"

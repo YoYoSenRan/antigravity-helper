@@ -267,6 +267,8 @@ export function mountWallpaper(
   let activeImgSrc = '';
   let fetchedHash = '';
   let fetchInFlightHash = '';
+  let failedHash = '';
+  let failedRetryAfterMs = 0;
   let fetchSeq = 0;
   let dataFallbackTriedHash = '';
 
@@ -582,9 +584,12 @@ export function mountWallpaper(
     const cached = globalThis.__AGT_WALLPAPER_BLOB_CACHE__;
     if (cached && cached.hash === targetHash && cached.blobUrl) {
       fetchedHash = targetHash;
+      failedHash = '';
+      failedRetryAfterMs = 0;
       render();
       return;
     }
+    if (failedHash === targetHash && Date.now() < failedRetryAfterMs) return;
     if (fetchInFlightHash === targetHash || !isDaemonRpcAvailable()) return;
 
     const seq = ++fetchSeq;
@@ -597,21 +602,29 @@ export function mountWallpaper(
       if (!res.ok) {
         if (res.code === 'no-media') {
           media = null;
+          failedHash = '';
+          failedRetryAfterMs = 0;
           clearWallpaperBlobCache();
           unmountLayer();
         } else {
           renderError = res.code;
+          failedHash = targetHash;
+          failedRetryAfterMs = Date.now() + 30_000;
         }
         notify();
         return;
       }
       if (res.unchanged) {
         fetchedHash = targetHash;
+        failedHash = '';
+        failedRetryAfterMs = 0;
         render();
         return;
       }
       if (!res.base64 || !res.mimeType || !res.hash) {
         renderError = 'decode-failed';
+        failedHash = targetHash;
+        failedRetryAfterMs = Date.now() + 30_000;
         notify();
         return;
       }
@@ -619,6 +632,8 @@ export function mountWallpaper(
       const existing = globalThis.__AGT_WALLPAPER_BLOB_CACHE__;
       if (existing && existing.hash === res.hash && existing.blobUrl) {
         fetchedHash = res.hash;
+        failedHash = '';
+        failedRetryAfterMs = 0;
         renderError = null;
         render();
         notify();
@@ -635,12 +650,16 @@ export function mountWallpaper(
 
       seedWallpaperBlobCache(res.hash, blobUrl, res.mimeType, dataUrl);
       fetchedHash = res.hash;
+      failedHash = '';
+      failedRetryAfterMs = 0;
       renderError = null;
       render();
       notify();
     } catch {
       if (!isStale() && seq === fetchSeq) {
         renderError = 'io-failed';
+        failedHash = targetHash;
+        failedRetryAfterMs = Date.now() + 30_000;
         notify();
       }
     } finally {
@@ -674,10 +693,14 @@ export function mountWallpaper(
 
     const previewUrl = getCurrentPreviewUrl();
     if (!previewUrl) {
-      if (fetchedHash !== media!.hash) {
+      if (
+        fetchedHash !== media!.hash &&
+        !(failedHash === media!.hash && Date.now() < failedRetryAfterMs)
+      ) {
         void fetchMediaIfNeeded();
       }
-      syncObservers(true);
+      // Do not attach body routeObserver before media is ready; prevents error/render feedback loops.
+      syncObservers(false);
       return;
     }
 
@@ -801,7 +824,7 @@ export function mountWallpaper(
     if (!routeObserver && document.body && typeof MutationObserver === 'function') {
       routeObserver = new MutationObserver(() => {
         if (isStale() || !config.enabled || !media) return;
-        if (config.scope === 'chat') {
+        if (config.scope === 'chat' && effectiveScope === 'chat') {
           if (rootEl?.isConnected && currentHostEl?.isConnected) return;
           scheduleStructureSync();
         } else if (!rootEl?.isConnected) {
@@ -875,10 +898,16 @@ export function mountWallpaper(
     const nextHash = media?.hash ?? '';
     if (prevHash !== nextHash) {
       fetchedHash = '';
+      failedHash = '';
+      failedRetryAfterMs = 0;
       dataFallbackTriedHash = '';
       if (!media) {
         clearWallpaperBlobCache();
       }
+    } else if (config.enabled) {
+      // Allow immediate retry when user explicitly updates snapshot or re-enables wallpaper.
+      failedHash = '';
+      failedRetryAfterMs = 0;
     }
     if (!config.enabled && !media) {
       clearWallpaperBlobCache();

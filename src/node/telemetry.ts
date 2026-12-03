@@ -28,7 +28,8 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CACHE_ENTRIES = 64;
-const MAX_TIMED_CACHE_ENTRIES = 128;
+const MAX_TIMED_CACHE_ENTRIES = 512;
+const QUOTA_YIELD_EVERY_OPENED_DBS = 4;
 const MAX_QUOTA_WINDOWS = 16;
 const MAX_QUOTA_WINDOW_SPAN_MS = 31 * 24 * 60 * 60 * 1000;
 const USER_INPUT_STEP_TYPE = 14;
@@ -44,7 +45,19 @@ const VALID_QUOTA_POOLS: ReadonlySet<string> = new Set<QuotaPoolKind>([
 
 interface SqliteStatementLike {
   all(...params: unknown[]): Array<Record<string, unknown>>;
+  iterate?(...params: unknown[]): IterableIterator<Record<string, unknown>>;
   get(...params: unknown[]): Record<string, unknown> | undefined;
+}
+
+function iterateRows(
+  stmt: SqliteStatementLike,
+  ...params: unknown[]
+): Iterable<Record<string, unknown>> {
+  return typeof stmt.iterate === 'function' ? stmt.iterate(...params) : stmt.all(...params);
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 interface SqliteDatabaseLike {
@@ -339,12 +352,12 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           }
         }
 
-        const newSteps = db
-          .prepare('SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC')
-          .all(sealedStepMaxIdx);
-
-        for (let i = 0; i < newSteps.length; i += 1) {
-          const sRow = newSteps[i];
+        const stepStmt = db.prepare(
+          'SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC'
+        );
+        let sawNewSteps = false;
+        for (const sRow of iterateRows(stepStmt, sealedStepMaxIdx)) {
+          sawNewSteps = true;
           const sIdx = typeof sRow.idx === 'number' ? sRow.idx : Number(sRow.idx);
           if (!Number.isFinite(sIdx)) continue;
           const sType = typeof sRow.step_type === 'number' ? sRow.step_type : Number(sRow.step_type);
@@ -375,7 +388,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           stepCount += 1;
           if (sIdx > sealedStepMaxIdx) sealedStepMaxIdx = sIdx;
         }
-        if (newSteps.length > 0 && !startedAtChecked) {
+        if (sawNewSteps && !startedAtChecked) {
           startedAtChecked = true;
         }
       } catch {
@@ -392,39 +405,30 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         : createTelemetryAccumulator();
       let sealedMaxIdx = existing ? existing.sealedMaxIdx : -1;
 
-      // Read only rows beyond sealedMaxIdx so prior turns are never re-parsed.
-      const genRows = db
-        .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
-        .all(sealedMaxIdx);
-
+      // Stream rows beyond sealedMaxIdx so large gen_metadata blobs are never buffered all at once.
       // Seal all rows except the very latest row (which Antigravity may rewrite in-place).
-      const tailIndex = genRows.length - 1;
-      for (let i = 0; i < tailIndex; i += 1) {
-        const row = genRows[i];
+      const genStmt = db.prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC');
+      let pendingTail: { idx: number; parsed: ParsedGenMetadataRow } | null = null;
+      for (const row of iterateRows(genStmt, sealedMaxIdx)) {
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx);
         const bytes = toUint8Array(row.data);
-        if (bytes && Number.isFinite(idx)) {
-          const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed) {
-            const ts = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, 0);
-            ingestGenMetadataRow(sealedAcc, parsed, ts > 0 ? ts : null);
-          }
-          if (idx > sealedMaxIdx) sealedMaxIdx = idx;
+        if (!bytes || !Number.isFinite(idx)) continue;
+        const parsed = parseGenMetadataBlob(bytes, idx);
+        if (pendingTail) {
+          const prevTs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, 0);
+          ingestGenMetadataRow(sealedAcc, pendingTail.parsed, prevTs > 0 ? prevTs : null);
+          if (pendingTail.idx > sealedMaxIdx) sealedMaxIdx = pendingTail.idx;
+          pendingTail = null;
+        }
+        if (parsed) {
+          pendingTail = { idx, parsed };
         }
       }
 
       const workingAcc = cloneTelemetryAccumulator(sealedAcc);
-      if (tailIndex >= 0) {
-        const lastRow = genRows[tailIndex];
-        const idx = typeof lastRow.idx === 'number' ? lastRow.idx : Number(lastRow.idx);
-        const bytes = toUint8Array(lastRow.data);
-        if (bytes && Number.isFinite(idx)) {
-          const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed) {
-            const ts = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, 0);
-            ingestGenMetadataRow(workingAcc, parsed, ts > 0 ? ts : null);
-          }
-        }
+      if (pendingTail) {
+        const ts = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, 0);
+        ingestGenMetadataRow(workingAcc, pendingTail.parsed, ts > 0 ? ts : null);
       }
 
       let lastUserStepIdx = existing?.lastUserStepIdx ?? -1;
@@ -500,11 +504,11 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     DatabaseSync: DatabaseSyncCtor,
     dbPath: string,
     statInfo: { signature: string; latestMtimeMs: number }
-  ): TimedUsageEntry[] => {
+  ): { entries: TimedUsageEntry[]; fromCache: boolean } => {
     const existing = timedCache.get(dbPath);
     if (existing && existing.signature === statInfo.signature) {
       touchTimedLru(dbPath, existing);
-      return existing.entries;
+      return { entries: existing.entries, fromCache: true };
     }
 
     let db: SqliteDatabaseLike | null = null;
@@ -514,11 +518,8 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
       let sealedStepMaxIdx = existing ? existing.sealedStepMaxIdx : -1;
 
       try {
-        const stepRows = db
-          .prepare('SELECT idx, metadata FROM steps WHERE idx > ? ORDER BY idx ASC')
-          .all(sealedStepMaxIdx);
-        for (let i = 0; i < stepRows.length; i += 1) {
-          const sRow = stepRows[i];
+        const stepStmt = db.prepare('SELECT idx, metadata FROM steps WHERE idx > ? ORDER BY idx ASC');
+        for (const sRow of iterateRows(stepStmt, sealedStepMaxIdx)) {
           const sIdx = typeof sRow.idx === 'number' ? sRow.idx : Number(sRow.idx);
           if (!Number.isFinite(sIdx)) continue;
           const metaBytes = toUint8Array(sRow.metadata);
@@ -538,41 +539,36 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           ? sealedEntries[sealedEntries.length - 1].tsMs
           : statInfo.latestMtimeMs;
 
-      const genRows = db
-        .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
-        .all(sealedGenMaxIdx);
-
-      const tailIndex = genRows.length - 1;
-      for (let i = 0; i < tailIndex; i += 1) {
-        const row = genRows[i];
+      const genStmt = db.prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC');
+      let pendingTail: { idx: number; parsed: ParsedGenMetadataRow } | null = null;
+      for (const row of iterateRows(genStmt, sealedGenMaxIdx)) {
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx);
         const bytes = toUint8Array(row.data);
-        if (bytes && Number.isFinite(idx)) {
-          const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed) {
-            const isDup = Boolean(parsed.dedupKey && sealedSeenKeys.has(parsed.dedupKey));
-            if (!isDup) {
-              if (parsed.dedupKey) sealedSeenKeys.add(parsed.dedupKey);
-              const tsMs = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, lastKnownTs);
-              lastKnownTs = tsMs;
-              sealedEntries.push(buildTimedUsageEntry(parsed, tsMs));
-            }
+        if (!bytes || !Number.isFinite(idx)) continue;
+        const parsed = parseGenMetadataBlob(bytes, idx);
+        if (pendingTail) {
+          const isDup = Boolean(
+            pendingTail.parsed.dedupKey && sealedSeenKeys.has(pendingTail.parsed.dedupKey)
+          );
+          if (!isDup) {
+            if (pendingTail.parsed.dedupKey) sealedSeenKeys.add(pendingTail.parsed.dedupKey);
+            const tsMs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, lastKnownTs);
+            lastKnownTs = tsMs;
+            sealedEntries.push(buildTimedUsageEntry(pendingTail.parsed, tsMs));
           }
-          if (idx > sealedGenMaxIdx) sealedGenMaxIdx = idx;
+          if (pendingTail.idx > sealedGenMaxIdx) sealedGenMaxIdx = pendingTail.idx;
+          pendingTail = null;
+        }
+        if (parsed) {
+          pendingTail = { idx, parsed };
         }
       }
 
       const entries = [...sealedEntries];
-      if (tailIndex >= 0) {
-        const lastRow = genRows[tailIndex];
-        const idx = typeof lastRow.idx === 'number' ? lastRow.idx : Number(lastRow.idx);
-        const bytes = toUint8Array(lastRow.data);
-        if (bytes && Number.isFinite(idx)) {
-          const parsed = parseGenMetadataBlob(bytes, idx);
-          if (parsed && (!parsed.dedupKey || !sealedSeenKeys.has(parsed.dedupKey))) {
-            const tsMs = resolveStepTimestampMs(parsed.maxStepIdx, stepTsMap, lastKnownTs);
-            entries.push(buildTimedUsageEntry(parsed, tsMs));
-          }
+      if (pendingTail) {
+        if (!pendingTail.parsed.dedupKey || !sealedSeenKeys.has(pendingTail.parsed.dedupKey)) {
+          const tsMs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, lastKnownTs);
+          entries.push(buildTimedUsageEntry(pendingTail.parsed, tsMs));
         }
       }
 
@@ -586,9 +582,9 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         sealedEntries,
         entries,
       });
-      return entries;
+      return { entries, fromCache: false };
     } catch {
-      return existing?.entries ?? [];
+      return { entries: existing?.entries ?? [], fromCache: false };
     } finally {
       try {
         db?.close();
@@ -597,6 +593,8 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
       }
     }
   };
+
+  let inFlightQuotaUsage: { key: string; promise: Promise<QuotaUsageReadResult> } | null = null;
 
   const readQuotaUsage = async (
     rawWindows: readonly QuotaUsageQueryWindow[],
@@ -607,72 +605,96 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
       return { ok: false, snapshot: null, error: 'Invalid quota usage windows' };
     }
 
-    const DatabaseSync = await loadDatabaseSync();
-    if (!DatabaseSync) {
-      return { ok: false, snapshot: null, error: 'node:sqlite unavailable' };
+    const reqKey = `${conversationsDir}|${windows.map((w) => `${w.key}:${w.pool}:${w.startMs}:${w.endMs}`).join(',')}`;
+    if (inFlightQuotaUsage && inFlightQuotaUsage.key === reqKey) {
+      return inFlightQuotaUsage.promise;
     }
 
-    const buckets: Record<string, QuotaUsageBucketStats> = {};
-    let minStartMs = Number.POSITIVE_INFINITY;
-    for (const w of windows) {
-      buckets[w.key] = createEmptyQuotaBucketStats();
-      if (w.startMs < minStartMs) minStartMs = w.startMs;
-    }
+    const task = (async (): Promise<QuotaUsageReadResult> => {
+      const DatabaseSync = await loadDatabaseSync();
+      if (!DatabaseSync) {
+        return { ok: false, snapshot: null, error: 'node:sqlite unavailable' };
+      }
 
-    let fileNames: string[];
-    try {
-      fileNames = fs.readdirSync(conversationsDir);
-    } catch {
-      return {
-        ok: true,
-        snapshot: { buckets, scannedDbCount: 0, updatedAtMs: Date.now() },
-      };
-    }
+      const buckets: Record<string, QuotaUsageBucketStats> = {};
+      let minStartMs = Number.POSITIVE_INFINITY;
+      for (const w of windows) {
+        buckets[w.key] = createEmptyQuotaBucketStats();
+        if (w.startMs < minStartMs) minStartMs = w.startMs;
+      }
 
-    let scannedDbCount = 0;
-    for (let i = 0; i < fileNames.length; i += 1) {
-      const name = fileNames[i];
-      if (!name.endsWith('.db')) continue;
-      const baseId = name.slice(0, -3);
-      if (!UUID_RE.test(baseId)) continue;
-      const dbPath = path.join(conversationsDir, name);
-      const statInfo = getFileStatInfo(dbPath);
-      if (!statInfo || statInfo.latestMtimeMs < minStartMs) continue;
+      let fileNames: string[];
+      try {
+        fileNames = fs.readdirSync(conversationsDir);
+      } catch {
+        return {
+          ok: true,
+          snapshot: { buckets, scannedDbCount: 0, updatedAtMs: Date.now() },
+        };
+      }
 
-      scannedDbCount += 1;
-      const entries = loadTimedEntriesForDb(DatabaseSync, dbPath, statInfo);
-      for (let j = 0; j < entries.length; j += 1) {
-        const e = entries[j];
-        if (e.tsMs < minStartMs) continue;
-        for (let k = 0; k < windows.length; k += 1) {
-          const w = windows[k];
-          if (e.tsMs < w.startMs || e.tsMs > w.endMs) continue;
-          if (!doesModelMatchQuotaPool(e.modelId, e.modelLabel, w.pool)) continue;
-          const acc = buckets[w.key];
-          acc.requestCount += 1;
-          acc.totalTokens += e.totalTokens;
-          acc.inputTokens += e.inputTokens;
-          acc.outputTokens += e.outputTokens;
-          acc.cacheReadTokens += e.cacheReadTokens;
-          acc.cacheWriteTokens += e.cacheWriteTokens;
-          if (e.hasCost) {
-            acc.estimatedCostUsd += e.costUsd;
-            acc.costSamples += 1;
-            if (e.costEstimated) acc.costEstimated = true;
-            if (e.longContext) acc.longContextRequests += 1;
+      let scannedDbCount = 0;
+      let openedSinceYield = 0;
+      for (let i = 0; i < fileNames.length; i += 1) {
+        const name = fileNames[i];
+        if (!name.endsWith('.db')) continue;
+        const baseId = name.slice(0, -3);
+        if (!UUID_RE.test(baseId)) continue;
+        const dbPath = path.join(conversationsDir, name);
+        const statInfo = getFileStatInfo(dbPath);
+        if (!statInfo || statInfo.latestMtimeMs < minStartMs) continue;
+
+        scannedDbCount += 1;
+        const { entries, fromCache } = loadTimedEntriesForDb(DatabaseSync, dbPath, statInfo);
+        for (let j = 0; j < entries.length; j += 1) {
+          const e = entries[j];
+          if (e.tsMs < minStartMs) continue;
+          for (let k = 0; k < windows.length; k += 1) {
+            const w = windows[k];
+            if (e.tsMs < w.startMs || e.tsMs > w.endMs) continue;
+            if (!doesModelMatchQuotaPool(e.modelId, e.modelLabel, w.pool)) continue;
+            const acc = buckets[w.key];
+            acc.requestCount += 1;
+            acc.totalTokens += e.totalTokens;
+            acc.inputTokens += e.inputTokens;
+            acc.outputTokens += e.outputTokens;
+            acc.cacheReadTokens += e.cacheReadTokens;
+            acc.cacheWriteTokens += e.cacheWriteTokens;
+            if (e.hasCost) {
+              acc.estimatedCostUsd += e.costUsd;
+              acc.costSamples += 1;
+              if (e.costEstimated) acc.costEstimated = true;
+              if (e.longContext) acc.longContextRequests += 1;
+            }
+          }
+        }
+        if (!fromCache) {
+          openedSinceYield += 1;
+          if (openedSinceYield >= QUOTA_YIELD_EVERY_OPENED_DBS) {
+            openedSinceYield = 0;
+            await yieldEventLoop();
           }
         }
       }
-    }
 
-    return {
-      ok: true,
-      snapshot: {
-        buckets,
-        scannedDbCount,
-        updatedAtMs: Date.now(),
-      },
-    };
+      return {
+        ok: true,
+        snapshot: {
+          buckets,
+          scannedDbCount,
+          updatedAtMs: Date.now(),
+        },
+      };
+    })();
+
+    inFlightQuotaUsage = { key: reqKey, promise: task };
+    try {
+      return await task;
+    } finally {
+      if (inFlightQuotaUsage?.promise === task) {
+        inFlightQuotaUsage = null;
+      }
+    }
   };
 
   return {

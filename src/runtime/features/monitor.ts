@@ -1,4 +1,6 @@
 import type { ThemeConfig } from '../../shared/config.ts';
+import { formatExchangeRate } from '../../shared/currency.ts';
+import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
   formatMonitorCost,
   formatMonitorDuration,
@@ -7,7 +9,6 @@ import {
   getMonitorStrings,
   MONITOR_DEFAULT_PAGE_SIZE,
   MONITOR_RANGES,
-  type MonitorLocale,
   type MonitorOverviewSnapshot,
   type MonitorRange,
   type MonitorRequestRow,
@@ -39,9 +40,15 @@ const MODEL_COLOR_VARS = [
   'var(--agt-mon-m5)',
 ] as const;
 
-const ICON_ACTIVITY_SVG =
+const ICON_LOGS_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">' +
-  '<path d="M479.04-325.92q33.58-1.08 49.27-24.23L689.64-583.84q8.59-12.93-1.95-23.47t-23.49-1.97L430.15-448.31q-23.54,15.69-25.42,48.27t19.42,53.88t54.88,20.23ZM480-780q39.46,0 75.42,7.15t70.12,22.08q12.15,4.85 24.19,17.31t6.15,23.61t-25.42,14.81t-32.31-1.19q-28.08-12.08-57.23-17.92T480-720q-133,0-226.5,93.5T160-400q0,42 11.5,83T204-240H756q23-38 33.5-79T800-404q0-28.31-5.65-58.12t-17.73-57.27q-4.85-12.77-2-24.92t13.46-20.13q9.85-7.25 21.51-4.02t16.5,14.15q17.31,37.69 25.31,74.19T860-405.23q0.62,54.31-12.23,102.65T809.08-208q-7.92,13-22.31,20.5T756-180H204q-16,0-30.19-7.69t-22.88-21.85Q128-249.54 114-296.77T100-400q0-78.38 29.74-147.37t81.19-120.85t120.99-81.82T480-780Zm4.31,295.69Z" />' +
+  '<path d="M210-140q-29 0-49.5-20.5T140-210v-540q0-29 20.5-49.5T210-820h540q29 0 49.5 20.5T820-750v540q0 29-20.5 49.5T750-140H210Zm0-60h540q4 0 7-3t3-7v-540q0-4-3-7t-7-3H210q-4 0-7 3t-3 7v540q0 4 3 7t7 3Z" />' +
+  '<rect x="280" y="-670" width="60" height="60" rx="18" />' +
+  '<rect x="405" y="-670" width="275" height="60" rx="30" />' +
+  '<rect x="280" y="-510" width="60" height="60" rx="18" />' +
+  '<rect x="405" y="-510" width="275" height="60" rx="30" />' +
+  '<rect x="280" y="-350" width="60" height="60" rx="18" />' +
+  '<rect x="405" y="-350" width="195" height="60" rx="30" />' +
   '</svg>';
 
 const ICON_REFRESH_SVG =
@@ -69,8 +76,40 @@ const ICON_CHECK_SVG =
   '<path d="M382-339.38L727.54-684.92q8.92-8.92 20.88-9.12t21.27,9.12T779-663.54t-9.31,21.38l-362.38,363Q396.46-268.31 382-268.31t-25.31-10.85l-167-167q-8.92-8.92-8.81-21.19t9.42-21.58t21.38-9.31t21.38,9.31L382-339.38Z" />' +
   '</svg>';
 
+const ICON_KPI_REQUESTS_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />' +
+  '</svg>';
+
+const ICON_KPI_TOKENS_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 2L2 7l10 5 10-5-10-5z" />' +
+  '<path d="M2 17l10 5 10-5" />' +
+  '<path d="M2 12l10 5 10-5" />' +
+  '</svg>';
+
+const ICON_KPI_SPEED_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />' +
+  '</svg>';
+
+const ICON_KPI_CACHE_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<ellipse cx="12" cy="5" rx="9" ry="3" />' +
+  '<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />' +
+  '<path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />' +
+  '</svg>';
+
+const ICON_KPI_COST_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="9" />' +
+  '<path d="M9.5 9.5c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2-1.1 2-2.5 2-2.5.8-2.5 2 1.1 2 2.5 2 2.5-.8 2.5-2" />' +
+  '<path d="M12 6v1.5M12 16.5V18" />' +
+  '</svg>';
+
 export interface MountMonitorOptions {
   generation?: number;
+  onBeforeOpen?: () => void;
 }
 
 export interface MonitorHandle {
@@ -88,12 +127,6 @@ function escapeHtml(raw: string): string {
     if (ch === '"') return '&quot;';
     return '&#39;';
   });
-}
-
-function resolveLocale(config: ThemeConfig): MonitorLocale {
-  if (config.i18n.enabled) return 'zh';
-  const lang = typeof navigator !== 'undefined' ? navigator.language || '' : '';
-  return /^zh\b/i.test(lang) ? 'zh' : 'en';
 }
 
 function pickModelDotColor(model: string): string {
@@ -139,9 +172,9 @@ function resolveSessionLabel(
 
 function buildSparklineSvg(points: ReadonlyArray<{ tps: number }>): string {
   if (points.length < 2) return '';
-  const width = 420;
-  const height = 52;
-  const padY = 6;
+  const width = 520;
+  const height = 96;
+  const padY = 10;
   let minVal = Infinity;
   let maxVal = -Infinity;
   for (const p of points) {
@@ -160,22 +193,26 @@ function buildSparklineSvg(points: ReadonlyArray<{ tps: number }>): string {
     .slice(1)
     .map(([x, y]) => `L${x},${y}`)
     .join(' ')} L${width},${height} L0,${height} Z`;
-  const last = coords[coords.length - 1];
+  const g1 = Math.round(height * 0.25);
+  const g2 = Math.round(height * 0.55);
+  const g3 = Math.round(height * 0.85);
   return (
     `<svg class="agt-mon-spark-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">` +
     `<defs><linearGradient id="agtMonSparkGrad" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="var(--agt-mon-accent)" stop-opacity="0.22" />` +
-    `<stop offset="100%" stop-color="var(--agt-mon-accent)" stop-opacity="0" />` +
+    `<stop offset="0%" stop-color="var(--agt-mon-accent)" stop-opacity="0.28" />` +
+    `<stop offset="100%" stop-color="var(--agt-mon-accent)" stop-opacity="0.01" />` +
     `</linearGradient></defs>` +
+    `<line class="agt-mon-spark-grid" x1="0" y1="${g1}" x2="${width}" y2="${g1}" />` +
+    `<line class="agt-mon-spark-grid" x1="0" y1="${g2}" x2="${width}" y2="${g2}" />` +
+    `<line class="agt-mon-spark-grid" x1="0" y1="${g3}" x2="${width}" y2="${g3}" />` +
     `<path d="${areaPath}" fill="url(#agtMonSparkGrad)" />` +
-    `<polyline points="${linePts}" fill="none" stroke="var(--agt-mon-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />` +
-    `<circle cx="${last[0]}" cy="${last[1]}" r="2.8" fill="var(--agt-mon-accent)" />` +
+    `<polyline points="${linePts}" fill="none" stroke="var(--agt-mon-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />` +
     `</svg>`
   );
 }
 
 /**
- * Mounts a zero-idle-cost "Usage Monitor" entry below Customizations in the native sidebar,
+ * Mounts a zero-idle-cost "Session Call Logs" entry below Customizations in the native sidebar,
  * opening a full-bleed non-destructive Requests + Overview dashboard inside [data-main-content-body].
  */
 export function mountUsageMonitor(
@@ -183,8 +220,13 @@ export function mountUsageMonitor(
   options?: MountMonitorOptions
 ): MonitorHandle {
   const gen = options?.generation;
-  const locale = resolveLocale(config);
+  const locale = resolveUiLocale(config);
   const strings = getMonitorStrings(locale);
+  const currency = config.currency;
+  const kpiCostSubText =
+    currency.code === 'cny'
+      ? `${strings.kpiCostSub} · 1 USD = ${formatExchangeRate(currency.cnyRate)} CNY`
+      : strings.kpiCostSub;
 
   let disposed = false;
   let isOpen = false;
@@ -208,7 +250,6 @@ export function mountUsageMonitor(
   let hostStore: HostReduxStore | null = null;
 
   let navBtn: HTMLButtonElement | null = null;
-  let navBadge: HTMLSpanElement | null = null;
   let paneEl: HTMLElement | null = null;
   let activeBodyHost: HTMLElement | null = null;
   let activeSidebarHost: HTMLElement | null = null;
@@ -235,15 +276,6 @@ export function mountUsageMonitor(
       navBtn.setAttribute('data-active', String(isOpen));
       if (isOpen) navBtn.setAttribute('aria-current', 'page');
       else navBtn.removeAttribute('aria-current');
-    }
-    if (navBadge) {
-      const drops = requestsSnap?.totalDropCountAll ?? overviewSnap?.summary.dropCount ?? 0;
-      if (drops > 0) {
-        navBadge.textContent = drops > 99 ? '99+' : String(drops);
-        navBadge.hidden = false;
-      } else {
-        navBadge.hidden = true;
-      }
     }
   };
 
@@ -293,13 +325,13 @@ export function mountUsageMonitor(
     btn.id = MONITOR_NAV_BTN_ID;
     btn.type = 'button';
     btn.className = 'agt-mon-nav-btn';
+    btn.setAttribute('data-agt-i18n-ignore', 'true');
     btn.setAttribute('title', strings.navLabel);
     btn.setAttribute('aria-label', strings.navLabel);
     btn.setAttribute('data-active', String(isOpen));
     btn.innerHTML =
-      `<span class="agt-mon-nav-icon">${ICON_ACTIVITY_SVG}</span>` +
-      `<span class="agt-mon-nav-label">${escapeHtml(strings.navLabel)}</span>` +
-      `<span class="agt-mon-nav-badge" hidden></span>`;
+      `<span class="agt-mon-nav-icon">${ICON_LOGS_SVG}</span>` +
+      `<span class="agt-mon-nav-label">${escapeHtml(strings.navLabel)}</span>`;
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -313,7 +345,6 @@ export function mountUsageMonitor(
     navContainer.appendChild(btn);
     syncNavGeometryFromSibling(navContainer, btn);
     navBtn = btn;
-    navBadge = btn.querySelector<HTMLSpanElement>('.agt-mon-nav-badge');
     updateNavVisualState();
   };
 
@@ -321,6 +352,7 @@ export function mountUsageMonitor(
     const pane = document.createElement('section');
     pane.id = MONITOR_PANE_ID;
     pane.className = 'agt-mon-pane';
+    pane.setAttribute('data-agt-i18n-ignore', 'true');
     pane.setAttribute('role', 'region');
     pane.setAttribute('aria-label', strings.pageTitle);
     pane.hidden = true;
@@ -355,14 +387,15 @@ export function mountUsageMonitor(
       `<button type="button" class="agt-mon-ghost-btn" data-mon-action="close" title="${escapeHtml(strings.drawerClose)}" aria-label="${escapeHtml(strings.drawerClose)}">${ICON_CLOSE_SVG}</button>` +
       `</div>` +
       `</header>` +
-      `<div class="agt-mon-card" data-mon-el="requests-card" data-busy="false">` +
+      `<div class="agt-mon-view" data-mon-el="requests-card" data-busy="false">` +
       `<div class="agt-mon-kpi-band agt-mon-kpi-compact" data-mon-el="req-kpi-band"></div>` +
+      `<div class="agt-mon-card agt-mon-table-card">` +
       `<div class="agt-mon-toolbar">` +
       `<div class="agt-mon-filters">` +
       `<div class="agt-mon-ctrl agt-mon-search-wrap">` +
       ICON_SEARCH_SVG +
       `<input type="text" class="agt-mon-search-input" data-mon-el="search-input" placeholder="${escapeHtml(strings.searchPlaceholder)}" autocomplete="off" spellcheck="false" />` +
-      `<button type="button" class="agt-mon-clear-btn" data-mon-action="clear-search" hidden aria-label="Clear">✕</button>` +
+      `<button type="button" class="agt-mon-clear-btn" data-mon-action="clear-search" hidden aria-label="${escapeHtml(strings.clearSearch)}">✕</button>` +
       `</div>` +
       `<div class="agt-mon-dd" data-mon-dd="model">` +
       `<button type="button" class="agt-mon-ctrl agt-mon-dd-btn" data-mon-action="toggle-dd" data-dd-key="model">` +
@@ -425,7 +458,8 @@ export function mountUsageMonitor(
       `</div>` +
       `</div>` +
       `</div>` +
-      `<div class="agt-mon-card" data-mon-el="overview-card" data-busy="false" hidden>` +
+      `</div>` +
+      `<div class="agt-mon-view" data-mon-el="overview-card" data-busy="false" hidden>` +
       `<div class="agt-mon-ov-head">` +
       `<div class="agt-mon-seg" role="group">${ovRangeButtons}</div>` +
       `<span class="agt-mon-ov-hint">${escapeHtml(strings.overviewHint)}</span>` +
@@ -757,7 +791,6 @@ export function mountUsageMonitor(
 
     const snap = requestsSnap;
     updateSessionHeaderText(snap.conversationCount);
-    updateNavVisualState();
     renderDropdownMenus(snap);
 
     if (dropCountEl) dropCountEl.textContent = String(snap.summary.dropCount);
@@ -767,35 +800,73 @@ export function mountUsageMonitor(
       const tpsStr = sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—';
       const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
       const hitStr = hitPct !== null ? `${hitPct.toFixed(1)}%` : '—';
+      const hitState =
+        hitPct === null ? '' : hitPct >= 85 ? 'ok' : hitPct >= 50 ? 'warn' : 'err';
       const hitCls =
-        hitPct === null
-          ? ''
-          : hitPct >= 85
-            ? 'agt-mon-tone-ok'
-            : hitPct >= 50
-              ? 'agt-mon-tone-warn'
-              : 'agt-mon-tone-err';
-      const costStr = formatMonitorCost(sum.totalCostUsd, sum.costEstimated);
+        hitState === 'ok'
+          ? 'agt-mon-tone-ok'
+          : hitState === 'warn'
+            ? 'agt-mon-tone-warn'
+            : hitState === 'err'
+              ? 'agt-mon-tone-err'
+              : '';
+      const hitBarColor =
+        hitState === 'ok'
+          ? 'var(--agt-mon-ok)'
+          : hitState === 'warn'
+            ? 'var(--agt-mon-warn)'
+            : hitState === 'err'
+              ? 'var(--agt-mon-err)'
+              : 'var(--agt-mon-accent)';
+      const costStr = formatMonitorCost(sum.totalCostUsd, sum.costEstimated, currency);
+      const currencyTag = currency.code.toUpperCase();
+      const rangeTag = strings.rangeLabels[requestsRange];
+      const dropPill =
+        sum.dropCount > 0
+          ? `<span class="agt-mon-pill agt-mon-pill-err">${escapeHtml(strings.dropTag)} ${sum.dropCount}</span>`
+          : '';
+      const hitFootHtml =
+        hitPct !== null
+          ? `<div class="agt-mon-kpi-foot">` +
+            `<div class="agt-mon-meter"><div class="agt-mon-meter-fill" style="width:${Math.max(
+              2,
+              Math.min(100, hitPct)
+            ).toFixed(1)}%;background:${hitBarColor}"></div></div>` +
+            `<span class="agt-mon-kpi-sub agt-mon-kpi-sub-inline">${escapeHtml(strings.kpiCacheSub)}</span>` +
+            `</div>`
+          : `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCacheSub)}</div>`;
+
       kpiBand.innerHTML =
         `<div class="agt-mon-kpi">` +
-        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.tabRequests)}</div>` +
+        `<div class="agt-mon-kpi-top">` +
+        `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_REQUESTS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.tabRequests)}</span></span>` +
+        `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(rangeTag)}</span>` +
+        `</div>` +
         `<div class="agt-mon-kpi-val">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
         `<div class="agt-mon-kpi-sub">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
         `</div>` +
         `<div class="agt-mon-kpi">` +
-        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</div>` +
+        `<div class="agt-mon-kpi-top">` +
+        `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_SPEED_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></span>` +
+        `</div>` +
         `<div class="agt-mon-kpi-val">${escapeHtml(tpsStr)}</div>` +
         `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
         `</div>` +
         `<div class="agt-mon-kpi">` +
-        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</div>` +
+        `<div class="agt-mon-kpi-top">` +
+        `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon"${hitState ? ` data-state="${hitState}"` : ''}>${ICON_KPI_CACHE_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></span>` +
+        dropPill +
+        `</div>` +
         `<div class="agt-mon-kpi-val ${hitCls}">${escapeHtml(hitStr)}</div>` +
-        `<div class="agt-mon-kpi-sub">${escapeHtml(strings.dropOnlyLabel)} ${sum.dropCount}</div>` +
+        hitFootHtml +
         `</div>` +
         `<div class="agt-mon-kpi">` +
-        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</div>` +
+        `<div class="agt-mon-kpi-top">` +
+        `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_COST_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></span>` +
+        `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(currencyTag)}</span>` +
+        `</div>` +
         `<div class="agt-mon-kpi-val">${escapeHtml(costStr)}</div>` +
-        `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCostSub)}</div>` +
+        `<div class="agt-mon-kpi-sub" title="${escapeHtml(kpiCostSubText)}">${escapeHtml(kpiCostSubText)}</div>` +
         `</div>`;
     }
 
@@ -880,7 +951,7 @@ export function mountUsageMonitor(
             `</span></td>` +
             `<td class="agt-mon-num">${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
             `<td class="agt-mon-num ${costCls}">${escapeHtml(
-              formatMonitorCost(r.costUsd, r.costEstimated)
+              formatMonitorCost(r.costUsd, r.costEstimated, currency)
             )}</td>` +
             `</tr>`
           );
@@ -910,45 +981,75 @@ export function mountUsageMonitor(
     const snap = overviewSnap;
     const sum = snap.summary;
     updateSessionHeaderText(snap.conversationCount);
-    updateNavVisualState();
 
     const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
+    const hitState =
+      hitPct === null ? '' : hitPct >= 85 ? 'ok' : hitPct >= 50 ? 'warn' : 'err';
     const hitCls =
-      hitPct === null ? '' : hitPct >= 85 ? 'agt-mon-tone-ok' : hitPct >= 50 ? 'agt-mon-tone-warn' : 'agt-mon-tone-err';
+      hitState === 'ok'
+        ? 'agt-mon-tone-ok'
+        : hitState === 'warn'
+          ? 'agt-mon-tone-warn'
+          : hitState === 'err'
+            ? 'agt-mon-tone-err'
+            : '';
+    const hitBarColor =
+      hitState === 'ok'
+        ? 'var(--agt-mon-ok)'
+        : hitState === 'warn'
+          ? 'var(--agt-mon-warn)'
+          : hitState === 'err'
+            ? 'var(--agt-mon-err)'
+            : 'var(--agt-mon-accent)';
     const deltaHtml =
       sum.tokenDeltaPct !== null && sum.tokenDeltaPct !== 0
         ? `<span class="${sum.tokenDeltaPct > 0 ? 'agt-mon-chip-ok' : 'agt-mon-chip-warn'}">${
             sum.tokenDeltaPct > 0 ? '+' : ''
           }${sum.tokenDeltaPct}%</span>`
         : '';
+    const peakPill =
+      sum.peakTps !== null
+        ? `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(`${sum.peakTps.toFixed(0)} tok/s`)}</span>`
+        : '';
+    const currencyTag = currency.code.toUpperCase();
+    const ovHitFootHtml =
+      hitPct !== null
+        ? `<div class="agt-mon-kpi-foot">` +
+          `<div class="agt-mon-meter"><div class="agt-mon-meter-fill" style="width:${Math.max(
+            2,
+            Math.min(100, hitPct)
+          ).toFixed(1)}%;background:${hitBarColor}"></div></div>` +
+          `<span class="agt-mon-kpi-sub agt-mon-kpi-sub-inline">${escapeHtml(strings.kpiCacheSub)}</span>` +
+          `</div>`
+        : `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCacheSub)}</div>`;
 
     const kpiHtml =
       `<div class="agt-mon-kpi-band">` +
       `<div class="agt-mon-kpi">` +
-      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiTokens)}</span>${deltaHtml}</div>` +
+      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_TOKENS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiTokens)}</span></span>${deltaHtml}</div>` +
       `<div class="agt-mon-kpi-val">${escapeHtml(formatMonitorTokens(sum.totalTokens))}</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(
         strings.kpiCallsSub(sum.calls, formatMonitorDuration(sum.activeSec))
       )}</div>` +
       `</div>` +
       `<div class="agt-mon-kpi">` +
-      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></div>` +
+      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon"${hitState ? ` data-state="${hitState}"` : ''}>${ICON_KPI_CACHE_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></span></div>` +
       `<div class="agt-mon-kpi-val ${hitCls}">${hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'}</div>` +
-      `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCacheSub)}</div>` +
+      ovHitFootHtml +
       `</div>` +
       `<div class="agt-mon-kpi">` +
-      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></div>` +
+      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_SPEED_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></span>${peakPill}</div>` +
       `<div class="agt-mon-kpi-val">${
         sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
       `</div>` +
       `<div class="agt-mon-kpi">` +
-      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></div>` +
+      `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_COST_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></span><span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(currencyTag)}</span></div>` +
       `<div class="agt-mon-kpi-val">${escapeHtml(
-        formatMonitorCost(sum.costUsd, sum.costEstimated)
+        formatMonitorCost(sum.costUsd, sum.costEstimated, currency)
       )}</div>` +
-      `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCostSub)}</div>` +
+      `<div class="agt-mon-kpi-sub" title="${escapeHtml(kpiCostSubText)}">${escapeHtml(kpiCostSubText)}</div>` +
       `</div>` +
       `</div>`;
 
@@ -988,7 +1089,7 @@ export function mountUsageMonitor(
                 `<div class="agt-mon-model-meta">` +
                 `<span>${m.sharePct}% · ${escapeHtml(mTps)}</span>` +
                 `<span><strong class="agt-mon-tone-ok">${escapeHtml(mHit)}</strong> · ${escapeHtml(
-                  formatMonitorCost(m.costUsd, m.costEstimated)
+                  formatMonitorCost(m.costUsd, m.costEstimated, currency)
                 )}</span>` +
                 `</div>` +
                 `</div>`
@@ -1006,7 +1107,7 @@ export function mountUsageMonitor(
             strings.dropBannerText(
               snap.worstDrop.count,
               formatMonitorTokens(snap.worstDrop.maxRecomputedInput),
-              formatMonitorCost(snap.worstDrop.maxDropCostUsd, sum.costEstimated)
+              formatMonitorCost(snap.worstDrop.maxDropCostUsd, sum.costEstimated, currency)
             )
           )}</span>` +
           `</div>` +
@@ -1018,6 +1119,7 @@ export function mountUsageMonitor(
       kpiHtml +
       `<div class="agt-mon-ov-grid">` +
       `<div class="agt-mon-ov-col agt-mon-ov-col-left">` +
+      `<div class="agt-mon-card agt-mon-ov-panel">` +
       `<div class="agt-mon-sec-head">` +
       `<span class="agt-mon-sec-title">${escapeHtml(strings.heatmapTitle)}</span>` +
       `<span class="agt-mon-legend"><span>${escapeHtml(strings.heatmapLess)}</span>` +
@@ -1030,15 +1132,18 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-hm-wrap"><div class="agt-mon-hm-grid">${heatmapCells}</div></div>` +
       `<div class="agt-mon-hm-caption" data-mon-el="hm-caption">${escapeHtml(strings.heatmapDefaultCaption)}</div>` +
-      `<div class="agt-mon-tile">` +
+      `</div>` +
+      `<div class="agt-mon-card agt-mon-ov-panel agt-mon-spark-card">` +
       `<div class="agt-mon-sec-head">` +
       `<span class="agt-mon-sec-title">${escapeHtml(strings.sparklineTitle)}</span>` +
       `<span class="agt-mon-ov-hint">${escapeHtml(sparkSummary)}</span>` +
       `</div>` +
-      (sparkSvg || `<div class="agt-mon-ov-hint" style="margin-top:8px">${escapeHtml(strings.sparklineEmpty)}</div>`) +
+      `<div class="agt-mon-chart-well">` +
+      (sparkSvg || `<div class="agt-mon-ov-hint agt-mon-chart-empty">${escapeHtml(strings.sparklineEmpty)}</div>`) +
       `</div>` +
       `</div>` +
-      `<div class="agt-mon-ov-col">` +
+      `</div>` +
+      `<div class="agt-mon-card agt-mon-ov-panel">` +
       `<div class="agt-mon-sec-head">` +
       `<span class="agt-mon-sec-title">${escapeHtml(strings.modelsTitle)}</span>` +
       `<span class="agt-mon-ov-hint">${escapeHtml(strings.modelsMeta)}</span>` +
@@ -1105,7 +1210,7 @@ export function mountUsageMonitor(
       `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.drawerCost)}</div>` +
       `<div class="agt-mon-drawer-val ${
         row.costUsd !== null && row.costUsd >= 0.5 ? 'agt-mon-tone-warn' : ''
-      }">${escapeHtml(formatMonitorCost(row.costUsd, row.costEstimated))}</div>` +
+      }">${escapeHtml(formatMonitorCost(row.costUsd, row.costEstimated, currency))}</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(
         strings.drawerPromptTotal(formatMonitorTokens(totalPrompt))
       )}</div>` +
@@ -1296,6 +1401,7 @@ export function mountUsageMonitor(
 
   const openMonitor = (): void => {
     if (isStale()) return;
+    options?.onBeforeOpen?.();
     const bodyHost = findMainBodyHost();
     if (!bodyHost) return;
 
@@ -1437,7 +1543,6 @@ export function mountUsageMonitor(
     window.removeEventListener('hashchange', onHistoryNavigate);
     navBtn?.remove();
     navBtn = null;
-    navBadge = null;
     paneEl?.remove();
     paneEl = null;
     requestsSnap = null;

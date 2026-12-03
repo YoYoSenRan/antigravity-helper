@@ -1,8 +1,8 @@
-export const APP_ID = 'antigravity-theme';
-export const APP_DISPLAY_NAME = 'Antigravity Theme';
+export const APP_ID = 'antigravity-helper';
+export const APP_DISPLAY_NAME = 'Antigravity Helper';
 export const MIN_NODE_VERSION = '22.13.0';
 export const GITHUB_OWNER = 'YoYoSenRan';
-export const GITHUB_REPO = 'antigravity-theme';
+export const GITHUB_REPO = 'antigravity-helper';
 
 export const APP_BUNDLE_FILES = [
   'cli.mjs',
@@ -61,7 +61,7 @@ export function deriveAppIdentity(options?: {
   const githubOwner = (options?.githubOwner || GITHUB_OWNER).trim();
   const githubRepo = (options?.githubRepo || GITHUB_REPO).trim();
   const minNodeVersion = (options?.minNodeVersion || MIN_NODE_VERSION).trim();
-  const pascalName = toPascalCase(appId) || 'AntigravityTheme';
+  const pascalName = toPascalCase(appId) || 'AntigravityHelper';
   const repoUrl = `https://github.com/${githubOwner}/${githubRepo}`;
 
   return {

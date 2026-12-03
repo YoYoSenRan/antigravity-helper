@@ -39,7 +39,7 @@ function createFakeBundleDir(dir: string, version: string, marker: string): AppM
   for (const name of APP_BUNDLE_FILES) {
     fs.writeFileSync(path.join(dir, name), `// ${name} v${version} ${marker}\n`, 'utf8');
   }
-  const manifest = buildManifestFromDir(dir, { name: 'antigravity-theme', version });
+  const manifest = buildManifestFromDir(dir, { name: 'antigravity-helper', version });
   writeManifest(dir, manifest);
   return manifest;
 }
@@ -57,7 +57,7 @@ function makeFakePayload(version: string, marker: string): {
   }
   return {
     manifest: {
-      name: 'antigravity-theme',
+      name: 'antigravity-helper',
       version,
       minNodeVersion: '22.13.0',
       files,
@@ -69,7 +69,7 @@ function makeFakePayload(version: string, marker: string): {
 test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on tampered assets', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-updater-test-'));
   try {
-    const baseDir = path.join(root, '.antigravity-theme');
+    const baseDir = path.join(root, '.antigravity-helper');
     const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
 
     const srcV1 = path.join(root, 'src-v1');
@@ -77,8 +77,10 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
     deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
 
     const v2 = makeFakePayload('0.2.0', 'v2-good');
+    const fetchedUrls: string[] = [];
     const mockFetchOk: FetchLike = async (input) => {
       const url = String(input);
+      fetchedUrls.push(url);
       if (url.endsWith('/manifest.json')) {
         return {
           ok: true,
@@ -111,6 +113,12 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
     assert.equal(updated.backupCreated, true);
     assert.equal(readManifest(paths.runtimeDir)?.version, '0.2.0');
     assert.equal(readManifest(paths.backupDir)?.version, '0.1.0');
+    // Assets must be pinned to the manifest's exact version tag to prevent /latest/ race drift.
+    const assetUrls = fetchedUrls.filter((u) => !u.endsWith('/manifest.json'));
+    assert.equal(assetUrls.length, APP_BUNDLE_FILES.length);
+    for (const u of assetUrls) {
+      assert.match(u, /\/releases\/download\/v0\.2\.0\//);
+    }
 
     const noop = await applyReleaseUpdate({
       paths,
@@ -254,7 +262,7 @@ test('toUpdateStatusSnapshot reconciles stale persisted cache after external CLI
 test('createUpdateCoordinator dedupes concurrent checks, persists dismiss per version, and reconciles apply/rollback', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-coord-test-'));
   try {
-    const baseDir = path.join(root, '.antigravity-theme');
+    const baseDir = path.join(root, '.antigravity-helper');
     const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
 
     const srcV1 = path.join(root, 'src-v1');
@@ -337,6 +345,55 @@ test('createUpdateCoordinator dedupes concurrent checks, persists dismiss per ve
       dismissedVersion: null,
     });
     assert.equal(readUpdateState(paths.updateStateFile)?.currentVersion, '0.5.0');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createUpdateCoordinator avoids infinite polling when update-state.json is unwritable', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-coord-unwritable-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-helper');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.3.0', 'v3');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    // Block updateStateFile by creating a directory at its exact path so renameSync fails.
+    fs.mkdirSync(paths.updateStateFile, { recursive: true });
+
+    let fetchCalls = 0;
+    const mockFetch: FetchLike = async () => {
+      fetchCalls += 1;
+      const release = makeFakePayload('0.4.0', 'unwritable');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => release.manifest,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { checkInterval: '6h' } });
+    const coord = createUpdateCoordinator({
+      getConfig: () => cfg,
+      getPaths: () => paths,
+      fetchImpl: mockFetch,
+    });
+
+    try {
+      await coord.checkNow();
+      assert.equal(fetchCalls, 1);
+      // Starting background scheduling must use in-memory lastCheckedAt instead of looping at 0ms.
+      coord.start();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(fetchCalls, 1);
+      // No leftover .tmp file should remain after failed writeUpdateState.
+      assert.equal(fs.existsSync(`${paths.updateStateFile}.tmp`), false);
+    } finally {
+      coord.stop();
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

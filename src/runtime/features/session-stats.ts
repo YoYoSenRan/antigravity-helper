@@ -1,5 +1,11 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import { formatTps, formatDurationSec } from '../../shared/context.ts';
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  formatExchangeRate,
+  formatRatePerMCurrency,
+  type CurrencyDisplayLike,
+} from '../../shared/currency.ts';
 import { formatElapsedClock } from '../../shared/sidebar.ts';
 import {
   buildTelemetryFromMemorySteps,
@@ -427,28 +433,27 @@ function buildStatusBadge(
   };
 }
 
-function formatRatePerM(usdPerM: number): string {
-  const s = Number.isInteger(usdPerM) ? String(usdPerM) : usdPerM.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-  return `$${s}`;
-}
-
-export function buildCostTileTooltip(snap: ConversationTelemetrySnapshot, isZh: boolean): string {
+export function buildCostTileTooltip(
+  snap: ConversationTelemetrySnapshot,
+  isZh: boolean,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+): string {
   const labels = isZh ? ZH_LABELS : EN_LABELS;
   const pricing = resolveModelPricing(snap.modelId, snap.modelLabel);
   const parts: string[] = [];
 
   if (pricing) {
     const baseRates = isZh
-      ? `参考单价（每百万 Token）：入 ${formatRatePerM(pricing.inputPerM)} / 出 ${formatRatePerM(pricing.outputPerM)} / 缓存 ${formatRatePerM(pricing.cacheReadPerM)}`
-      : `Ref rates (per 1M): In ${formatRatePerM(pricing.inputPerM)} / Out ${formatRatePerM(pricing.outputPerM)} / Cache ${formatRatePerM(pricing.cacheReadPerM)}`;
+      ? `参考单价（每百万 Token）：入 ${formatRatePerMCurrency(pricing.inputPerM, currency)} / 出 ${formatRatePerMCurrency(pricing.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`
+      : `Ref rates (per 1M): In ${formatRatePerMCurrency(pricing.inputPerM, currency)} / Out ${formatRatePerMCurrency(pricing.outputPerM, currency)} / Cache ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`;
     parts.push(baseRates);
 
     if (pricing.longContext) {
       const lc = pricing.longContext;
       const thK = Math.round(lc.thresholdTokens / 1000);
       const lcRates = isZh
-        ? `入 ${formatRatePerM(lc.inputPerM)} / 出 ${formatRatePerM(lc.outputPerM)} / 缓存 ${formatRatePerM(lc.cacheReadPerM)}`
-        : `In ${formatRatePerM(lc.inputPerM)} / Out ${formatRatePerM(lc.outputPerM)} / Cache ${formatRatePerM(lc.cacheReadPerM)}`;
+        ? `入 ${formatRatePerMCurrency(lc.inputPerM, currency)} / 出 ${formatRatePerMCurrency(lc.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`
+        : `In ${formatRatePerMCurrency(lc.inputPerM, currency)} / Out ${formatRatePerMCurrency(lc.outputPerM, currency)} / Cache ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`;
       if (snap.longContextRequests > 0) {
         parts.push(
           isZh
@@ -465,6 +470,11 @@ export function buildCostTileTooltip(snap: ConversationTelemetrySnapshot, isZh: 
     }
   }
 
+  if (currency.code === 'cny') {
+    const rateText = formatExchangeRate(currency.cnyRate);
+    parts.push(isZh ? `按 1 USD = ${rateText} CNY 换算` : `Converted at 1 USD = ${rateText} CNY`);
+  }
+
   if (snap.source === 'memory') {
     parts.push(labels.memorySliceHint);
   }
@@ -476,7 +486,8 @@ function buildGridHtml(
   snap: ConversationTelemetrySnapshot,
   labels: UiLabels,
   compact: boolean,
-  isZh: boolean
+  isZh: boolean,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
 ): string {
   const totalTok = formatTelemetryTokens(snap.totalTokens);
   const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)} · ${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
@@ -493,7 +504,7 @@ function buildGridHtml(
   }
   const cacheSub = cacheSubParts.join(' · ');
 
-  const rawCost = formatCostUsd(snap.estimatedCostUsd);
+  const rawCost = formatCostUsd(snap.estimatedCostUsd, currency);
   const costVal = rawCost !== '--' && snap.costEstimated ? `≈ ${rawCost}` : rawCost;
   const reqBase = `${snap.requestCount} ${labels.requestsSuffix}`;
   const costSub =
@@ -534,7 +545,7 @@ function buildGridHtml(
 
   const gridClass = compact ? 'agt-stats-grid agt-stats-grid-compact' : 'agt-stats-grid';
   const costTitleAttr =
-    rawCost !== '--' ? ` title="${escHtml(buildCostTileTooltip(snap, isZh))}"` : '';
+    rawCost !== '--' ? ` title="${escHtml(buildCostTileTooltip(snap, isZh, currency))}"` : '';
 
   return (
     `<div class="${gridClass}">` +
@@ -958,7 +969,7 @@ export function mountSessionStats(
   };
 
   const requestTelemetry = (cascadeId: string, live: LiveConversationStatus): void => {
-    if (isStale() || !cascadeId) return;
+    if (isStale() || !cascadeId || document.hidden) return;
     const nowMs = Date.now();
     const existing = cache.get(cascadeId);
     const canCallRpc = isDaemonRpcAvailable() && nowMs >= rpcUnsupportedUntilMs;
@@ -1029,10 +1040,11 @@ export function mountSessionStats(
       })
       .then(({ snap, ok }) => {
         if (isStale()) return null;
+        const latestLive = getLiveStatus(cascadeId);
         entry.inFlight = null;
         entry.fetchedAtMs = Date.now();
-        entry.stepCount = live.stepCount;
-        entry.lastModifiedMs = live.lastModifiedMs;
+        entry.stepCount = latestLive.stepCount;
+        entry.lastModifiedMs = latestLive.lastModifiedMs;
         entry.viaRpc = true;
         const hasMetrics = Boolean(snap && snap.requestCount > 0);
         entry.lastFetchOk = ok && hasMetrics;
@@ -1199,7 +1211,7 @@ export function mountSessionStats(
         const durationHtml = buildDurationStripHtml(snap, isZh);
         const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
         bodyEl.innerHTML =
-          buildGridHtml(snap, labels, false, isZh) + sparkHtml + durationHtml + metaHtml;
+          buildGridHtml(snap, labels, false, isZh, config.currency) + sparkHtml + durationHtml + metaHtml;
       } else {
         if (bodyEl.title !== '') {
           bodyEl.title = '';
@@ -1298,7 +1310,7 @@ export function mountSessionStats(
     }
 
     if (snap && snap.requestCount > 0) {
-      parts.push(buildGridHtml(snap, labels, true, isZh));
+      parts.push(buildGridHtml(snap, labels, true, isZh, config.currency));
 
       const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'hover' });
       if (metaHtml) {
@@ -1634,6 +1646,10 @@ export function mountSessionStats(
       scheduleHoverPopupViewportFit(existing);
       return;
     }
+    if (existing) {
+      teardownHoverPopupBinding(existing, false);
+      hoverPopups.delete(popupEl);
+    }
 
     const staleSection = popupEl.querySelector<HTMLDivElement>(HOVER_STATS_SELECTOR);
     const sectionEl = staleSection ?? document.createElement('div');
@@ -1765,16 +1781,35 @@ export function mountSessionStats(
     return true;
   };
 
+  let hoverWarmTimer: number | null = null;
+  const clearHoverWarmTimer = () => {
+    if (hoverWarmTimer !== null) {
+      window.clearTimeout(hoverWarmTimer);
+      hoverWarmTimer = null;
+    }
+  };
+
   const onPointerOver = (ev: Event) => {
-    if (!enableHover || isStale()) return;
+    if (!enableHover || isStale() || document.hidden) return;
     const target = ev.target;
     if (!(target instanceof Element)) return;
     const row = target.closest<HTMLElement>(SELECTORS.sidebarRow);
     const cid = row?.getAttribute('data-cascade-id')?.trim().toLowerCase();
-    if (cid && cid !== lastHoveredSidebarCid) {
+    if (!cid) {
+      clearHoverWarmTimer();
+      lastHoveredSidebarCid = '';
+      return;
+    }
+    if (cid !== lastHoveredSidebarCid) {
       lastHoveredSidebarCid = cid;
-      // Pre-warm cache while hover delay (~300ms) counts down so popup renders instantaneously.
-      requestTelemetry(cid, getLiveStatus(cid));
+      clearHoverWarmTimer();
+      // Debounce hover pre-warm (150ms) so fast pointer sweeps across sidebar rows never burst RPCs.
+      hoverWarmTimer = window.setTimeout(() => {
+        hoverWarmTimer = null;
+        if (!isStale() && !document.hidden && lastHoveredSidebarCid === cid) {
+          requestTelemetry(cid, getLiveStatus(cid));
+        }
+      }, 150);
     }
   };
 
@@ -1854,6 +1889,7 @@ export function mountSessionStats(
     if (overviewEnabled || enableHover) return;
     stopDiscoverTimer();
     stopTickTimer();
+    clearHoverWarmTimer();
     cancelSyncRaf();
     if (bodyObserver) {
       bodyObserver.disconnect();
@@ -1881,6 +1917,7 @@ export function mountSessionStats(
       dispose();
       return;
     }
+    if (document.hidden) return;
     if (!overviewEnabled && !enableHover) {
       stopIdleWatchersIfInactive();
       return;
@@ -1891,7 +1928,9 @@ export function mountSessionStats(
     if (overviewEnabled) {
       scanOverviewPanels();
     }
-    scheduleFullSync();
+    if (overviewPanels.size > 0 || hoverPopups.size > 0) {
+      scheduleFullSync();
+    }
     if (hasStore && (!overviewEnabled || overviewPanels.size > 0)) {
       stopDiscoverTimer();
     }
@@ -1925,6 +1964,7 @@ export function mountSessionStats(
     overviewEnabled = false;
     stopDiscoverTimer();
     stopTickTimer();
+    clearHoverWarmTimer();
     cancelSyncRaf();
 
     if (bodyObserver) {

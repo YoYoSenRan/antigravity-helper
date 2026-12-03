@@ -1,3 +1,5 @@
+import type { UiLocale } from './i18n.ts';
+
 export type QuotaWindow = '5h' | 'weekly';
 export type QuotaLevel = 'ok' | 'warn' | 'low' | 'disabled';
 export type QuotaPaceStatus = 'idle' | 'ok' | 'tight' | 'exhaust';
@@ -505,19 +507,21 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
   };
 }
 
-const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const WEEKDAY_LABELS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const WEEKDAY_LABELS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
 /**
- * Formats a reset timestamp into a concise local clock string (HH:MM today, or 周X HH:MM).
+ * Formats a reset timestamp into a concise local clock string (HH:MM today, or localized weekday + HH:MM).
  */
 export function formatQuotaResetClock(
   resetMs: number | null,
   remainingFraction: number,
-  nowMs: number
+  nowMs: number,
+  locale: UiLocale = 'en'
 ): string {
   if (resetMs === null || remainingFraction >= 1) return '';
   const target = new Date(resetMs);
@@ -529,7 +533,8 @@ export function formatQuotaResetClock(
     target.getMonth() === now.getMonth() &&
     target.getDate() === now.getDate();
   if (sameDay) return hhmm;
-  const weekday = WEEKDAY_LABELS[target.getDay()] ?? '';
+  const labels = locale === 'zh' ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN;
+  const weekday = labels[target.getDay()] ?? '';
   return weekday ? `${weekday} ${hhmm}` : hhmm;
 }
 

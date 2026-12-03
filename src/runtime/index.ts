@@ -5,16 +5,17 @@ import type { WallpaperMeta } from '../shared/wallpaper.ts';
 import { mountHomePanel } from './features/home.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
-import { mountUsageMonitor } from './features/monitor.ts';
+import { mountUsageMonitor, type MonitorHandle } from './features/monitor.ts';
+import { mountAppPerf, mountPerfRelief, type AppPerfHandle } from './features/perf.ts';
 import { mountOverviewMenu } from './features/overview-menu.ts';
 import { mountPet } from './features/pet.ts';
 import { mountOverviewProgress } from './features/progress.ts';
 import { mountSessionStats } from './features/session-stats.ts';
 import { mountSettings } from './features/settings.ts';
-import { mountSidebar, type SidebarHandle } from './features/sidebar.ts';
+import { mountProjectMask, mountSidebar, type SidebarHandle } from './features/sidebar.ts';
 import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
-import { mountWallpaper } from './features/wallpaper.ts';
+import { clearWallpaperBlobCache, mountWallpaper } from './features/wallpaper.ts';
 import { mountRpc } from './host/rpc.ts';
 import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
 
@@ -49,7 +50,10 @@ function main(): void {
   if (!boot) return;
 
   const config = normalizeConfig(boot.config);
-  if (!config.enabled) return;
+  if (!config.enabled) {
+    clearWallpaperBlobCache();
+    return;
+  }
 
   const cleanups: Array<() => void> = [];
   const runCleanups = () => {
@@ -66,10 +70,19 @@ function main(): void {
     }
   };
 
+  const safeMount = <T>(fn: () => T): T | null => {
+    try {
+      return fn();
+    } catch {
+      // Isolate individual feature failures so Settings and other modules stay functional.
+      return null;
+    }
+  };
+
   // Register cleanup immediately so partial failures never orphan earlier modules.
   globalThis.__AGT_CLEANUP__ = runCleanups;
   const initialWallpaperMedia = boot.wallpaperMedia ?? null;
-  cleanups.push(
+  const rpcDispose = safeMount(() =>
     mountRpc(
       boot.updateStatus ?? null,
       {
@@ -79,76 +92,120 @@ function main(): void {
       boot.rpcAvailable
     )
   );
+  if (rpcDispose) cleanups.push(rpcDispose);
 
-  cleanups.push(mountTheme(config, boot.cssText || ''));
-  const wallpaperHandle = mountWallpaper(config, {
-    generation: gen,
-    initialMedia: initialWallpaperMedia,
-  });
-  cleanups.push(wallpaperHandle.dispose);
-  const petHandle = mountPet(config, { generation: gen });
-  cleanups.push(petHandle.dispose);
+  const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
+  if (themeDispose) cleanups.push(themeDispose);
+
+  const wallpaperHandle = safeMount(() =>
+    mountWallpaper(config, {
+      generation: gen,
+      initialMedia: initialWallpaperMedia,
+    })
+  );
+  if (wallpaperHandle) cleanups.push(wallpaperHandle.dispose);
+
+  const petHandle = safeMount(() => mountPet(config, { generation: gen }));
+  if (petHandle) cleanups.push(petHandle.dispose);
+
   if (config.i18n.enabled) {
-    cleanups.push(mountI18n({ overrides: boot.i18nOverrides }));
+    const i18nDispose = safeMount(() => mountI18n({ overrides: boot.i18nOverrides }));
+    if (i18nDispose) cleanups.push(i18nDispose);
   }
-  cleanups.push(mountSettings(config, { generation: gen, wallpaper: wallpaperHandle, pet: petHandle }));
+
+  const settingsDispose = safeMount(() =>
+    mountSettings(config, { generation: gen, wallpaper: wallpaperHandle, pet: petHandle })
+  );
+  if (settingsDispose) cleanups.push(settingsDispose);
+
   let toolbarHandle: ToolbarHandle | null = null;
   if (
     config.toolbar.enabled &&
     (config.toolbar.context || config.toolbar.quota || config.toolbar.actions)
   ) {
-    toolbarHandle = mountToolbar(config, gen);
-    cleanups.push(toolbarHandle.dispose);
+    toolbarHandle = safeMount(() => mountToolbar(config, gen));
+    if (toolbarHandle) cleanups.push(toolbarHandle.dispose);
   }
   if (config.menu.enabled) {
-    cleanups.push(
+    const menuDispose = safeMount(() =>
       mountMenu(config, {
         generation: gen,
         onBeforeOpen: () => toolbarHandle?.closeCard(),
       })
     );
+    if (menuDispose) cleanups.push(menuDispose);
   }
+  const maskDispose = safeMount(() => mountProjectMask(config.sidebar.maskProjectNames));
+  if (maskDispose) cleanups.push(maskDispose);
+  const perfReliefDispose = safeMount(() => mountPerfRelief(config.perf.reduceVisualEffects));
+  if (perfReliefDispose) cleanups.push(perfReliefDispose);
+
   let sidebarHandle: SidebarHandle | null = null;
   if (config.sidebar.enabled) {
-    sidebarHandle = mountSidebar(config, { generation: gen });
-    cleanups.push(sidebarHandle.dispose);
+    sidebarHandle = safeMount(() => mountSidebar(config, { generation: gen }));
+    if (sidebarHandle) cleanups.push(sidebarHandle.dispose);
   }
-  const sessionStatsHandle = mountSessionStats(config, {
-    generation: gen,
-    getSidebarTiming: sidebarHandle?.getTiming,
-  });
-  cleanups.push(sessionStatsHandle.dispose);
-
-  const overviewProgressHandle = mountOverviewProgress(config, {
-    generation: gen,
-    i18nOverrides: boot.i18nOverrides,
-  });
-  cleanups.push(overviewProgressHandle.dispose);
-
-  cleanups.push(mountOverviewSubagents(config, { generation: gen }));
-
-  cleanups.push(
-    mountOverviewMenu(config, {
+  const sessionStatsHandle = safeMount(() =>
+    mountSessionStats(config, {
       generation: gen,
-      getSectionEnabled: (key) =>
-        key === 'progress'
-          ? overviewProgressHandle.isEnabled()
-          : sessionStatsHandle.isOverviewEnabled(),
-      onToggleSection: (key, enabled) => {
-        if (key === 'progress') {
-          overviewProgressHandle.setEnabled(enabled);
-        } else {
-          sessionStatsHandle.setOverviewEnabled(enabled);
-        }
-      },
+      getSidebarTiming: sidebarHandle?.getTiming,
     })
   );
-  if (config.home.enabled) {
-    cleanups.push(mountHomePanel(config, { generation: gen }));
+  if (sessionStatsHandle) cleanups.push(sessionStatsHandle.dispose);
+
+  const overviewProgressHandle = safeMount(() =>
+    mountOverviewProgress(config, {
+      generation: gen,
+      i18nOverrides: boot.i18nOverrides,
+    })
+  );
+  if (overviewProgressHandle) cleanups.push(overviewProgressHandle.dispose);
+
+  const subagentsDispose = safeMount(() => mountOverviewSubagents(config, { generation: gen }));
+  if (subagentsDispose) cleanups.push(subagentsDispose);
+
+  if (overviewProgressHandle || sessionStatsHandle) {
+    const overviewMenuDispose = safeMount(() =>
+      mountOverviewMenu(config, {
+        generation: gen,
+        getSectionEnabled: (key) =>
+          key === 'progress'
+            ? (overviewProgressHandle?.isEnabled() ?? false)
+            : (sessionStatsHandle?.isOverviewEnabled() ?? false),
+        onToggleSection: (key, enabled) => {
+          if (key === 'progress') {
+            overviewProgressHandle?.setEnabled(enabled);
+          } else {
+            sessionStatsHandle?.setOverviewEnabled(enabled);
+          }
+        },
+      })
+    );
+    if (overviewMenuDispose) cleanups.push(overviewMenuDispose);
   }
+  if (config.home.enabled) {
+    const homeDispose = safeMount(() => mountHomePanel(config, { generation: gen }));
+    if (homeDispose) cleanups.push(homeDispose);
+  }
+  let monitorHandle: MonitorHandle | null = null;
+  let perfHandle: AppPerfHandle | null = null;
   if (config.monitor.enabled) {
-    const monitorHandle = mountUsageMonitor(config, { generation: gen });
-    cleanups.push(monitorHandle.dispose);
+    monitorHandle = safeMount(() =>
+      mountUsageMonitor(config, {
+        generation: gen,
+        onBeforeOpen: () => perfHandle?.close(),
+      })
+    );
+    if (monitorHandle) cleanups.push(monitorHandle.dispose);
+  }
+  if (config.perf.enabled) {
+    perfHandle = safeMount(() =>
+      mountAppPerf(config, {
+        generation: gen,
+        onBeforeOpen: () => monitorHandle?.close(),
+      })
+    );
+    if (perfHandle) cleanups.push(perfHandle.dispose);
   }
 }
 

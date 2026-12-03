@@ -3,6 +3,7 @@ import {
   parseSessionPerfSnapshot,
   type ContextSnapshot,
 } from '../../shared/context.ts';
+import type { UiLocale } from '../../shared/i18n.ts';
 import { cleanModelLabel } from '../../shared/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,21 +171,56 @@ function getReactFiber(el: Element): ReactFiberNode | null {
   return node && typeof node === 'object' ? (node as ReactFiberNode) : null;
 }
 
+function collectBodySample(limit = 300): Element[] {
+  const out: Element[] = [];
+  if (!document.body) return out;
+  if (typeof document.createTreeWalker === 'function') {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+    while (out.length < limit && walker.nextNode()) {
+      out.push(walker.currentNode as Element);
+    }
+    return out;
+  }
+  const els = document.querySelectorAll('body *');
+  const max = Math.min(els.length, limit);
+  for (let i = 0; i < max; i++) {
+    const el = els[i];
+    if (el) out.push(el);
+  }
+  return out;
+}
+
 function findHostCore(): HostCore | null {
   try {
-    const els = document.querySelectorAll('body *');
-    const limit = Math.min(els.length, 300);
-    for (let n = 0; n < limit; n++) {
-      const el = els[n];
-      if (!el) continue;
-      let fiber = getReactFiber(el);
-      for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-        const core = fiber.memoizedProps?.value?.core;
-        if (core && typeof core === 'object') {
-          return core;
+    const priority: Element[] = [];
+    for (const sel of [
+      SELECTORS.conversationView,
+      SELECTORS.sidebarRow,
+      SELECTORS.sidebarList,
+      SELECTORS.composerBox,
+    ]) {
+      const hit = document.querySelector(sel);
+      if (hit) priority.push(hit);
+    }
+
+    const scanList = (els: readonly Element[]): HostCore | null => {
+      for (let n = 0; n < els.length; n++) {
+        const el = els[n];
+        if (!el) continue;
+        let fiber = getReactFiber(el);
+        for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
+          const core = fiber.memoizedProps?.value?.core;
+          if (core && typeof core === 'object') {
+            return core;
+          }
         }
       }
-    }
+      return null;
+    };
+
+    const fastHit = scanList(priority);
+    if (fastHit) return fastHit;
+    return scanList(collectBodySample(300));
   } catch {
     // Host DOM may still be mounting during startup.
   }
@@ -521,20 +557,14 @@ function isHostReduxStore(value: unknown): value is HostReduxStore {
  */
 export function findHostReduxStore(anchor?: Element | null): HostReduxStore | null {
   try {
-    const roots: Element[] = [];
-    if (anchor) roots.push(anchor);
+    const priority: Element[] = [];
+    if (anchor) priority.push(anchor);
     const row = document.querySelector(SELECTORS.sidebarRow);
-    if (row && row !== anchor) roots.push(row);
+    if (row && row !== anchor) priority.push(row);
     const list = document.querySelector(SELECTORS.sidebarList);
-    if (list && list !== anchor) roots.push(list);
+    if (list && list !== anchor) priority.push(list);
     const conv = document.querySelector(SELECTORS.conversationView);
-    if (conv && conv !== anchor) roots.push(conv);
-    const bodyEls = document.querySelectorAll('body *');
-    const limit = Math.min(bodyEls.length, 300);
-    for (let i = 0; i < limit; i++) {
-      const el = bodyEls[i];
-      if (el) roots.push(el);
-    }
+    if (conv && conv !== anchor) priority.push(conv);
 
     const seen = new Set<unknown>();
     const checkCandidate = (val: unknown): HostReduxStore | null => {
@@ -549,23 +579,30 @@ export function findHostReduxStore(anchor?: Element | null): HostReduxStore | nu
       return null;
     };
 
-    for (const el of roots) {
-      let fiber = getReactFiber(el);
-      for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-        const propHit = checkCandidate(fiber.memoizedProps?.value);
-        if (propHit) return propHit;
+    const scanList = (els: readonly Element[]): HostReduxStore | null => {
+      for (const el of els) {
+        let fiber = getReactFiber(el);
+        for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
+          const propHit = checkCandidate(fiber.memoizedProps?.value);
+          if (propHit) return propHit;
 
-        let dep = fiber.dependencies?.firstContext as
-          | { memoizedValue?: unknown; next?: unknown }
-          | null
-          | undefined;
-        for (let d = 0; dep && d < 20; d++) {
-          const depHit = checkCandidate(dep.memoizedValue);
-          if (depHit) return depHit;
-          dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+          let dep = fiber.dependencies?.firstContext as
+            | { memoizedValue?: unknown; next?: unknown }
+            | null
+            | undefined;
+          for (let d = 0; dep && d < 20; d++) {
+            const depHit = checkCandidate(dep.memoizedValue);
+            if (depHit) return depHit;
+            dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+          }
         }
       }
-    }
+      return null;
+    };
+
+    const fastHit = scanList(priority);
+    if (fastHit) return fastHit;
+    return scanList(collectBodySample(300));
   } catch {
     // Host DOM may still be mounting during startup.
   }
@@ -654,16 +691,10 @@ export function getOverviewConversationId(panelEl?: Element | null): string | nu
  */
 export function findAgentStateManager(composerBox?: HTMLElement | null): AgentStateManager | null {
   try {
-    const roots: Element[] = [];
-    if (composerBox) roots.push(composerBox);
+    const priority: Element[] = [];
+    if (composerBox) priority.push(composerBox);
     const conv = document.querySelector(SELECTORS.conversationView);
-    if (conv && conv !== composerBox) roots.push(conv);
-    const bodyEls = document.querySelectorAll('body *');
-    const limit = Math.min(bodyEls.length, 300);
-    for (let i = 0; i < limit; i++) {
-      const el = bodyEls[i];
-      if (el) roots.push(el);
-    }
+    if (conv && conv !== composerBox) priority.push(conv);
 
     const seen = new Set<unknown>();
     const checkCandidate = (val: unknown): AgentStateManager | null => {
@@ -676,23 +707,30 @@ export function findAgentStateManager(composerBox?: HTMLElement | null): AgentSt
       return null;
     };
 
-    for (const el of roots) {
-      let fiber = getReactFiber(el);
-      for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-        const hit = checkCandidate(fiber.memoizedProps?.value);
-        if (hit) return hit;
+    const scanList = (els: readonly Element[]): AgentStateManager | null => {
+      for (const el of els) {
+        let fiber = getReactFiber(el);
+        for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
+          const hit = checkCandidate(fiber.memoizedProps?.value);
+          if (hit) return hit;
 
-        let dep = fiber.dependencies?.firstContext as
-          | { memoizedValue?: unknown; next?: unknown }
-          | null
-          | undefined;
-        for (let d = 0; dep && d < 16; d++) {
-          const depHit = checkCandidate(dep.memoizedValue);
-          if (depHit) return depHit;
-          dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+          let dep = fiber.dependencies?.firstContext as
+            | { memoizedValue?: unknown; next?: unknown }
+            | null
+            | undefined;
+          for (let d = 0; dep && d < 16; d++) {
+            const depHit = checkCandidate(dep.memoizedValue);
+            if (depHit) return depHit;
+            dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
+          }
         }
       }
-    }
+      return null;
+    };
+
+    const fastHit = scanList(priority);
+    if (fastHit) return fastHit;
+    return scanList(collectBodySample(300));
   } catch {
     // Host DOM may still be mounting.
   }
@@ -702,7 +740,10 @@ export function findAgentStateManager(composerBox?: HTMLElement | null): AgentSt
 /**
  * Reads the current conversation's ContextSnapshot synchronously from an in-memory AgentStateProvider.
  */
-export function readContextFromProvider(provider: AgentStateProvider): ContextSnapshot | null {
+export function readContextFromProvider(
+  provider: AgentStateProvider,
+  locale: UiLocale = 'en'
+): ContextSnapshot | null {
   try {
     const state = provider.getState();
     if (!state || typeof state !== 'object') return null;
@@ -722,7 +763,7 @@ export function readContextFromProvider(provider: AgentStateProvider): ContextSn
     const compactionCount = Array.isArray(state.compactedAtStepIndices)
       ? state.compactedAtStepIndices.length
       : 0;
-    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf, compactionCount);
+    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf, compactionCount, locale);
   } catch {
     return null;
   }

@@ -1,9 +1,17 @@
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  normalizeCurrencyConfig,
+  type CurrencyConfig,
+  type DisplayCurrency,
+} from './currency.ts';
 import { DEFAULT_PET_CONFIG, normalizePetConfig, type PetConfig } from './pet.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
   normalizeWallpaperConfig,
   type WallpaperConfig,
 } from './wallpaper.ts';
+
+export type { CurrencyConfig, DisplayCurrency };
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type UpdateCheckInterval = 'off' | '6h' | '24h' | '7d';
@@ -29,6 +37,7 @@ export interface ThemeConfig {
   i18n: {
     enabled: boolean;
   };
+  currency: CurrencyConfig;
   toolbar: {
     enabled: boolean;
     context: boolean;
@@ -43,6 +52,7 @@ export interface ThemeConfig {
     enabled: boolean;
     overviewStats: boolean;
     hoverStats: boolean;
+    maskProjectNames: boolean;
   };
   overview: {
     progress: boolean;
@@ -52,6 +62,10 @@ export interface ThemeConfig {
   };
   monitor: {
     enabled: boolean;
+  };
+  perf: {
+    enabled: boolean;
+    reduceVisualEffects: boolean;
   };
   updates: {
     checkInterval: UpdateCheckInterval;
@@ -74,6 +88,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   i18n: {
     enabled: false,
   },
+  currency: { ...DEFAULT_CURRENCY_CONFIG },
   toolbar: {
     enabled: true,
     context: true,
@@ -88,6 +103,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     enabled: true,
     overviewStats: true,
     hoverStats: true,
+    maskProjectNames: false,
   },
   overview: {
     progress: true,
@@ -97,6 +113,10 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   },
   monitor: {
     enabled: true,
+  },
+  perf: {
+    enabled: true,
+    reduceVisualEffects: false,
   },
   updates: {
     checkInterval: '24h',
@@ -127,6 +147,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawOverview = isRecord(obj.overview) ? obj.overview : {};
   const rawHome = isRecord(obj.home) ? obj.home : {};
   const rawMonitor = isRecord(obj.monitor) ? obj.monitor : {};
+  const rawPerf = isRecord(obj.perf) ? obj.perf : {};
   const rawUpdates = isRecord(obj.updates) ? obj.updates : {};
   const rawCdp = isRecord(obj.cdp) ? obj.cdp : {};
 
@@ -163,6 +184,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     i18n: {
       enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
     },
+    currency: normalizeCurrencyConfig(obj.currency),
     toolbar: {
       enabled:
         typeof rawToolbar.enabled === 'boolean'
@@ -200,6 +222,10 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawSidebar.hoverStats === 'boolean'
           ? rawSidebar.hoverStats
           : DEFAULT_CONFIG.sidebar.hoverStats,
+      maskProjectNames:
+        typeof rawSidebar.maskProjectNames === 'boolean'
+          ? rawSidebar.maskProjectNames
+          : DEFAULT_CONFIG.sidebar.maskProjectNames,
     },
     overview: {
       progress:
@@ -216,6 +242,14 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawMonitor.enabled === 'boolean'
           ? rawMonitor.enabled
           : DEFAULT_CONFIG.monitor.enabled,
+    },
+    perf: {
+      enabled:
+        typeof rawPerf.enabled === 'boolean' ? rawPerf.enabled : DEFAULT_CONFIG.perf.enabled,
+      reduceVisualEffects:
+        typeof rawPerf.reduceVisualEffects === 'boolean'
+          ? rawPerf.reduceVisualEffects
+          : DEFAULT_CONFIG.perf.reduceVisualEffects,
     },
     updates: {
       checkInterval,

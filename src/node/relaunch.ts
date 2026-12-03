@@ -193,9 +193,11 @@ export function findAntigravityAppPath(
   if (platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
     const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const progFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
     const candidates = [
       path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
       path.join(progFiles, 'Antigravity', 'Antigravity.exe'),
+      path.join(progFilesX86, 'Antigravity', 'Antigravity.exe'),
     ];
     return candidates.find((p) => fs.existsSync(p)) ?? null;
   }
@@ -375,9 +377,43 @@ export function patchLinuxDesktopEntry(content: string, meta: AppIdentity = APP_
   return next;
 }
 
+function buildWinShortcutDirsPsExpr(overrideDirs?: string[]): string {
+  if (overrideDirs && overrideDirs.length > 0) {
+    const literals = overrideDirs
+      .filter((d) => typeof d === 'string' && d.trim().length > 0)
+      .map((d) => `  '${d.replace(/'/g, "''")}'`);
+    return [`$dirs = @(`, ...literals, `) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }`].join(
+      '\n'
+    );
+  }
+  return [
+    `$dirs = @(`,
+    `  [Environment]::GetFolderPath('Desktop'),`,
+    `  [Environment]::GetFolderPath('CommonDesktopDirectory'),`,
+    `  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'),`,
+    `  (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'),`,
+    `  (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar')`,
+    `) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }`,
+  ].join('\n');
+}
+
+function parsePsStringListJson(rawStdout: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(String(rawStdout || '').trim() || '[]') as unknown;
+    return Array.isArray(parsed) ? parsed.map(String) : parsed ? [String(parsed)] : [];
+  } catch {
+    return [];
+  }
+}
+
 export function ensureCdpLauncher(
   paths: ResolvedPaths,
-  options?: { withMacLauncher?: boolean; version?: string; meta?: AppIdentity }
+  options?: {
+    withMacLauncher?: boolean;
+    version?: string;
+    meta?: AppIdentity;
+    winShortcutDirs?: string[];
+  }
 ): LauncherSetupResult {
   const meta = options?.meta ?? APP_META;
   const platform = process.platform;
@@ -462,13 +498,7 @@ export function ensureCdpLauncher(
       `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
       `$ErrorActionPreference = 'SilentlyContinue'`,
       `$wsh = New-Object -ComObject WScript.Shell`,
-      `$dirs = @(`,
-      `  [Environment]::GetFolderPath('Desktop'),`,
-      `  [Environment]::GetFolderPath('CommonDesktopDirectory'),`,
-      `  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'),`,
-      `  (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'),`,
-      `  (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar')`,
-      `) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }`,
+      buildWinShortcutDirsPsExpr(options?.winShortcutDirs),
       `$patched = @()`,
       `foreach ($d in $dirs) {`,
       `  Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
@@ -492,20 +522,18 @@ export function ensureCdpLauncher(
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psPatch],
       { windowsHide: true, encoding: 'utf8', timeout: 8000 }
     );
-    let patched: string[] = [];
-    try {
-      const parsed = JSON.parse(String(r.stdout || '').trim() || '[]') as unknown;
-      patched = Array.isArray(parsed) ? parsed.map(String) : parsed ? [String(parsed)] : [];
-    } catch {
-      patched = [];
-    }
+    const patched = parsePsStringListJson(r.stdout);
     return { platform, mode: 'win-lnk', createdOrPatched: patched, removed: [] };
   }
 
   return { platform, mode: 'unsupported', createdOrPatched: [], removed: [] };
 }
 
-export function removeCdpLauncher(paths: ResolvedPaths, meta: AppIdentity = APP_META): string[] {
+export function removeCdpLauncher(
+  paths: ResolvedPaths,
+  meta: AppIdentity = APP_META,
+  options?: { winShortcutDirs?: string[] }
+): string[] {
   const platform = process.platform;
   const removed: string[] = [];
 
@@ -558,13 +586,8 @@ export function removeCdpLauncher(paths: ResolvedPaths, meta: AppIdentity = APP_
       `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
       `$ErrorActionPreference = 'SilentlyContinue'`,
       `$wsh = New-Object -ComObject WScript.Shell`,
-      `$dirs = @(`,
-      `  [Environment]::GetFolderPath('Desktop'),`,
-      `  [Environment]::GetFolderPath('CommonDesktopDirectory'),`,
-      `  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'),`,
-      `  (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'),`,
-      `  (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar')`,
-      `) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }`,
+      buildWinShortcutDirsPsExpr(options?.winShortcutDirs),
+      `$cleaned = @()`,
       `foreach ($d in $dirs) {`,
       `  Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
       `    try {`,
@@ -572,17 +595,23 @@ export function removeCdpLauncher(paths: ResolvedPaths, meta: AppIdentity = APP_
       `      if ([IO.Path]::GetFileName([string]$sc.TargetPath) -ieq 'Antigravity.exe') {`,
       `        $orig = [string]$sc.Arguments`,
       `        $clean = ($orig -replace '(^|\\s)--remote-debugging-port(=\\d+)?(\\s|$)', ' ').Trim()`,
-      `        if ($clean -ne $orig.Trim()) { $sc.Arguments = $clean; $sc.Save() }`,
+      `        if ($clean -ne $orig.Trim()) {`,
+      `          $sc.Arguments = $clean`,
+      `          $sc.Save()`,
+      `          $cleaned += $_.FullName`,
+      `        }`,
       `      }`,
       `    } catch {}`,
       `  }`,
       `}`,
+      `$cleaned | ConvertTo-Json -Compress`,
     ].join('\n');
-    spawnSync(
+    const r = spawnSync(
       'powershell',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psClean],
-      { windowsHide: true, stdio: 'ignore', timeout: 8000 }
+      { windowsHide: true, encoding: 'utf8', timeout: 8000 }
     );
+    removed.push(...parsePsStringListJson(r.stdout));
     return removed;
   }
 
@@ -615,11 +644,11 @@ function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void
     });
     for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) sleepSync(100);
   } else if (platform === 'win32') {
-    const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(1800)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
+    const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
     spawnSync(
       'powershell',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', stopPs],
-      { windowsHide: true, stdio: 'ignore', timeout: 5000 }
+      { windowsHide: true, stdio: 'ignore', timeout: 7000 }
     );
   }
 
@@ -640,6 +669,15 @@ function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void
     }
     for (let i = 0; i < 15 && isPidAlive(proc.pid); i += 1) sleepSync(80);
   }
+}
+
+function waitForHostExitAndLockRelease(pids: number[], platform: NodeJS.Platform): void {
+  if (pids.length === 0) return;
+  for (let i = 0; i < 15 && pids.some((pid) => isPidAlive(pid)); i += 1) {
+    sleepSync(100);
+  }
+  // Windows Electron child processes and SingletonLock handles take longer to release than POSIX.
+  sleepSync(platform === 'win32' ? 650 : 220);
 }
 
 function launchHostWithDebugPort(
@@ -726,10 +764,11 @@ export function relaunchAntigravitySafely(options: {
     stopHostProcess(proc, platform);
   }
 
-  // Wait briefly for Electron SingletonLock release before relaunching.
-  if (running.length > 0) {
-    sleepSync(250);
-  }
+  // Wait for stopped host PIDs and Electron SingletonLock release before relaunching.
+  waitForHostExitAndLockRelease(
+    running.map((p) => p.pid),
+    platform
+  );
 
   const launched = launchHostWithDebugPort(target, port, platform);
   return {
@@ -754,6 +793,9 @@ export function createColdStartRelaunchController(
 ): ColdStartRelaunchController {
   const ignoredPids = new Set<number>();
   let relaunching = false;
+  let lastProbeAtMs = 0;
+  let idleProbeStreak = 0;
+  const probeBackoffMs = process.platform === 'win32' ? 15_000 : 9_000;
 
   const pruneDead = () => {
     for (const pid of ignoredPids) {
@@ -763,6 +805,7 @@ export function createColdStartRelaunchController(
 
   return {
     markCdpAttached(guardFile: string) {
+      idleProbeStreak = 0;
       const guard = readGuardFile(guardFile);
       const lastRelaunchAtMs = Number(guard.lastRelaunchAtMs) || 0;
       const lastAttachedAtMs = Number(guard.lastAttachedAtMs) || 0;
@@ -779,9 +822,27 @@ export function createColdStartRelaunchController(
         return false;
       }
 
+      const nowMs = Date.now();
+      if (idleProbeStreak >= 3 && nowMs - lastProbeAtMs < probeBackoffMs) {
+        return false;
+      }
+      lastProbeAtMs = nowMs;
+
       pruneDead();
       const procs = probeAntigravityHostProcesses();
-      if (procs.length === 0) return false;
+      if (procs.length === 0) {
+        idleProbeStreak += 1;
+        return false;
+      }
+
+      // On macOS, `osascript tell application ... to quit` terminates all instances of the bundle.
+      // Never trigger it if any host process is already exempted/running beyond the cold-start window.
+      const hasProtectedHost = procs.some(
+        (p) =>
+          p.hasCdpFlag ||
+          ignoredPids.has(p.pid) ||
+          p.elapsedSec > (p.hasUpdatedFlag ? 25 : 12)
+      );
 
       for (const proc of procs) {
         const activeWals = findActiveConversationWals(paths.conversationsDir, {
@@ -807,7 +868,12 @@ export function createColdStartRelaunchController(
           }
           continue;
         }
+        if (process.platform === 'darwin' && hasProtectedHost) {
+          ignoredPids.add(proc.pid);
+          continue;
+        }
 
+        idleProbeStreak = 0;
         relaunching = true;
         try {
           ignoredPids.add(proc.pid);
@@ -820,7 +886,7 @@ export function createColdStartRelaunchController(
           });
 
           stopHostProcess(proc, process.platform);
-          sleepSync(200);
+          waitForHostExitAndLockRelease([proc.pid], process.platform);
           const launched = launchHostWithDebugPort(
             { appPath: proc.appPath, exePath: proc.exePath },
             0,
@@ -837,6 +903,7 @@ export function createColdStartRelaunchController(
         }
       }
 
+      idleProbeStreak += 1;
       return false;
     },
   };

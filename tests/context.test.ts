@@ -359,10 +359,12 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
 
   const triggerHtml = renderTriggerHtml(null, ctx, false);
   assert.match(triggerHtml, /agt-toolbar-perf-divider/);
-  assert.match(triggerHtml, /data-warn="true".*缓存.*42%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.match(triggerHtml, /data-warn="true".*Cache.*42%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.doesNotMatch(triggerHtml, /[\u4e00-\u9fff]/);
 
   const aria = formatTriggerAriaLabel(null, ctx, null);
-  assert.match(aria, /缓存 42%，速率 153 tok\/s/);
+  assert.match(aria, /Cache 42%, Speed 153 tok\/s/);
+  assert.doesNotMatch(aria, /[\u4e00-\u9fff]/);
 
   const cardHtml = renderCardHtml(
     null,
@@ -378,10 +380,42 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
-  assert.match(cardHtml, /缓存<\/span><b class="agt-ctx-perf-val">42%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
-  assert.match(cardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
-  assert.match(cardHtml, /缓存命中 42\.0% · 命中 42k \/ 总输入 100k · 新增 58k · 近 15 次请求/);
+  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val">42%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /Latest 152\.9 tok\/s · Recent avg 128\.4 tok\/s · TTFT 5\.4s · Last 12 outputs/);
+  assert.match(cardHtml, /Cache hit 42\.0% · Hit 42k \/ Input 100k · New 58k · Last 15 reqs/);
   assert.match(cardHtml, /agt-ctx-perf-item" data-warn="true"/);
+  assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
+
+  const zhConfig = { ...DEFAULT_CONFIG, i18n: { enabled: true } };
+  const ctxZh = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 180_000,
+      maxContextTokens: 512_000,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 180_000 }],
+    },
+    undefined,
+    perf,
+    0,
+    'zh'
+  );
+  assert.ok(ctxZh);
+  assert.match(renderTriggerHtml(null, ctxZh, false, 'zh'), /缓存.*42%/);
+  assert.match(formatTriggerAriaLabel(null, ctxZh, null, 'zh'), /缓存 42%，速率 153 tok\/s/);
+  const zhCardHtml = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    ctxZh,
+    zhConfig,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(zhCardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
+  assert.match(zhCardHtml, /缓存命中 42\.0% · 命中 42k \/ 总输入 100k · 新增 58k · 近 15 次请求/);
 
   // Without perf, neither trigger nor card renders perf elements
   const noPerfCtx = parseContextSnapshot({ estimatedTokensUsed: 10_000, maxContextTokens: 512_000 });
@@ -468,13 +502,40 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     [],
     new Map()
   );
-  assert.match(cardHtml, /已压缩 3 次/);
+  assert.match(cardHtml, /Compacted ×3/);
   assert.match(cardHtml, /29\.2%/);
   assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
-  assert.match(cardHtml, /本步缓存/);
+  assert.match(cardHtml, /Step cache/);
   assert.match(cardHtml, /92\.8%/);
-  assert.match(cardHtml, /新增/);
+  assert.match(cardHtml, /New/);
   assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
+  assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
+
+  const zhCardHtml = renderCardHtml(
+    [
+      {
+        displayName: 'Gemini',
+        shortLabel: 'Gemini',
+        description: '',
+        models: ['Gemini 4 Neon'],
+        fiveHour: { window: '5h', remainingFraction: 0.94, pct: 94, resetMs: null },
+        weekly: null,
+      },
+    ],
+    0,
+    'Gemini 4 Neon',
+    snap,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(zhCardHtml, /已压缩 3 次/);
+  assert.match(zhCardHtml, /本步缓存/);
+  assert.match(zhCardHtml, /新增/);
 
   // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache
   const compactedSnap = parseContextSnapshot(

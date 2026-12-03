@@ -1,15 +1,21 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
   createTextTranslator,
+  resolveUiLocale,
   type I18nDict,
   type TextTranslator,
 } from '../../shared/i18n.ts';
 import {
   extractTurnProgressSnapshot,
+  formatProgressClockTime,
   formatProgressStepDuration,
   formatProgressTurnClock,
+  getProgressStrings,
+  splitCompactFilePath,
   type PlanStepItem,
   type ProgressStepItem,
+  type ProgressStrings,
+  type TurnProgressLiveSummary,
   type TurnProgressPhase,
   type TurnProgressSnapshot,
 } from '../../shared/progress.ts';
@@ -28,6 +34,7 @@ import {
 import { BASE_ZH_CN_DICT } from './i18n.ts';
 
 export const OVERVIEW_PROGRESS_ID = 'agt-overview-progress';
+export const OVERVIEW_PROGRESS_POPOVER_ID = 'agt-op-popover';
 export const MAX_COLLAPSED_STEPS = 5;
 
 const RETRY_DISCOVER_MS = 1_200;
@@ -35,6 +42,10 @@ const TICK_INTERVAL_MS = 1_000;
 const PCT_ANIM_MS = 300;
 const LIST_ANIM_MS = 240;
 const LIST_ANIM_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const HOVER_OPEN_DELAY_MS = 220;
+const HOVER_CLOSE_DELAY_MS = 80;
+const POPOVER_GAP_PX = 10;
+const POPOVER_MARGIN_PX = 8;
 
 export interface OverviewProgressHandle {
   dispose: () => void;
@@ -146,13 +157,13 @@ function setAttrIfChanged(el: Element, name: string, value: string): void {
   }
 }
 
-function createProgressDom(): ProgressDomRefs {
+function createProgressDom(strings: ProgressStrings): ProgressDomRefs {
   const root = document.createElement('section');
   root.id = OVERVIEW_PROGRESS_ID;
   root.className = 'agt-op';
   root.setAttribute(OVERVIEW_SECTION_ATTR, 'progress');
   root.setAttribute('data-agt-i18n-ignore', 'true');
-  root.setAttribute('aria-label', '任务进度');
+  root.setAttribute('aria-label', strings.sectionTitle);
 
   const headerBtn = document.createElement('button');
   headerBtn.type = 'button';
@@ -161,7 +172,7 @@ function createProgressDom(): ProgressDomRefs {
 
   const titleEl = document.createElement('span');
   titleEl.className = 'agt-op-title text-sm font-medium select-none';
-  titleEl.textContent = '任务进度';
+  titleEl.textContent = strings.sectionTitle;
 
   const badgeEl = document.createElement('span');
   badgeEl.className = 'agt-op-badge';
@@ -325,6 +336,289 @@ function createProgressDom(): ProgressDomRefs {
   };
 }
 
+interface PopoverDomRefs {
+  root: HTMLDivElement;
+  dot: HTMLSpanElement;
+  title: HTMLDivElement;
+  dur: HTMLSpanElement;
+  body: HTMLDivElement;
+  foot: HTMLDivElement;
+}
+
+function createPopoverDom(): PopoverDomRefs {
+  const root = document.createElement('div');
+  root.id = OVERVIEW_PROGRESS_POPOVER_ID;
+  root.className = 'agt-op-popover';
+  root.setAttribute('role', 'tooltip');
+  root.setAttribute('data-open', 'false');
+  root.setAttribute('data-agt-i18n-ignore', 'true');
+
+  const head = document.createElement('div');
+  head.className = 'agt-op-pop-head';
+
+  const headMain = document.createElement('div');
+  headMain.className = 'agt-op-pop-head-main';
+
+  const dot = document.createElement('span');
+  dot.className = 'agt-op-pop-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const title = document.createElement('div');
+  title.className = 'agt-op-pop-title';
+
+  headMain.append(dot, title);
+
+  const dur = document.createElement('span');
+  dur.className = 'agt-op-pop-dur';
+
+  head.append(headMain, dur);
+
+  const body = document.createElement('div');
+  body.className = 'agt-op-pop-body';
+
+  const foot = document.createElement('div');
+  foot.className = 'agt-op-pop-foot';
+
+  root.append(head, body, foot);
+  return { root, dot, title, dur, body, foot };
+}
+
+function createPathEl(filePath: string, inlineRange?: string): HTMLSpanElement {
+  const wrap = document.createElement('span');
+  wrap.className = 'agt-op-pop-path';
+  const { dir, file } = splitCompactFilePath(filePath);
+  if (dir) {
+    const dirEl = document.createElement('span');
+    dirEl.className = 'agt-op-pop-path-dir';
+    dirEl.textContent = dir;
+    wrap.appendChild(dirEl);
+  }
+  const fileEl = document.createElement('span');
+  fileEl.className = 'agt-op-pop-path-file';
+  fileEl.textContent = file || filePath;
+  wrap.appendChild(fileEl);
+  if (inlineRange) {
+    const rangeEl = document.createElement('span');
+    rangeEl.className = 'agt-op-pop-path-dir';
+    rangeEl.textContent = `:${inlineRange}`;
+    wrap.appendChild(rangeEl);
+  }
+  return wrap;
+}
+
+function createCommandLineEl(command: string): HTMLDivElement {
+  const cmdEl = document.createElement('div');
+  cmdEl.className = 'agt-op-pop-cmd';
+  const promptEl = document.createElement('span');
+  promptEl.className = 'agt-op-pop-cmd-prompt';
+  promptEl.setAttribute('aria-hidden', 'true');
+  promptEl.textContent = '$ ';
+  const textEl = document.createElement('span');
+  textEl.textContent = command;
+  cmdEl.append(promptEl, textEl);
+  return cmdEl;
+}
+
+function createCommandWashEl(command: string, outputLines: readonly string[]): HTMLDivElement {
+  const wash = document.createElement('div');
+  wash.className = 'agt-op-pop-wash agt-op-pop-cmd-wash';
+  wash.setAttribute('data-tone', 'neutral');
+  wash.appendChild(createCommandLineEl(command));
+
+  if (outputLines.length > 0) {
+    const out = document.createElement('div');
+    out.className = 'agt-op-pop-out';
+    for (let i = 0; i < outputLines.length; i += 1) {
+      const lineEl = document.createElement('div');
+      lineEl.className = 'agt-op-pop-out-line';
+      lineEl.textContent = outputLines[i];
+      out.appendChild(lineEl);
+    }
+    wash.appendChild(out);
+  }
+  return wash;
+}
+
+function fillStepPopoverDom(
+  pop: PopoverDomRefs,
+  item: ProgressStepItem,
+  strings: ProgressStrings
+): void {
+  const p = item.popover;
+  setAttrIfChanged(pop.root, 'data-state', item.state);
+  setTextIfChanged(pop.title, item.label);
+
+  const durText = formatProgressStepDuration(item.durationMs);
+  setTextIfChanged(pop.dur, durText);
+  pop.dur.hidden = !durText;
+
+  const bodyNodes: HTMLElement[] = [];
+  const hasDiff = (p.diffAdded ?? 0) > 0 || (p.diffRemoved ?? 0) > 0;
+
+  if (item.state === 'error' && (p.errorMessage || p.errorCode)) {
+    const errWash = document.createElement('div');
+    errWash.className = 'agt-op-pop-wash agt-op-pop-err-wash';
+    errWash.setAttribute('data-tone', 'error');
+    if (p.errorCode) {
+      const codeEl = document.createElement('span');
+      codeEl.className = 'agt-op-pop-err-code';
+      codeEl.textContent = p.errorCode;
+      errWash.appendChild(codeEl);
+    }
+    if (p.errorMessage) {
+      const msgEl = document.createElement('span');
+      msgEl.className = 'agt-op-pop-err-msg';
+      msgEl.textContent = p.errorMessage;
+      errWash.appendChild(msgEl);
+    }
+    bodyNodes.push(errWash);
+
+    if (p.filePath) {
+      const subPath = document.createElement('div');
+      subPath.className = 'agt-op-pop-subpath';
+      subPath.appendChild(createPathEl(p.filePath, p.lineRange || undefined));
+      bodyNodes.push(subPath);
+    } else if (p.command) {
+      bodyNodes.push(createCommandWashEl(p.command, p.outputLines));
+    }
+  } else if (item.state === 'waiting' && (p.command || p.note)) {
+    const warnWash = document.createElement('div');
+    warnWash.className = 'agt-op-pop-wash agt-op-pop-warn-wash';
+    warnWash.setAttribute('data-tone', 'waiting');
+    if (p.command) {
+      warnWash.appendChild(createCommandLineEl(p.command));
+    }
+    if (p.note) {
+      const noteEl = document.createElement('div');
+      noteEl.className = 'agt-op-pop-note';
+      noteEl.textContent = p.note;
+      warnWash.appendChild(noteEl);
+    }
+    bodyNodes.push(warnWash);
+  } else if (p.command) {
+    bodyNodes.push(createCommandWashEl(p.command, p.outputLines));
+  } else if (p.filePath && hasDiff) {
+    const fileWash = document.createElement('div');
+    fileWash.className = 'agt-op-pop-wash agt-op-pop-file-row';
+    fileWash.setAttribute('data-tone', 'neutral');
+    const pathBox = document.createElement('div');
+    pathBox.className = 'agt-op-pop-file-main';
+    pathBox.appendChild(createPathEl(p.filePath, p.lineRange || undefined));
+
+    const diffEl = document.createElement('span');
+    diffEl.className = 'agt-op-pop-diff';
+    if ((p.diffAdded ?? 0) > 0) {
+      const addEl = document.createElement('span');
+      addEl.className = 'agt-op-pop-diff-add';
+      addEl.textContent = `+${p.diffAdded}`;
+      diffEl.appendChild(addEl);
+    }
+    if ((p.diffRemoved ?? 0) > 0) {
+      const delEl = document.createElement('span');
+      delEl.className = 'agt-op-pop-diff-del';
+      delEl.textContent = `−${p.diffRemoved}`;
+      diffEl.appendChild(delEl);
+    }
+    fileWash.append(pathBox, diffEl);
+    bodyNodes.push(fileWash);
+  } else if (p.filePath) {
+    const fileWash = document.createElement('div');
+    fileWash.className = 'agt-op-pop-wash agt-op-pop-file-row';
+    fileWash.setAttribute('data-tone', 'neutral');
+    const pathBox = document.createElement('div');
+    pathBox.className = 'agt-op-pop-file-main';
+    pathBox.appendChild(createPathEl(p.filePath));
+    fileWash.appendChild(pathBox);
+    if (p.lineRange) {
+      const rangeEl = document.createElement('span');
+      rangeEl.className = 'agt-op-pop-range';
+      rangeEl.textContent = `L${p.lineRange}`;
+      fileWash.appendChild(rangeEl);
+    }
+    bodyNodes.push(fileWash);
+  } else if (p.note) {
+    const noteWash = document.createElement('div');
+    noteWash.className = 'agt-op-pop-wash';
+    noteWash.setAttribute('data-tone', 'neutral');
+    const noteEl = document.createElement('div');
+    noteEl.className = 'agt-op-pop-note';
+    noteEl.textContent = p.note;
+    noteWash.appendChild(noteEl);
+    bodyNodes.push(noteWash);
+  }
+
+  pop.body.replaceChildren(...bodyNodes);
+  pop.body.hidden = bodyNodes.length === 0;
+
+  const leftParts: HTMLElement[] = [];
+  if (item.state === 'error') {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-state';
+    el.setAttribute('data-tone', 'error');
+    el.textContent = strings.stepStateError;
+    leftParts.push(el);
+  } else if (item.state === 'waiting') {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-state';
+    el.setAttribute('data-tone', 'waiting');
+    el.textContent = strings.stepStateWaiting;
+    leftParts.push(el);
+  } else if (item.state === 'running') {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-state';
+    el.setAttribute('data-tone', 'running');
+    el.textContent = strings.stepStateRunning;
+    leftParts.push(el);
+  }
+
+  if (p.toolName) {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-tool';
+    el.textContent = p.toolName;
+    leftParts.push(el);
+  }
+  if (p.cwd) {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-cwd';
+    el.textContent = p.cwd;
+    leftParts.push(el);
+  }
+  if (p.exitCode !== null && p.exitCode !== 0) {
+    const el = document.createElement('span');
+    el.className = 'agt-op-pop-exit';
+    el.setAttribute('data-tone', 'error');
+    el.textContent = `exit ${p.exitCode}`;
+    leftParts.push(el);
+  }
+
+  const timeText = formatProgressClockTime(p.startedAtMs);
+  const footNodes: HTMLElement[] = [];
+  if (leftParts.length > 0) {
+    const leftWrap = document.createElement('span');
+    leftWrap.className = 'agt-op-pop-foot-left';
+    for (let i = 0; i < leftParts.length; i += 1) {
+      if (i > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'agt-op-pop-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '·';
+        leftWrap.appendChild(sep);
+      }
+      leftWrap.appendChild(leftParts[i]);
+    }
+    footNodes.push(leftWrap);
+  }
+  if (timeText) {
+    const timeEl = document.createElement('span');
+    timeEl.className = 'agt-op-pop-time';
+    timeEl.textContent = timeText;
+    footNodes.push(timeEl);
+  }
+
+  pop.foot.replaceChildren(...footNodes);
+  pop.foot.hidden = footNodes.length === 0;
+}
+
 function createStepRow(): StepRowRefs {
   const row = document.createElement('div');
   row.className = 'agt-op-step';
@@ -358,11 +652,60 @@ function createPlanRow(): PlanRowRefs {
   return { row, dot, label };
 }
 
-function formatHeroSingleLine(snapshot: TurnProgressSnapshot): {
+function readLiveSummaryFromStore(
+  storeState: Record<string, unknown> | null | undefined,
+  conversationId: string | null
+): TurnProgressLiveSummary | null {
+  if (!storeState || !conversationId) return null;
+  const traj = storeState.trajectorySummaries;
+  if (!traj || typeof traj !== 'object') return null;
+  const trajRec = traj as {
+    summaries?: Record<string, unknown>;
+    indexes?: { activeSubagentsByParent?: Record<string, unknown> };
+  };
+  const rawSummary = trajRec.summaries?.[conversationId];
+  const subBucket = trajRec.indexes?.activeSubagentsByParent?.[conversationId];
+  const hasActiveSubagents = Boolean(
+    subBucket && typeof subBucket === 'object' && Object.keys(subBucket as Record<string, unknown>).length > 0
+  );
+  if ((!rawSummary || typeof rawSummary !== 'object') && !hasActiveSubagents) {
+    return null;
+  }
+  const summaryRec =
+    rawSummary && typeof rawSummary === 'object' ? (rawSummary as Record<string, unknown>) : null;
+  return {
+    status: summaryRec?.status,
+    notFullyIdle: summaryRec?.notFullyIdle,
+    killed: summaryRec?.killed,
+    hasRunningSubagents: summaryRec?.hasRunningSubagents,
+    hasActiveSubagents,
+    waitingSteps: summaryRec?.waitingSteps,
+    backgroundTaskCount: summaryRec?.backgroundTaskCount,
+    lastUserInputTime: summaryRec?.lastUserInputTime,
+    interrupted: summaryRec?.interrupted,
+  };
+}
+
+function formatHeroSingleLine(
+  snapshot: TurnProgressSnapshot,
+  strings: ProgressStrings
+): {
   text: string;
   tooltip: string;
 } {
   if (snapshot.phase === 'running') {
+    const isPriorityStatus =
+      snapshot.statusTitle !== strings.runningTitle &&
+      snapshot.statusTitle !== strings.thinkingTitle &&
+      snapshot.statusTitle !== snapshot.plan?.activeTitle;
+    if (isPriorityStatus) {
+      return {
+        text: snapshot.statusTitle,
+        tooltip: snapshot.subtitle
+          ? `${snapshot.statusTitle} — ${snapshot.subtitle}`
+          : snapshot.statusTitle,
+      };
+    }
     if (snapshot.plan?.activeTitle) {
       return {
         text: snapshot.plan.activeTitle,
@@ -374,8 +717,12 @@ function formatHeroSingleLine(snapshot: TurnProgressSnapshot): {
     const text = snapshot.subtitle || snapshot.statusTitle;
     return { text, tooltip: text };
   }
-  if (snapshot.phase === 'waiting' && snapshot.subtitle && snapshot.subtitle !== '等待确认操作') {
-    const text = `等待审批 · ${snapshot.subtitle}`;
+  if (
+    snapshot.phase === 'waiting' &&
+    snapshot.subtitle &&
+    snapshot.subtitle !== strings.waitingConfirmSubtitle
+  ) {
+    const text = `${strings.waitingTitle} · ${snapshot.subtitle}`;
     return { text, tooltip: text };
   }
   if (snapshot.phase === 'error' && snapshot.subtitle) {
@@ -388,14 +735,17 @@ function formatHeroSingleLine(snapshot: TurnProgressSnapshot): {
   };
 }
 
-function formatCollapsedSummary(snapshot: TurnProgressSnapshot): {
+function formatCollapsedSummary(
+  snapshot: TurnProgressSnapshot,
+  strings: ProgressStrings
+): {
   showDot: boolean;
   dotKind: 'active' | 'waiting';
   text: string;
 } {
   const clock = formatProgressTurnClock(snapshot.elapsedMs);
   if (snapshot.phase === 'waiting') {
-    return { showDot: true, dotKind: 'waiting', text: '等待审批' };
+    return { showDot: true, dotKind: 'waiting', text: strings.waitingTitle };
   }
   if (snapshot.phase === 'running' || snapshot.phase === 'compacting') {
     return { showDot: true, dotKind: 'active', text: clock };
@@ -406,7 +756,7 @@ function formatCollapsedSummary(snapshot: TurnProgressSnapshot): {
   return {
     showDot: false,
     dotKind: 'active',
-    text: snapshot.elapsedMs > 0 ? `已完成 · ${clock}` : '已完成',
+    text: snapshot.elapsedMs > 0 ? `${strings.doneTitle} · ${clock}` : strings.doneTitle,
   };
 }
 
@@ -454,13 +804,192 @@ export function mountOverviewProgress(
   let displayedPct: number | null = null;
   let targetPct: number | null = null;
 
+  const locale = resolveUiLocale(config);
+  const strings = getProgressStrings(locale);
   const rowPool = new Map<string, StepRowRefs>();
   const rowAnimations = new WeakMap<HTMLElement, Animation>();
   const planRowPool = new Map<string, PlanRowRefs>();
-  const dom = createProgressDom();
-  const translator: TextTranslator | null = config.i18n.enabled
-    ? createTextTranslator(BASE_ZH_CN_DICT, opts.i18nOverrides)
-    : null;
+  const visibleStepById = new Map<string, ProgressStepItem>();
+  const dom = createProgressDom(strings);
+  const popoverDom = createPopoverDom();
+  const translator: TextTranslator | null =
+    locale === 'zh' ? createTextTranslator(BASE_ZH_CN_DICT, opts.i18nOverrides) : null;
+
+  type TimerHandle = number | ReturnType<typeof globalThis.setTimeout>;
+  let hoveredStepId: string | null = null;
+  let popoverOpen = false;
+  let hoverOpenTimer: TimerHandle | null = null;
+  let hoverCloseTimer: TimerHandle | null = null;
+
+  const scheduleTimeout = (fn: () => void, ms: number): TimerHandle =>
+    typeof window.setTimeout === 'function' ? window.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms);
+
+  const cancelTimeout = (id: TimerHandle) => {
+    if (typeof window.clearTimeout === 'function') {
+      window.clearTimeout(id as number);
+    } else {
+      globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>);
+    }
+  };
+
+  const clearHoverTimers = () => {
+    if (hoverOpenTimer !== null) {
+      cancelTimeout(hoverOpenTimer);
+      hoverOpenTimer = null;
+    }
+    if (hoverCloseTimer !== null) {
+      cancelTimeout(hoverCloseTimer);
+      hoverCloseTimer = null;
+    }
+  };
+
+  const hidePopover = (removeFromDom = false) => {
+    clearHoverTimers();
+    hoveredStepId = null;
+    popoverOpen = false;
+    setAttrIfChanged(popoverDom.root, 'data-open', 'false');
+    if (removeFromDom && popoverDom.root.parentElement) {
+      isSyncingDom = true;
+      try {
+        popoverDom.root.remove();
+      } finally {
+        bodyObserver?.takeRecords();
+        isSyncingDom = false;
+      }
+    }
+  };
+
+  const positionPopover = (rowEl: HTMLElement) => {
+    if (typeof rowEl.getBoundingClientRect !== 'function') return;
+    const rowRect = rowEl.getBoundingClientRect();
+    const panelRect =
+      currentPanel && typeof currentPanel.getBoundingClientRect === 'function'
+        ? currentPanel.getBoundingClientRect()
+        : null;
+    const popRect =
+      typeof popoverDom.root.getBoundingClientRect === 'function'
+        ? popoverDom.root.getBoundingClientRect()
+        : { width: 304, height: 112 };
+
+    const popW = popRect.width || 304;
+    const popH = popRect.height || 112;
+    const vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    const anchorLeft = panelRect && panelRect.width > 0 ? Math.min(rowRect.left, panelRect.left) : rowRect.left;
+    const anchorRight = panelRect && panelRect.width > 0 ? Math.max(rowRect.right, panelRect.right) : rowRect.right;
+
+    let left = anchorLeft - popW - POPOVER_GAP_PX;
+    let top = rowRect.top - 8;
+    let side: 'left' | 'right' | 'top' = 'left';
+
+    if (left < POPOVER_MARGIN_PX) {
+      const rightCandidate = anchorRight + POPOVER_GAP_PX;
+      if (rightCandidate + popW <= vw - POPOVER_MARGIN_PX) {
+        left = rightCandidate;
+        side = 'right';
+      } else {
+        left = Math.max(POPOVER_MARGIN_PX, Math.min(rowRect.left, vw - popW - POPOVER_MARGIN_PX));
+        const aboveTop = rowRect.top - popH - 6;
+        top = aboveTop >= POPOVER_MARGIN_PX ? aboveTop : rowRect.bottom + 6;
+        side = 'top';
+      }
+    }
+
+    top = Math.max(POPOVER_MARGIN_PX, Math.min(top, vh - popH - POPOVER_MARGIN_PX));
+    setAttrIfChanged(popoverDom.root, 'data-side', side);
+    popoverDom.root.style.left = `${Math.round(left)}px`;
+    popoverDom.root.style.top = `${Math.round(top)}px`;
+  };
+
+  const showPopoverForStep = (stepId: string, rowEl: HTMLElement) => {
+    if (isStale() || !enabled || collapsed) return;
+    const item = visibleStepById.get(stepId);
+    if (!item || rowEl.parentElement !== dom.listEl) {
+      hidePopover(false);
+      return;
+    }
+
+    if (!popoverDom.root.parentElement && document.body) {
+      isSyncingDom = true;
+      try {
+        document.body.appendChild(popoverDom.root);
+      } finally {
+        bodyObserver?.takeRecords();
+        isSyncingDom = false;
+      }
+    }
+
+    fillStepPopoverDom(popoverDom, item, strings);
+    hoveredStepId = stepId;
+    popoverOpen = true;
+    positionPopover(rowEl);
+    setAttrIfChanged(popoverDom.root, 'data-open', 'true');
+  };
+
+  const findStepRow = (node: unknown): HTMLElement | null => {
+    let cur = node as { parentElement?: unknown; getAttribute?: (k: string) => string | null } | null;
+    while (cur && cur !== (dom.listEl as unknown)) {
+      if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-step-id')) {
+        return cur as unknown as HTMLElement;
+      }
+      cur = (cur.parentElement ?? null) as typeof cur;
+    }
+    return null;
+  };
+
+  const onListMouseOver = (e: Event) => {
+    if (isStale() || !enabled || collapsed) return;
+    const row = findStepRow((e as MouseEvent)?.target);
+    const stepId = row?.getAttribute('data-step-id') ?? null;
+    if (!row || !stepId) return;
+
+    if (hoverCloseTimer !== null) {
+      cancelTimeout(hoverCloseTimer);
+      hoverCloseTimer = null;
+    }
+    if (popoverOpen && hoveredStepId === stepId) return;
+
+    if (hoverOpenTimer !== null) {
+      cancelTimeout(hoverOpenTimer);
+      hoverOpenTimer = null;
+    }
+
+    if (popoverOpen) {
+      showPopoverForStep(stepId, row);
+      return;
+    }
+
+    hoverOpenTimer = scheduleTimeout(() => {
+      hoverOpenTimer = null;
+      showPopoverForStep(stepId, row);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const onListMouseOut = (e: Event) => {
+    const related = (e as MouseEvent)?.relatedTarget;
+    if (related && findStepRow(related)) return;
+
+    if (hoverOpenTimer !== null) {
+      cancelTimeout(hoverOpenTimer);
+      hoverOpenTimer = null;
+    }
+    if (!popoverOpen) return;
+
+    if (hoverCloseTimer !== null) {
+      cancelTimeout(hoverCloseTimer);
+    }
+    hoverCloseTimer = scheduleTimeout(() => {
+      hoverCloseTimer = null;
+      hidePopover(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
+  const onWindowDismissPopover = () => {
+    if (popoverOpen || hoverOpenTimer !== null) {
+      hidePopover(false);
+    }
+  };
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
@@ -623,6 +1152,7 @@ export function mountOverviewProgress(
   };
 
   const detachRootNode = () => {
+    hidePopover(false);
     cancelScrollRaf();
     programmaticScrollTop = null;
     hasRenderedSteps = false;
@@ -726,11 +1256,15 @@ export function mountOverviewProgress(
   };
 
   const onUserScrollIntent = () => {
+    hidePopover(false);
     cancelScrollRaf();
     programmaticScrollTop = null;
   };
 
   const onListScroll = () => {
+    if (popoverOpen || hoverOpenTimer !== null) {
+      hidePopover(false);
+    }
     if (scrollRafId !== null) {
       syncListScrollFade();
       return;
@@ -828,20 +1362,22 @@ export function mountOverviewProgress(
 
     const activeIds = new Set<string>();
     const orderedNodes: HTMLElement[] = [];
+    visibleStepById.clear();
 
     for (let i = 0; i < visibleSteps.length; i += 1) {
       const item = visibleSteps[i];
       activeIds.add(item.id);
+      visibleStepById.set(item.id, item);
       let refs = rowPool.get(item.id);
       if (!refs) {
         refs = createStepRow();
         rowPool.set(item.id, refs);
       }
+      setAttrIfChanged(refs.row, 'data-step-id', item.id);
       setAttrIfChanged(refs.row, 'data-state', item.state);
       setTextIfChanged(refs.label, item.label);
-      const nextTitle = item.detail || item.label;
-      if (refs.row.title !== nextTitle) {
-        refs.row.title = nextTitle;
+      if (refs.row.title) {
+        refs.row.title = '';
       }
       setTextIfChanged(refs.dur, formatProgressStepDuration(item.durationMs));
       orderedNodes.push(refs.row);
@@ -912,10 +1448,21 @@ export function mountOverviewProgress(
       if (dom.expandBtn.hidden) dom.expandBtn.hidden = false;
       setTextIfChanged(
         dom.expandBtn,
-        expandedAll ? '收起较早步骤' : `展开全部 ${steps.length} 条步骤`
+        expandedAll ? strings.collapseSteps : strings.expandAllSteps(steps.length)
       );
     } else if (!dom.expandBtn.hidden) {
       dom.expandBtn.hidden = true;
+    }
+
+    if (popoverOpen && hoveredStepId) {
+      const liveItem = visibleStepById.get(hoveredStepId);
+      const liveRow = rowPool.get(hoveredStepId)?.row;
+      if (liveItem && liveRow && liveRow.parentElement === dom.listEl) {
+        fillStepPopoverDom(popoverDom, liveItem, strings);
+        positionPopover(liveRow);
+      } else {
+        hidePopover(false);
+      }
     }
 
     return stepsGrew;
@@ -944,7 +1491,7 @@ export function mountOverviewProgress(
         isPlanMode && plan ? `${plan.completedCount}/${plan.totalCount}` : String(snapshot.toolCount);
       setTextIfChanged(dom.badgeEl, badgeText);
 
-      const summary = formatCollapsedSummary(snapshot);
+      const summary = formatCollapsedSummary(snapshot, strings);
       if (dom.summaryDotEl.hidden !== !summary.showDot) {
         dom.summaryDotEl.hidden = !summary.showDot;
       }
@@ -952,7 +1499,7 @@ export function mountOverviewProgress(
       setTextIfChanged(dom.summaryTextEl, summary.text);
 
       if (!collapsed) {
-        const heroLine = formatHeroSingleLine(snapshot);
+        const heroLine = formatHeroSingleLine(snapshot, strings);
         setTextIfChanged(dom.statusTitleEl, heroLine.text);
         if (dom.statusTitleEl.title !== heroLine.tooltip) {
           dom.statusTitleEl.title = heroLine.tooltip;
@@ -988,7 +1535,11 @@ export function mountOverviewProgress(
           targetPct = null;
         }
 
-        const toolsOpen = !isPlanMode || (toolsDrawerOpen && snapshot.toolCount > 0);
+        const hasToolSteps = snapshot.toolCount > 0;
+        const toolsOpen = (!isPlanMode && hasToolSteps) || (isPlanMode && toolsDrawerOpen && hasToolSteps);
+        if (dom.toolsWrapEl.hidden !== !hasToolSteps) {
+          dom.toolsWrapEl.hidden = !hasToolSteps;
+        }
         setAttrIfChanged(dom.toolsWrapEl, 'data-open', toolsOpen ? 'true' : 'false');
         setAttrIfChanged(dom.toolsWrapEl, 'aria-hidden', toolsOpen ? 'false' : 'true');
 
@@ -1004,14 +1555,11 @@ export function mountOverviewProgress(
           dom.footerCountChevEl.style.display = canToggleTools ? '' : 'none';
         }
 
-        const countText =
-          snapshot.failedCount > 0
-            ? `工具调用 ${snapshot.toolCount} · ${snapshot.failedCount} 失败`
-            : `工具调用 ${snapshot.toolCount}`;
+        const countText = strings.footerTools(snapshot.toolCount, snapshot.failedCount);
         setTextIfChanged(dom.footerCountLabelEl, countText);
         setTextIfChanged(
           dom.footerElapsedEl,
-          `用时 ${formatProgressTurnClock(snapshot.elapsedMs)}`
+          strings.footerElapsed(formatProgressTurnClock(snapshot.elapsedMs))
         );
       }
     } finally {
@@ -1061,7 +1609,20 @@ export function mountOverviewProgress(
       rawState = null;
     }
 
-    const snapshot = extractTurnProgressSnapshot(rawState, Date.now(), { translator });
+    let liveSummary: TurnProgressLiveSummary | null = null;
+    if (store && currentConversationId) {
+      try {
+        liveSummary = readLiveSummaryFromStore(store.getState(), currentConversationId);
+      } catch {
+        liveSummary = null;
+      }
+    }
+
+    const snapshot = extractTurnProgressSnapshot(rawState, Date.now(), {
+      locale,
+      translator,
+      liveSummary,
+    });
     if (!snapshot) {
       detachRootNode();
       syncTickLifecycle(false);
@@ -1094,6 +1655,7 @@ export function mountOverviewProgress(
     }
 
     if (cid !== currentConversationId) {
+      hidePopover(false);
       currentConversationId = cid;
       expandedAll = false;
       toolsDrawerOpen = false;
@@ -1183,6 +1745,9 @@ export function mountOverviewProgress(
     store = found;
     let prevConvRef: unknown = undefined;
     let prevSidePanelRef: unknown = undefined;
+    let prevCidForSummary: string | null = null;
+    let prevSummaryRef: unknown = undefined;
+    let prevSubagentRef: unknown = undefined;
     unsubscribeStore = found.subscribe(() => {
       if (isStale()) {
         dispose();
@@ -1193,9 +1758,26 @@ export function mountOverviewProgress(
         if (!s || typeof s !== 'object') return;
         const convRef = s.conversation;
         const sidePanelRef = s.sidePanelV2 ?? s.sidePanel;
-        if (convRef !== prevConvRef || sidePanelRef !== prevSidePanelRef) {
+        const traj = s.trajectorySummaries as
+          | {
+              summaries?: Record<string, unknown>;
+              indexes?: { activeSubagentsByParent?: Record<string, unknown> };
+            }
+          | undefined;
+        const cid = currentConversationId;
+        const summaryRef = cid ? traj?.summaries?.[cid] : undefined;
+        const subagentRef = cid ? traj?.indexes?.activeSubagentsByParent?.[cid] : undefined;
+        const summaryChanged =
+          cid !== null &&
+          (cid !== prevCidForSummary ||
+            summaryRef !== prevSummaryRef ||
+            subagentRef !== prevSubagentRef);
+        if (convRef !== prevConvRef || sidePanelRef !== prevSidePanelRef || summaryChanged) {
           prevConvRef = convRef;
           prevSidePanelRef = sidePanelRef;
+          prevCidForSummary = cid;
+          prevSummaryRef = summaryRef;
+          prevSubagentRef = subagentRef;
           scheduleSync();
         }
       } catch {
@@ -1205,7 +1787,7 @@ export function mountOverviewProgress(
   };
 
   const syncAll = () => {
-    if (isStale() || !enabled) return;
+    if (isStale() || !enabled || document.hidden) return;
     ensureStoreAttached();
     const hasPanel = ensurePanelAttached();
     if (!hasPanel || !currentPanel) {
@@ -1226,6 +1808,7 @@ export function mountOverviewProgress(
   };
 
   const onHeaderClick = () => {
+    hidePopover(false);
     collapsed = !collapsed;
     if (!collapsed) pendingExpandToggle = true;
     renderCurrentSnapshot();
@@ -1233,12 +1816,14 @@ export function mountOverviewProgress(
 
   const onFooterCountClick = () => {
     if (!hasPlanMode) return;
+    hidePopover(false);
     toolsDrawerOpen = !toolsDrawerOpen;
     if (toolsDrawerOpen) pendingExpandToggle = true;
     renderCurrentSnapshot();
   };
 
   const onExpandClick = () => {
+    hidePopover(false);
     expandedAll = !expandedAll;
     pinnedToBottom = true;
     pendingExpandToggle = true;
@@ -1251,6 +1836,7 @@ export function mountOverviewProgress(
       return;
     }
     if (document.hidden) {
+      hidePopover(false);
       stopTickTimer();
       return;
     }
@@ -1268,34 +1854,74 @@ export function mountOverviewProgress(
   dom.listEl.addEventListener('wheel', onUserScrollIntent, { passive: true });
   dom.listEl.addEventListener('touchstart', onUserScrollIntent, { passive: true });
   dom.listEl.addEventListener('pointerdown', onUserScrollIntent, { passive: true });
+  dom.listEl.addEventListener('mouseover', onListMouseOver);
+  dom.listEl.addEventListener('mouseout', onListMouseOut);
   dom.listEl.addEventListener('transitionend', onListTransitionEnd);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('popstate', onPopState);
+  window.addEventListener('resize', onWindowDismissPopover);
+  window.addEventListener('blur', onWindowDismissPopover);
 
   const staleExisting = document.getElementById(OVERVIEW_PROGRESS_ID);
   if (staleExisting && staleExisting !== dom.root) {
     staleExisting.remove();
   }
+  const stalePopover = document.getElementById(OVERVIEW_PROGRESS_POPOVER_ID);
+  if (stalePopover && stalePopover !== popoverDom.root) {
+    stalePopover.remove();
+  }
+
+  let bodyObsTimer: number | null = null;
+  const clearBodyObsTimer = () => {
+    if (bodyObsTimer !== null) {
+      window.clearTimeout(bodyObsTimer);
+      bodyObsTimer = null;
+    }
+  };
 
   const startBodyObserver = () => {
     if (!document.body || bodyObserver) return;
-    bodyObserver = new MutationObserver(() => {
-      if (isStale() || isSyncingDom || !enabled) return;
-      if (!currentPanel || !currentPanel.isConnected) {
-        scheduleSync();
-      } else {
-        const nextCid = opts.resolveProvider ? null : getOverviewConversationId(currentPanel);
-        if (nextCid && nextCid !== currentConversationId) {
-          scheduleSync();
+    bodyObserver = new MutationObserver((mutations) => {
+      if (isStale() || isSyncingDom || !enabled || document.hidden) return;
+      let relevant = false;
+      for (let i = 0; i < mutations.length; i += 1) {
+        const t = mutations[i]?.target;
+        if (!(t instanceof Element)) {
+          relevant = true;
+          break;
         }
+        if (
+          t.closest(
+            `#${OVERVIEW_PROGRESS_ID}, #${OVERVIEW_PROGRESS_POPOVER_ID}, [data-testid="agent-response"], [data-testid="conversation-list-sidebar"]`
+          )
+        ) {
+          continue;
+        }
+        relevant = true;
+        break;
       }
+      if (!relevant || bodyObsTimer !== null) return;
+      bodyObsTimer = window.setTimeout(() => {
+        bodyObsTimer = null;
+        if (isStale() || isSyncingDom || !enabled || document.hidden) return;
+        if (!currentPanel || !currentPanel.isConnected) {
+          scheduleSync();
+        } else {
+          const nextCid = opts.resolveProvider ? null : getOverviewConversationId(currentPanel);
+          if (nextCid && nextCid !== currentConversationId) {
+            scheduleSync();
+          }
+        }
+      }, 180);
     });
     bodyObserver.observe(document.body, { childList: true, subtree: true });
   };
 
   const stopActiveRuntime = (removeDom: boolean) => {
+    hidePopover(removeDom);
     stopDiscoverTimer();
     stopTickTimer();
+    clearBodyObsTimer();
     cancelRaf();
     disconnectScrollObserver();
     if (bodyObserver) {
@@ -1330,6 +1956,10 @@ export function mountOverviewProgress(
     if (stale && stale !== dom.root) {
       stale.remove();
     }
+    const stalePop = document.getElementById(OVERVIEW_PROGRESS_POPOVER_ID);
+    if (stalePop && stalePop !== popoverDom.root) {
+      stalePop.remove();
+    }
     startBodyObserver();
     syncAll();
     if (!currentProvider && !opts.resolveProvider) {
@@ -1350,9 +1980,14 @@ export function mountOverviewProgress(
     dom.listEl.removeEventListener('wheel', onUserScrollIntent);
     dom.listEl.removeEventListener('touchstart', onUserScrollIntent);
     dom.listEl.removeEventListener('pointerdown', onUserScrollIntent);
+    dom.listEl.removeEventListener('mouseover', onListMouseOver);
+    dom.listEl.removeEventListener('mouseout', onListMouseOut);
     dom.listEl.removeEventListener('transitionend', onListTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('popstate', onPopState);
+    window.removeEventListener('resize', onWindowDismissPopover);
+    window.removeEventListener('blur', onWindowDismissPopover);
+    visibleStepById.clear();
     rowPool.clear();
     planRowPool.clear();
   };

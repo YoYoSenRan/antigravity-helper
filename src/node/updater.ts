@@ -217,9 +217,12 @@ export async function applyReleaseUpdate(options: {
   }
 
   try {
+    const pinnedTag =
+      options.tag?.trim() ||
+      (remote.version ? `v${remote.version.replace(/^v/i, '')}` : undefined);
     const entries = await Promise.all(
       APP_BUNDLE_FILES.map(async (name): Promise<[AppBundleFileName, Buffer]> => {
-        const assetUrl = buildReleaseAssetUrl(name, { tag: options.tag, meta });
+        const assetUrl = buildReleaseAssetUrl(name, { tag: pinnedTag, meta });
         const res = await fetchImpl(assetUrl, {
           headers: { 'User-Agent': `${meta.appId}-updater` },
           signal: AbortSignal.timeout(timeoutMs),
@@ -313,12 +316,17 @@ export function readUpdateState(filePath: string): PersistedUpdateState | null {
 }
 
 export function writeUpdateState(filePath: string, state: PersistedUpdateState): void {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
     fs.renameSync(tmpPath, filePath);
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failures.
+    }
     // Best-effort state persistence; never crash daemon on disk error.
   }
 }
@@ -437,6 +445,8 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
   let stopped = false;
   let started = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastMemCheckedAt: number | null = null;
+  let lastMemAttemptAt: number | null = null;
   let inFlightLatest: Promise<
     UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }
   > | null = null;
@@ -446,6 +456,30 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
 
   const loadState = (): PersistedUpdateState | null =>
     readUpdateState(options.getPaths().updateStateFile);
+
+  const readEffectiveState = (paths: ResolvedPaths): PersistedUpdateState | null => {
+    const disk = readUpdateState(paths.updateStateFile);
+    if (!disk && lastMemCheckedAt === null && lastMemAttemptAt === null) return null;
+    const mergedCheckedAt = Math.max(disk?.lastCheckedAt ?? 0, lastMemCheckedAt ?? 0) || null;
+    const mergedAttemptAt = Math.max(disk?.lastAttemptAt ?? 0, lastMemAttemptAt ?? 0) || null;
+    if (disk) {
+      return {
+        ...disk,
+        lastCheckedAt: mergedCheckedAt,
+        lastAttemptAt: mergedAttemptAt,
+      };
+    }
+    return {
+      lastCheckedAt: mergedCheckedAt,
+      lastAttemptAt: mergedAttemptAt,
+      currentVersion: readInstalledVersion(paths),
+      latestVersion: null,
+      updateAvailable: false,
+      hashChanged: false,
+      releaseUrl: `${(options.meta ?? APP_META).releaseDownloadBaseUrl}/latest`,
+      dismissedVersion: null,
+    };
+  };
 
   const getSnapshot = (): UpdateStatusSnapshot | null => {
     const paths = options.getPaths();
@@ -472,7 +506,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
 
     const delay = computeNextAutoCheckDelayMs({
       interval: config.updates.checkInterval,
-      state: readUpdateState(paths.updateStateFile),
+      state: readEffectiveState(paths),
       nowMs: nowFn(),
       isInitialSchedule,
       startupDelayMs: options.startupDelayMs,
@@ -493,7 +527,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
 
       const dueNow = computeNextAutoCheckDelayMs({
         interval: latestCfg.updates.checkInterval,
-        state: readUpdateState(latestPaths.updateStateFile),
+        state: readEffectiveState(latestPaths),
         nowMs: nowFn(),
         isInitialSchedule: false,
         startupDelayMs: options.startupDelayMs,
@@ -537,6 +571,8 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
     }
 
     if (res.ok) {
+      lastMemCheckedAt = ts;
+      lastMemAttemptAt = ts;
       const dismissedVersion =
         prev?.dismissedVersion && res.latestVersion && prev.dismissedVersion === res.latestVersion
           ? prev.dismissedVersion
@@ -567,6 +603,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       };
     }
 
+    lastMemAttemptAt = ts;
     const failedState: PersistedUpdateState = {
       lastCheckedAt: prev?.lastCheckedAt ?? null,
       lastAttemptAt: ts,

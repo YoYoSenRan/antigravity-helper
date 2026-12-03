@@ -19,7 +19,7 @@ function createFakeBundleDir(dir: string, version: string, marker: string): AppM
   for (const name of APP_BUNDLE_FILES) {
     fs.writeFileSync(path.join(dir, name), `// ${name} v${version} ${marker}\n`, 'utf8');
   }
-  const manifest = buildManifestFromDir(dir, { name: 'antigravity-theme', version });
+  const manifest = buildManifestFromDir(dir, { name: 'antigravity-helper', version });
   writeManifest(dir, manifest);
   return manifest;
 }

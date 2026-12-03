@@ -1009,13 +1009,18 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     tipEl.style.top = `${Math.round(y)}px`;
   };
 
+  let lastTipKey = '';
   const showTip = (ev: MouseEvent, title: string, detail: string): void => {
     const el = ensureTipEl();
-    el.innerHTML =
-      `<div class="agt-home-tip-title">${escapeHtml(title)}</div>` +
-      `<div class="agt-home-tip-detail">${escapeHtml(detail)}</div>`;
-    el.setAttribute('data-visible', 'true');
-    el.setAttribute('aria-hidden', 'false');
+    const nextKey = `${title}\n${detail}`;
+    if (lastTipKey !== nextKey || el.getAttribute('data-visible') !== 'true') {
+      lastTipKey = nextKey;
+      el.innerHTML =
+        `<div class="agt-home-tip-title">${escapeHtml(title)}</div>` +
+        `<div class="agt-home-tip-detail">${escapeHtml(detail)}</div>`;
+      el.setAttribute('data-visible', 'true');
+      el.setAttribute('aria-hidden', 'false');
+    }
     positionTip(ev);
   };
 
@@ -1702,11 +1707,18 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   };
 
   const observer = new MutationObserver((mutations) => {
-    if (isStale()) return;
+    if (isStale() || document.hidden) return;
     for (const m of mutations) {
       const t = m.target;
       if (t instanceof Element) {
-        if (seatEl?.contains(t) || tipEl?.contains(t) || popoverEl?.contains(t)) continue;
+        if (
+          seatEl?.contains(t) ||
+          tipEl?.contains(t) ||
+          popoverEl?.contains(t) ||
+          t.closest('#agt-pet-stage, #agt-toolbar-card, #agt-toolbar-btn')
+        ) {
+          continue;
+        }
         if (m.type === 'attributes') {
           if (m.attributeName === HOME_ACTIVE_ATTR) continue;
           // While mounted, ignore unrelated attribute churn outside our active home ancestor chain.
@@ -1717,6 +1729,10 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
             !t.contains(activeHomeEl) &&
             !activeHomeEl.contains(t)
           ) {
+            continue;
+          }
+          // When not mounted on Home, ignore unrelated style/class mutations outside any .agy-home subtree.
+          if (!activeHomeEl?.isConnected && !t.closest('.agy-home') && !t.querySelector('.agy-home')) {
             continue;
           }
         }

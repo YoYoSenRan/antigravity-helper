@@ -1,4 +1,5 @@
 import { matchSlashOptionText, type QuickActionDef } from '../../shared/actions.ts';
+import type { UiLocale } from '../../shared/i18n.ts';
 import {
   findCommandsService,
   findComposerEditor,
@@ -18,6 +19,80 @@ export type ActionRunResult =
 export interface ActionRunContext {
   composerBox: HTMLElement | null;
   getCommandsService?: () => CommandsService | null;
+  locale?: UiLocale;
+}
+
+interface ExecutorErrorStrings {
+  noComposer: string;
+  noEditor: string;
+  compactingExec: string;
+  runningExec: string;
+  hasDraft: string;
+  writeCommandFailed: string;
+  commandNotFound: (cmd: string) => string;
+  commandSelectFailed: (cmd: string) => string;
+  prefillFailed: string;
+  submitFailed: string;
+  compactingSend: string;
+  runningSend: string;
+  writeContentFailed: string;
+  domTargetNotFound: string;
+  domTargetDisabled: string;
+  hostCommandsUnavailable: string;
+  hostCommandUnsupported: string;
+  hostCommandFailed: string;
+  followTargetNotFound: string;
+  followTargetDisabled: string;
+}
+
+const EN_EXECUTOR_ERRORS: ExecutorErrorStrings = {
+  noComposer: 'Active conversation composer not found',
+  noEditor: 'Editable input field not found',
+  compactingExec: 'Conversation is compacting; cannot run now',
+  runningExec: 'Conversation is running; cannot run now',
+  hasDraft: 'Input has an unsent draft; clear or send it first',
+  writeCommandFailed: 'Could not insert command into input',
+  commandNotFound: (cmd) => `/${cmd} command not found in this version`,
+  commandSelectFailed: (cmd) => `Could not select /${cmd} command`,
+  prefillFailed: 'Failed to fill command',
+  submitFailed: 'Could not auto-submit; press Enter to send',
+  compactingSend: 'Conversation is compacting; cannot send now',
+  runningSend: 'Conversation is running; cannot send now',
+  writeContentFailed: 'Could not write text into input',
+  domTargetNotFound: 'Target button not found on this page',
+  domTargetDisabled: 'Target action is currently unavailable',
+  hostCommandsUnavailable: 'Host command service unavailable',
+  hostCommandUnsupported: 'Command not supported in this version',
+  hostCommandFailed: 'Command execution failed',
+  followTargetNotFound: 'Target entry not found on this page',
+  followTargetDisabled: 'Target entry is currently unavailable',
+};
+
+const ZH_EXECUTOR_ERRORS: ExecutorErrorStrings = {
+  noComposer: '未找到当前会话输入框',
+  noEditor: '未找到可编辑输入区',
+  compactingExec: '会话正在压缩，暂不可执行',
+  runningExec: '会话运行中，暂不可执行',
+  hasDraft: '输入框有未发内容，请先清空或发送',
+  writeCommandFailed: '无法向输入框写入指令',
+  commandNotFound: (cmd) => `当前版本未找到 /${cmd} 指令`,
+  commandSelectFailed: (cmd) => `无法选中 /${cmd} 指令`,
+  prefillFailed: '未能填入指令',
+  submitFailed: '未能自动提交，请按回车发送',
+  compactingSend: '会话正在压缩，暂不可发送',
+  runningSend: '会话运行中，暂不可发送',
+  writeContentFailed: '无法向输入框写入内容',
+  domTargetNotFound: '当前页面未找到对应按钮',
+  domTargetDisabled: '目标操作当前不可用',
+  hostCommandsUnavailable: '宿主命令服务不可用',
+  hostCommandUnsupported: '当前版本不支持该命令',
+  hostCommandFailed: '命令执行失败',
+  followTargetNotFound: '当前页面未找到对应入口',
+  followTargetDisabled: '该入口当前不可用',
+};
+
+function getExecutorErrors(locale: UiLocale | undefined): ExecutorErrorStrings {
+  return locale === 'zh' ? ZH_EXECUTOR_ERRORS : EN_EXECUTOR_ERRORS;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -260,23 +335,24 @@ async function submitComposer(composerBox: HTMLElement, editor: HTMLElement): Pr
 async function runSlashCommandAction(
   composerBox: HTMLElement | null,
   command: string,
-  mode: 'send' | 'prefill'
+  mode: 'send' | 'prefill',
+  err: ExecutorErrorStrings
 ): Promise<ActionRunResult> {
   if (!composerBox || !composerBox.isConnected) {
-    return { ok: false, reason: '未找到当前会话输入框' };
+    return { ok: false, reason: err.noComposer };
   }
   const editor = findComposerEditor(composerBox);
   if (!editor) {
-    return { ok: false, reason: '未找到可编辑输入区' };
+    return { ok: false, reason: err.noEditor };
   }
   if (mode === 'send' && isComposerCompacting(composerBox)) {
-    return { ok: false, reason: '会话正在压缩，暂不可执行' };
+    return { ok: false, reason: err.compactingExec };
   }
   if (mode === 'send' && isComposerRunning(composerBox)) {
-    return { ok: false, reason: '会话运行中，暂不可执行' };
+    return { ok: false, reason: err.runningExec };
   }
   if (hasComposerDraft(composerBox, editor)) {
-    return { ok: false, reason: '输入框有未发内容，请先清空或发送' };
+    return { ok: false, reason: err.hasDraft };
   }
 
   editor.focus({ preventScroll: true });
@@ -284,7 +360,7 @@ async function runSlashCommandAction(
 
   const text = `/${command}`;
   if (!(await insertTextIntoEditor(editor, text))) {
-    return { ok: false, reason: '无法向输入框写入指令' };
+    return { ok: false, reason: err.writeCommandFailed };
   }
 
   // Wait for ARIA combobox menu so Antigravity converts /<command> into its native command chip.
@@ -299,13 +375,13 @@ async function runSlashCommandAction(
     );
     if (!matched) {
       await clearInsertedText(editor);
-      return { ok: false, reason: `当前版本未找到 /${command} 指令` };
+      return { ok: false, reason: err.commandNotFound(command) };
     }
 
     const selected = await selectSlashOption(editor, matched);
     if (!selected) {
       await clearInsertedText(editor);
-      return { ok: false, reason: `无法选中 /${command} 指令` };
+      return { ok: false, reason: err.commandSelectFailed(command) };
     }
     await nextFrame();
   } else if (mode === 'prefill') {
@@ -316,14 +392,14 @@ async function runSlashCommandAction(
   if (mode === 'prefill') {
     focusEditorAtEnd(editor);
     if (readEditorPlainText(editor).length === 0 && !editor.querySelector('[data-lexical-decorator="true"]')) {
-      return { ok: false, reason: '未能填入指令' };
+      return { ok: false, reason: err.prefillFailed };
     }
     return { ok: true };
   }
 
   const submitted = await submitComposer(composerBox, editor);
   if (!submitted) {
-    return { ok: false, reason: '未能自动提交，请按回车发送' };
+    return { ok: false, reason: err.submitFailed };
   }
   return { ok: true };
 }
@@ -331,46 +407,50 @@ async function runSlashCommandAction(
 async function runPromptSnippetAction(
   composerBox: HTMLElement | null,
   text: string,
-  mode: 'prefill' | 'send'
+  mode: 'prefill' | 'send',
+  err: ExecutorErrorStrings
 ): Promise<ActionRunResult> {
   if (!composerBox || !composerBox.isConnected) {
-    return { ok: false, reason: '未找到当前会话输入框' };
+    return { ok: false, reason: err.noComposer };
   }
   const editor = findComposerEditor(composerBox);
   if (!editor) {
-    return { ok: false, reason: '未找到可编辑输入区' };
+    return { ok: false, reason: err.noEditor };
   }
   if (mode === 'send' && isComposerCompacting(composerBox)) {
-    return { ok: false, reason: '会话正在压缩，暂不可发送' };
+    return { ok: false, reason: err.compactingSend };
   }
   if (mode === 'send' && isComposerRunning(composerBox)) {
-    return { ok: false, reason: '会话运行中，暂不可发送' };
+    return { ok: false, reason: err.runningSend };
   }
   if (hasComposerDraft(composerBox, editor)) {
-    return { ok: false, reason: '输入框有未发内容，请先清空或发送' };
+    return { ok: false, reason: err.hasDraft };
   }
 
   editor.focus({ preventScroll: true });
   await nextFrame();
 
   if (!(await insertTextIntoEditor(editor, text))) {
-    return { ok: false, reason: '无法向输入框写入内容' };
+    return { ok: false, reason: err.writeContentFailed };
   }
   if (mode === 'prefill') {
     return { ok: true };
   }
 
   const submitted = await submitComposer(composerBox, editor);
-  return submitted ? { ok: true } : { ok: false, reason: '未能自动提交，请按回车发送' };
+  return submitted ? { ok: true } : { ok: false, reason: err.submitFailed };
 }
 
-function runDomClickAction(selectors: readonly string[]): ActionRunResult {
+function runDomClickAction(
+  selectors: readonly string[],
+  err: ExecutorErrorStrings
+): ActionRunResult {
   const target = findDomTarget(selectors);
   if (!target) {
-    return { ok: false, reason: '当前页面未找到对应按钮' };
+    return { ok: false, reason: err.domTargetNotFound };
   }
   if ('disabled' in target && (target as HTMLButtonElement).disabled) {
-    return { ok: false, reason: '目标操作当前不可用' };
+    return { ok: false, reason: err.domTargetDisabled };
   }
   target.click();
   return { ok: true };
@@ -379,29 +459,30 @@ function runDomClickAction(selectors: readonly string[]): ActionRunResult {
 async function runHostCommandAction(
   commandId: string,
   followClick: readonly string[] | undefined,
+  err: ExecutorErrorStrings,
   getCommandsService?: () => CommandsService | null
 ): Promise<ActionRunResult> {
   const svc = getCommandsService ? getCommandsService() : findCommandsService();
   if (!svc) {
-    return { ok: false, reason: '宿主命令服务不可用' };
+    return { ok: false, reason: err.hostCommandsUnavailable };
   }
   if (typeof svc.hasHandler === 'function' && !svc.hasHandler(commandId)) {
-    return { ok: false, reason: '当前版本不支持该命令' };
+    return { ok: false, reason: err.hostCommandUnsupported };
   }
   try {
     await svc.executeCommand(commandId);
   } catch {
-    return { ok: false, reason: '命令执行失败' };
+    return { ok: false, reason: err.hostCommandFailed };
   }
   if (!followClick || followClick.length === 0) {
     return { ok: true };
   }
   const target = await waitFor(() => findDomTarget(followClick), 800, 24);
   if (!target) {
-    return { ok: false, reason: '当前页面未找到对应入口' };
+    return { ok: false, reason: err.followTargetNotFound };
   }
   if ((target as HTMLButtonElement).disabled || target.getAttribute('aria-disabled') === 'true') {
-    return { ok: false, reason: '该入口当前不可用' };
+    return { ok: false, reason: err.followTargetDisabled };
   }
   target.click();
   return { ok: true };
@@ -414,14 +495,20 @@ export async function executeQuickAction(
   action: QuickActionDef,
   ctx: ActionRunContext
 ): Promise<ActionRunResult> {
+  const err = getExecutorErrors(ctx.locale);
   switch (action.kind.type) {
     case 'slash-command':
-      return runSlashCommandAction(ctx.composerBox, action.kind.command, action.kind.mode);
+      return runSlashCommandAction(ctx.composerBox, action.kind.command, action.kind.mode, err);
     case 'dom-click':
-      return runDomClickAction(action.kind.selectors);
+      return runDomClickAction(action.kind.selectors, err);
     case 'host-command':
-      return runHostCommandAction(action.kind.commandId, action.kind.followClick, ctx.getCommandsService);
+      return runHostCommandAction(
+        action.kind.commandId,
+        action.kind.followClick,
+        err,
+        ctx.getCommandsService
+      );
     case 'prompt-snippet':
-      return runPromptSnippetAction(ctx.composerBox, action.kind.text, action.kind.mode);
+      return runPromptSnippetAction(ctx.composerBox, action.kind.text, action.kind.mode, err);
   }
 }

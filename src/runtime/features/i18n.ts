@@ -36,9 +36,12 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '#agt-settings-nav',
   '#agt-settings-pane',
   '#agt-overview-progress',
+  '#agt-op-popover',
   '#agt-home-seat',
   '#agt-home-popover',
   '#agt-home-tip',
+  '#agt-monitor-nav-btn',
+  '#agt-monitor-pane',
   '#agt-quota',
   '#agt-quota-trigger',
   '#agt-quota-tray',
@@ -314,7 +317,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       if (el.isConnected) immutableTextExclCache.set(el, true);
       return true;
     }
-    if (el.closest(FULL_EXCLUDE_SELECTOR)) {
+    if (el.closest(EXTRA_EXCLUDE_SELECTOR)) {
       return true;
     }
     if (batchSafeSet) batchSafeSet.add(el);
@@ -329,7 +332,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
         if (el.isConnected) immutableContainerExclCache.set(el, true);
         return false;
       }
-      return !el.closest(FORM_ATTR_EXCLUDE_SELECTOR);
+      return !el.closest(EXTRA_EXCLUDE_SELECTOR);
     }
     return !isExcludedElement(el, batchSafeSet);
   };
@@ -496,44 +499,49 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     clearScheduledFlush();
     if (disposed || (dirtyRoots.size === 0 && dirtyAttrEls.size === 0)) return;
 
-    if (dirtyAttrEls.size > 0) {
-      const attrsBatch = Array.from(dirtyAttrEls);
-      dirtyAttrEls.clear();
-      const batchSafeSet = new Set<Element>();
-      for (let i = 0; i < attrsBatch.length; i += 1) {
-        const el = attrsBatch[i];
-        if (!el || !el.isConnected) continue;
-        if (canTranslateElementAttrs(el, batchSafeSet)) {
-          translateElementAttrs(el);
+    try {
+      if (dirtyAttrEls.size > 0) {
+        const attrsBatch = Array.from(dirtyAttrEls);
+        dirtyAttrEls.clear();
+        const batchSafeSet = new Set<Element>();
+        for (let i = 0; i < attrsBatch.length; i += 1) {
+          const el = attrsBatch[i];
+          if (!el || !el.isConnected) continue;
+          if (canTranslateElementAttrs(el, batchSafeSet)) {
+            translateElementAttrs(el);
+          }
         }
       }
-    }
 
-    if (dirtyRoots.size === 0) return;
+      if (dirtyRoots.size === 0) return;
 
-    if (dirtyRoots.size > 200) {
+      if (dirtyRoots.size > 200) {
+        dirtyRoots.clear();
+        scanRoot(document.body);
+        return;
+      }
+
+      const roots = Array.from(dirtyRoots);
+      const rootSet = new Set<Node>(roots);
       dirtyRoots.clear();
-      scanRoot(document.body);
-      return;
-    }
 
-    const roots = Array.from(dirtyRoots);
-    const rootSet = new Set<Node>(roots);
-    dirtyRoots.clear();
-
-    for (let i = 0; i < roots.length; i += 1) {
-      const r = roots[i];
-      if (!r || !r.isConnected) continue;
-      let covered = false;
-      for (let p = r.parentNode; p; p = p.parentNode) {
-        if (rootSet.has(p)) {
-          covered = true;
-          break;
+      for (let i = 0; i < roots.length; i += 1) {
+        const r = roots[i];
+        if (!r || !r.isConnected) continue;
+        let covered = false;
+        for (let p = r.parentNode; p; p = p.parentNode) {
+          if (rootSet.has(p)) {
+            covered = true;
+            break;
+          }
+        }
+        if (!covered) {
+          scanRoot(r);
         }
       }
-      if (!covered) {
-        scanRoot(r);
-      }
+    } finally {
+      // Discard mutations produced by our own translation pass so observer never self-triggers.
+      observer?.takeRecords?.();
     }
   };
 

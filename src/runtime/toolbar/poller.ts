@@ -27,6 +27,43 @@ const CLICK_FORCE_COOLDOWN_MS = 5_000;
 const MIN_MANUAL_SPIN_MS = 350;
 const ERROR_HINT_DURATION_MS = 2_500;
 const COOLDOWN_HINT_DURATION_MS = 1_800;
+const ERROR_BACKOFF_BASE_MS = 15_000;
+const ERROR_BACKOFF_MAX_MS = 300_000;
+const SERVICE_MISS_COOLDOWN_MS = 5_000;
+const WAKE_DEDUP_MS = 1_500;
+const MAX_EXPIRED_FORCE_RETRIES = 3;
+const CROSS_TAB_FORCE_KEY = 'agt:quota-last-force:v1';
+const CROSS_TAB_FETCH_KEY = 'agt:quota-last-fetch:v1';
+
+function readCrossTabTs(key: string): number {
+  try {
+    const raw = Storage.prototype.getItem.call(localStorage, key);
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCrossTabTs(key: string, ts: number): void {
+  try {
+    Storage.prototype.setItem.call(localStorage, key, String(ts));
+  } catch {
+    // Ignore storage quota or restricted-context errors.
+  }
+}
+
+function computeExpiredBucketSignature(groups: readonly QuotaGroup[], nowMs: number): string {
+  const parts: string[] = [];
+  for (const g of groups) {
+    for (const b of [g.fiveHour, g.weekly]) {
+      if (b && !b.disabled && b.resetMs !== null && b.resetMs <= nowMs && b.remainingFraction < 1) {
+        parts.push(`${g.displayName}:${b.window}:${b.resetMs}`);
+      }
+    }
+  }
+  return parts.join('|');
+}
 
 function randomBetween(minMs: number, maxMs: number): number {
   return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
@@ -64,8 +101,15 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
   let pendingForce = false;
   let pendingManual = false;
   let lastFetchAt = 0;
+  let lastAttemptAt = 0;
+  let lastServiceMissAt = 0;
+  let lastWakeAt = 0;
   let lastForceFetchAt = 0;
   let lastRealForceFetchAt = 0;
+  let consecutiveErrors = 0;
+  let backoffUntilMs = 0;
+  let expiredForceRetries = 0;
+  let lastExpiredSignature = '';
   let nextForceIntervalMs = randomBetween(FORCE_POLL_MIN_MS, FORCE_POLL_MAX_MS);
   let lastGroups: QuotaGroup[] | null = null;
   let manualRefreshing = false;
@@ -95,7 +139,10 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
 
   const markForceCompleted = (nowMs: number, realForce: boolean) => {
     lastForceFetchAt = nowMs;
-    if (realForce) lastRealForceFetchAt = nowMs;
+    if (realForce) {
+      lastRealForceFetchAt = nowMs;
+      writeCrossTabTs(CROSS_TAB_FORCE_KEY, nowMs);
+    }
     nextForceIntervalMs = randomBetween(FORCE_POLL_MIN_MS, FORCE_POLL_MAX_MS);
     if (expiredFetchTimer !== null) {
       window.clearTimeout(expiredFetchTimer);
@@ -107,8 +154,17 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
     if (opts.isDisposed()) return;
     const parsed = parseQuotaSummary(raw);
     lastFetchAt = nowMs;
+    writeCrossTabTs(CROSS_TAB_FETCH_KEY, nowMs);
     if (parsed.length > 0) {
       lastGroups = parsed;
+      const expiredSig = computeExpiredBucketSignature(parsed, nowMs);
+      if (!expiredSig) {
+        lastExpiredSignature = '';
+        expiredForceRetries = 0;
+      } else if (expiredSig !== lastExpiredSignature) {
+        lastExpiredSignature = expiredSig;
+        expiredForceRetries = 0;
+      }
       if (coldStartTimer !== null) {
         window.clearTimeout(coldStartTimer);
         coldStartTimer = null;
@@ -117,12 +173,40 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
     }
   };
 
-  const resolveService = (): CloudCodeService | null => {
+  const canAutoForceForExpired = (groups: readonly QuotaGroup[] | null, nowMs: number): boolean => {
+    if (!groups?.length) return false;
+    const sig = computeExpiredBucketSignature(groups, nowMs);
+    if (!sig) return false;
+    if (sig !== lastExpiredSignature) {
+      lastExpiredSignature = sig;
+      expiredForceRetries = 0;
+    }
+    return expiredForceRetries < MAX_EXPIRED_FORCE_RETRIES;
+  };
+
+  const recordFetchFailure = (nowMs: number) => {
+    consecutiveErrors += 1;
+    const delay = Math.min(
+      ERROR_BACKOFF_MAX_MS,
+      ERROR_BACKOFF_BASE_MS * Math.pow(2, Math.min(consecutiveErrors - 1, 5))
+    );
+    backoffUntilMs = nowMs + delay;
+  };
+
+  const resolveService = (manual = false): CloudCodeService | null => {
     if (cachedService && typeof cachedService.retrieveUserQuotaSummary === 'function') {
       return cachedService;
     }
+    const nowMs = Date.now();
+    if (!manual && lastServiceMissAt > 0 && nowMs - lastServiceMissAt < SERVICE_MISS_COOLDOWN_MS) {
+      return null;
+    }
     const svc = findCloudCodeService();
-    if (!svc) return null;
+    if (!svc) {
+      lastServiceMissAt = nowMs;
+      return null;
+    }
+    lastServiceMissAt = 0;
     cachedService = svc;
     untapFn();
     untapFn = tapCloudCodeService(
@@ -130,6 +214,8 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
       (res, forced) => {
         if (opts.isDisposed()) return;
         const now = Date.now();
+        consecutiveErrors = 0;
+        backoffUntilMs = 0;
         if (forced) markForceCompleted(now, true);
         applyResponse(res, now);
       },
@@ -143,9 +229,20 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
     const manual = Boolean(options?.manual);
     const nowBefore = Date.now();
 
-    if (force && !manual && lastForceFetchAt > 0 && nowBefore - lastForceFetchAt < FORCE_COOLDOWN_MS) {
+    if (!manual && nowBefore < backoffUntilMs) {
+      return 'skipped';
+    }
+
+    const effectiveLastForceAt = Math.max(lastForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY));
+    if (force && !manual && effectiveLastForceAt > 0 && nowBefore - effectiveLastForceAt < FORCE_COOLDOWN_MS) {
       if (lastGroups && nowBefore - lastFetchAt < WAKE_CACHE_COOLDOWN_MS) return 'skipped';
       return fetchQuota(false);
+    }
+    if (!force && !manual && lastGroups?.length) {
+      const sharedFetchAt = readCrossTabTs(CROSS_TAB_FETCH_KEY);
+      if (sharedFetchAt > lastFetchAt && nowBefore - sharedFetchAt < WAKE_CACHE_COOLDOWN_MS) {
+        return 'skipped';
+      }
     }
     if (force && manual && lastRealForceFetchAt > 0 && nowBefore - lastRealForceFetchAt < CLICK_FORCE_COOLDOWN_MS) {
       return 'skipped';
@@ -158,9 +255,21 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
       return 'skipped';
     }
 
-    const svc = resolveService();
+    const svc = resolveService(manual);
     if (!svc) return manual ? 'error' : 'skipped';
 
+    const expiredSigAtStart =
+      force && !manual && lastGroups?.length ? computeExpiredBucketSignature(lastGroups, nowBefore) : '';
+    if (expiredSigAtStart) {
+      if (expiredSigAtStart !== lastExpiredSignature) {
+        lastExpiredSignature = expiredSigAtStart;
+        expiredForceRetries = 1;
+      } else {
+        expiredForceRetries += 1;
+      }
+    }
+
+    lastAttemptAt = nowBefore;
     fetchInFlight = true;
     const run = (async (): Promise<FetchOutcome> => {
       try {
@@ -174,6 +283,8 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
         const res = await req;
         if (opts.isDisposed()) return 'skipped';
         const now = Date.now();
+        consecutiveErrors = 0;
+        backoffUntilMs = 0;
         if (force) markForceCompleted(now, true);
         applyResponse(res, now);
         if (!force && lastForceFetchAt === 0 && lastGroups?.length && !hasExpiredQuotaBucket(lastGroups, now)) {
@@ -181,6 +292,13 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
         }
         return 'ok';
       } catch {
+        const failNow = Date.now();
+        recordFetchFailure(failNow);
+        if (force) {
+          lastForceFetchAt = failNow;
+          pendingForce = false;
+          pendingManual = false;
+        }
         cachedService = null;
         untapFn();
         untapFn = () => {};
@@ -198,7 +316,9 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
       const nextManual = pendingManual;
       pendingForce = false;
       pendingManual = false;
-      void fetchQuota(true, nextManual ? { manual: true } : undefined);
+      if (nextManual || outcome === 'ok') {
+        void fetchQuota(true, nextManual ? { manual: true } : undefined);
+      }
     }
 
     return outcome;
@@ -212,19 +332,22 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
       if (opts.isDisposed()) return;
       if (!document.hidden) {
         const now = Date.now();
-        const needForce =
-          !lastGroups ||
-          hasExpiredQuotaBucket(lastGroups, now) ||
-          now - lastForceFetchAt >= nextForceIntervalMs;
-        void fetchQuota(needForce);
+        if (now >= backoffUntilMs) {
+          const needForce =
+            (!lastGroups && lastForceFetchAt === 0) ||
+            canAutoForceForExpired(lastGroups, now) ||
+            now - Math.max(lastForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY)) >= nextForceIntervalMs;
+          void fetchQuota(needForce);
+        }
       }
       scheduleNextFetch();
     }, randomBetween(FETCH_INTERVAL_MIN_MS, FETCH_INTERVAL_MAX_MS));
   };
 
   const runInitialFetch = () => {
-    void fetchQuota(false).then(() => {
+    void fetchQuota(false).then((outcome) => {
       if (opts.isDisposed() || lastGroups?.length || coldStartRetries >= MAX_COLD_START_RETRIES) return;
+      if (outcome === 'error') return;
       coldStartRetries++;
       coldStartTimer = window.setTimeout(() => {
         coldStartTimer = null;
@@ -257,6 +380,8 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
     let outcome: FetchOutcome = 'error';
 
     try {
+      // Clear non-manual queued force so it cannot preempt the explicit manual refresh.
+      if (!pendingManual) pendingForce = false;
       if (inFlightPromise) {
         await inFlightPromise;
       }
@@ -299,32 +424,50 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
       runInitialFetch();
     },
     ensureInitialFetch() {
-      if ((!lastGroups || lastGroups.length === 0) && !fetchInFlight && Date.now() - lastFetchAt >= 5000) {
+      const now = Date.now();
+      if (
+        (!lastGroups || lastGroups.length === 0) &&
+        !fetchInFlight &&
+        now >= backoffUntilMs &&
+        now - Math.max(lastFetchAt, lastAttemptAt, lastServiceMissAt) >= 5_000
+      ) {
         void fetchQuota(false);
       }
     },
     onWake(contextChanged: boolean) {
       const now = Date.now();
+      if (now - lastWakeAt < WAKE_DEDUP_MS) {
+        if (contextChanged) opts.onDataChange();
+        return;
+      }
+      lastWakeAt = now;
+      if (now < backoffUntilMs) {
+        if (contextChanged) opts.onDataChange();
+        return;
+      }
+      const effectiveLastForceAt = Math.max(lastForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY));
       const forceDue =
-        !lastGroups ||
-        hasExpiredQuotaBucket(lastGroups, now) ||
-        now - lastForceFetchAt >= nextForceIntervalMs;
+        (!lastGroups && lastForceFetchAt === 0) ||
+        canAutoForceForExpired(lastGroups, now) ||
+        now - effectiveLastForceAt >= nextForceIntervalMs;
       if (forceDue) {
         if (contextChanged) opts.onDataChange();
         void fetchQuota(true);
       } else if (now - lastFetchAt >= WAKE_CACHE_COOLDOWN_MS) {
         if (contextChanged) opts.onDataChange();
         void fetchQuota(false);
-      } else {
+      } else if (contextChanged) {
         opts.onDataChange();
       }
     },
     onTick() {
       if (!lastGroups?.length) return;
       const now = Date.now();
+      if (now < backoffUntilMs) return;
+      const effectiveLastForceAt = Math.max(lastForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY));
       if (
-        hasExpiredQuotaBucket(lastGroups, now) &&
-        now - lastForceFetchAt >= FORCE_COOLDOWN_MS &&
+        canAutoForceForExpired(lastGroups, now) &&
+        now - effectiveLastForceAt >= FORCE_COOLDOWN_MS &&
         expiredFetchTimer === null
       ) {
         expiredFetchTimer = window.setTimeout(() => {

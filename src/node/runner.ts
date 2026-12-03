@@ -5,9 +5,16 @@ import { fileURLToPath } from 'node:url';
 import type { BootPayload } from '../runtime/index.ts';
 import { APP_META } from '../shared/meta.ts';
 import type { ThemeConfig } from '../shared/config.ts';
+import type { PerfGcResult } from '../shared/perf.ts';
 import { mergeConfigPatch, type RpcHandlerMap } from '../shared/rpc.ts';
 import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './bridge.ts';
+import {
+  createCurrencyRateCoordinator,
+  fetchLiveUsdToCnyRate,
+  type CurrencyFetchLike,
+  type CurrencyRateCoordinator,
+} from './currency.ts';
 import { createColdStartRelaunchController } from './relaunch.ts';
 import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from './store.ts';
 import {
@@ -26,6 +33,11 @@ import {
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from './analytics.ts';
 import { createMonitorDataReader, type MonitorDataReader } from './monitor.ts';
 import {
+  createAppPerfCollector,
+  type AppPerfCollector,
+  type CdpTargetPerfSample,
+} from './perf.ts';
+import {
   applyReleaseUpdate,
   checkForUpdate,
   createUpdateCoordinator,
@@ -35,6 +47,31 @@ import {
   type UpdateCoordinator,
 } from './updater.ts';
 import { createWallpaperStore, readWallpaperMetaSync, type WallpaperStore } from './wallpaper.ts';
+
+const MAX_DAEMON_LOG_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Appends a single log line to the daemon log file with size-bounded truncation.
+ * Used on Windows where wscript/detached launches discard stdout/stderr.
+ */
+export function appendDaemonLogFile(
+  logFile: string,
+  line: string,
+  maxBytes = MAX_DAEMON_LOG_BYTES
+): void {
+  if (!logFile) return;
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    const st = fs.statSync(logFile, { throwIfNoEntry: false });
+    if (st && st.size >= maxBytes) {
+      fs.writeFileSync(logFile, `${line}\n`, 'utf8');
+    } else {
+      fs.appendFileSync(logFile, `${line}\n`, 'utf8');
+    }
+  } catch {
+    // Best-effort file logging; never interrupt daemon execution.
+  }
+}
 
 function readTextSafe(filePath: string): string {
   try {
@@ -60,7 +97,12 @@ export function computeCoreReloadSignature(input: {
   runtimeJs: string;
   cssText: string;
 }): string {
-  const { wallpaper: _ignoredWallpaper, ...coreConfig } = input.config;
+  const { wallpaper: _ignoredWallpaper, currency, ...restConfig } = input.config;
+  const coreConfig = {
+    ...restConfig,
+    // Ignore non-visual rate sync metadata so unchanged daily syncs never force a full reload.
+    currency: { code: currency.code, cnyRate: currency.cnyRate },
+  };
   return crypto
     .createHash('sha256')
     .update(JSON.stringify(coreConfig))
@@ -80,11 +122,16 @@ export interface DaemonRpcContext {
   onConfigUpdated: (nextConfig: ThemeConfig) => void;
   onWallpaperUpdated?: (nextConfig: ThemeConfig, snapshot: WallpaperStateSnapshot) => void;
   onBundleChanged?: () => void;
+  onBeforeRuntimeSwap?: () => void;
+  onAfterRuntimeSwap?: () => void;
   scheduleServiceRestart?: () => boolean;
   updateCoordinator?: UpdateCoordinator;
+  currencyCoordinator?: CurrencyRateCoordinator;
+  currencyFetchImpl?: CurrencyFetchLike;
   telemetryReader?: ConversationTelemetryReader;
   homeAnalyticsReader?: HomeAnalyticsReader;
   monitorDataReader?: MonitorDataReader;
+  perfCollector?: AppPerfCollector;
   wallpaperStore?: WallpaperStore;
   fetchImpl?: FetchLike;
 }
@@ -97,6 +144,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const homeAnalyticsReader = ctx.homeAnalyticsReader ?? createHomeAnalyticsReader();
   const monitorDataReader = ctx.monitorDataReader ?? createMonitorDataReader();
   const wallpaperStore = ctx.wallpaperStore ?? createWallpaperStore();
+  let updateMutationInFlight = false;
   return {
     'config.get': () => {
       const paths = ctx.getPaths();
@@ -123,6 +171,39 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       saveConfig(paths.configFile, next);
       ctx.onConfigUpdated(next);
       return { config: next };
+    },
+
+    'currency.refreshRate': async () => {
+      if (ctx.currencyCoordinator) {
+        return ctx.currencyCoordinator.refreshNow({ manual: true });
+      }
+      const fetched = await fetchLiveUsdToCnyRate({ fetchImpl: ctx.currencyFetchImpl });
+      const cur = ctx.getConfig();
+      if (!fetched.ok) {
+        return {
+          ok: false,
+          currency: cur.currency,
+          provider: null,
+          changed: false,
+          error: fetched.error,
+        };
+      }
+      const changed = Math.abs(fetched.cnyRate - cur.currency.cnyRate) > 1e-6;
+      const next = mergeConfigPatch(cur, {
+        currency: {
+          cnyRate: fetched.cnyRate,
+          rateSource: 'auto',
+          rateUpdatedAt: Date.now(),
+        },
+      });
+      saveConfig(ctx.getPaths().configFile, next);
+      ctx.onConfigUpdated(next);
+      return {
+        ok: true,
+        currency: next.currency,
+        provider: fetched.provider,
+        changed,
+      };
     },
 
     'wallpaper.update': (patch) => {
@@ -219,39 +300,73 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
     },
 
     'update.apply': async (params) => {
-      const res = await applyReleaseUpdate({
-        paths: ctx.getPaths(),
-        tag: params?.tag,
-        force: params?.force,
-        fetchImpl: ctx.fetchImpl,
-      });
+      if (updateMutationInFlight) {
+        return {
+          ok: false,
+          applied: false,
+          currentVersion: readManifest(ctx.getPaths().runtimeDir)?.version ?? null,
+          version: null,
+          previousVersion: null,
+          backupCreated: false,
+          restarting: false,
+          message: 'Another update or rollback operation is already in progress.',
+          error: 'Update operation already in progress',
+        };
+      }
+      updateMutationInFlight = true;
       let restarting = false;
-      if (res.ok && res.applied) {
-        ctx.updateCoordinator?.recordApplied(res.version);
-        restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
+      ctx.onBeforeRuntimeSwap?.();
+      try {
+        const res = await applyReleaseUpdate({
+          paths: ctx.getPaths(),
+          tag: params?.tag,
+          force: params?.force,
+          fetchImpl: ctx.fetchImpl,
+        });
+        if (res.ok && res.applied) {
+          ctx.updateCoordinator?.recordApplied(res.version);
+          restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
+          if (!restarting) {
+            ctx.onBundleChanged?.();
+          }
+        }
+        return {
+          ok: res.ok,
+          applied: res.applied,
+          currentVersion: res.currentVersion,
+          version: res.version,
+          previousVersion: res.previousVersion,
+          backupCreated: res.backupCreated,
+          restarting,
+          message: res.message,
+          error: res.error,
+        };
+      } finally {
+        updateMutationInFlight = false;
         if (!restarting) {
-          ctx.onBundleChanged?.();
+          ctx.onAfterRuntimeSwap?.();
         }
       }
-      return {
-        ok: res.ok,
-        applied: res.applied,
-        currentVersion: res.currentVersion,
-        version: res.version,
-        previousVersion: res.previousVersion,
-        backupCreated: res.backupCreated,
-        restarting,
-        message: res.message,
-        error: res.error,
-      };
     },
 
     'update.rollback': () => {
+      if (updateMutationInFlight) {
+        return {
+          ok: false,
+          restoredVersion: null,
+          replacedVersion: null,
+          restarting: false,
+          error: 'Another update or rollback operation is already in progress.',
+        };
+      }
+      updateMutationInFlight = true;
+      let restarting = false;
+      ctx.onBeforeRuntimeSwap?.();
       try {
         const paths = ctx.getPaths();
         const res = rollbackBundles(paths.runtimeDir, paths.backupDir);
         ctx.updateCoordinator?.recordRolledBack(res.restoredVersion);
-        const restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
+        restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
         if (!restarting) {
           ctx.onBundleChanged?.();
         }
@@ -269,6 +384,11 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           restarting: false,
           error: err instanceof Error ? err.message : String(err),
         };
+      } finally {
+        updateMutationInFlight = false;
+        if (!restarting) {
+          ctx.onAfterRuntimeSwap?.();
+        }
       }
     },
 
@@ -320,6 +440,39 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         paths.conversationsDir,
         paths.monitorCacheFile
       );
+    },
+
+    'perf.snapshot': async (_params, meta) => {
+      if (!ctx.perfCollector) {
+        return {
+          ok: false,
+          sampledAtMs: Date.now(),
+          domCounters: null,
+          heapUsage: null,
+          metricsDelta: null,
+          processTree: null,
+          error: 'Performance collector unavailable',
+        };
+      }
+      return ctx.perfCollector.snapshot(meta?.targetId);
+    },
+
+    'perf.stop': async (_params, meta) => {
+      if (!ctx.perfCollector) return { ok: true };
+      return ctx.perfCollector.stop(meta?.targetId);
+    },
+
+    'perf.gc': async (_params, meta) => {
+      if (!ctx.perfCollector) {
+        return {
+          ok: false,
+          beforeUsedBytes: null,
+          afterUsedBytes: null,
+          freedBytes: null,
+          error: 'Performance collector unavailable',
+        };
+      }
+      return ctx.perfCollector.gc(meta?.targetId);
     },
   };
 }
@@ -414,7 +567,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   const log = (msg: string) => {
     const ts = new Date().toISOString();
-    console.log(`[${ts}] ${APP_META.logPrefix} ${msg}`);
+    const line = `[${ts}] ${APP_META.logPrefix} ${msg}`;
+    console.log(line);
+    if (process.platform === 'win32') {
+      appendDaemonLogFile(currentPaths.logFile, line);
+    }
   };
 
   stopDaemonByPidFile(currentPaths.pidFile, process.pid);
@@ -424,11 +581,29 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let shuttingDown = false;
+  let distWatcher: fs.FSWatcher | null = null;
   let scheduleReload = (_reason: string) => {};
   let broadcastUpdate = (_status: ReturnType<UpdateCoordinator['getSnapshot']>) => {};
   let syncWallpaperLive = (_snapshot: WallpaperStateSnapshot) => {};
+  let samplePerfTargetFn = async (_targetId?: string): Promise<CdpTargetPerfSample | null> => null;
+  let disablePerfTargetFn = async (_targetId?: string): Promise<void> => {};
+  let runPerfGcTargetFn = async (_targetId?: string): Promise<PerfGcResult> => ({
+    ok: false,
+    beforeUsedBytes: null,
+    afterUsedBytes: null,
+    freedBytes: null,
+    error: 'Bridge not initialized',
+  });
+  let stopDistWatcher = () => {};
+  let startDistWatcher = () => {};
 
   const wallpaperStore = createWallpaperStore();
+  const perfCollector = createAppPerfCollector({
+    sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
+    disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
+    runTargetGc: (targetId) => runPerfGcTargetFn(targetId),
+  });
 
   const updateCoordinator = createUpdateCoordinator({
     getConfig: () => currentConfig,
@@ -436,6 +611,16 @@ export function startDaemon(options?: StartDaemonOptions): void {
     log,
     onStatusChanged: (status) => {
       broadcastUpdate(status);
+    },
+  });
+
+  const currencyCoordinator = createCurrencyRateCoordinator({
+    getConfig: () => currentConfig,
+    getPaths: () => currentPaths,
+    log,
+    onConfigUpdated: (nextConfig) => {
+      currentConfig = nextConfig;
+      scheduleReload('currency:rate-sync');
     },
   });
 
@@ -461,11 +646,14 @@ export function startDaemon(options?: StartDaemonOptions): void {
     getConfig: () => currentConfig,
     getPaths: () => currentPaths,
     updateCoordinator,
+    currencyCoordinator,
     wallpaperStore,
+    perfCollector,
     onConfigUpdated: (nextConfig) => {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
       updateCoordinator.reschedule();
+      currencyCoordinator.reschedule();
       scheduleReload('rpc:config.update');
     },
     onWallpaperUpdated: (nextConfig, snapshot) => {
@@ -477,6 +665,16 @@ export function startDaemon(options?: StartDaemonOptions): void {
     onBundleChanged: () => {
       if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
         scheduleReload('rpc:bundle-changed');
+      }
+    },
+    onBeforeRuntimeSwap: () => {
+      if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
+        stopDistWatcher();
+      }
+    },
+    onAfterRuntimeSwap: () => {
+      if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
+        startDistWatcher();
       }
     },
     scheduleServiceRestart: () => {
@@ -533,6 +731,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
     void bridge.broadcastWallpaperState(snapshot);
   };
 
+  samplePerfTargetFn = (targetId) => bridge.samplePerfTarget(targetId);
+  disablePerfTargetFn = (targetId) => bridge.disablePerfTarget(targetId);
+  runPerfGcTargetFn = (targetId) => bridge.runPerfGcTarget(targetId);
+
   scheduleReload = (reason: string) => {
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
@@ -540,6 +742,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       currentConfig = loadConfig(currentPaths.configFile);
       currentPaths = resolvePaths(currentConfig);
       updateCoordinator.reschedule();
+      currencyCoordinator.reschedule();
       runtimeJs = readTextSafe(runtimePath) || runtimeJs;
       cssText = readTextSafe(stylesPath);
       i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
@@ -568,38 +771,92 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   bridge.start();
   updateCoordinator.start();
+  currencyCoordinator.start();
   log(`Daemon started (pid: ${process.pid}, config: ${currentPaths.configFile})`);
 
-  const watchers: fs.FSWatcher[] = [];
-  const watchTarget = (targetPath: string, reason: string) => {
-    const dir = path.dirname(targetPath);
-    const base = path.basename(targetPath);
-    if (!fs.existsSync(dir)) return;
+  const configWatchers: fs.FSWatcher[] = [];
+  const watchDirFiles = (
+    dir: string,
+    fileReasons: Record<string, string>,
+    onError?: () => void
+  ): fs.FSWatcher | null => {
+    if (shuttingDown || !fs.existsSync(dir)) return null;
     try {
       const watcher = fs.watch(dir, (_event, filename) => {
-        if (!filename || filename === base) {
+        if (!filename) {
+          scheduleReload(Object.values(fileReasons)[0] ?? 'change');
+          return;
+        }
+        const reason = fileReasons[String(filename)];
+        if (reason) {
           scheduleReload(reason);
         }
       });
-      watchers.push(watcher);
+      watcher.on('error', (err) => {
+        log(`Watch error (${dir}): ${err instanceof Error ? err.message : String(err)}`);
+        try {
+          watcher.close();
+        } catch {}
+        onError?.();
+      });
+      return watcher;
     } catch {
       // Ignore watch failures on unsupported filesystems.
+      return null;
     }
   };
 
-  watchTarget(runtimePath, 'runtime.bundle.js');
-  watchTarget(stylesPath, 'styles.bundle.css');
-  watchTarget(currentPaths.configFile, 'config.json');
-  watchTarget(currentPaths.i18nOverrideFile, 'i18n.override.json');
+  stopDistWatcher = () => {
+    if (!distWatcher) return;
+    const active = distWatcher;
+    distWatcher = null;
+    try {
+      active.close();
+    } catch {}
+  };
 
-  let shuttingDown = false;
+  startDistWatcher = () => {
+    stopDistWatcher();
+    const watcher = watchDirFiles(
+      distDir,
+      {
+        [path.basename(runtimePath)]: 'runtime.bundle.js',
+        [path.basename(stylesPath)]: 'styles.bundle.css',
+      },
+      () => {
+        distWatcher = null;
+      }
+    );
+    distWatcher = watcher;
+  };
+
+  startDistWatcher();
+
+  // Merge config watchers by directory so each directory holds at most one fs.watch handle.
+  const configFilesByDir = new Map<string, Record<string, string>>();
+  const registerConfigWatch = (targetPath: string, reason: string) => {
+    const dir = path.dirname(targetPath);
+    const map = configFilesByDir.get(dir) ?? {};
+    map[path.basename(targetPath)] = reason;
+    configFilesByDir.set(dir, map);
+  };
+  registerConfigWatch(currentPaths.configFile, 'config.json');
+  registerConfigWatch(currentPaths.i18nOverrideFile, 'i18n.override.json');
+  for (const [dir, fileReasons] of configFilesByDir.entries()) {
+    const watcher = watchDirFiles(dir, fileReasons);
+    if (watcher) configWatchers.push(watcher);
+  }
+
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     updateCoordinator.stop();
+    currencyCoordinator.stop();
+    perfCollector.dispose();
     if (reloadTimer) clearTimeout(reloadTimer);
     if (restartTimer) clearTimeout(restartTimer);
-    for (const w of watchers) {
+    stopDistWatcher();
+    for (const w of configWatchers) {
       try {
         w.close();
       } catch {}

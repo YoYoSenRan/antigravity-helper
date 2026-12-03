@@ -1,11 +1,11 @@
 ---
-name: antigravity-theme
-description: Install, diagnose, update, rollback, configure, or uninstall antigravity-theme (theme sync, Chinese localization, session context usage, quick actions, and 5h/7d quota monitor for Antigravity desktop via CDP) on macOS, Linux, and Windows.
+name: antigravity-helper
+description: Install, diagnose, update, rollback, configure, or uninstall antigravity-helper (context & 5h/7d quota toolbar, session call logs, home activity analytics, task progress, Chinese localization, theme, wallpaper, and pixel companion for Antigravity desktop via CDP) on macOS, Linux, and Windows.
 ---
 
-# Agent Guide: antigravity-theme
+# Agent Guide: antigravity-helper
 
-Follow this guide when a user asks you to install, update, verify, rollback, configure, or uninstall `antigravity-theme`.
+Follow this guide when a user asks you to install, update, verify, rollback, configure, or uninstall `antigravity-helper`.
 
 ## 1. Requirements & Runtime Layout
 
@@ -13,12 +13,12 @@ Follow this guide when a user asks you to install, update, verify, rollback, con
 - Real-device verified platform: macOS (`LaunchAgent`, single-icon cold-start CDP relay, optional `--with-launcher` `.app`)
 - Implemented cross-platform support (unit-tested, pending real-device verification): Linux (`systemd --user`, `.desktop`) and Windows (`schtasks`, `.lnk`)
 - Installed directory layout (single source of truth in `src/shared/meta.ts`):
-  - Config: `~/.antigravity-theme/config.json` (controls `enabled`, `theme`, `i18n`, `toolbar`, `cdp`)
-  - Optional i18n overrides: `~/.antigravity-theme/i18n.override.json`
-  - Active bundles: `~/.antigravity-theme/runtime/` (`cli.mjs`, `daemon.mjs`, `runtime.bundle.js`, `styles.bundle.css`, `manifest.json`)
-  - Previous version backup: `~/.antigravity-theme/backup/`
-  - Internal state: `~/.antigravity-theme/state/` (`daemon.pid`, `relaunch-guard.json`)
-  - Logs: `~/Library/Logs/antigravity-theme.log` on macOS, `~/.antigravity-theme/daemon.log` on Linux/Windows
+  - Config: `~/.antigravity-helper/config.json` (controls `enabled`, `theme`, `wallpaper`, `pet`, `i18n`, `toolbar`, `menu`, `sidebar`, `overview`, `home`, `monitor`, `updates`, `cdp`)
+  - Optional i18n overrides: `~/.antigravity-helper/i18n.override.json`
+  - Active bundles: `~/.antigravity-helper/runtime/` (`cli.mjs`, `daemon.mjs`, `runtime.bundle.js`, `styles.bundle.css`, `manifest.json`)
+  - Previous version backup: `~/.antigravity-helper/backup/`
+  - Internal state: `~/.antigravity-helper/state/` (`daemon.pid`, `relaunch-guard.json`)
+  - Logs: `~/Library/Logs/antigravity-helper.log` on macOS, `~/.antigravity-helper/daemon.log` on Linux/Windows
 
 ## 2. Install Workflow
 
@@ -27,36 +27,36 @@ Downloads `manifest.json` and the 4 prebuilt bundles from the latest GitHub Rele
 
 ```bash
 # macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node
-node ~/.antigravity-theme/runtime/cli.mjs doctor
+curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/install.mjs | node
+node ~/.antigravity-helper/runtime/cli.mjs doctor
 ```
 
 ```powershell
 # Windows PowerShell
-irm https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node
-node "$HOME\.antigravity-theme\runtime\cli.mjs" doctor
+irm https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/install.mjs | node
+node "$HOME\.antigravity-helper\runtime\cli.mjs" doctor
 ```
 
 Pass installer flags after `node -`:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-theme/main/install.mjs | node - --with-launcher --no-auto-relaunch
+curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/install.mjs | node - --with-launcher --no-auto-relaunch
 ```
 
 ### Alternative: from GitHub source (when Release assets are unreachable or installing unreleased commits)
 ```bash
-git clone --depth=1 https://github.com/YoYoSenRan/antigravity-theme.git
-cd antigravity-theme
+git clone --depth=1 https://github.com/YoYoSenRan/antigravity-helper.git
+cd antigravity-helper
 pnpm install
 pnpm build
 node dist/cli.mjs install
-node ~/.antigravity-theme/runtime/cli.mjs doctor
+node ~/.antigravity-helper/runtime/cli.mjs doctor
 ```
-After `install` succeeds, the cloned source directory can be removed because the background service runs from `~/.antigravity-theme/runtime/`.
+After `install` succeeds, the cloned source directory can be removed because the background service runs from `~/.antigravity-helper/runtime/`.
 
 Optional flags for `install`:
 - `--tag <vX.Y.Z>`: (`install.mjs` only) install a specific GitHub Release tag
-- `--with-launcher`: macOS only; creates `~/Applications/Antigravity (Antigravity Theme).app` instead of relying on single-icon cold-start relay
-- `--no-auto-relaunch`: sets `cdp.autoRelaunch` to `false` in `~/.antigravity-theme/config.json`
+- `--with-launcher`: macOS only; creates `~/Applications/Antigravity (Antigravity Helper).app` instead of relying on single-icon cold-start relay
+- `--no-auto-relaunch`: sets `cdp.autoRelaunch` to `false` in `~/.antigravity-helper/config.json`
 - `--no-service`: deploys bundles without registering OS autostart
 
 ## 3. CDP Relaunch Safety Rule
@@ -64,13 +64,13 @@ Optional flags for `install`:
 Antigravity `2.33.0+` does not open `DevToolsActivePort` unless started with `--remote-debugging-port=0`.
 
 - **When running inside Antigravity itself**: NEVER run `relaunch --force` during an active conversation turn, because it terminates your own Antigravity host window. Without `--force`, `relaunch` checks for `.db-wal` writes within the last 15 seconds and exits with code `2`. Instead, report that installation is complete and ask the user to quit and reopen Antigravity once after the reply finishes (the cold-start relay attaches `--remote-debugging-port=0` automatically).
-- **When running in an external terminal with no active Antigravity turn**: run `node ~/.antigravity-theme/runtime/cli.mjs relaunch` and then re-run `doctor` to confirm `CDP status: reachable`.
+- **When running in an external terminal with no active Antigravity turn**: run `node ~/.antigravity-helper/runtime/cli.mjs relaunch` and then re-run `doctor` to confirm `CDP status: reachable`.
 
 ## 4. Verification Checklist (`doctor`)
 
 Run:
 ```bash
-node ~/.antigravity-theme/runtime/cli.mjs doctor
+node ~/.antigravity-helper/runtime/cli.mjs doctor
 ```
 
 Confirm:
@@ -83,15 +83,15 @@ Confirm:
 
 ```bash
 # Check or apply SHA-256 verified update from GitHub Releases
-node ~/.antigravity-theme/runtime/cli.mjs update --check
-node ~/.antigravity-theme/runtime/cli.mjs update
+node ~/.antigravity-helper/runtime/cli.mjs update --check
+node ~/.antigravity-helper/runtime/cli.mjs update
 
-# Roll back to ~/.antigravity-theme/backup
-node ~/.antigravity-theme/runtime/cli.mjs rollback
+# Roll back to ~/.antigravity-helper/backup
+node ~/.antigravity-helper/runtime/cli.mjs rollback
 
 # Clean live UI, stop service, and remove runtime files (keeps config.json)
-node ~/.antigravity-theme/runtime/cli.mjs uninstall
+node ~/.antigravity-helper/runtime/cli.mjs uninstall
 
 # Complete removal including config.json
-node ~/.antigravity-theme/runtime/cli.mjs uninstall --purge
+node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 ```

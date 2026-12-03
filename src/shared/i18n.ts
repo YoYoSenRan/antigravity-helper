@@ -1,3 +1,15 @@
+export type UiLocale = 'en' | 'zh';
+
+/**
+ * Resolves the active UI locale strictly from `config.i18n.enabled` so all injected
+ * components stay aligned with Antigravity's active display language (English unless i18n is on).
+ */
+export function resolveUiLocale(
+  config: { i18n?: { enabled?: boolean } } | null | undefined
+): UiLocale {
+  return config?.i18n?.enabled ? 'zh' : 'en';
+}
+
 export type I18nDict = Record<string, string>;
 
 export interface TextTranslator {

@@ -61,7 +61,7 @@ function makeFakeRelease(version: string, marker: string): {
   }
   return {
     manifest: {
-      name: 'antigravity-theme',
+      name: 'antigravity-helper',
       version,
       minNodeVersion: '22.13.0',
       files,
@@ -104,7 +104,7 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
   let disposeRpc: (() => void) | null = null;
 
   try {
-    const baseDir = path.join(root, '.antigravity-theme');
+    const baseDir = path.join(root, '.antigravity-helper');
     const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
     let activeConfig = ensureConfigFile(paths.configFile);
 
@@ -296,7 +296,7 @@ test('chunked RPC transport splits payloads above 512 KB and reassembles cleanly
   try {
     const paths = resolvePaths(undefined, {
       homeDir: root,
-      baseDir: path.join(root, '.antigravity-theme'),
+      baseDir: path.join(root, '.antigravity-helper'),
       platform: 'darwin',
     });
     let activeConfig: ThemeConfig = ensureConfigFile(paths.configFile);
@@ -409,4 +409,114 @@ test('ensureTargetRpcBinding heals deleted bindings via removeBinding before add
   // 3. probeTargetRpcState returns structured health snapshot
   const probe = await probeTargetRpcState(mockSend);
   assert.deepEqual(probe, { hasSend: true, rpcAvailable: true });
+});
+
+test('createRpcPayloadReassembler bounds pending buckets and createDaemonRpcHandlers serializes update swaps', async () => {
+  const reassembler = createRpcPayloadReassembler();
+  const t0 = 1_700_000_000_000;
+
+  // Fill all 8 allowed concurrent chunk buckets, then verify the 9th is rejected fail-fast.
+  for (let id = 1; id <= 8; id += 1) {
+    const res = reassembler.push(
+      JSON.stringify({ __agtChunk: true, id, seq: 0, total: 2, data: `head-${id}` }),
+      t0
+    );
+    assert.equal(res.status, 'pending');
+  }
+  const ninth = reassembler.push(
+    JSON.stringify({ __agtChunk: true, id: 9, seq: 0, total: 2, data: 'head-9' }),
+    t0
+  );
+  assert.equal(ninth.status, 'invalid');
+  if (ninth.status === 'invalid') {
+    assert.match(ninth.error, /Too many concurrent chunked RPC payloads/i);
+  }
+
+  // Advancing past CHUNK_STALE_MS on a non-chunk payload prunes stale buckets so new chunk streams succeed.
+  const regular = reassembler.push(JSON.stringify({ id: 99, method: 'config.get' }), t0 + 35_000);
+  assert.equal(regular.status, 'complete');
+  const freshPart0 = reassembler.push(
+    JSON.stringify({ __agtChunk: true, id: 10, seq: 0, total: 2, data: 'head-10' }),
+    t0 + 35_001
+  );
+  assert.equal(freshPart0.status, 'pending');
+  const freshPart1 = reassembler.push(
+    JSON.stringify({ __agtChunk: true, id: 10, seq: 1, total: 2, data: '-tail-10' }),
+    t0 + 35_002
+  );
+  assert.deepEqual(freshPart1, { status: 'complete', payload: 'head-10-tail-10' });
+
+  // Concurrent update.apply / update.rollback must be rejected by the mutation lock and invoke swap hooks.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-rpc-mutex-'));
+  try {
+    const paths = resolvePaths(undefined, {
+      homeDir: root,
+      baseDir: path.join(root, '.antigravity-helper'),
+      platform: 'darwin',
+    });
+    const activeConfig = ensureConfigFile(paths.configFile);
+    const srcV1 = path.join(root, 'src-v1');
+    fs.mkdirSync(srcV1, { recursive: true });
+    for (const name of APP_BUNDLE_FILES) {
+      fs.writeFileSync(path.join(srcV1, name), `// ${name} v0.1.0\n`, 'utf8');
+    }
+    writeManifest(srcV1, buildManifestFromDir(srcV1, { version: '0.1.0' }));
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    const v2 = makeFakeRelease('0.2.0', 'mutex-test');
+    let releaseFirstFetch = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseFirstFetch = resolve;
+    });
+    const slowFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/manifest.json')) {
+        await gate;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => v2.manifest,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`))!;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        arrayBuffer: async () => toArrayBuffer(v2.buffers[fileName]),
+      };
+    };
+
+    const swapEvents: string[] = [];
+    const handlers = createDaemonRpcHandlers({
+      distDir: srcV1,
+      getConfig: () => activeConfig,
+      getPaths: () => paths,
+      onConfigUpdated: () => {},
+      fetchImpl: slowFetch,
+      onBeforeRuntimeSwap: () => {
+        swapEvents.push('before');
+      },
+      onAfterRuntimeSwap: () => {
+        swapEvents.push('after');
+      },
+      scheduleServiceRestart: () => false,
+    });
+
+    const firstApply = handlers['update.apply']?.(undefined);
+    const secondApply = await handlers['update.apply']?.(undefined);
+    const concurrentRollback = await handlers['update.rollback']?.(undefined);
+    assert.equal(secondApply?.ok, false);
+    assert.match(secondApply?.error ?? '', /already in progress/i);
+    assert.equal(concurrentRollback?.ok, false);
+    assert.match(concurrentRollback?.error ?? '', /already in progress/i);
+
+    releaseFirstFetch();
+    const done = await firstApply;
+    assert.equal(done?.ok, true);
+    assert.deepEqual(swapEvents, ['before', 'after']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

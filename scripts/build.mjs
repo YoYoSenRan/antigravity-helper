@@ -71,7 +71,7 @@ for (const name of bundleFiles) {
 
 const minNodeMatch = String(pkg.engines?.node || '22.13.0').match(/(\d+\.\d+\.\d+)/);
 const manifest = {
-  name: pkg.name || 'antigravity-theme',
+  name: pkg.name || 'antigravity-helper',
   version: pkg.version || '0.0.0',
   minNodeVersion: minNodeMatch ? minNodeMatch[1] : '22.13.0',
   files,

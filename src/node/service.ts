@@ -41,7 +41,7 @@ function escXml(value: string): string {
 }
 
 /**
- * Generates the macOS LaunchAgent plist XML for running the theme daemon in the background.
+ * Generates the macOS LaunchAgent plist XML for running the helper daemon in the background.
  */
 export function generateLaunchAgentPlist(params: PlistParams): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -151,10 +151,38 @@ export function isDaemonRunning(pidFile: string): { running: boolean; pid: numbe
   return { running: true, pid };
 }
 
+function isPidDaemonProcess(pid: number): boolean {
+  try {
+    if (process.platform === 'win32') {
+      const cmd = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).CommandLine`;
+      const res = spawnSync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+        { encoding: 'utf8', timeout: 6000, windowsHide: true }
+      );
+      if (res.status !== 0) return false;
+      return /daemon\.mjs/i.test(String(res.stdout || ''));
+    }
+    const res = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    if (res.status !== 0) return false;
+    return /daemon\.mjs/i.test(String(res.stdout || ''));
+  } catch {
+    return false;
+  }
+}
+
 export function stopDaemonByPidFile(pidFile: string, excludePid = process.pid): boolean {
   const pid = readDaemonPid(pidFile);
   if (pid === null || pid === excludePid) return false;
   if (!isPidAlive(pid)) {
+    removeDaemonPid(pidFile, pid);
+    return false;
+  }
+  if (!isPidDaemonProcess(pid)) {
+    // Stale PID file pointing to a recycled unrelated OS process; clean up file without killing it.
     removeDaemonPid(pidFile, pid);
     return false;
   }
@@ -283,7 +311,10 @@ export function installBackgroundService(
       { stdio: 'ignore' }
     );
     if (enableRes.status === 0) {
-      spawnSync('systemctl', ['--user', 'restart', meta.linuxServiceName], { stdio: 'ignore' });
+      spawnSync('systemctl', ['--user', 'restart', '--no-block', meta.linuxServiceName], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
       return {
         platform,
         method: 'systemd-user',
@@ -364,8 +395,11 @@ export function installBackgroundService(
     }
 
     if (!started) {
+      // Never lock runtimeDir as cwd on Windows, otherwise update/rollback renameSync fails with EBUSY/EPERM.
+      const winCwd = paths.configDir;
+      fs.mkdirSync(winCwd, { recursive: true });
       const child = spawn(nodeInfo.nodePath, [daemonPath], {
-        cwd,
+        cwd: winCwd,
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -393,11 +427,86 @@ export function installBackgroundService(
   };
 }
 
+export interface ServiceStatusReport {
+  installed: boolean;
+  method: 'launchd' | 'systemd-user' | 'schtasks' | 'registry-run' | 'vbs-only' | 'none';
+  detail: string | null;
+}
+
 export function isServiceInstalled(paths: ResolvedPaths): boolean {
   if (process.platform === 'darwin') return fs.existsSync(paths.launchAgentPlist);
   if (process.platform === 'linux') return fs.existsSync(paths.linuxServiceFile);
   if (process.platform === 'win32') return fs.existsSync(paths.winVbsFile);
   return false;
+}
+
+/**
+ * Inspects real OS autostart registration for diagnostic reporting (`doctor`).
+ * On Windows, checks both the VBS launcher file and live schtasks / HKCU Run entries
+ * so antivirus quarantine or missing task registrations are surfaced clearly.
+ */
+export function inspectServiceStatus(
+  paths: ResolvedPaths,
+  meta: AppIdentity = APP_META
+): ServiceStatusReport {
+  if (process.platform === 'darwin') {
+    const ok = fs.existsSync(paths.launchAgentPlist);
+    return { installed: ok, method: ok ? 'launchd' : 'none', detail: ok ? 'launchd' : null };
+  }
+  if (process.platform === 'linux') {
+    const ok = fs.existsSync(paths.linuxServiceFile);
+    return {
+      installed: ok,
+      method: ok ? 'systemd-user' : 'none',
+      detail: ok ? 'systemd-user' : null,
+    };
+  }
+  if (process.platform === 'win32') {
+    const vbsExists = fs.existsSync(paths.winVbsFile);
+    const schtaskRes = spawnSync('schtasks', ['/Query', '/TN', meta.winTaskName], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 4000,
+    });
+    const schtaskOk = schtaskRes.status === 0;
+    const regRes = spawnSync(
+      'reg',
+      [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+        '/v',
+        meta.winTaskName,
+      ],
+      { stdio: 'ignore', windowsHide: true, timeout: 4000 }
+    );
+    const regOk = regRes.status === 0;
+
+    if (vbsExists && (schtaskOk || regOk)) {
+      const regLabel =
+        schtaskOk && regOk ? 'schtasks+registry-run' : schtaskOk ? 'schtasks' : 'registry-run';
+      return {
+        installed: true,
+        method: schtaskOk ? 'schtasks' : 'registry-run',
+        detail: `${regLabel}, vbs=ok`,
+      };
+    }
+    if (vbsExists) {
+      return {
+        installed: false,
+        method: 'vbs-only',
+        detail: 'vbs exists, autostart task/registry missing (check antivirus or rerun install)',
+      };
+    }
+    if (schtaskOk || regOk) {
+      return {
+        installed: false,
+        method: schtaskOk ? 'schtasks' : 'registry-run',
+        detail: 'autostart entry exists, vbs launcher missing (check antivirus or rerun install)',
+      };
+    }
+    return { installed: false, method: 'none', detail: null };
+  }
+  return { installed: false, method: 'none', detail: null };
 }
 
 export function restartBackgroundService(

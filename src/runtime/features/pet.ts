@@ -1,5 +1,6 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
+  classifyPromptReaction,
   derivePetState,
   extractAgentPetSignals,
   getPetPresetMeta,
@@ -11,6 +12,7 @@ import {
   PET_PRESET_IDS,
   PET_SLEEP_IDLE_MS,
   PET_TYPING_WINDOW_MS,
+  pickPetReactionLine,
   pickPetSlangLine,
   pickRandomPetSkit,
   type PetConfig,
@@ -18,6 +20,7 @@ import {
   type PetMood,
   type PetSkitId,
   type PetSlangCategory,
+  type PetUserReactionKind,
 } from '../../shared/pet.ts';
 import { extractTurnProgressSnapshot } from '../../shared/progress.ts';
 import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
@@ -39,7 +42,11 @@ import {
 } from '../host/adapter.ts';
 import { executeQuickAction } from '../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
-import { createPetRenderer, PET_ACTOR_CX, type PetRenderer } from './pet-renderer.ts';
+import {
+  createPetRenderer,
+  type PetRenderer,
+  type PetRendererEvent,
+} from './pet-renderer.ts';
 
 export const PET_STAGE_ID = 'agt-pet-stage';
 export const PET_MENU_ID = 'agt-pet-ctx-menu';
@@ -47,9 +54,13 @@ export const PET_MENU_ID = 'agt-pet-ctx-menu';
 const DISCOVER_DEBOUNCE_MS = 180;
 const STATE_DEBOUNCE_MS = 70;
 const HOVER_CAPSULE_DELAY_MS = 360;
-const TOAST_DEFAULT_MS = 1_750;
-const SKIT_MIN_INTERVAL_MS = 20_000;
-const SKIT_MAX_INTERVAL_MS = 36_000;
+const TOAST_DEFAULT_MS = 2_800;
+// Balanced activity cadence: silent body micro-social runs every 6-12s inside renderer;
+// meme dialogue skits trigger every 12-22s while idle.
+const SKIT_MIN_INTERVAL_MS = 12_000;
+const SKIT_MAX_INTERVAL_MS = 22_000;
+const WORK_BANTER_MIN_MS = 9_500;
+const WORK_BANTER_MAX_MS = 15_500;
 
 export interface MountPetOptions {
   generation?: number;
@@ -78,11 +89,10 @@ function findActiveComposerSurface(): {
 } | null {
   const mount = findToolbarMount();
   if (mount?.composerBox && mount.composerBox.isConnected) {
-    const surface =
-      mount.composerBox.matches(SELECTORS.composerSurface)
-        ? mount.composerBox
-        : mount.composerBox.querySelector<HTMLElement>(SELECTORS.composerSurface) ??
-          mount.composerBox.closest<HTMLElement>(SELECTORS.composerSurface);
+    const surface = mount.composerBox.matches(SELECTORS.composerSurface)
+      ? mount.composerBox
+      : (mount.composerBox.querySelector<HTMLElement>(SELECTORS.composerSurface) ??
+        mount.composerBox.closest<HTMLElement>(SELECTORS.composerSurface));
     if (surface && isVisibleEl(surface)) {
       return { composerBox: mount.composerBox, surfaceEl: surface };
     }
@@ -102,12 +112,16 @@ function findActiveComposerSurface(): {
   return null;
 }
 
+function clampBubbleLeft(x: number, trackW: number, pad = 56): number {
+  const safeW = Math.max(pad * 2 + 10, trackW);
+  return Math.round(Math.max(pad, Math.min(safeW - pad, x)));
+}
+
 function buildStageDom(isZh: boolean): {
   stageEl: HTMLDivElement;
-  actorEl: HTMLDivElement;
-  glowEl: HTMLDivElement;
+  trackEl: HTMLDivElement;
   canvas: HTMLCanvasElement;
-  hitboxEl: HTMLDivElement;
+  hitboxes: [HTMLDivElement, HTMLDivElement, HTMLDivElement];
   toastEl: HTMLDivElement;
   compactBtn: HTMLButtonElement;
   capsuleEl: HTMLDivElement;
@@ -127,18 +141,19 @@ function buildStageDom(isZh: boolean): {
   beamEl.className = 'agt-pet-beam';
   beamEl.setAttribute('aria-hidden', 'true');
 
-  const actorEl = document.createElement('div');
-  actorEl.className = 'agt-pet-actor';
-
-  const glowEl = document.createElement('div');
-  glowEl.className = 'agt-pet-glow';
-  glowEl.setAttribute('aria-hidden', 'true');
+  const trackEl = document.createElement('div');
+  trackEl.className = 'agt-pet-track';
 
   const canvas = document.createElement('canvas');
   canvas.className = 'agt-pet-canvas';
 
-  const hitboxEl = document.createElement('div');
-  hitboxEl.className = 'agt-pet-hitbox';
+  const hitboxes: HTMLDivElement[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const hb = document.createElement('div');
+    hb.className = 'agt-pet-hitbox';
+    hb.setAttribute('data-actor', String(i));
+    hitboxes.push(hb);
+  }
 
   const toastEl = document.createElement('div');
   toastEl.className = 'agt-pet-toast';
@@ -161,19 +176,17 @@ function buildStageDom(isZh: boolean): {
     b.className = 'agt-pet-bubble';
     b.setAttribute('data-actor', String(i));
     b.setAttribute('data-visible', 'false');
-    b.style.left = `${PET_ACTOR_CX[i]}px`;
     bubbles.push(b);
   }
 
-  actorEl.append(glowEl, canvas, hitboxEl, toastEl, compactBtn, capsuleEl, ...bubbles);
-  stageEl.append(beamEl, actorEl);
+  trackEl.append(canvas, ...hitboxes, toastEl, compactBtn, capsuleEl, ...bubbles);
+  stageEl.append(beamEl, trackEl);
 
   return {
     stageEl,
-    actorEl,
-    glowEl,
+    trackEl,
     canvas,
-    hitboxEl,
+    hitboxes: hitboxes as [HTMLDivElement, HTMLDivElement, HTMLDivElement],
     toastEl,
     compactBtn,
     capsuleEl,
@@ -184,7 +197,7 @@ function buildStageDom(isZh: boolean): {
 }
 
 /**
- * Mounts the low-profile muted pixel companion on the active composer top border.
+ * Mounts the full-width independent-actor pixel companion ecosystem on the active composer top border.
  * Completely dormant (zero DOM / zero observers / zero timers) when disabled in config.
  */
 export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): PetHandle {
@@ -230,10 +243,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let toastTimer: number | null = null;
   let hoverTimer: number | null = null;
   let idleSkitTimer: number | null = null;
+  let workBanterTimer: number | null = null;
+  let fileDragResetTimer: number | null = null;
+  let breakCareTimer: number | null = null;
+  let foodMissTimer: number | null = null;
   const bubbleTimers: [number | null, number | null, number | null] = [null, null, null];
+  type BubbleSource = 'skit' | 'reaction' | 'status';
+  const bubbleSources: [BubbleSource | null, BubbleSource | null, BubbleSource | null] = [
+    null,
+    null,
+    null,
+  ];
+  const bubbleLockedUntil: [number, number, number] = [0, 0, 0];
 
   let obstructed = false;
-  let hovering = false;
+  let hoveringActor: (0 | 1 | 2) | null = null;
   let dragging = false;
   let forceSleepUntil = 0;
   let compactDismissedUntil = 0;
@@ -248,6 +272,28 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let lastDerived: PetDerivedState | null = null;
   let lastSkitId: PetSkitId | null = null;
   let lastSlangLine = '';
+  let lastEventSpeechAt = 0;
+
+  // Context-aware user-action sensor state & cooldowns
+  const reactionCooldowns = new Map<PetUserReactionKind, number>();
+  let lastReactionAnyAt = 0;
+  let lastReactionLine = '';
+  let typeBurstStamps: number[] = [];
+  let backspaceBurstStamps: number[] = [];
+  let lastDraftLen = 0;
+  let lastSendAt = 0;
+  let fileDragActive = false;
+  let wheelBurstSum = 0;
+  let wheelBurstWindowStart = 0;
+  let awaySinceMs = 0;
+  let lastThemeMode: 'light' | 'dark' = resolveThemeMode();
+  let lastModelLabel = '';
+  let sessionActiveStartMs = Date.now();
+  let lastBreakCareAt = 0;
+
+  const actorPositions: [number, number, number] = [620, 564, 508];
+  const actorHeights: [number, number, number] = [0, 0, 0];
+  let cachedTrackW = 680;
 
   const clearTimer = (id: number | null): null => {
     if (id !== null) window.clearTimeout(id);
@@ -260,59 +306,214 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
-  const hideAllBubbles = () => {
+  const estimateHalfW = (el: HTMLElement, minHalf = 52): number => {
+    const measured = typeof el.offsetWidth === 'number' && el.offsetWidth > 0 ? el.offsetWidth : 0;
+    if (measured > 0) return Math.max(minHalf, Math.ceil(measured / 2) + 6);
+    const len = (el.textContent ?? '').length;
+    return Math.max(minHalf, Math.ceil((len * 11 + 18) / 2) + 4);
+  };
+
+  const positionOverlayAtActor = (el: HTMLElement, actor: 0 | 1 | 2, minHalf = 68): number => {
+    const pad = estimateHalfW(el, minHalf);
+    const left = clampBubbleLeft(actorPositions[actor], cachedTrackW, pad);
+    el.style.left = `${left}px`;
+    return left;
+  };
+
+  const layoutVisibleBubbles = () => {
+    if (!stageRefs) return;
+    const placed: Array<{ x: number; halfW: number; bottom: number }> = [];
+
+    // 1. Reserve compactBtn & toastEl space first so dialogue bubbles & hover capsule never overlap them
+    if (stageRefs.compactBtn.getAttribute('data-visible') === 'true') {
+      const halfW = estimateHalfW(stageRefs.compactBtn, 76);
+      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, halfW);
+      stageRefs.compactBtn.style.left = `${x}px`;
+      stageRefs.compactBtn.style.bottom = '52px';
+      placed.push({ x, halfW, bottom: 52 });
+    }
+    if (stageRefs.toastEl.getAttribute('data-visible') === 'true') {
+      const halfW = estimateHalfW(stageRefs.toastEl, 64);
+      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, halfW);
+      let bottom = 52;
+      for (const p of placed) {
+        if (Math.abs(p.x - x) < p.halfW + halfW + 6 && Math.abs(p.bottom - bottom) < 24) {
+          bottom = p.bottom + 26;
+        }
+      }
+      stageRefs.toastEl.style.left = `${x}px`;
+      stageRefs.toastEl.style.bottom = `${bottom}px`;
+      placed.push({ x, halfW, bottom });
+    }
+
+    // 2. Place visible per-actor bubbles using real measured widths and vertical lift above airborne actors
     for (let i = 0; i < 3; i += 1) {
-      bubbleTimers[i] = clearTimer(bubbleTimers[i]);
-      stageRefs?.bubbles[i].setAttribute('data-visible', 'false');
+      const b = stageRefs.bubbles[i];
+      if (b.getAttribute('data-visible') !== 'true') continue;
+      const halfW = estimateHalfW(b, 48);
+      const x = clampBubbleLeft(actorPositions[i], cachedTrackW, halfW);
+      const liftY = actorHeights[i] > 6 ? Math.round(actorHeights[i]) : 0;
+      let bottom = (i === 0 ? 48 : 44) + liftY;
+      for (const p of placed) {
+        if (Math.abs(p.x - x) < p.halfW + halfW + 6 && Math.abs(p.bottom - bottom) < 24) {
+          bottom = p.bottom + 26;
+        }
+      }
+      b.style.left = `${x}px`;
+      b.style.bottom = `${bottom}px`;
+      placed.push({ x, halfW, bottom });
+    }
+
+    // 3. Place hover capsule cleanly above any bubble on the same actor so text never overlaps
+    if (stageRefs.capsuleEl.getAttribute('data-visible') === 'true') {
+      const targetActor = hoveringActor ?? 0;
+      const halfW = estimateHalfW(stageRefs.capsuleEl, 76);
+      const x = clampBubbleLeft(actorPositions[targetActor], cachedTrackW, halfW);
+      const liftY = actorHeights[targetActor] > 6 ? Math.round(actorHeights[targetActor]) : 0;
+      let bottom = 54 + liftY;
+      for (const p of placed) {
+        if (Math.abs(p.x - x) < p.halfW + halfW + 6 && Math.abs(p.bottom - bottom) < 26) {
+          bottom = p.bottom + 28;
+        }
+      }
+      stageRefs.capsuleEl.style.left = `${x}px`;
+      stageRefs.capsuleEl.style.bottom = `${bottom}px`;
     }
   };
 
-  const showActorBubble = (actor: 0 | 1 | 2, text: string, durationMs = 1_650) => {
+  const hideBubble = (actor: 0 | 1 | 2) => {
+    bubbleTimers[actor] = clearTimer(bubbleTimers[actor]);
+    bubbleSources[actor] = null;
+    bubbleLockedUntil[actor] = 0;
+    stageRefs?.bubbles[actor].setAttribute('data-visible', 'false');
+  };
+
+  const hideAllBubbles = () => {
+    for (let i = 0; i < 3; i += 1) {
+      hideBubble(i as 0 | 1 | 2);
+    }
+  };
+
+  const hideSkitBubbles = () => {
+    for (let i = 0; i < 3; i += 1) {
+      if (bubbleSources[i] === 'skit') {
+        hideBubble(i as 0 | 1 | 2);
+      }
+    }
+    layoutVisibleBubbles();
+  };
+
+  const showActorBubble = (
+    actor: 0 | 1 | 2,
+    text: string,
+    durationMs = TOAST_DEFAULT_MS,
+    source: BubbleSource = 'reaction'
+  ) => {
     if (!stageRefs || !petConfig.toast || !text || obstructed) return;
-    if (actor === 0 && stageRefs.compactBtn.getAttribute('data-visible') === 'true') return;
+    const now = Date.now();
+    // Respect reading lock so low-priority AI mood flaps never wipe out a just-shown reaction or message
+    if (
+      source === 'status' &&
+      now < bubbleLockedUntil[actor] &&
+      stageRefs.bubbles[actor].getAttribute('data-visible') === 'true'
+    ) {
+      return;
+    }
+    if (
+      source === 'status' &&
+      actor === 0 &&
+      stageRefs.compactBtn.getAttribute('data-visible') === 'true'
+    ) {
+      return;
+    }
+
+    const holdMs = Math.max(1_900, durationMs);
     const el = stageRefs.bubbles[actor];
     el.textContent = text;
-    // Slight vertical stagger if an adjacent actor bubble is currently visible so lines never overlap
-    const neighborVisible =
-      (actor === 1 &&
-        (stageRefs.bubbles[0].getAttribute('data-visible') === 'true' ||
-          stageRefs.bubbles[2].getAttribute('data-visible') === 'true')) ||
-      (actor === 0 && stageRefs.bubbles[1].getAttribute('data-visible') === 'true');
-    el.style.bottom = neighborVisible ? '65px' : actor === 0 ? '46px' : '41px';
     el.setAttribute('data-visible', 'true');
+    bubbleSources[actor] = source;
+    bubbleLockedUntil[actor] =
+      now +
+      (source === 'reaction'
+        ? Math.min(2_200, holdMs - 400)
+        : source === 'skit'
+          ? Math.min(1_200, holdMs - 300)
+          : 1_500);
+    layoutVisibleBubbles();
     bubbleTimers[actor] = clearTimer(bubbleTimers[actor]);
     bubbleTimers[actor] = window.setTimeout(() => {
       bubbleTimers[actor] = null;
+      bubbleSources[actor] = null;
+      bubbleLockedUntil[actor] = 0;
       stageRefs?.bubbles[actor].setAttribute('data-visible', 'false');
-    }, durationMs);
+      layoutVisibleBubbles();
+    }, holdMs);
   };
 
   const showSlang = (
     actor: 0 | 1 | 2,
     category: PetSlangCategory,
-    durationMs = TOAST_DEFAULT_MS
+    durationMs = TOAST_DEFAULT_MS,
+    source: BubbleSource = 'reaction'
   ) => {
     const line = pickPetSlangLine(category, locale, Math.random(), lastSlangLine);
     if (!line) return;
     lastSlangLine = line;
-    showActorBubble(actor, line, durationMs);
+    showActorBubble(actor, line, durationMs, source);
+  };
+
+  const handleRendererEvent = (ev: PetRendererEvent) => {
+    if (!activeRunning || !petConfig.toast || obstructed) return;
+    const now = Date.now();
+    if (ev.type === 'drag_start') {
+      if (now - lastEventSpeechAt < 900) return;
+      lastEventSpeechAt = now;
+      showSlang(ev.actor, 'drag', 2_400, 'reaction');
+    } else if (ev.type === 'toss_hit') {
+      lastEventSpeechAt = now;
+      showSlang(ev.victim, 'toss_hit', 2_700, 'reaction');
+    } else if (ev.type === 'ball_hit') {
+      if (now - lastEventSpeechAt < 2_200) return;
+      lastEventSpeechAt = now;
+      showSlang(ev.actor, 'ball_hit', 2_200, 'reaction');
+    } else if (ev.type === 'food_win') {
+      lastEventSpeechAt = now;
+      showSlang(ev.winner, 'food_win', 2_900, 'reaction');
+      if (ev.runnerUp !== null) {
+        const missActor = ev.runnerUp;
+        foodMissTimer = clearTimer(foodMissTimer);
+        foodMissTimer = window.setTimeout(() => {
+          foodMissTimer = null;
+          if (!isStale() && activeRunning) {
+            showSlang(missActor, 'food_miss', 2_600, 'reaction');
+          }
+        }, 480);
+      }
+    } else if (ev.type === 'tease_pounce') {
+      if (now - lastEventSpeechAt < 2_400) return;
+      lastEventSpeechAt = now;
+      showSlang(ev.actor, 'tease', 2_200, 'reaction');
+    }
   };
 
   const stopActiveSkit = () => {
-    renderer?.stopSkit();
-    hideAllBubbles();
+    if (!renderer?.isSkitPlaying()) return;
+    renderer.stopSkit();
+    hideSkitBubbles();
   };
 
   const triggerNextSkit = (manual = false): boolean => {
     if (!activeRunning || !renderer || !stageRefs || obstructed || dragging || document.hidden) {
       return false;
     }
-    if (!manual && (!petConfig.toast || lastMood !== 'idle')) return false;
+    if (!manual && (!petConfig.toast || lastMood !== 'idle' || renderer.hasActiveToy())) {
+      return false;
+    }
     const actorCount = 1 + (lastDerived?.sidekickCount ?? 0);
     if (actorCount < 2) {
       if (manual) {
         renderer.triggerPat(0);
-        showSlang(0, 'idle', 1_800);
+        showSlang(0, 'idle', 2_600, 'reaction');
       }
       return false;
     }
@@ -322,7 +523,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     stageRefs.toastEl.setAttribute('data-visible', 'false');
     stageRefs.capsuleEl.setAttribute('data-visible', 'false');
     return renderer.playSkit(skit, locale, (actor, text, dur) => {
-      showActorBubble(actor, text, dur);
+      showActorBubble(actor, text, dur, 'skit');
     });
   };
 
@@ -339,12 +540,42 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         return;
       }
       const actorCount = 1 + (lastDerived?.sidekickCount ?? 0);
-      if (actorCount >= 2) {
+      if (actorCount >= 2 && !renderer?.hasActiveToy()) {
         triggerNextSkit(false);
-      } else if (petConfig.toast) {
-        showSlang(0, 'idle', 1_850);
+      } else if (petConfig.toast && !renderer?.hasActiveToy()) {
+        showSlang(0, 'idle', 2_800, 'status');
       }
       scheduleIdleSkit();
+    }, delay);
+  };
+
+  const isLongWorkMood = (m: PetMood): boolean =>
+    m === 'thinking' ||
+    m === 'streaming' ||
+    m === 'tool_read' ||
+    m === 'tool_edit' ||
+    m === 'tool_cmd' ||
+    m === 'tool_web';
+
+  const scheduleWorkBanter = () => {
+    workBanterTimer = clearTimer(workBanterTimer);
+    if (!activeRunning || !petConfig.toast || obstructed || document.hidden || !isLongWorkMood(lastMood)) {
+      return;
+    }
+    const delay =
+      WORK_BANTER_MIN_MS + Math.random() * (WORK_BANTER_MAX_MS - WORK_BANTER_MIN_MS);
+    workBanterTimer = window.setTimeout(() => {
+      workBanterTimer = null;
+      if (isStale() || !activeRunning || document.hidden || obstructed || !isLongWorkMood(lastMood)) {
+        return;
+      }
+      const actorCount = 1 + (lastDerived?.sidekickCount ?? 0);
+      const speaker: 0 | 1 | 2 =
+        actorCount >= 2 ? ((1 + Math.floor(Math.random() * (actorCount - 1))) as 1 | 2) : 0;
+      const cat: PetSlangCategory =
+        Math.random() < 0.65 ? 'work_banter' : (lastMood as PetSlangCategory);
+      showSlang(speaker, cat, 2_900, 'status');
+      scheduleWorkBanter();
     }, delay);
   };
 
@@ -352,6 +583,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (!stageRefs || !petConfig.toast || !text || obstructed) return;
     if (stageRefs.compactBtn.getAttribute('data-visible') === 'true') return;
     stageRefs.toastEl.textContent = text;
+    positionOverlayAtActor(stageRefs.toastEl, 0, 72);
     stageRefs.toastEl.setAttribute('data-visible', 'true');
     toastTimer = clearTimer(toastTimer);
     toastTimer = window.setTimeout(() => {
@@ -378,6 +610,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (!currentEditorEl) return;
     currentEditorEl.removeEventListener('input', onEditorInput);
     currentEditorEl.removeEventListener('paste', onEditorPaste);
+    currentEditorEl.removeEventListener('keydown', onEditorKeydown);
     currentEditorEl = null;
   };
 
@@ -391,6 +624,97 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     subscribedProvider = null;
   };
 
+  const REACTION_COOLDOWNS: Readonly<Record<PetUserReactionKind, number>> = {
+    typing_fever: 18_000,
+    hesitate: 20_000,
+    prompt_bug: 14_000,
+    prompt_praise: 12_000,
+    prompt_scold: 14_000,
+    prompt_summon: 12_000,
+    file_drag: 8_000,
+    file_drop: 4_000,
+    copy_code: 16_000,
+    stop_brake: 6_000,
+    model_switch: 6_000,
+    session_switch: 8_000,
+    fast_scroll: 24_000,
+    welcome_back: 180_000,
+    theme_light: 6_000,
+    theme_dark: 6_000,
+    break_care: 3_600_000,
+  };
+
+  const fireUserReaction = (
+    kind: PetUserReactionKind,
+    opts?: {
+      actor?: 0 | 1 | 2;
+      dir?: 1 | -1;
+      urgent?: boolean;
+      durationMs?: number;
+      speak?: boolean;
+    }
+  ): boolean => {
+    if (!activeRunning || !renderer || obstructed || document.hidden) return false;
+    const now = Date.now();
+    const until = reactionCooldowns.get(kind) ?? 0;
+    if (now < until) return false;
+    if (!opts?.urgent && now - lastReactionAnyAt < 2_800) return false;
+
+    reactionCooldowns.set(kind, now + REACTION_COOLDOWNS[kind]);
+    lastReactionAnyAt = now;
+    lastActivityAt = now;
+    forceSleepUntil = 0;
+
+    renderer.triggerReaction(kind, { dir: opts?.dir });
+    if (opts?.speak !== false && petConfig.toast) {
+      const count = 1 + (lastDerived?.sidekickCount ?? 0);
+      let speaker: 0 | 1 | 2 = opts?.actor ?? 0;
+      if (opts?.actor === undefined) {
+        if (kind === 'break_care') {
+          speaker = count >= 3 ? 2 : 0;
+        } else if (kind === 'prompt_summon' || kind === 'hesitate' || kind === 'typing_fever') {
+          speaker = count >= 2 ? 1 : 0;
+        } else if (kind === 'fast_scroll') {
+          speaker = count >= 3 ? 2 : count >= 2 ? 1 : 0;
+        } else {
+          speaker = 0;
+        }
+      }
+      if (speaker >= count) speaker = 0;
+      const line = pickPetReactionLine(kind, locale, Math.random(), lastReactionLine);
+      if (line) {
+        lastReactionLine = line;
+        showActorBubble(speaker, line, opts?.durationMs ?? 3_000, 'reaction');
+      }
+    }
+    return true;
+  };
+
+  const handleUserSend = (rawText: string) => {
+    const now = Date.now();
+    if (now - lastSendAt < 350) return;
+    const txt = rawText.trim();
+    if (!txt) return;
+
+    lastSendAt = now;
+    lastDraftLen = 0;
+    lastActivityAt = now;
+    forceSleepUntil = 0;
+    typeBurstStamps = [];
+    backspaceBurstStamps = [];
+
+    renderer?.triggerSendPlane();
+    const match = classifyPromptReaction(txt);
+    if (match) {
+      if (match.autoToy) {
+        renderer?.spawnToy(match.autoToy);
+      }
+      fireUserReaction(match.reaction, { urgent: true, durationMs: 3_100 });
+    } else if (Math.random() < 0.4) {
+      showSlang(0, 'send_plane', 2_200, 'reaction');
+    }
+  };
+
   const onEditorInput = () => {
     if (isStale() || !activeRunning) return;
     const now = Date.now();
@@ -398,12 +722,49 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     lastActivityAt = now;
     forceSleepUntil = 0;
     stopActiveSkit();
+
     const txt = readEditorPlainText(currentEditorEl);
+    const nextLen = txt.length;
     if (txt.startsWith('/')) {
       renderer?.triggerSlashAlert();
     }
-    renderer?.triggerTypingTap();
+
+    // Detect clearing a substantial draft all at once (not immediately after sending)
+    if (lastDraftLen >= 35 && nextLen <= 2 && now - lastSendAt > 900) {
+      fireUserReaction('hesitate', { durationMs: 2_900 });
+    } else if (nextLen > lastDraftLen) {
+      typeBurstStamps.push(now);
+      typeBurstStamps = typeBurstStamps.filter((t) => now - t < 2_200);
+      if (typeBurstStamps.length >= 18) {
+        typeBurstStamps = [];
+        fireUserReaction('typing_fever', { durationMs: 2_800 });
+      }
+    }
+    lastDraftLen = nextLen;
+
+    renderer?.triggerTypingTap(false);
     scheduleStateSync();
+  };
+
+  const onEditorKeydown = (e: KeyboardEvent) => {
+    if (isStale() || !activeRunning || e.isComposing) return;
+    if (e.key === 'Backspace') {
+      const now = Date.now();
+      backspaceBurstStamps.push(now);
+      backspaceBurstStamps = backspaceBurstStamps.filter((t) => now - t < 2_500);
+      if (backspaceBurstStamps.length >= 8) {
+        backspaceBurstStamps = [];
+        fireUserReaction('hesitate', { durationMs: 2_900 });
+      }
+      renderer?.triggerTypingTap(true);
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const txt = readEditorPlainText(currentEditorEl);
+      if (txt.trim().length > 0) {
+        handleUserSend(txt);
+      }
+    }
   };
 
   const onEditorPaste = () => {
@@ -414,7 +775,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     forceSleepUntil = 0;
     stopActiveSkit();
     renderer?.triggerPasteHop();
-    showActorBubble(0, isZh ? '收到大段素材！' : 'Big paste!', 1_300);
+    showActorBubble(0, isZh ? '收到大段素材！' : 'Big paste!', 2_600, 'reaction');
     scheduleStateSync();
   };
 
@@ -423,32 +784,168 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     renderer?.setPointerPos(e.clientX, e.clientY);
   };
 
+  const matchesAnySelector = (el: Element | null, selectors: readonly string[]): boolean => {
+    if (!el) return false;
+    for (const sel of selectors) {
+      if (el.closest(sel)) return true;
+    }
+    return false;
+  };
+
   const onDocClick = (e: MouseEvent) => {
-    if (!menuEl || menuEl.getAttribute('data-open') !== 'true') return;
-    const target = e.target instanceof Node ? e.target : null;
-    if (!target || !menuEl.contains(target)) {
-      closeMenu();
+    const target = e.target instanceof Element ? e.target : null;
+    if (menuEl && menuEl.getAttribute('data-open') === 'true') {
+      if (!target || !menuEl.contains(target)) {
+        closeMenu();
+      }
+    }
+    if (!activeRunning || !target) return;
+
+    // Observe mouse click on native Send button (complements Enter key)
+    if (matchesAnySelector(target, SELECTORS.sendButtons)) {
+      const txt = readEditorPlainText(currentEditorEl);
+      if (txt.trim().length > 0) {
+        handleUserSend(txt);
+      }
+      return;
+    }
+
+    // Observe clicking Stop/Cancel button while AI is running -> comedic squad emergency brake!
+    if (matchesAnySelector(target, SELECTORS.cancelButtons)) {
+      fireUserReaction('stop_brake', { urgent: true, durationMs: 2_800 });
     }
   };
 
   const onDocKeydown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') closeMenu();
+    if (e.key === 'Escape') {
+      closeMenu();
+      if (activeRunning && (wasTurnActive || isComposerRunning(currentComposerBox))) {
+        fireUserReaction('stop_brake', { urgent: true, durationMs: 2_800 });
+      }
+    }
+  };
+
+  const onDocCopy = () => {
+    if (isStale() || !activeRunning || obstructed) return;
+    const selText = window.getSelection?.()?.toString().trim() ?? '';
+    if (selText.length >= 6) {
+      fireUserReaction('copy_code', { durationMs: 2_800 });
+    }
+  };
+
+  const hasDragFiles = (e: DragEvent): boolean => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  };
+
+  const resetFileDrag = () => {
+    fileDragResetTimer = clearTimer(fileDragResetTimer);
+    if (!fileDragActive) return;
+    fileDragActive = false;
+    renderer?.setFileDragging(false);
+  };
+
+  const onWindowDragOver = (e: DragEvent) => {
+    if (isStale() || !activeRunning || !hasDragFiles(e)) return;
+    const wasActive = fileDragActive;
+    fileDragActive = true;
+    renderer?.setFileDragging(true, e.clientX);
+    if (!wasActive) {
+      fireUserReaction('file_drag', { urgent: true, durationMs: 2_600 });
+    }
+    fileDragResetTimer = clearTimer(fileDragResetTimer);
+    fileDragResetTimer = window.setTimeout(resetFileDrag, 450);
+  };
+
+  const onWindowDrop = (e: DragEvent) => {
+    if (isStale() || !activeRunning) return;
+    const droppedFiles = (e.dataTransfer?.files?.length ?? 0) > 0 || fileDragActive;
+    resetFileDrag();
+    if (droppedFiles) {
+      fireUserReaction('file_drop', { urgent: true, durationMs: 2_800 });
+    }
+  };
+
+  const onDocWheel = (e: WheelEvent) => {
+    if (isStale() || !activeRunning || obstructed || dragging) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || !target.closest(SELECTORS.conversationView)) return;
+    const now = Date.now();
+    if (now - wheelBurstWindowStart > 800) {
+      wheelBurstWindowStart = now;
+      wheelBurstSum = 0;
+    }
+    wheelBurstSum += Math.abs(e.deltaY);
+    if (wheelBurstSum >= 1_850) {
+      wheelBurstSum = 0;
+      const dir: 1 | -1 = e.deltaY >= 0 ? -1 : 1;
+      fireUserReaction('fast_scroll', { dir, durationMs: 2_800 });
+    }
+  };
+
+  const handleReturnFromAway = () => {
+    if (awaySinceMs <= 0) return;
+    const awayMs = Date.now() - awaySinceMs;
+    awaySinceMs = 0;
+    if (awayMs >= 180_000) {
+      fireUserReaction('welcome_back', { urgent: true, durationMs: 3_200 });
+    }
+  };
+
+  const onWindowBlur = () => {
+    if (!activeRunning) return;
+    if (awaySinceMs === 0) awaySinceMs = Date.now();
+  };
+
+  const onWindowFocus = () => {
+    if (!activeRunning || document.hidden) return;
+    handleReturnFromAway();
   };
 
   const onVisibilityChange = () => {
     if (!activeRunning) return;
     renderer?.setVisible(!document.hidden);
     if (document.hidden) {
+      if (awaySinceMs === 0) awaySinceMs = Date.now();
       stopActiveSkit();
+      resetFileDrag();
       idleSkitTimer = clearTimer(idleSkitTimer);
+      workBanterTimer = clearTimer(workBanterTimer);
     } else {
+      handleReturnFromAway();
       scheduleStateSync();
     }
+  };
+
+  const scheduleBreakCareCheck = () => {
+    breakCareTimer = clearTimer(breakCareTimer);
+    if (!activeRunning) return;
+    breakCareTimer = window.setTimeout(() => {
+      breakCareTimer = null;
+      if (isStale() || !activeRunning) return;
+      const now = Date.now();
+      const continuousActive = now - sessionActiveStartMs >= 45 * 60_000;
+      const recentlyInteracted = now - lastActivityAt < 10 * 60_000;
+      if (
+        continuousActive &&
+        recentlyInteracted &&
+        !document.hidden &&
+        lastMood === 'idle' &&
+        now - lastBreakCareAt >= 60 * 60_000
+      ) {
+        lastBreakCareAt = now;
+        sessionActiveStartMs = now;
+        fireUserReaction('break_care', { durationMs: 2_800 });
+      }
+      scheduleBreakCareCheck();
+    }, 300_000);
   };
 
   const onWindowResize = () => {
     if (!activeRunning) return;
     renderer?.syncTrackWidth();
+    layoutVisibleBubbles();
   };
 
   const scheduleBoundaryCheck = (nowMs: number, mood: PetMood) => {
@@ -508,9 +1005,24 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const nowMs = Date.now();
     const cid = getActiveConversationId(currentComposerBox);
     if (cid !== currentCid) {
+      const prevCid = currentCid;
       currentCid = cid;
       wasTurnActive = false;
+      lastModelLabel = '';
       detachProvider();
+      if (prevCid && cid) {
+        fireUserReaction('session_switch', { durationMs: 2_600 });
+      }
+    }
+
+    // Detect model switch via composer model trigger label (only within the same session)
+    const modelTrigger = currentComposerBox?.querySelector<HTMLElement>(SELECTORS.modelTrigger);
+    const modelText = modelTrigger?.textContent?.trim() ?? '';
+    if (modelText) {
+      if (lastModelLabel && modelText !== lastModelLabel) {
+        fireUserReaction('model_switch', { urgent: true, durationMs: 2_900 });
+      }
+      lastModelLabel = modelText;
     }
 
     if (cid && !subscribedProvider) {
@@ -538,7 +1050,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const rawState = subscribedProvider?.getState?.() ?? null;
     const progress = extractTurnProgressSnapshot(rawState, nowMs);
     const agentSignals = extractAgentPetSignals(rawState);
-    const ctxSnap = subscribedProvider ? readContextFromProvider(subscribedProvider) : null;
+    const ctxSnap = subscribedProvider ? readContextFromProvider(subscribedProvider, locale) : null;
     const composerRunning = isComposerRunning(currentComposerBox);
     const compacting = isComposerCompacting(currentComposerBox, subscribedProvider);
 
@@ -613,6 +1125,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       derived.nightCoffee ? 1 : 0,
       derived.capsuleText,
       tpsBucket,
+      composerRunning ? 1 : 0,
       obstructed ? 1 : 0,
     ].join('|');
 
@@ -626,10 +1139,18 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       stageRefs.capsuleDotEl.style.background = PET_MOOD_META[derived.mood].dot;
       stageRefs.capsuleTextEl.textContent = derived.capsuleText;
       const showCompactBtn = derived.ctxNeedsCompact && nowMs >= compactDismissedUntil;
-      stageRefs.compactBtn.setAttribute('data-visible', showCompactBtn ? 'true' : 'false');
       if (showCompactBtn) {
+        positionOverlayAtActor(stageRefs.compactBtn, 0, 82);
         stageRefs.toastEl.setAttribute('data-visible', 'false');
+        stageRefs.compactBtn.title = composerRunning
+          ? isZh
+            ? '会话运行中：点击先预填 /compact'
+            : 'Session running: click to prefill /compact'
+          : isZh
+            ? '点击直接执行 /compact'
+            : 'Click to run /compact';
       }
+      stageRefs.compactBtn.setAttribute('data-visible', showCompactBtn ? 'true' : 'false');
 
       if (prevMood !== derived.mood) {
         if (derived.mood !== 'idle') {
@@ -643,25 +1164,32 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           derived.mood === 'celebrate' ||
           derived.mood === 'error'
         ) {
-          showSlang(0, derived.mood, 1_900);
+          showSlang(0, derived.mood, 2_900, 'status');
         } else if (derived.mood.startsWith('tool_')) {
           if (derived.detailLabel && Math.random() < 0.45) {
-            showActorBubble(0, derived.detailLabel.slice(0, 22), 1_850);
+            showActorBubble(0, derived.detailLabel.slice(0, 22), 2_800, 'status');
           } else {
-            showSlang(0, derived.mood as PetSlangCategory, 1_850);
+            showSlang(0, derived.mood as PetSlangCategory, 2_800, 'status');
           }
         } else if (fallbackToast) {
-          showToast(fallbackToast);
+          showToast(fallbackToast, 2_800);
         }
       }
     }
 
     if (derived.mood === 'idle') {
+      workBanterTimer = clearTimer(workBanterTimer);
       if (idleSkitTimer === null && !renderer.isSkitPlaying()) {
         scheduleIdleSkit();
       }
+    } else if (isLongWorkMood(derived.mood)) {
+      idleSkitTimer = clearTimer(idleSkitTimer);
+      if (workBanterTimer === null) {
+        scheduleWorkBanter();
+      }
     } else {
       idleSkitTimer = clearTimer(idleSkitTimer);
+      workBanterTimer = clearTimer(workBanterTimer);
     }
 
     scheduleBoundaryCheck(nowMs, derived.mood);
@@ -688,7 +1216,10 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       surfaceResizeObserver?.disconnect();
       if (typeof ResizeObserver === 'function') {
         surfaceResizeObserver = new ResizeObserver(() => {
-          if (!isStale() && activeRunning) renderer?.syncTrackWidth();
+          if (!isStale() && activeRunning) {
+            renderer?.syncTrackWidth();
+            layoutVisibleBubbles();
+          }
         });
         surfaceResizeObserver.observe(surfaceEl);
       }
@@ -738,6 +1269,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         currentEditorEl = editor;
         editor.addEventListener('input', onEditorInput);
         editor.addEventListener('paste', onEditorPaste);
+        editor.addEventListener('keydown', onEditorKeydown);
       }
     }
 
@@ -774,18 +1306,22 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
             ? '小队人数：三只 → 单只'
             : 'Squad: 3 → 1 pet';
     const items: Array<{ act: string; label: string; glyph: string } | 'sep'> = [
+      { act: 'toy-yarn', label: isZh ? '扔毛线球一起玩' : 'Toss yarn ball', glyph: '●' },
+      { act: 'toy-fish', label: isZh ? '投喂小鱼干' : 'Drop fish snack', glyph: '✦' },
+      { act: 'toy-coffee', label: isZh ? '请喝冰美式' : 'Drop iced coffee', glyph: '☕' },
+      { act: 'skit', label: isZh ? '看它们演一段情景剧' : 'Play mini skit', glyph: '💬' },
       { act: 'pet', label: isZh ? '摸摸头' : 'Pat head', glyph: '♥' },
-      { act: 'skit', label: isZh ? '来一段情景剧' : 'Play mini skit', glyph: '💬' },
-      { act: 'cycle-preset', label: isZh ? '切换下一套配色' : 'Next style preset', glyph: '↻' },
+      'sep',
+      { act: 'cycle-preset', label: isZh ? '切换下一套风格' : 'Next style preset', glyph: '↻' },
       {
         act: 'toggle-motion',
         label:
           petConfig.motion === 'dock'
             ? isZh
-              ? '切换到顶边巡逻'
-              : 'Enable gentle patrol'
+              ? '切换到全宽巡逻'
+              : 'Enable full patrol'
             : isZh
-              ? '切换回固定停靠'
+              ? '切换回右侧停靠'
               : 'Dock to right',
         glyph: '⇄',
       },
@@ -794,19 +1330,18 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         label: squadLabel,
         glyph: '•••',
       },
-      'sep',
       {
         act: 'toggle-glow',
         label: petConfig.glow
           ? isZh
-            ? '关闭活跃态微光'
-            : 'Disable active glow'
+            ? '关闭顶边活跃微光'
+            : 'Disable edge beam'
           : isZh
-            ? '开启活跃态微光'
-            : 'Enable active glow',
-        glyph: '✦',
+            ? '开启顶边活跃微光'
+            : 'Enable edge beam',
+        glyph: '〰',
       },
-      { act: 'sleep', label: isZh ? '让它小憩一下' : 'Let it rest', glyph: 'zZ' },
+      { act: 'sleep', label: isZh ? '让小队小憩一下' : 'Let squad rest', glyph: 'zZ' },
     ];
 
     menuEl.innerHTML = items
@@ -853,10 +1388,20 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     renderer = createPetRenderer(
       {
         stageEl: stageRefs.stageEl,
-        actorEl: stageRefs.actorEl,
-        glowEl: stageRefs.glowEl,
-        hitboxEl: stageRefs.hitboxEl,
+        trackEl: stageRefs.trackEl,
+        hitboxes: stageRefs.hitboxes,
         canvas: stageRefs.canvas,
+        onActorPositions: (pos, heights, w) => {
+          actorPositions[0] = pos[0];
+          actorPositions[1] = pos[1];
+          actorPositions[2] = pos[2];
+          actorHeights[0] = heights[0];
+          actorHeights[1] = heights[1];
+          actorHeights[2] = heights[2];
+          cachedTrackW = w;
+          layoutVisibleBubbles();
+        },
+        onEvent: handleRendererEvent,
       },
       petConfig,
       resolveThemeMode(),
@@ -873,11 +1418,23 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       if (!target) return;
       const act = target.getAttribute('data-act');
       closeMenu();
-      if (act === 'pet') {
+      if (act === 'toy-yarn') {
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        renderer?.spawnToy('yarn');
+      } else if (act === 'toy-fish') {
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        renderer?.spawnToy('fish');
+      } else if (act === 'toy-coffee') {
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        renderer?.spawnToy('coffee');
+      } else if (act === 'pet') {
         lastActivityAt = Date.now();
         forceSleepUntil = 0;
         renderer?.triggerPat(0);
-        showSlang(0, 'pat', 1_650);
+        showSlang(0, 'pat', 2_600, 'reaction');
       } else if (act === 'skit') {
         lastActivityAt = Date.now();
         forceSleepUntil = 0;
@@ -904,106 +1461,137 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     });
     document.body?.appendChild(menuEl);
 
-    const { hitboxEl, capsuleEl, compactBtn } = stageRefs;
+    const { hitboxes, capsuleEl, compactBtn } = stageRefs;
 
-    hitboxEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || !petConfig.interact) return;
-      e.preventDefault();
-      e.stopPropagation();
-      closeMenu();
-      dragging = true;
-      hitboxEl.setAttribute('data-dragging', 'true');
-      capsuleEl.setAttribute('data-visible', 'false');
-      try {
-        hitboxEl.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic events without active pointer capture.
-      }
-      renderer?.startDrag(e.clientX, e.clientY);
-    });
+    hitboxes.forEach((hitboxEl, idx) => {
+      const actorId = idx as 0 | 1 | 2;
 
-    hitboxEl.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      renderer?.moveDrag(e.clientX, e.clientY);
-    });
-
-    const finishPointer = (e: PointerEvent) => {
-      if (!dragging) return;
-      dragging = false;
-      hitboxEl.setAttribute('data-dragging', 'false');
-      try {
-        if (hitboxEl.hasPointerCapture(e.pointerId)) {
-          hitboxEl.releasePointerCapture(e.pointerId);
+      hitboxEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !petConfig.interact) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        dragging = true;
+        hitboxEl.setAttribute('data-dragging', 'true');
+        capsuleEl.setAttribute('data-visible', 'false');
+        try {
+          hitboxEl.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic events without active pointer capture.
         }
-      } catch {
-        // Ignore pointer release errors.
-      }
-      const res = renderer?.endDrag();
-      lastActivityAt = Date.now();
-      forceSleepUntil = 0;
-      if (res && !res.dragged) {
-        if (res.comboTriggered) {
-          showSlang(0, 'combo', 2_000);
-        } else {
-          showSlang(res.actor, 'pat', 1_550);
-        }
-      }
-      scheduleStateSync();
-    };
-    hitboxEl.addEventListener('pointerup', finishPointer);
-    hitboxEl.addEventListener('pointercancel', finishPointer);
+        renderer?.startDrag(actorId, e.clientX, e.clientY);
+      });
 
-    hitboxEl.addEventListener('pointerenter', () => {
-      hovering = true;
-      hoverTimer = clearTimer(hoverTimer);
-      hoverTimer = window.setTimeout(() => {
-        hoverTimer = null;
-        if (
-          hovering &&
-          !dragging &&
-          !obstructed &&
-          stageRefs &&
-          stageRefs.compactBtn.getAttribute('data-visible') !== 'true'
-        ) {
-          if (lastDerived) {
-            stageRefs.capsuleTextEl.textContent = lastDerived.capsuleText;
+      hitboxEl.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        renderer?.moveDrag(e.clientX, e.clientY);
+      });
+
+      const finishPointer = (e: PointerEvent) => {
+        if (!dragging) return;
+        dragging = false;
+        hitboxEl.setAttribute('data-dragging', 'false');
+        try {
+          if (hitboxEl.hasPointerCapture(e.pointerId)) {
+            hitboxEl.releasePointerCapture(e.pointerId);
           }
-          stageRefs.capsuleEl.setAttribute('data-visible', 'true');
+        } catch {
+          // Ignore pointer release errors.
         }
-      }, HOVER_CAPSULE_DELAY_MS);
+        const res = renderer?.endDrag();
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        if (res && !res.dragged) {
+          if (res.comboTriggered) {
+            showSlang(res.actor, 'combo', 3_000, 'reaction');
+          } else {
+            showSlang(res.actor, 'pat', 2_600, 'reaction');
+          }
+        }
+        scheduleStateSync();
+      };
+      hitboxEl.addEventListener('pointerup', finishPointer);
+      hitboxEl.addEventListener('pointercancel', finishPointer);
+
+      // Double-click any companion to immediately toss a yarn ball into play!
+      hitboxEl.addEventListener('dblclick', (e) => {
+        if (!petConfig.interact) return;
+        e.preventDefault();
+        e.stopPropagation();
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        const dropX = actorPositions[actorId] > cachedTrackW * 0.5 ? actorPositions[actorId] - 90 : actorPositions[actorId] + 90;
+        renderer?.spawnToy('yarn', dropX);
+      });
+
+      hitboxEl.addEventListener('pointerenter', () => {
+        hoveringActor = actorId;
+        hoverTimer = clearTimer(hoverTimer);
+        hoverTimer = window.setTimeout(() => {
+          hoverTimer = null;
+          if (
+            hoveringActor !== null &&
+            !dragging &&
+            !obstructed &&
+            stageRefs &&
+            stageRefs.compactBtn.getAttribute('data-visible') !== 'true'
+          ) {
+            if (lastDerived) {
+              stageRefs.capsuleTextEl.textContent = lastDerived.capsuleText;
+            }
+            stageRefs.capsuleEl.setAttribute('data-visible', 'true');
+            layoutVisibleBubbles();
+          }
+        }, HOVER_CAPSULE_DELAY_MS);
+      });
+
+      hitboxEl.addEventListener('pointerleave', () => {
+        if (hoveringActor === actorId) hoveringActor = null;
+        hoverTimer = clearTimer(hoverTimer);
+        stageRefs?.capsuleEl.setAttribute('data-visible', 'false');
+      });
+
+      hitboxEl.addEventListener('contextmenu', (e) => {
+        if (!petConfig.interact || !menuEl) return;
+        e.preventDefault();
+        e.stopPropagation();
+        capsuleEl.setAttribute('data-visible', 'false');
+        renderMenuItems();
+        menuEl.setAttribute('data-open', 'true');
+        const menuW = Math.max(196, menuEl.offsetWidth || 204);
+        const menuH = Math.max(320, menuEl.offsetHeight || 356);
+        const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX));
+        const top = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY));
+        menuEl.style.left = `${left}px`;
+        menuEl.style.top = `${top}px`;
+      });
     });
 
-    hitboxEl.addEventListener('pointerleave', () => {
-      hovering = false;
-      hoverTimer = clearTimer(hoverTimer);
-      stageRefs?.capsuleEl.setAttribute('data-visible', 'false');
-    });
-
-    hitboxEl.addEventListener('contextmenu', (e) => {
-      if (!petConfig.interact || !menuEl) return;
-      e.preventDefault();
-      e.stopPropagation();
-      capsuleEl.setAttribute('data-visible', 'false');
-      renderMenuItems();
-      const left = Math.max(8, Math.min(window.innerWidth - 196, e.clientX));
-      const top = Math.max(8, Math.min(window.innerHeight - 230, e.clientY));
-      menuEl.style.left = `${left}px`;
-      menuEl.style.top = `${top}px`;
-      menuEl.setAttribute('data-open', 'true');
-    });
-
+    let compactActionInFlight = false;
     compactBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (compactActionInFlight) return;
       compactDismissedUntil = Date.now() + 30_000;
       compactBtn.setAttribute('data-visible', 'false');
+
+      if (isComposerCompacting(currentComposerBox, subscribedProvider)) {
+        showToast(
+          isZh ? '会话正在压缩，请稍候' : 'Conversation is compacting, please wait',
+          2_000
+        );
+        return;
+      }
+
+      const mode: 'send' | 'prefill' = isComposerRunning(currentComposerBox) ? 'prefill' : 'send';
+      compactActionInFlight = true;
       void executeQuickAction(
         {
-          id: 'pet-compact-prefill',
+          id: mode === 'send' ? 'pet-compact-send' : 'pet-compact-prefill',
           icon: 'compact',
           placements: ['toolbar-context'],
           closeOnRun: false,
-          kind: { type: 'slash-command', command: 'compact', mode: 'prefill' },
+          kind: { type: 'slash-command', command: 'compact', mode },
           isSupported: () => true,
           evaluate: () => ({
             visible: true,
@@ -1013,21 +1601,43 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
             tone: 'subtle',
           }),
         },
-        { composerBox: currentComposerBox }
-      ).then((res) => {
-        if (res.ok) {
-          showToast(isZh ? '已预填 /compact，按回车发送' : 'Filled /compact — press Enter', 2_000);
-        } else if (res.reason) {
-          showToast(res.reason, 2_200);
-        }
-      });
+        { composerBox: currentComposerBox, locale }
+      )
+        .then((res) => {
+          if (isStale() || !activeRunning) return;
+          if (res.ok) {
+            if (mode === 'send') {
+              showToast(isZh ? '已发送 /compact' : 'Sent /compact', 1_800);
+              scheduleStateSync();
+            } else {
+              showToast(
+                isZh ? '运行中已预填 /compact，按回车发送' : 'Filled /compact — press Enter',
+                2_000
+              );
+            }
+          } else if (res.reason) {
+            showToast(res.reason, 2_200);
+          }
+        })
+        .finally(() => {
+          compactActionInFlight = false;
+        });
     });
 
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onDocKeydown);
+    document.addEventListener('copy', onDocCopy);
+    document.addEventListener('wheel', onDocWheel, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    lastThemeMode = resolveThemeMode();
+    sessionActiveStartMs = Date.now();
+    scheduleBreakCareCheck();
 
     if (typeof MutationObserver === 'function') {
       domObserver = new MutationObserver(() => {
@@ -1042,7 +1652,14 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
       themeObserver = new MutationObserver(() => {
         if (!isStale() && activeRunning) {
-          renderer?.setThemeMode(resolveThemeMode());
+          const nextMode = resolveThemeMode();
+          renderer?.setThemeMode(nextMode);
+          if (nextMode !== lastThemeMode) {
+            lastThemeMode = nextMode;
+            fireUserReaction(nextMode === 'light' ? 'theme_light' : 'theme_dark', {
+              durationMs: 2_800,
+            });
+          }
         }
       });
       if (document.documentElement) {
@@ -1072,6 +1689,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     toastTimer = clearTimer(toastTimer);
     hoverTimer = clearTimer(hoverTimer);
     idleSkitTimer = clearTimer(idleSkitTimer);
+    workBanterTimer = clearTimer(workBanterTimer);
+    fileDragResetTimer = clearTimer(fileDragResetTimer);
+    breakCareTimer = clearTimer(breakCareTimer);
+    foodMissTimer = clearTimer(foodMissTimer);
+    fileDragActive = false;
     hideAllBubbles();
 
     domObserver?.disconnect();
@@ -1098,8 +1720,14 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     document.removeEventListener('pointermove', onPointerMove);
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKeydown);
+    document.removeEventListener('copy', onDocCopy);
+    document.removeEventListener('wheel', onDocWheel);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', onWindowResize);
+    window.removeEventListener('dragover', onWindowDragOver);
+    window.removeEventListener('drop', onWindowDrop);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
 
     renderer?.dispose();
     renderer = null;
@@ -1113,7 +1741,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     currentUpperSlotEl = null;
     currentCid = null;
     obstructed = false;
-    hovering = false;
+    hoveringActor = null;
     dragging = false;
     lastStateSig = '';
     lastDerived = null;
@@ -1139,6 +1767,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       if (!petConfig.toast && stageRefs) {
         stopActiveSkit();
         idleSkitTimer = clearTimer(idleSkitTimer);
+        workBanterTimer = clearTimer(workBanterTimer);
         stageRefs.toastEl.setAttribute('data-visible', 'false');
         stageRefs.compactBtn.setAttribute('data-visible', 'false');
       }

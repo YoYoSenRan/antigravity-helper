@@ -362,6 +362,7 @@ function loadDiskCache(cacheFile: string): Map<string, MonitorConversationRecord
 
 function saveDiskCache(cacheFile: string, records: Map<string, MonitorConversationRecord>): void {
   if (!cacheFile) return;
+  const tmpPath = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     const payload: DiskCacheEnvelope = {
@@ -371,10 +372,12 @@ function saveDiskCache(cacheFile: string, records: Map<string, MonitorConversati
     };
     const serialized = JSON.stringify(payload);
     if (serialized.length > MAX_CACHE_FILE_BYTES) return;
-    const tmpPath = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, cacheFile);
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
     // Ignore transient disk write failures; in-memory index stays valid.
   }
 }
@@ -395,6 +398,8 @@ export interface MonitorDataReader {
   clear(): void;
 }
 
+const FAILED_DB_RETRY_COOLDOWN_MS = 60_000;
+
 /**
  * Creates a read-only SQLite monitor indexer with per-DB signature caching, disk persistence,
  * cooperative event-loop yielding, single-flight deduplication, and lazy sorted event indexing.
@@ -404,6 +409,7 @@ export function createMonitorDataReader(): MonitorDataReader {
   let cacheLoaded = false;
   let lastStatAtMs = 0;
   let records = new Map<string, MonitorConversationRecord>();
+  let failedSignatures = new Map<string, { signature: string; failedAtMs: number }>();
   let sortedIndex: FlattenedEventRef[] | null = null;
   let recordListCache: MonitorConversationRecord[] | null = null;
   let inflightRefresh: Promise<{ ok: boolean; error?: string }> | null = null;
@@ -437,6 +443,7 @@ export function createMonitorDataReader(): MonitorDataReader {
       cacheLoaded = false;
       lastStatAtMs = 0;
       records = new Map();
+      failedSignatures = new Map();
       invalidateDerived();
     }
     if (!cacheLoaded) {
@@ -460,6 +467,7 @@ export function createMonitorDataReader(): MonitorDataReader {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code === 'ENOENT' || code === 'ENOTDIR') {
+          failedSignatures.clear();
           if (records.size > 0) {
             records.clear();
             invalidateDerived();
@@ -492,11 +500,27 @@ export function createMonitorDataReader(): MonitorDataReader {
           dirty = true;
         }
       }
+      for (const failedId of [...failedSignatures.keys()]) {
+        if (!presentIds.has(failedId)) {
+          failedSignatures.delete(failedId);
+        }
+      }
 
+      const scanNowMs = Date.now();
       const toParse: Array<{ cascadeId: string; dbPath: string; signature: string; mtimeMs: number }> = [];
       for (const item of dbFiles) {
         const sigInfo = getDbFileSignature(item.dbPath);
         if (!sigInfo) continue;
+        if (!force) {
+          const failed = failedSignatures.get(item.cascadeId);
+          if (
+            failed &&
+            failed.signature === sigInfo.signature &&
+            scanNowMs - failed.failedAtMs < FAILED_DB_RETRY_COOLDOWN_MS
+          ) {
+            continue;
+          }
+        }
         const cached = records.get(item.cascadeId);
         const expectedCutoff = cached
           ? computeForeignForkCutoff(cached.parentRefs, item.cascadeId, presentIds)
@@ -531,8 +555,14 @@ export function createMonitorDataReader(): MonitorDataReader {
             presentIds
           );
           if (parsed) {
+            failedSignatures.delete(item.cascadeId);
             records.set(item.cascadeId, parsed);
             dirty = true;
+          } else {
+            failedSignatures.set(item.cascadeId, {
+              signature: item.signature,
+              failedAtMs: Date.now(),
+            });
           }
           if (toParse.length > 1) {
             await yieldEventLoop();
@@ -601,6 +631,7 @@ export function createMonitorDataReader(): MonitorDataReader {
 
     clear() {
       records.clear();
+      failedSignatures.clear();
       cacheLoaded = false;
       cacheKeyDir = '';
       lastStatAtMs = 0;

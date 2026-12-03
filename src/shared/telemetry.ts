@@ -1,5 +1,11 @@
 import { parseProtobufTimestampMs, RUNNING_STATUS_CODE } from './sidebar.ts';
 
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  formatCompactCurrency,
+  type CurrencyDisplayLike,
+} from './currency.ts';
+
 export interface ModelPricingTier {
   inputPerM: number;
   outputPerM: number;
@@ -1451,15 +1457,14 @@ export function formatTelemetryTokens(tokens: number): string {
 }
 
 /**
- * Formats USD cost estimate concisely (e.g. $72.3, $4.85, $0.12, <$0.01, --).
+ * Formats a USD cost estimate concisely in the chosen display currency
+ * (e.g. $72.3, $4.85, $0.12, <$0.01, ¥520.6, --).
  */
-export function formatCostUsd(usd: number | null): string {
-  if (usd === null || !Number.isFinite(usd) || usd < 0) return '--';
-  if (usd === 0) return '$0';
-  if (usd < 0.01) return '<$0.01';
-  if (usd < 10) return `$${usd.toFixed(2)}`;
-  if (usd < 1000) return `$${usd.toFixed(1)}`;
-  return `$${Math.round(usd).toLocaleString('en-US')}`;
+export function formatCostUsd(
+  usd: number | null,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+): string {
+  return formatCompactCurrency(usd, currency);
 }
 
 function pad2(n: number): string {

@@ -263,21 +263,35 @@ export function mountOverviewSubagents(
     hideTooltip();
   };
 
-  const resolveProvider = (cascadeId: string): AgentStateProvider | null => {
+  let lastManagerMissAt = 0;
+  const MAX_TELEMETRY_CACHE_ENTRIES = 64;
+  const MAX_CONCURRENT_TELEMETRY_RPCS = 4;
+
+  const ensureManagerForPass = (): AgentStateManager | null => {
+    if (manager) return manager;
+    const now = Date.now();
+    if (lastManagerMissAt > 0 && now - lastManagerMissAt < 2_000) return null;
+    manager = findAgentStateManager();
+    if (!manager) lastManagerMissAt = now;
+    return manager;
+  };
+
+  const resolveProvider = (
+    cascadeId: string,
+    passManager: AgentStateManager | null
+  ): AgentStateProvider | null => {
     if (opts.resolveProvider) return opts.resolveProvider(cascadeId);
-    if (!manager) {
-      manager = findAgentStateManager();
-    }
-    if (!manager) return null;
+    if (!passManager) return null;
     try {
-      return manager.peek(cascadeId) ?? null;
+      return passManager.peek(cascadeId) ?? null;
     } catch {
       return null;
     }
   };
 
   const fetchFallbackTelemetry = (cascadeId: string) => {
-    if (inflightTelemetry.has(cascadeId)) return;
+    if (document.hidden || inflightTelemetry.has(cascadeId)) return;
+    if (inflightTelemetry.size >= MAX_CONCURRENT_TELEMETRY_RPCS) return;
     const cached = telemetryCache.get(cascadeId);
     if (cached && Date.now() - cached.fetchedAt < TELEMETRY_CACHE_TTL_MS) return;
     if (!opts.fetchTelemetry && !isDaemonRpcAvailable()) return;
@@ -293,7 +307,13 @@ export function mountOverviewSubagents(
       .then((snap) => {
         if (isStale()) return;
         const stats = extractSubagentRowStatsFromTelemetry(snap);
+        telemetryCache.delete(cascadeId);
         telemetryCache.set(cascadeId, { stats, fetchedAt: Date.now() });
+        while (telemetryCache.size > MAX_TELEMETRY_CACHE_ENTRIES) {
+          const oldest = telemetryCache.keys().next().value;
+          if (!oldest) break;
+          telemetryCache.delete(oldest);
+        }
         if (stats) scheduleSync();
       })
       .finally(() => {
@@ -326,6 +346,7 @@ export function mountOverviewSubagents(
     const rows = Array.from(panel.querySelectorAll<HTMLElement>(SUBAGENT_NODE_SELECTOR));
     const activeIds = new Set<string>();
 
+    const passManager = opts.resolveProvider ? null : ensureManagerForPass();
     isSyncing = true;
     try {
       for (let i = 0; i < rows.length; i += 1) {
@@ -334,7 +355,7 @@ export function mountOverviewSubagents(
         if (!cid) continue;
         activeIds.add(cid);
 
-        const provider = resolveProvider(cid);
+        const provider = resolveProvider(cid, passManager);
         if (provider) {
           const existingSub = providerSubs.get(cid);
           if (!existingSub || existingSub.provider !== provider) {
@@ -376,6 +397,7 @@ export function mountOverviewSubagents(
         fetchFallbackTelemetry(cid);
       }
     } finally {
+      bodyObserver?.takeRecords?.();
       isSyncing = false;
     }
 
@@ -404,12 +426,30 @@ export function mountOverviewSubagents(
         const m = mutations[i];
         const target = m.target;
         if (target instanceof Element) {
-          if (target.id === SUBAGENT_TOOLTIP_ID || target.closest(`[${SUBAGENT_META_ATTR}]`)) {
+          if (
+            target.id === SUBAGENT_TOOLTIP_ID ||
+            target.closest(
+              `[${SUBAGENT_META_ATTR}], #agt-overview-progress, [data-agt-overview-stats]`
+            )
+          ) {
             continue;
           }
-          if (target.closest(SELECTORS.overviewPanel) || target === document.body) {
+          if (target.closest(SELECTORS.overviewPanel)) {
             scheduleSync();
             return;
+          }
+          if (target === document.body && m.addedNodes.length > 0) {
+            for (let j = 0; j < m.addedNodes.length; j += 1) {
+              const added = m.addedNodes[j];
+              if (
+                added instanceof Element &&
+                (added.matches(SELECTORS.overviewPanel) ||
+                  added.querySelector(SELECTORS.overviewPanel))
+              ) {
+                scheduleSync();
+                return;
+              }
+            }
           }
         }
       }

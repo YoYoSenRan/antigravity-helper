@@ -9,6 +9,8 @@ import {
   type LatestInputCacheBreakdown,
   type SessionPerfSnapshot,
 } from '../../shared/context.ts';
+import { formatBudgetCurrency, type CurrencyConfig } from '../../shared/currency.ts';
+import { resolveUiLocale, type UiLocale } from '../../shared/i18n.ts';
 import {
   buildQuotaBucketKey,
   classifyQuotaLevel,
@@ -25,7 +27,7 @@ import {
   type QuotaUsageSnapshot,
 } from '../../shared/quota.ts';
 import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
-import { formatCostUsd, formatTelemetryTokens } from '../../shared/telemetry.ts';
+import { formatTelemetryTokens } from '../../shared/telemetry.ts';
 import type { SyncStatusKind } from './poller.ts';
 
 export const TOOLBAR_BTN_ID = 'agt-toolbar-btn';
@@ -47,6 +49,287 @@ export type ToolbarUpdatePhase = 'idle' | 'applying' | 'error';
 export interface ToolbarUpdateUiState {
   phase: ToolbarUpdatePhase;
   error?: string;
+}
+
+export interface ToolbarStrings {
+  cacheShort: string;
+  perfLatest: (tps: string) => string;
+  perfAvg: (tps: string) => string;
+  perfTtft: (dur: string) => string;
+  perfRateSamples: (n: number) => string;
+  perfCacheHit: (pct: string) => string;
+  perfCacheRatio: (hit: string, total: string) => string;
+  perfAdded: (tok: string) => string;
+  perfWrite: (tok: string) => string;
+  perfCacheRequests: (n: number) => string;
+  ariaContext: (pct: string, used: string, max: string) => string;
+  ariaCache: (pct: number) => string;
+  ariaSpeed: (tps: string) => string;
+  ariaQuota: (label: string, parts: string) => string;
+  ariaUpdate: (ver: string) => string;
+  listSep: string;
+  sectionSep: string;
+  enumSep: string;
+  syncLoading: string;
+  syncError: string;
+  syncCooldown: string;
+  syncNever: string;
+  syncJustNow: string;
+  syncAt: (hhmm: string) => string;
+  refreshingTitle: string;
+  refreshTitle: string;
+  cardAriaLabel: string;
+  actRunningCompact: string;
+  actRunningDefault: string;
+  actRunningCompactTitle: string;
+  actRunningDefaultTitle: string;
+  actErrorCompact: string;
+  actErrorDefault: string;
+  actErrorFallbackTitle: string;
+  actConfirmFallback: string;
+  actConfirmTitle: string;
+  quotaDisabledMeta: string;
+  quotaFullMeta: string;
+  quotaResetIn: (cd: string) => string;
+  quotaDisabledFallbackTitle: string;
+  budgetNoUsage: string;
+  budgetNoLocal: string;
+  budgetUsedLabel: string;
+  budgetFullLabel: string;
+  budgetLowThresholdShort: string;
+  paceWindowSpent: string;
+  paceReqCount: (n: number) => string;
+  paceProjectedFullRem: string;
+  paceRemainingParen: (rem: string) => string;
+  paceProjectedTokens: string;
+  paceProjectedTokensVal: (tok: string, pct: number) => string;
+  paceLowThresholdNote: string;
+  paceHeadline: (timePct: number, quotaPct: number) => string;
+  paceUnderMin: string;
+  paceExhaustSub: (eta: string) => string;
+  paceTightSub: (pct: number) => string;
+  paceIdleSub: string;
+  paceOkSub: (pct: number) => string;
+  sharedModelsAria: (n: number, list: string) => string;
+  sharedModelsHead: (n: number) => string;
+  sharedModelsTitle: (list: string) => string;
+  stepCacheLabel: string;
+  stepFreshLabel: string;
+  stepCacheHitTitle: (read: string, total: string, pct: string) => string;
+  stepFreshTitleWithWrite: (fresh: string, write: string, pct: string) => string;
+  stepFreshTitle: (fresh: string, pct: string) => string;
+  ctxTitle: string;
+  ctxCompactedChip: (n: number) => string;
+  ctxCompactedTitle: (n: number) => string;
+  ctxSuggestCompact: string;
+  ctxWarnHigh: string;
+  ctxCatSegTitle: (label: string, tok: string, pct: string, detail: string) => string;
+  ctxCatLegendTitle: (text: string, pct: string) => string;
+  ctxRemaining: (rem: string) => string;
+  window5h: string;
+  window7d: string;
+  currentBadge: string;
+  otherPoolsTitle: string;
+  otherPoolsCount: (n: number) => string;
+  accountBtnTitle: string;
+  accountBtnLabel: string;
+  updateFailed: string;
+  updateAvailableVer: (v: string) => string;
+  updateAvailable: string;
+  updateCurrentVer: (v: string) => string;
+  updateDismiss: string;
+  updateApplying: string;
+  updateApply: string;
+}
+
+const EN_STRINGS: ToolbarStrings = {
+  cacheShort: 'Cache',
+  perfLatest: (tps) => `Latest ${tps} tok/s`,
+  perfAvg: (tps) => `Recent avg ${tps} tok/s`,
+  perfTtft: (dur) => `TTFT ${dur}`,
+  perfRateSamples: (n) => `Last ${n} outputs`,
+  perfCacheHit: (pct) => `Cache hit ${pct}%`,
+  perfCacheRatio: (hit, total) => `Hit ${hit} / Input ${total}`,
+  perfAdded: (tok) => `New ${tok}`,
+  perfWrite: (tok) => `Write ${tok}`,
+  perfCacheRequests: (n) => `Last ${n} reqs`,
+  ariaContext: (pct, used, max) => `Context ${pct} (${used} / ${max})`,
+  ariaCache: (pct) => `Cache ${pct}%`,
+  ariaSpeed: (tps) => `Speed ${tps} tok/s`,
+  ariaQuota: (label, parts) => `${label} quota ${parts}`,
+  ariaUpdate: (ver) => `Update available v${ver}`,
+  listSep: ', ',
+  sectionSep: '; ',
+  enumSep: ', ',
+  syncLoading: 'Refreshing…',
+  syncError: 'Refresh failed',
+  syncCooldown: 'Just refreshed',
+  syncNever: 'Not synced',
+  syncJustNow: 'Synced just now',
+  syncAt: (hhmm) => `Synced ${hhmm}`,
+  refreshingTitle: 'Refreshing quota',
+  refreshTitle: 'Refresh quota',
+  cardAriaLabel: 'Context & model quota details',
+  actRunningCompact: 'Compacting…',
+  actRunningDefault: 'Running…',
+  actRunningCompactTitle: 'Running /compact',
+  actRunningDefaultTitle: 'Running action',
+  actErrorCompact: 'Compact failed',
+  actErrorDefault: 'Action failed',
+  actErrorFallbackTitle: 'Action failed, please retry',
+  actConfirmFallback: 'Confirm?',
+  actConfirmTitle: 'Click again to confirm',
+  quotaDisabledMeta: 'Weekly limit reached · Unavailable',
+  quotaFullMeta: 'Full',
+  quotaResetIn: (cd) => `Resets in ${cd}`,
+  quotaDisabledFallbackTitle: 'Weekly quota exhausted; window unavailable',
+  budgetNoUsage: 'No usage in window',
+  budgetNoLocal: 'No local usage records',
+  budgetUsedLabel: 'Used',
+  budgetFullLabel: 'Full',
+  budgetLowThresholdShort: 'Used <5%, full not projected',
+  paceWindowSpent: 'Window usage',
+  paceReqCount: (n) => `${n.toLocaleString('en-US')} reqs`,
+  paceProjectedFullRem: 'Est. full / left',
+  paceRemainingParen: (rem) => ` (left ≈${rem})`,
+  paceProjectedTokens: 'Est. full tokens',
+  paceProjectedTokensVal: (tok, pct) => `≈${tok} (at ${pct}% used)`,
+  paceLowThresholdNote: 'Under 5% used; full capacity projects automatically once more is spent',
+  paceHeadline: (timePct, quotaPct) => `Time left ${timePct}% · Quota left ${quotaPct}%`,
+  paceUnderMin: '<1m',
+  paceExhaustSub: (eta) => `At current pace, runs out in ~${eta} (before reset)`,
+  paceTightSub: (pct) => `At current pace, ~${pct}% left at reset`,
+  paceIdleSub: 'Window just started; too early to project',
+  paceOkSub: (pct) => `On track through reset, est. ${pct}% left`,
+  sharedModelsAria: (n, list) => `${n} shared models: ${list}`,
+  sharedModelsHead: (n) => `Shared models · ${n}`,
+  sharedModelsTitle: (list) => `Shared models: ${list}`,
+  stepCacheLabel: 'Step cache',
+  stepFreshLabel: 'New',
+  stepCacheHitTitle: (read, total, pct) => `Step cache reuse ${read} / ${total} (${pct}%)`,
+  stepFreshTitleWithWrite: (fresh, write, pct) =>
+    `New input ${fresh} (incl. cache write ${write}, ${pct}%)`,
+  stepFreshTitle: (fresh, pct) => `New input ${fresh} (${pct}%)`,
+  ctxTitle: 'Session Context',
+  ctxCompactedChip: (n) => `Compacted ×${n}`,
+  ctxCompactedTitle: (n) => `Compacted ${n} time(s) in this session`,
+  ctxSuggestCompact: 'Try /compact',
+  ctxWarnHigh: 'High',
+  ctxCatSegTitle: (label, tok, pct, detail) =>
+    `${label}: ${tok} (${pct}%)${detail ? ` · ${detail}` : ''}`,
+  ctxCatLegendTitle: (text, pct) => `${text} (${pct}% of window)`,
+  ctxRemaining: (rem) => `Left ${rem}`,
+  window5h: '5h window',
+  window7d: '7d window',
+  currentBadge: 'Active',
+  otherPoolsTitle: 'Other Pools',
+  otherPoolsCount: (n) => `${n} pools`,
+  accountBtnTitle: 'Open Antigravity account & quota settings',
+  accountBtnLabel: 'Account & Quota',
+  updateFailed: 'Update failed',
+  updateAvailableVer: (v) => `Update v${v} available`,
+  updateAvailable: 'Update available',
+  updateCurrentVer: (v) => `Current v${v}`,
+  updateDismiss: 'Skip',
+  updateApplying: 'Updating…',
+  updateApply: 'Update now',
+};
+
+const ZH_STRINGS: ToolbarStrings = {
+  cacheShort: '缓存',
+  perfLatest: (tps) => `最近 ${tps} tok/s`,
+  perfAvg: (tps) => `近期均速 ${tps} tok/s`,
+  perfTtft: (dur) => `首字 ${dur}`,
+  perfRateSamples: (n) => `近 ${n} 次有效输出`,
+  perfCacheHit: (pct) => `缓存命中 ${pct}%`,
+  perfCacheRatio: (hit, total) => `命中 ${hit} / 总输入 ${total}`,
+  perfAdded: (tok) => `新增 ${tok}`,
+  perfWrite: (tok) => `写入 ${tok}`,
+  perfCacheRequests: (n) => `近 ${n} 次请求`,
+  ariaContext: (pct, used, max) => `上下文 ${pct}（${used} / ${max}）`,
+  ariaCache: (pct) => `缓存 ${pct}%`,
+  ariaSpeed: (tps) => `速率 ${tps} tok/s`,
+  ariaQuota: (label, parts) => `${label} 额度 ${parts}`,
+  ariaUpdate: (ver) => `发现新版本 v${ver}`,
+  listSep: '，',
+  sectionSep: '；',
+  enumSep: '、',
+  syncLoading: '刷新中…',
+  syncError: '刷新失败',
+  syncCooldown: '刚刷新过',
+  syncNever: '未同步',
+  syncJustNow: '刚刚同步',
+  syncAt: (hhmm) => `${hhmm} 同步`,
+  refreshingTitle: '正在刷新额度',
+  refreshTitle: '手动刷新额度',
+  cardAriaLabel: '上下文与模型额度详情',
+  actRunningCompact: '压缩中…',
+  actRunningDefault: '执行中…',
+  actRunningCompactTitle: '正在执行 /compact',
+  actRunningDefaultTitle: '正在执行操作',
+  actErrorCompact: '压缩失败',
+  actErrorDefault: '执行失败',
+  actErrorFallbackTitle: '执行失败，请重试',
+  actConfirmFallback: '确认执行？',
+  actConfirmTitle: '再次点击确认执行',
+  quotaDisabledMeta: '周限耗尽 · 暂不可用',
+  quotaFullMeta: '已满额',
+  quotaResetIn: (cd) => `${cd} 后重置`,
+  quotaDisabledFallbackTitle: '周限额已耗尽，当前窗口暂不可用',
+  budgetNoUsage: '本窗暂无消耗',
+  budgetNoLocal: '本机暂无消耗记录',
+  budgetUsedLabel: '已用',
+  budgetFullLabel: '满额',
+  budgetLowThresholdShort: '已用 <5%，暂不推算满额',
+  paceWindowSpent: '本周期消耗',
+  paceReqCount: (n) => `${n.toLocaleString('en-US')} 次`,
+  paceProjectedFullRem: '推算满额 / 剩余',
+  paceRemainingParen: (rem) => `（剩 ≈${rem}）`,
+  paceProjectedTokens: '推算满额 Token',
+  paceProjectedTokensVal: (tok, pct) => `≈${tok}（按已用 ${pct}% 折算）`,
+  paceLowThresholdNote: '已用比例低于 5%，待消耗更多后自动推算满额容量',
+  paceHeadline: (timePct, quotaPct) => `剩余时间 ${timePct}% · 剩余额度 ${quotaPct}%`,
+  paceUnderMin: '1 分钟内',
+  paceExhaustSub: (eta) => `按当前均速约 ${eta} 后耗尽（早于重置）`,
+  paceTightSub: (pct) => `按当前均速重置时预计仅剩 ${pct}%`,
+  paceIdleSub: '周期刚开始，暂不预估耗尽时间',
+  paceOkSub: (pct) => `按当前均速可撑至重置，预计剩 ${pct}%`,
+  sharedModelsAria: (n, list) => `共享模型共 ${n} 个：${list}`,
+  sharedModelsHead: (n) => `共享模型 · ${n}`,
+  sharedModelsTitle: (list) => `共享模型：${list}`,
+  stepCacheLabel: '本步缓存',
+  stepFreshLabel: '新增',
+  stepCacheHitTitle: (read, total, pct) => `本步缓存复用 ${read} / ${total}（${pct}%）`,
+  stepFreshTitleWithWrite: (fresh, write, pct) =>
+    `本步新增输入 ${fresh}（含缓存写入 ${write}，占 ${pct}%）`,
+  stepFreshTitle: (fresh, pct) => `本步新增输入 ${fresh}（占 ${pct}%）`,
+  ctxTitle: '当前会话上下文',
+  ctxCompactedChip: (n) => `已压缩 ${n} 次`,
+  ctxCompactedTitle: (n) => `本会话已累计压缩 ${n} 次`,
+  ctxSuggestCompact: '建议 /compact',
+  ctxWarnHigh: '较高',
+  ctxCatSegTitle: (label, tok, pct, detail) =>
+    `${label}：${tok}（${pct}%）${detail ? ` · ${detail}` : ''}`,
+  ctxCatLegendTitle: (text, pct) => `${text}（占窗口 ${pct}%）`,
+  ctxRemaining: (rem) => `剩余 ${rem}`,
+  window5h: '5h 窗口',
+  window7d: '7d 窗口',
+  currentBadge: '当前',
+  otherPoolsTitle: '其他模型池',
+  otherPoolsCount: (n) => `${n} 组`,
+  accountBtnTitle: '打开 Antigravity 账号与额度设置',
+  accountBtnLabel: '查看账号与额度',
+  updateFailed: '更新失败',
+  updateAvailableVer: (v) => `发现新版本 v${v}`,
+  updateAvailable: '发现新版本',
+  updateCurrentVer: (v) => `当前 v${v}`,
+  updateDismiss: '忽略此版',
+  updateApplying: '更新中…',
+  updateApply: '立即更新',
+};
+
+export function getToolbarStrings(locale: UiLocale): ToolbarStrings {
+  return locale === 'zh' ? ZH_STRINGS : EN_STRINGS;
 }
 
 function escHtml(value: string): string {
@@ -162,45 +445,45 @@ function resolvePrimaryTps(perf: SessionPerfSnapshot): number | null {
   return perf.latestTps ?? perf.avgTps;
 }
 
-function formatPerfRateTitle(perf: SessionPerfSnapshot): string {
+function formatPerfRateTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): string {
   const primary = resolvePrimaryTps(perf);
   if (primary === null) return '';
-  const parts = [`最近 ${primary.toFixed(1)} tok/s`];
+  const parts = [s.perfLatest(primary.toFixed(1))];
   if (perf.avgTps !== null && perf.rateSamples > 1) {
-    parts.push(`近期均速 ${perf.avgTps.toFixed(1)} tok/s`);
+    parts.push(s.perfAvg(perf.avgTps.toFixed(1)));
   }
   if (perf.avgTtftSec !== null) {
-    parts.push(`首字 ${formatDurationSec(perf.avgTtftSec)}`);
+    parts.push(s.perfTtft(formatDurationSec(perf.avgTtftSec)));
   }
-  parts.push(`近 ${perf.rateSamples} 次有效输出`);
+  parts.push(s.perfRateSamples(perf.rateSamples));
   return parts.join(' · ');
 }
 
-function formatPerfCacheTitle(perf: SessionPerfSnapshot): string {
+function formatPerfCacheTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): string {
   if (perf.cacheHitRate === null) return '';
   const pct = (perf.cacheHitRate * 100).toFixed(1);
   const parts = [
-    `缓存命中 ${pct}%`,
-    `命中 ${formatTokenCount(perf.cacheReadTokens)} / 总输入 ${formatTokenCount(perf.totalInputTokens)}`,
+    s.perfCacheHit(pct),
+    s.perfCacheRatio(formatTokenCount(perf.cacheReadTokens), formatTokenCount(perf.totalInputTokens)),
   ];
   if (perf.uncachedInputTokens > 0) {
-    parts.push(`新增 ${formatTokenCount(perf.uncachedInputTokens)}`);
+    parts.push(s.perfAdded(formatTokenCount(perf.uncachedInputTokens)));
   }
   if (perf.cacheWriteTokens > 0) {
-    parts.push(`写入 ${formatTokenCount(perf.cacheWriteTokens)}`);
+    parts.push(s.perfWrite(formatTokenCount(perf.cacheWriteTokens)));
   }
-  parts.push(`近 ${perf.cacheRequests} 次请求`);
+  parts.push(s.perfCacheRequests(perf.cacheRequests));
   return parts.join(' · ');
 }
 
-function renderPerfTriggerParts(perf: SessionPerfSnapshot | null): string {
+function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStrings): string {
   if (!perf) return '';
   const parts: string[] = [];
   if (perf.cacheHitRate !== null) {
     const pct = Math.round(perf.cacheHitRate * 100);
     parts.push(
       `<span class="agt-toolbar-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''}>` +
-        `<span class="agt-toolbar-lbl">缓存</span>` +
+        `<span class="agt-toolbar-lbl">${escHtml(s.cacheShort)}</span>` +
         `<span class="agt-toolbar-val">${pct}%</span>` +
         `</span>`
     );
@@ -217,22 +500,22 @@ function renderPerfTriggerParts(perf: SessionPerfSnapshot | null): string {
   return parts.join(`<span class="agt-toolbar-perf-sep" aria-hidden="true">·</span>`);
 }
 
-function renderContextPerfInline(perf: SessionPerfSnapshot | null): string {
+function renderContextPerfInline(perf: SessionPerfSnapshot | null, s: ToolbarStrings): string {
   if (!perf) return '';
   const parts: string[] = [];
   if (perf.cacheHitRate !== null) {
     const pct = Math.round(perf.cacheHitRate * 100);
-    const tip = formatPerfCacheTitle(perf);
+    const tip = formatPerfCacheTitle(perf, s);
     parts.push(
       `<span class="agt-ctx-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''} title="${escHtml(tip)}">` +
-        `<span class="agt-ctx-perf-lbl">缓存</span>` +
+        `<span class="agt-ctx-perf-lbl">${escHtml(s.cacheShort)}</span>` +
         `<b class="agt-ctx-perf-val">${pct}%</b>` +
         `</span>`
     );
   }
   const tps = resolvePrimaryTps(perf);
   if (tps !== null) {
-    const tip = formatPerfRateTitle(perf);
+    const tip = formatPerfRateTitle(perf, s);
     parts.push(
       `<span class="agt-ctx-perf-item" title="${escHtml(tip)}">` +
         `<b class="agt-ctx-perf-val">${formatTps(tps)}</b>` +
@@ -247,8 +530,10 @@ function renderContextPerfInline(perf: SessionPerfSnapshot | null): string {
 export function renderTriggerHtml(
   group: QuotaGroup | null,
   context: ContextSnapshot | null,
-  hasUpdateNotice = false
+  hasUpdateNotice = false,
+  locale: UiLocale = 'en'
 ): string {
+  const s = getToolbarStrings(locale);
   const dotHtml = hasUpdateNotice
     ? `<span class="agt-toolbar-update-dot" aria-hidden="true"></span>`
     : '';
@@ -261,7 +546,7 @@ export function renderTriggerHtml(
       ? `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
         `<span class="agt-toolbar-quota">${renderQuotaTriggerParts(group)}</span>`
       : '';
-    const perfParts = renderPerfTriggerParts(context.perf ?? null);
+    const perfParts = renderPerfTriggerParts(context.perf ?? null, s);
     const perfHtml = perfParts
       ? `<span class="agt-toolbar-divider agt-toolbar-perf-divider" aria-hidden="true"></span>` +
         `<span class="agt-toolbar-perf">${perfParts}</span>`
@@ -278,61 +563,71 @@ export function renderTriggerHtml(
 export function formatTriggerAriaLabel(
   group: QuotaGroup | null,
   context: ContextSnapshot | null,
-  updateVersion?: string | null
+  updateVersion?: string | null,
+  locale: UiLocale = 'en'
 ): string {
+  const s = getToolbarStrings(locale);
   const sections: string[] = [];
   if (context) {
     const pctLabel = formatContextPct(context.pctExact ?? context.pct);
     sections.push(
-      `上下文 ${pctLabel}（${formatTokenCount(context.usedTokens)} / ${formatTokenCount(context.maxTokens)}）`
+      s.ariaContext(pctLabel, formatTokenCount(context.usedTokens), formatTokenCount(context.maxTokens))
     );
     if (context.perf) {
       const perfParts: string[] = [];
       if (context.perf.cacheHitRate !== null) {
-        perfParts.push(`缓存 ${Math.round(context.perf.cacheHitRate * 100)}%`);
+        perfParts.push(s.ariaCache(Math.round(context.perf.cacheHitRate * 100)));
       }
       const tps = resolvePrimaryTps(context.perf);
       if (tps !== null) {
-        perfParts.push(`速率 ${formatTps(tps)} tok/s`);
+        perfParts.push(s.ariaSpeed(formatTps(tps)));
       }
-      if (perfParts.length > 0) sections.push(perfParts.join('，'));
+      if (perfParts.length > 0) sections.push(perfParts.join(s.listSep));
     }
   }
   if (group) {
     const parts: string[] = [];
     if (group.fiveHour) parts.push(`5h ${group.fiveHour.pct}%`);
     if (group.weekly) parts.push(`7d ${group.weekly.pct}%`);
-    sections.push(`${group.shortLabel} 额度 ${parts.join('，')}`);
+    sections.push(s.ariaQuota(group.shortLabel, parts.join(s.listSep)));
   }
   if (updateVersion) {
-    sections.push(`发现新版本 v${updateVersion}`);
+    sections.push(s.ariaUpdate(updateVersion));
   }
-  return sections.join('；');
+  return sections.join(s.sectionSep);
 }
 
 export function formatSyncStatusText(
   lastFetchAt: number,
   nowMs: number,
-  status: SyncStatusKind
+  status: SyncStatusKind,
+  locale: UiLocale = 'en'
 ): string {
-  if (status === 'loading') return '刷新中…';
-  if (status === 'error') return '刷新失败';
-  if (status === 'cooldown') return '刚刷新过';
-  if (!lastFetchAt) return '未同步';
-  if (nowMs - lastFetchAt < 45_000) return '刚刚同步';
+  const s = getToolbarStrings(locale);
+  if (status === 'loading') return s.syncLoading;
+  if (status === 'error') return s.syncError;
+  if (status === 'cooldown') return s.syncCooldown;
+  if (!lastFetchAt) return s.syncNever;
+  if (nowMs - lastFetchAt < 45_000) return s.syncJustNow;
   const d = new Date(lastFetchAt);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())} 同步`;
+  return s.syncAt(`${pad2(d.getHours())}:${pad2(d.getMinutes())}`);
 }
 
-function renderSyncControls(lastFetchAt: number, nowMs: number, status: SyncStatusKind): string {
+function renderSyncControls(
+  lastFetchAt: number,
+  nowMs: number,
+  status: SyncStatusKind,
+  locale: UiLocale,
+  s: ToolbarStrings
+): string {
   const loading = status === 'loading';
   const statusAttr = status === 'idle' ? '' : ` data-status="${status}"`;
   const disabledAttr = loading ? ' disabled aria-busy="true"' : '';
   return (
     `<div class="agt-toolbar-sync">` +
-    `<span class="agt-toolbar-sync-lbl"${statusAttr}>${escHtml(formatSyncStatusText(lastFetchAt, nowMs, status))}</span>` +
+    `<span class="agt-toolbar-sync-lbl"${statusAttr}>${escHtml(formatSyncStatusText(lastFetchAt, nowMs, status, locale))}</span>` +
     `<button type="button" class="agt-toolbar-refresh" data-agt-toolbar-cmd="refresh"${disabledAttr} ` +
-    `title="${loading ? '正在刷新额度' : '手动刷新额度'}" aria-label="手动刷新额度">` +
+    `title="${escHtml(loading ? s.refreshingTitle : s.refreshTitle)}" aria-label="${escHtml(s.refreshTitle)}">` +
     buildRefreshSvg(loading) +
     `</button>` +
     `</div>`
@@ -342,8 +637,10 @@ function renderSyncControls(lastFetchAt: number, nowMs: number, status: SyncStat
 export function renderQuickActionButton(
   item: ResolvedQuickAction,
   uiState: ActionUiState | undefined,
-  variant: 'inline' | 'footer'
+  variant: 'inline' | 'footer',
+  locale: UiLocale = 'en'
 ): string {
+  const s = getToolbarStrings(locale);
   const phase: ActionUiPhase = uiState?.phase ?? 'idle';
   const id = item.def.id;
   const busy = phase === 'running';
@@ -352,14 +649,14 @@ export function renderQuickActionButton(
   let labelHtml: string;
   let titleText = item.state.title;
   if (phase === 'running') {
-    labelHtml = `<span>${id === 'compact' ? '压缩中…' : '执行中…'}</span>`;
-    titleText = id === 'compact' ? '正在执行 /compact' : '正在执行操作';
+    labelHtml = `<span>${escHtml(id === 'compact' ? s.actRunningCompact : s.actRunningDefault)}</span>`;
+    titleText = id === 'compact' ? s.actRunningCompactTitle : s.actRunningDefaultTitle;
   } else if (phase === 'error') {
-    labelHtml = `<span>${id === 'compact' ? '压缩失败' : '执行失败'}</span>`;
-    titleText = uiState?.hint || '执行失败，请重试';
+    labelHtml = `<span>${escHtml(id === 'compact' ? s.actErrorCompact : s.actErrorDefault)}</span>`;
+    titleText = uiState?.hint || s.actErrorFallbackTitle;
   } else if (phase === 'confirm') {
-    labelHtml = `<span>${escHtml(item.state.confirmLabel || '确认执行？')}</span>`;
-    titleText = '再次点击确认执行';
+    labelHtml = `<span>${escHtml(item.state.confirmLabel || s.actConfirmFallback)}</span>`;
+    titleText = s.actConfirmTitle;
   } else if (item.state.compactLabel) {
     labelHtml =
       `<span class="agt-act-lbl-full">${escHtml(item.state.label)}</span>` +
@@ -383,95 +680,101 @@ export function renderQuickActionButton(
   );
 }
 
-function formatBucketMeta(bucket: QuotaBucket, nowMs: number): string {
-  if (bucket.disabled) return '周限耗尽 · 暂不可用';
-  if (bucket.remainingFraction >= 1 && bucket.resetMs === null) return '已满额';
+function formatBucketMeta(
+  bucket: QuotaBucket,
+  nowMs: number,
+  locale: UiLocale,
+  s: ToolbarStrings
+): string {
+  if (bucket.disabled) return s.quotaDisabledMeta;
+  if (bucket.remainingFraction >= 1 && bucket.resetMs === null) return s.quotaFullMeta;
   const cd = formatQuotaCountdown(bucket.resetMs, bucket.remainingFraction, nowMs);
-  if (cd === '—') return '已满额';
-  const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs);
-  return clock ? `${cd} · ${clock}` : `${cd} 后重置`;
-}
-
-function formatBudgetUsd(usd: number): string {
-  if (!Number.isFinite(usd) || usd < 0) return '--';
-  if (usd >= 1000) return `$${Math.round(usd).toLocaleString('en-US')}`;
-  if (usd >= 100) return `$${Math.round(usd)}`;
-  return formatCostUsd(usd);
+  if (cd === '—') return s.quotaFullMeta;
+  const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs, locale);
+  return clock ? `${cd} · ${clock}` : s.quotaResetIn(cd);
 }
 
 function renderQuotaBudgetLine(
   bucket: QuotaBucket,
   budget: QuotaBudgetEstimate | null,
-  hasQuotaUsage: boolean
+  hasQuotaUsage: boolean,
+  currency: CurrencyConfig,
+  s: ToolbarStrings
 ): string {
   if (!hasQuotaUsage || bucket.disabled) return '';
   if (bucket.remainingFraction >= 0.995 && !budget) {
-    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">本窗暂无消耗</span></div>`;
+    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.budgetNoUsage)}</span></div>`;
   }
   if (!budget) {
-    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">本机暂无消耗记录</span></div>`;
+    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.budgetNoLocal)}</span></div>`;
   }
   const approx = budget.costEstimated ? '≈' : '';
-  const spentText = `${approx}${formatBudgetUsd(budget.spentUsd)}`;
+  const spentText = `${approx}${formatBudgetCurrency(budget.spentUsd, currency)}`;
   const tokText = formatTelemetryTokens(budget.spentTokens);
 
   if (!budget.canEstimateFull || budget.estimatedFullUsd === null) {
     return (
       `<div class="agt-quota-budget">` +
-      `<span class="agt-quota-budget-left">已用 <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
+      `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
       `<span class="agt-quota-budget-dot" aria-hidden="true">·</span>${escHtml(tokText)}</span>` +
-      `<span class="agt-quota-budget-right agt-quota-budget-muted">已用 &lt;5%，暂不推算满额</span>` +
+      `<span class="agt-quota-budget-right agt-quota-budget-muted">${escHtml(s.budgetLowThresholdShort)}</span>` +
       `</div>`
     );
   }
 
-  const fullText = `≈${formatBudgetUsd(budget.estimatedFullUsd)}`;
+  const fullText = `≈${formatBudgetCurrency(budget.estimatedFullUsd, currency)}`;
   return (
     `<div class="agt-quota-budget">` +
-    `<span class="agt-quota-budget-left">已用 <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
+    `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
     `<span class="agt-quota-budget-dot" aria-hidden="true">·</span>${escHtml(tokText)}</span>` +
-    `<span class="agt-quota-budget-right">满额 <b class="agt-quota-budget-val">${escHtml(fullText)}</b></span>` +
+    `<span class="agt-quota-budget-right">${escHtml(s.budgetFullLabel)} <b class="agt-quota-budget-val">${escHtml(fullText)}</b></span>` +
     `</div>`
   );
 }
 
-function renderQuotaPaceBudgetDetails(budget: QuotaBudgetEstimate | null): string {
+function renderQuotaPaceBudgetDetails(
+  budget: QuotaBudgetEstimate | null,
+  currency: CurrencyConfig,
+  s: ToolbarStrings
+): string {
   if (!budget) return '';
   const approx = budget.costEstimated ? '≈' : '';
-  const spentText = `${approx}${formatBudgetUsd(budget.spentUsd)}`;
+  const spentText = `${approx}${formatBudgetCurrency(budget.spentUsd, currency)}`;
   const tokText = formatTelemetryTokens(budget.spentTokens);
-  const reqText = `${budget.requestCount.toLocaleString('en-US')} 次`;
+  const reqText = s.paceReqCount(budget.requestCount);
 
   const rows: string[] = [
     `<div class="agt-quota-pace-row">` +
-      `<span class="agt-quota-pace-rk">本周期消耗</span>` +
+      `<span class="agt-quota-pace-rk">${escHtml(s.paceWindowSpent)}</span>` +
       `<span class="agt-quota-pace-rv">${escHtml(`${spentText} · ${tokText} · ${reqText}`)}</span>` +
       `</div>`,
   ];
 
   if (budget.canEstimateFull && budget.estimatedFullUsd !== null) {
-    const fullStr = `≈${formatBudgetUsd(budget.estimatedFullUsd)}`;
+    const fullStr = `≈${formatBudgetCurrency(budget.estimatedFullUsd, currency)}`;
     const remStr =
       budget.estimatedRemainingUsd !== null
-        ? `（剩 ≈${formatBudgetUsd(budget.estimatedRemainingUsd)}）`
+        ? s.paceRemainingParen(formatBudgetCurrency(budget.estimatedRemainingUsd, currency))
         : '';
     rows.push(
       `<div class="agt-quota-pace-row">` +
-        `<span class="agt-quota-pace-rk">推算满额 / 剩余</span>` +
+        `<span class="agt-quota-pace-rk">${escHtml(s.paceProjectedFullRem)}</span>` +
         `<b class="agt-quota-pace-rv">${escHtml(`${fullStr}${remStr}`)}</b>` +
         `</div>`
     );
     if (budget.estimatedFullTokens !== null) {
       rows.push(
         `<div class="agt-quota-pace-row">` +
-          `<span class="agt-quota-pace-rk">推算满额 Token</span>` +
-          `<span class="agt-quota-pace-rv">${escHtml(`≈${formatTelemetryTokens(budget.estimatedFullTokens)}（按已用 ${budget.usedPct}% 折算）`)}</span>` +
+          `<span class="agt-quota-pace-rk">${escHtml(s.paceProjectedTokens)}</span>` +
+          `<span class="agt-quota-pace-rv">${escHtml(
+            s.paceProjectedTokensVal(formatTelemetryTokens(budget.estimatedFullTokens), budget.usedPct)
+          )}</span>` +
           `</div>`
       );
     }
   } else {
     rows.push(
-      `<div class="agt-quota-pace-note">已用比例低于 5%，待消耗更多后自动推算满额容量</div>`
+      `<div class="agt-quota-pace-note">${escHtml(s.paceLowThresholdNote)}</div>`
     );
   }
 
@@ -481,7 +784,9 @@ function renderQuotaPaceBudgetDetails(budget: QuotaBudgetEstimate | null): strin
 function renderQuotaPaceOverlay(
   bucket: QuotaBucket,
   pacing: QuotaPacing | null,
-  budget: QuotaBudgetEstimate | null
+  budget: QuotaBudgetEstimate | null,
+  currency: CurrencyConfig,
+  s: ToolbarStrings
 ): string {
   if (!pacing && !budget) return '';
   const leftStr = pacing ? `${pacing.timeLeftPct.toFixed(1)}%` : '50%';
@@ -489,28 +794,28 @@ function renderQuotaPaceOverlay(
   let aria = '';
 
   if (pacing) {
-    const headline = `剩余时间 ${Math.round(pacing.timeLeftPct)}% · 剩余额度 ${bucket.pct}%`;
+    const headline = s.paceHeadline(Math.round(pacing.timeLeftPct), bucket.pct);
     let sub: string;
     if (pacing.status === 'exhaust') {
       const eta =
         pacing.exhaustInMs !== null && pacing.exhaustInMs >= 60_000
           ? formatQuotaDuration(pacing.exhaustInMs)
-          : '1 分钟内';
-      sub = `按当前均速约 ${eta} 后耗尽（早于重置）`;
+          : s.paceUnderMin;
+      sub = s.paceExhaustSub(eta);
     } else if (pacing.status === 'tight') {
-      sub = `按当前均速重置时预计仅剩 ${pacing.projectedEndPct}%`;
+      sub = s.paceTightSub(pacing.projectedEndPct);
     } else if (pacing.status === 'idle') {
-      sub = '周期刚开始，暂不预估耗尽时间';
+      sub = s.paceIdleSub;
     } else {
-      sub = `按当前均速可撑至重置，预计剩 ${pacing.projectedEndPct}%`;
+      sub = s.paceOkSub(pacing.projectedEndPct);
     }
-    aria = `${headline}，${sub}`;
+    aria = `${headline}${s.listSep}${sub}`;
     paceHeadHtml =
       `<div class="agt-quota-pace-head">${escHtml(headline)}</div>` +
       `<div class="agt-quota-pace-sub">${escHtml(sub)}</div>`;
   }
 
-  const budgetHtml = renderQuotaPaceBudgetDetails(budget);
+  const budgetHtml = renderQuotaPaceBudgetDetails(budget, currency, s);
   const hitMarkHtml = pacing
     ? `<span class="agt-quota-pace-hit" style="left:${leftStr}" tabindex="0" aria-label="${escHtml(aria)}">` +
       `<span class="agt-quota-pace-mark"></span>` +
@@ -532,16 +837,19 @@ function renderFluidMeter(
   bucket: QuotaBucket,
   nowMs: number,
   budget: QuotaBudgetEstimate | null,
-  hasQuotaUsage: boolean
+  hasQuotaUsage: boolean,
+  currency: CurrencyConfig,
+  locale: UiLocale,
+  s: ToolbarStrings
 ): string {
   const level = classifyQuotaLevel(bucket.pct, bucket.disabled);
   const clamped = Math.max(0, Math.min(100, bucket.pct));
-  const meta = formatBucketMeta(bucket, nowMs);
+  const meta = formatBucketMeta(bucket, nowMs, locale, s);
   const pacing = computeQuotaPacing(bucket, nowMs);
-  const paceHtml = renderQuotaPaceOverlay(bucket, pacing, budget);
-  const budgetLineHtml = renderQuotaBudgetLine(bucket, budget, hasQuotaUsage);
+  const paceHtml = renderQuotaPaceOverlay(bucket, pacing, budget, currency, s);
+  const budgetLineHtml = renderQuotaBudgetLine(bucket, budget, hasQuotaUsage, currency, s);
   const titleAttr = bucket.disabled
-    ? ` title="${escHtml(bucket.disabledReason || '周限额已耗尽，当前窗口暂不可用')}"`
+    ? ` title="${escHtml(bucket.disabledReason || s.quotaDisabledFallbackTitle)}"`
     : '';
 
   return (
@@ -562,7 +870,7 @@ function renderFluidMeter(
   );
 }
 
-function renderModelFooter(models: string[]): string {
+function renderModelFooter(models: string[], s: ToolbarStrings): string {
   if (!models.length) {
     return `<div class="agt-quota-models agt-quota-models-empty"></div>`;
   }
@@ -580,36 +888,47 @@ function renderModelFooter(models: string[]): string {
     .join('');
   const extra =
     `<span class="agt-quota-model-more-wrap">` +
-    `<span class="agt-quota-model-tag agt-quota-model-more" tabindex="0" aria-label="${escHtml(`共享模型共 ${models.length} 个：${models.join('、')}`)}">+${overflow}</span>` +
+    `<span class="agt-quota-model-tag agt-quota-model-more" tabindex="0" aria-label="${escHtml(s.sharedModelsAria(models.length, models.join(s.enumSep)))}">+${overflow}</span>` +
     `<span class="agt-quota-models-arrow" aria-hidden="true"></span>` +
     `<div class="agt-quota-models-pop" role="tooltip">` +
-    `<div class="agt-quota-models-pop-head">共享模型 · ${models.length}</div>` +
+    `<div class="agt-quota-models-pop-head">${escHtml(s.sharedModelsHead(models.length))}</div>` +
     `<div class="agt-quota-models-pop-list">${listItems}</div>` +
     `</div>` +
     `</span>`;
   return `<div class="agt-quota-models">${chips}${extra}</div>`;
 }
 
-function renderLatestInputCacheBar(cache: LatestInputCacheBreakdown | null | undefined): string {
+function renderLatestInputCacheBar(
+  cache: LatestInputCacheBreakdown | null | undefined,
+  s: ToolbarStrings
+): string {
   if (!cache || cache.totalTokens <= 0) return '';
   const hitPct = Math.max(0, Math.min(100, cache.cacheHitPct));
   const freshPct = Math.max(0, Math.round((100 - hitPct) * 10) / 10);
-  const hitTitle = `本步缓存复用 ${formatTokenCount(cache.cacheReadTokens)} / ${formatTokenCount(cache.totalTokens)}（${hitPct.toFixed(1)}%）`;
+  const hitTitle = s.stepCacheHitTitle(
+    formatTokenCount(cache.cacheReadTokens),
+    formatTokenCount(cache.totalTokens),
+    hitPct.toFixed(1)
+  );
   const freshTitle =
     cache.cacheWriteTokens > 0
-      ? `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}（含缓存写入 ${formatTokenCount(cache.cacheWriteTokens)}，占 ${freshPct.toFixed(1)}%）`
-      : `本步新增输入 ${formatTokenCount(cache.freshInputTokens)}（占 ${freshPct.toFixed(1)}%）`;
+      ? s.stepFreshTitleWithWrite(
+          formatTokenCount(cache.freshInputTokens),
+          formatTokenCount(cache.cacheWriteTokens),
+          freshPct.toFixed(1)
+        )
+      : s.stepFreshTitle(formatTokenCount(cache.freshInputTokens), freshPct.toFixed(1));
 
   return (
     `<div class="agt-ctx-cache">` +
     `<div class="agt-ctx-cache-meta">` +
     `<span class="agt-ctx-cache-item" title="${escHtml(hitTitle)}">` +
-    `<span class="agt-ctx-cache-lbl">本步缓存</span>` +
+    `<span class="agt-ctx-cache-lbl">${escHtml(s.stepCacheLabel)}</span>` +
     `<b class="agt-ctx-cache-val">${hitPct.toFixed(1)}%</b>` +
     `<span class="agt-ctx-cache-sub">${escHtml(formatTokenCount(cache.cacheReadTokens))}</span>` +
     `</span>` +
     `<span class="agt-ctx-cache-item agt-ctx-cache-fresh" title="${escHtml(freshTitle)}">` +
-    `<span class="agt-ctx-cache-lbl">新增</span>` +
+    `<span class="agt-ctx-cache-lbl">${escHtml(s.stepFreshLabel)}</span>` +
     `<span class="agt-ctx-cache-sub">${escHtml(formatTokenCount(cache.freshInputTokens))}</span>` +
     `</span>` +
     `</div>` +
@@ -632,24 +951,26 @@ function renderContextSection(
   nowMs: number,
   syncStatus: SyncStatusKind,
   inlineActions: readonly ResolvedQuickAction[],
-  actionUiStates: ReadonlyMap<string, ActionUiState>
+  actionUiStates: ReadonlyMap<string, ActionUiState>,
+  locale: UiLocale,
+  s: ToolbarStrings
 ): string {
   const inlineActionsHtml = inlineActions
-    .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'inline'))
+    .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'inline', locale))
     .join('');
 
   const compactionCount = context.compactionCount ?? (context.compacted ? 1 : 0);
   const statusChips: string[] = [];
   if (compactionCount > 0) {
     statusChips.push(
-      `<span class="agt-ctx-chip" data-kind="compacted" title="本会话已累计压缩 ${compactionCount} 次">已压缩 ${compactionCount} 次</span>`
+      `<span class="agt-ctx-chip" data-kind="compacted" title="${escHtml(s.ctxCompactedTitle(compactionCount))}">${escHtml(s.ctxCompactedChip(compactionCount))}</span>`
     );
   }
   if (inlineActions.length === 0) {
     if (context.level === 'low') {
-      statusChips.push(`<span class="agt-ctx-chip" data-kind="low">建议 /compact</span>`);
+      statusChips.push(`<span class="agt-ctx-chip" data-kind="low">${escHtml(s.ctxSuggestCompact)}</span>`);
     } else if (context.level === 'warn' && compactionCount === 0) {
-      statusChips.push(`<span class="agt-ctx-chip" data-kind="warn">较高</span>`);
+      statusChips.push(`<span class="agt-ctx-chip" data-kind="warn">${escHtml(s.ctxWarnHigh)}</span>`);
     }
   }
   const statusChip = statusChips.join('');
@@ -668,7 +989,7 @@ function renderContextSection(
             const detail = cat.items
               .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
               .join(' · ');
-            const tip = `${cat.label}：${formatTokenCount(cat.tokens)}（${catPct}%）${detail ? ` · ${detail}` : ''}`;
+            const tip = s.ctxCatSegTitle(cat.label, formatTokenCount(cat.tokens), catPct, detail);
             return `<span class="agt-ctx-seg" data-cat="${cat.key}" style="flex-grow:${cat.tokens}" title="${escHtml(tip)}"></span>`;
           })
           .join('')
@@ -681,7 +1002,7 @@ function renderContextSection(
       const detail = cat.items
         .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
         .join(' · ');
-      const tip = detail ? `${detail}（占窗口 ${catPct}%）` : `${cat.label}（占窗口 ${catPct}%）`;
+      const tip = s.ctxCatLegendTitle(detail || cat.label, catPct);
       return (
         `<span class="agt-ctx-leg-item" data-cat-row="${cat.key}" title="${escHtml(tip)}">` +
         `<span class="agt-ctx-leg-dot" data-cat="${cat.key}"></span>` +
@@ -693,7 +1014,7 @@ function renderContextSection(
     })
     .join('');
 
-  const perfInlineHtml = renderContextPerfInline(context.perf ?? null);
+  const perfInlineHtml = renderContextPerfInline(context.perf ?? null, s);
   const legendTailHtml =
     `<span class="agt-ctx-legend-tail${perfInlineHtml ? ' has-perf' : ''}">` +
     perfInlineHtml +
@@ -706,9 +1027,9 @@ function renderContextSection(
     legendTailHtml +
     `</div>`;
 
-  const cacheBarHtml = renderLatestInputCacheBar(context.latestInputCache);
-  const summaryMeta = `${narrowMeta} · 剩余 ${formatTokenCount(context.remainingTokens)}`;
-  const syncHtml = hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '';
+  const cacheBarHtml = renderLatestInputCacheBar(context.latestInputCache, s);
+  const summaryMeta = `${narrowMeta} · ${s.ctxRemaining(formatTokenCount(context.remainingTokens))}`;
+  const syncHtml = hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '';
   const actionsWrapHtml = inlineActionsHtml
     ? `<div class="agt-ctx-actions">${inlineActionsHtml}</div>`
     : '';
@@ -725,7 +1046,7 @@ function renderContextSection(
     `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
     `<div class="agt-ctx-head">` +
     `<div class="agt-ctx-left">` +
-    `<span class="agt-toolbar-title">当前会话上下文</span>` +
+    `<span class="agt-toolbar-title">${escHtml(s.ctxTitle)}</span>` +
     `<b class="agt-ctx-pct" data-level="${context.level}">${pctLabel}</b>` +
     statusChip +
     `<span class="agt-ctx-meta">${escHtml(summaryMeta)}</span>` +
@@ -741,13 +1062,16 @@ function renderContextSection(
   );
 }
 
-function renderCompactPoolRow(group: QuotaGroup, nowMs: number): string {
+function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarStrings): string {
   const poolLvl = getPoolLevel(group);
   const h5 = group.fiveHour;
   const d7 = group.weekly;
   const h5Lvl = h5 ? classifyQuotaLevel(h5.pct, h5.disabled) : 'ok';
   const d7Lvl = d7 ? classifyQuotaLevel(d7.pct, d7.disabled) : 'ok';
-  const titleHint = group.models.length > 0 ? ` title="共享模型：${escHtml(group.models.join('、'))}"` : '';
+  const titleHint =
+    group.models.length > 0
+      ? ` title="${escHtml(s.sharedModelsTitle(group.models.join(s.enumSep)))}"`
+      : '';
 
   const numParts: string[] = [];
   if (h5) {
@@ -811,11 +1135,11 @@ function resolveBucketBudget(
   return computeQuotaBudgetEstimate(bucket, quotaUsage.buckets[key] ?? null);
 }
 
-function renderAccountShortcutRow(): string {
+function renderAccountShortcutRow(s: ToolbarStrings): string {
   return (
     `<div class="agt-quota-account-row">` +
-    `<button type="button" class="agt-quota-account-btn" data-agt-toolbar-cmd="open-account" title="打开 Antigravity 账号与额度设置">` +
-    `<span>查看账号与额度</span>` +
+    `<button type="button" class="agt-quota-account-btn" data-agt-toolbar-cmd="open-account" title="${escHtml(s.accountBtnTitle)}">` +
+    `<span>${escHtml(s.accountBtnLabel)}</span>` +
     `<svg class="agt-quota-account-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
     `<path d="M6.25 4.25 10 8l-3.75 3.75" />` +
     `</svg>` +
@@ -833,6 +1157,8 @@ function renderQuotaSection(
   lastFetchAt: number,
   nowMs: number,
   syncStatus: SyncStatusKind,
+  locale: UiLocale,
+  s: ToolbarStrings,
   quotaUsage?: QuotaUsageSnapshot | null
 ): string {
   const active = groups[activeIdx];
@@ -843,20 +1169,26 @@ function renderQuotaSection(
   const renderGroupMeters = (group: QuotaGroup): string =>
     (group.fiveHour
       ? renderFluidMeter(
-          '5h 窗口',
+          s.window5h,
           group.fiveHour,
           nowMs,
           resolveBucketBudget(group, group.fiveHour, quotaUsage),
-          hasQuotaUsage
+          hasQuotaUsage,
+          config.currency,
+          locale,
+          s
         )
       : '') +
     (group.weekly
       ? renderFluidMeter(
-          '7d 窗口',
+          s.window7d,
           group.weekly,
           nowMs,
           resolveBucketBudget(group, group.weekly, quotaUsage),
-          hasQuotaUsage
+          hasQuotaUsage,
+          config.currency,
+          locale,
+          s
         )
       : '');
 
@@ -869,17 +1201,17 @@ function renderQuotaSection(
       `<div class="agt-quota-head-left">` +
       `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
       `<span class="agt-toolbar-title">${escHtml(active.shortLabel)}</span>` +
-      `<span class="agt-quota-badge">当前</span>` +
+      `<span class="agt-quota-badge">${escHtml(s.currentBadge)}</span>` +
       (modelLabel ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>` : '') +
       `</div>` +
-      (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+      (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '') +
       `</div>` +
       `<div class="agt-quota-col-body">` +
       `<div class="agt-quota-meters agt-quota-meters-pair">${activeMeters}</div>` +
-      renderModelFooter(active.models) +
+      renderModelFooter(active.models, s) +
       `</div>` +
       `</div>` +
-      renderAccountShortcutRow()
+      renderAccountShortcutRow(s)
     );
   }
 
@@ -889,13 +1221,13 @@ function renderQuotaSection(
     `<div class="agt-quota-head-left">` +
     `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
     `<span class="agt-toolbar-title">${escHtml(active.shortLabel)}</span>` +
-    `<span class="agt-quota-badge">当前</span>` +
+    `<span class="agt-quota-badge">${escHtml(s.currentBadge)}</span>` +
     `</div>` +
     (modelLabel ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>` : '') +
     `</div>` +
     `<div class="agt-quota-col-body">` +
     `<div class="agt-quota-meters">${activeMeters}</div>` +
-    renderModelFooter(active.models) +
+    renderModelFooter(active.models, s) +
     `</div>` +
     `</div>`;
 
@@ -908,7 +1240,7 @@ function renderQuotaSection(
         isActive && modelLabel
           ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>`
           : side === 'right' && showSyncControls
-            ? renderSyncControls(lastFetchAt, nowMs, syncStatus)
+            ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s)
             : '';
       return (
         `<div class="agt-quota-col agt-quota-col-${side}">` +
@@ -916,13 +1248,13 @@ function renderQuotaSection(
         `<div class="agt-quota-head-left">` +
         `<span class="agt-quota-dot" data-level="${lvl}"></span>` +
         `<span class="agt-toolbar-title">${escHtml(group.shortLabel)}</span>` +
-        (isActive ? `<span class="agt-quota-badge">当前</span>` : '') +
+        (isActive ? `<span class="agt-quota-badge">${escHtml(s.currentBadge)}</span>` : '') +
         `</div>` +
         headRight +
         `</div>` +
         `<div class="agt-quota-col-body">` +
         `<div class="agt-quota-meters">${meters}</div>` +
-        renderModelFooter(group.models) +
+        renderModelFooter(group.models, s) +
         `</div>` +
         `</div>`
       );
@@ -934,7 +1266,7 @@ function renderQuotaSection(
       renderPoolCol(first, 'left', first === active) +
       renderPoolCol(second, 'right', second === active) +
       `</div>` +
-      renderAccountShortcutRow()
+      renderAccountShortcutRow(s)
     );
   }
 
@@ -942,23 +1274,24 @@ function renderQuotaSection(
     `<div class="agt-quota-col agt-quota-col-right">` +
     `<div class="agt-quota-col-head">` +
     `<div class="agt-quota-head-left">` +
-    `<span class="agt-toolbar-title">其他模型池</span>` +
-    `<span class="agt-quota-count">${others.length} 组</span>` +
+    `<span class="agt-toolbar-title">${escHtml(s.otherPoolsTitle)}</span>` +
+    `<span class="agt-quota-count">${escHtml(s.otherPoolsCount(others.length))}</span>` +
     `</div>` +
-    (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus) : '') +
+    (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '') +
     `</div>` +
     `<div class="agt-quota-col-body">` +
-    `<div class="agt-quota-pool-stack">${others.map((g) => renderCompactPoolRow(g, nowMs)).join('')}</div>` +
+    `<div class="agt-quota-pool-stack">${others.map((g) => renderCompactPoolRow(g, nowMs, s)).join('')}</div>` +
     `</div>` +
     `</div>`;
 
-  return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>${renderAccountShortcutRow()}`;
+  return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>${renderAccountShortcutRow(s)}`;
 }
 
 function renderUpdateBanner(
   updateStatus: UpdateStatusSnapshot | null | undefined,
   updateUi: ToolbarUpdateUiState | undefined,
-  rpcAvailable: boolean
+  rpcAvailable: boolean,
+  s: ToolbarStrings
 ): string {
   if (!shouldShowToolbarUpdateNotice(updateStatus) || !updateStatus) return '';
   const latest = updateStatus.latestVersion;
@@ -966,13 +1299,13 @@ function renderUpdateBanner(
   const applying = updateUi?.phase === 'applying';
   const hasError = updateUi?.phase === 'error' && Boolean(updateUi.error);
   const titleText = hasError
-    ? updateUi?.error || '更新失败'
+    ? updateUi?.error || s.updateFailed
     : latest
-      ? `发现新版本 v${latest}`
-      : '发现新版本';
+      ? s.updateAvailableVer(latest)
+      : s.updateAvailable;
   const curMeta =
     !hasError && current
-      ? `<span class="agt-update-cur">当前 v${escHtml(current)}</span>`
+      ? `<span class="agt-update-cur">${escHtml(s.updateCurrentVer(current))}</span>`
       : '';
   const disabledAttr = applying || !rpcAvailable ? ' disabled' : '';
 
@@ -984,10 +1317,10 @@ function renderUpdateBanner(
     curMeta +
     `</div>` +
     `<div class="agt-update-actions">` +
-    `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>忽略此版</button>` +
-    `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${
-      applying ? '更新中…' : '立即更新'
-    }</button>` +
+    `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
+    `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
+      applying ? s.updateApplying : s.updateApply
+    )}</button>` +
     `</div>` +
     `</div>`
   );
@@ -1010,6 +1343,8 @@ export function renderCardHtml(
   rpcAvailable = true,
   quotaUsage?: QuotaUsageSnapshot | null
 ): string {
+  const locale = resolveUiLocale(config);
+  const s = getToolbarStrings(locale);
   const hasQuota = Boolean(groups && groups.length > 0 && groups[activeIdx]);
   const ctxHtml = context
     ? renderContextSection(
@@ -1019,7 +1354,9 @@ export function renderCardHtml(
         nowMs,
         syncStatus,
         inlineActions,
-        actionUiStates
+        actionUiStates,
+        locale,
+        s
       )
     : '';
   const quotaHtml = hasQuota
@@ -1032,6 +1369,8 @@ export function renderCardHtml(
         lastFetchAt,
         nowMs,
         syncStatus,
+        locale,
+        s,
         quotaUsage
       )
     : '';
@@ -1039,10 +1378,10 @@ export function renderCardHtml(
     footerActions.length > 0
       ? `<div class="agt-act-bar">` +
         footerActions
-          .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'footer'))
+          .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'footer', locale))
           .join('') +
         `</div>`
       : '';
-  const updateHtml = renderUpdateBanner(updateStatus, updateUi, rpcAvailable);
+  const updateHtml = renderUpdateBanner(updateStatus, updateUi, rpcAvailable, s);
   return ctxHtml + quotaHtml + footerHtml + updateHtml;
 }

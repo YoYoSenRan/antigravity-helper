@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import {
   findActiveConversationWals,
   generateMacLauncherInfoPlist,
   generateMacLauncherScript,
+  isPidAlive,
   parsePosixEtimeSeconds,
   patchLinuxDesktopEntry,
 } from '../src/node/relaunch.ts';
@@ -17,6 +19,7 @@ import {
   generateSystemdUserUnit,
   generateWindowsVbsLauncher,
   LAUNCH_AGENT_LABEL,
+  stopDaemonByPidFile,
 } from '../src/node/service.ts';
 import {
   isNodeVersionSupported,
@@ -45,12 +48,22 @@ test('deriveAppIdentity derives consistent directory, service, and launcher iden
   assert.equal(custom.winTaskName, 'MyAgHudDaemon');
   assert.equal(custom.macLogFileName, 'my-ag-hud.log');
 
-  const paths = resolvePaths(undefined, { homeDir: '/Users/demo', platform: 'darwin', meta: custom });
-  assert.equal(paths.configDir, '/Users/demo/.my-ag-hud');
-  assert.equal(paths.runtimeDir, '/Users/demo/.my-ag-hud/runtime');
-  assert.equal(paths.backupDir, '/Users/demo/.my-ag-hud/backup');
-  assert.equal(paths.stateDir, '/Users/demo/.my-ag-hud/state');
-  assert.equal(paths.launchAgentPlist, '/Users/demo/Library/LaunchAgents/com.my-ag-hud.daemon.plist');
+  const homeDemo = path.join(path.sep, 'Users', 'demo');
+  const paths = resolvePaths(undefined, { homeDir: homeDemo, platform: 'darwin', meta: custom });
+  assert.equal(paths.configDir, path.join(homeDemo, '.my-ag-hud'));
+  assert.equal(paths.runtimeDir, path.join(homeDemo, '.my-ag-hud', 'runtime'));
+  assert.equal(paths.backupDir, path.join(homeDemo, '.my-ag-hud', 'backup'));
+  assert.equal(paths.stateDir, path.join(homeDemo, '.my-ag-hud', 'state'));
+  assert.equal(
+    paths.launchAgentPlist,
+    path.join(homeDemo, 'Library', 'LaunchAgents', 'com.my-ag-hud.daemon.plist')
+  );
+
+  const winPaths = resolvePaths(undefined, { homeDir: homeDemo, platform: 'win32', meta: custom });
+  assert.equal(winPaths.winVbsFile, path.join(winPaths.stateDir, 'MyAgHudDaemon.vbs'));
+  assert.notEqual(path.dirname(winPaths.winVbsFile), winPaths.runtimeDir);
+  assert.equal(winPaths.logFile, path.join(winPaths.configDir, 'daemon.log'));
+  assert.match(winPaths.defaultPortFile, /Antigravity[\\/]DevToolsActivePort$/);
 });
 
 test('isNodeVersionSupported and resolveStableNodeExecPath validate version and detect nvm/fnm', () => {
@@ -73,28 +86,28 @@ test('generateLaunchAgentPlist, systemd unit, and Windows VBS produce valid temp
   const xml = generateLaunchAgentPlist({
     label: LAUNCH_AGENT_LABEL,
     nodePath: '/opt/homebrew/bin/node',
-    daemonPath: '/Users/demo/.antigravity-theme/runtime/daemon.mjs',
-    logPath: '/Users/demo/Library/Logs/antigravity-theme.log',
-    cwd: '/Users/demo/.antigravity-theme/runtime',
+    daemonPath: '/Users/demo/.antigravity-helper/runtime/daemon.mjs',
+    logPath: '/Users/demo/Library/Logs/antigravity-helper.log',
+    cwd: '/Users/demo/.antigravity-helper/runtime',
   });
 
-  assert.match(xml, /<string>com\.antigravity-theme\.daemon<\/string>/);
+  assert.match(xml, /<string>com\.antigravity-helper\.daemon<\/string>/);
   assert.match(xml, /<string>\/opt\/homebrew\/bin\/node<\/string>/);
-  assert.match(xml, /<string>\/Users\/demo\/\.antigravity-theme\/runtime\/daemon\.mjs<\/string>/);
+  assert.match(xml, /<string>\/Users\/demo\/\.antigravity-helper\/runtime\/daemon\.mjs<\/string>/);
   assert.match(xml, /<key>KeepAlive<\/key>\s*<true\/>/);
 
   const unit = generateSystemdUserUnit({
-    description: 'Antigravity Theme CDP Daemon',
+    description: 'Antigravity Helper CDP Daemon',
     nodePath: '/usr/bin/node',
-    daemonPath: '/home/demo/.antigravity-theme/runtime/daemon.mjs',
-    cwd: '/home/demo/.antigravity-theme/runtime',
+    daemonPath: '/home/demo/.antigravity-helper/runtime/daemon.mjs',
+    cwd: '/home/demo/.antigravity-helper/runtime',
   });
-  assert.match(unit, /ExecStart="\/usr\/bin\/node" "\/home\/demo\/\.antigravity-theme\/runtime\/daemon\.mjs"/);
+  assert.match(unit, /ExecStart="\/usr\/bin\/node" "\/home\/demo\/\.antigravity-helper\/runtime\/daemon\.mjs"/);
   assert.match(unit, /Restart=always/);
 
   const vbs = generateWindowsVbsLauncher(
     'C:\\Program Files\\nodejs\\node.exe',
-    'C:\\Users\\demo\\.antigravity-theme\\runtime\\daemon.mjs'
+    'C:\\Users\\demo\\.antigravity-helper\\runtime\\daemon.mjs'
   );
   assert.match(vbs, /WScript\.Shell/);
   assert.match(vbs, /daemon\.mjs/);
@@ -213,19 +226,19 @@ test('findActiveConversationWals detects recent WAL writes and ignores brand-new
 
 test('macOS launcher and Linux desktop patch generators include CDP flag and marker', () => {
   const plist = generateMacLauncherInfoPlist({
-    bundleId: 'com.antigravity-theme.launcher',
-    displayName: 'Antigravity (Antigravity Theme)',
+    bundleId: 'com.antigravity-helper.launcher',
+    displayName: 'Antigravity (Antigravity Helper)',
     version: '0.1.0',
     iconBase: 'icon',
   });
-  assert.match(plist, /com\.antigravity-theme\.launcher/);
+  assert.match(plist, /com\.antigravity-helper\.launcher/);
   assert.match(plist, /<key>LSUIElement<\/key>\s*<true\/>/);
 
   const script = generateMacLauncherScript('/Applications/Antigravity.app');
   assert.match(script, /--remote-debugging-port=0/);
 
   const desktop = patchLinuxDesktopEntry('[Desktop Entry]\nName=Antigravity\nExec=/usr/bin/antigravity %F\n');
-  assert.match(desktop, /# X-AntigravityTheme=1/);
+  assert.match(desktop, /# X-AntigravityHelper=1/);
   assert.match(desktop, /Exec=\/usr\/bin\/antigravity %F --remote-debugging-port=0/);
   // Idempotent when patched twice
   const desktopTwice = patchLinuxDesktopEntry(desktop);
@@ -237,7 +250,7 @@ test('isEligibleAntigravityTarget accepts Antigravity host pages and rejects bro
     isEligibleAntigravityTarget({
       id: '1',
       type: 'page',
-      title: 'General Greeting - antigravity-theme - Antigravity',
+      title: 'General Greeting - antigravity-helper - Antigravity',
       url: 'https://127.0.0.1:62273/c/d1590c2f-fcd3-4d43-bcbf-1c2c23cc4a91',
       webSocketDebuggerUrl: 'ws://127.0.0.1:62267/devtools/page/1',
     }),
@@ -248,7 +261,7 @@ test('isEligibleAntigravityTarget accepts Antigravity host pages and rejects bro
     isEligibleAntigravityTarget({
       id: '2',
       type: 'page',
-      title: '心选企业管理后台',
+      title: 'Local Admin Dashboard',
       url: 'http://localhost:5566/dashboard',
       webSocketDebuggerUrl: 'ws://127.0.0.1:62267/devtools/page/2',
     }),
@@ -287,4 +300,26 @@ test('isEligibleAntigravityTarget accepts Antigravity host pages and rejects bro
     }),
     false
   );
+});
+
+test('stopDaemonByPidFile refuses to kill unrelated recycled PIDs and removes stale pid file', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-pid-guard-'));
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+    stdio: 'ignore',
+  });
+  try {
+    assert.ok(child.pid && child.pid > 0);
+    const pidFile = path.join(tmpDir, 'daemon.pid');
+    fs.writeFileSync(pidFile, `${child.pid}\n`, 'utf8');
+
+    const killed = stopDaemonByPidFile(pidFile, process.pid);
+    assert.equal(killed, false);
+    assert.equal(isPidAlive(child.pid), true);
+    assert.equal(fs.existsSync(pidFile), false);
+  } finally {
+    try {
+      child.kill('SIGKILL');
+    } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

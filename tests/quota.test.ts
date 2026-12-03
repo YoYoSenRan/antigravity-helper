@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createQuotaPoller } from '../src/runtime/toolbar/poller.ts';
 import { renderCardHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
@@ -116,7 +117,8 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
   assert.equal(formatQuotaResetClock(null, 0.5, baseDay), '');
   assert.equal(formatQuotaResetClock(sameDayReset, 1, baseDay), '');
   assert.equal(formatQuotaResetClock(sameDayReset, 0.5, baseDay), '15:05');
-  assert.equal(formatQuotaResetClock(nextDayReset, 0.5, baseDay), '周六 17:00');
+  assert.equal(formatQuotaResetClock(nextDayReset, 0.5, baseDay), 'Sat 17:00');
+  assert.equal(formatQuotaResetClock(nextDayReset, 0.5, baseDay, 'zh'), '周六 17:00');
 });
 
 test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and boundary states', () => {
@@ -250,11 +252,29 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.equal(tickMatches.length, 2);
   assert.match(html, /--agt-pace-x:36\.7%/);
   assert.doesNotMatch(html, /agt-quota-pace-badge|节奏充裕|消耗偏快|消耗略快|刚起步/);
-  assert.match(html, /剩余时间 37% · 剩余额度 89%/);
-  assert.match(html, /预计剩 83%/);
-  assert.match(html, /按当前均速约 16h 35m 后耗尽（早于重置）/);
+  assert.match(html, /Time left 37% · Quota left 89%/);
+  assert.match(html, /est\. 83% left/);
+  assert.match(html, /At current pace, runs out in ~16h 35m \(before reset\)/);
+  assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
   // Without quotaUsage loaded, no budget sub-rows are rendered
   assert.doesNotMatch(html, /agt-quota-budget/);
+
+  const zhHtml = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(zhHtml, /剩余时间 37% · 剩余额度 89%/);
+  assert.match(zhHtml, /预计剩 83%/);
+  assert.match(zhHtml, /按当前均速约 16h 35m 后耗尽（早于重置）/);
 });
 
 test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {
@@ -391,12 +411,13 @@ test('quota pool classification, window derivation, and budget projection enforc
       updatedAtMs: now,
     }
   );
-  assert.match(html, /已用 <b class="agt-quota-budget-val">≈\$94\.6<\/b>.*170M/);
-  assert.match(html, /满额 <b class="agt-quota-budget-val">≈\$946<\/b>/);
-  assert.match(html, /已用 &lt;5%，暂不推算满额/);
-  assert.match(html, /本窗暂无消耗/);
-  assert.match(html, /推算满额 \/ 剩余/);
-  assert.match(html, /≈\$946（剩 ≈\$851）/);
+  assert.match(html, /Used <b class="agt-quota-budget-val">≈\$94\.6<\/b>.*170M/);
+  assert.match(html, /Full <b class="agt-quota-budget-val">≈\$946<\/b>/);
+  assert.match(html, /Used &lt;5%, full not projected/);
+  assert.match(html, /No usage in window/);
+  assert.match(html, /Est\. full \/ left/);
+  assert.match(html, /≈\$946 \(left ≈\$851\)/);
+  assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
 
   // Overflow model chip (+N) renders a vertical popover listing all models in the pool
   const manyModelGroups = parseQuotaSummary({
@@ -424,8 +445,139 @@ test('quota pool classification, window derivation, and budget projection enforc
   );
   assert.match(modelsHtml, /agt-quota-model-more-wrap/);
   assert.match(modelsHtml, /\+3<\/span>/);
-  assert.match(modelsHtml, /共享模型 · 6/);
+  assert.match(modelsHtml, /Shared models · 6/);
+  assert.doesNotMatch(modelsHtml, /[\u4e00-\u9fff]/);
   const popItems = modelsHtml.match(/agt-quota-models-pop-item/g) ?? [];
   assert.equal(popItems.length, 6);
   assert.match(modelsHtml, /Gemini 2\.5 Pro<\/div>/);
+
+  const modelsHtmlZh = renderCardHtml(
+    manyModelGroups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(modelsHtmlZh, /共享模型 · 6/);
+});
+
+test('createQuotaPoller backs off on errors, deduplicates wake bursts, and caps expired-bucket retries', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevWin = g.window;
+  const prevStorage = g.localStorage;
+  const prevStorageClass = g.Storage;
+
+  const storageMap = new Map<string, string>();
+  class MockStorage {
+    getItem(k: string) {
+      return storageMap.get(k) ?? null;
+    }
+    setItem(k: string, v: string) {
+      storageMap.set(k, String(v));
+    }
+  }
+  const mockStorage = new MockStorage();
+
+  let fetchCalls: boolean[] = [];
+  let behavior: 'reject' | 'expired' = 'reject';
+  const expiredResetSec = Math.floor((Date.now() - 60_000) / 1000);
+  const mockSvc = {
+    retrieveUserQuotaSummary: async (force?: boolean) => {
+      fetchCalls.push(Boolean(force));
+      if (behavior === 'reject') {
+        throw new Error('upstream 503');
+      }
+      return {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              {
+                window: '5h',
+                remaining: { case: 'remainingFraction', value: 0.5 },
+                resetTime: { seconds: expiredResetSec },
+              },
+            ],
+          },
+        ],
+      };
+    },
+  };
+
+  const fakeAnchor = {
+    __reactFiber$test: {
+      memoizedProps: { value: { core: { cloudCodeService: mockSvc } } },
+    },
+  };
+
+  g.Storage = MockStorage;
+  g.localStorage = mockStorage;
+  g.document = {
+    hidden: false,
+    querySelector: () => fakeAnchor,
+  };
+  g.window = {
+    setTimeout: (fn: (...args: unknown[]) => void, ms?: number) => setTimeout(fn, ms) as unknown as number,
+    clearTimeout: (id: number) => clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+  };
+
+  let disposed = false;
+  const poller = createQuotaPoller({
+    isDisposed: () => disposed,
+    onDataChange: () => {},
+    onLiveSyncStatus: () => {},
+  });
+
+  try {
+    // 1. Failing fetch activates backoff so repeated ensureInitialFetch / onTick calls do not hammer the host API
+    poller.ensureInitialFetch();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchCalls.length, 1);
+
+    poller.ensureInitialFetch();
+    poller.onTick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchCalls.length, 1);
+
+    // 2. Wake burst (visibilitychange + focus within WAKE_DEDUP_MS) is deduplicated
+    poller.dispose();
+    disposed = false;
+    fetchCalls = [];
+    storageMap.clear();
+    behavior = 'expired';
+
+    const poller2 = createQuotaPoller({
+      isDisposed: () => disposed,
+      onDataChange: () => {},
+      onLiveSyncStatus: () => {},
+    });
+    try {
+      poller2.onWake(true);
+      poller2.onWake(true);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(poller2.getGroups()?.length, 1);
+    } finally {
+      disposed = true;
+      poller2.dispose();
+    }
+  } finally {
+    disposed = true;
+    poller.dispose();
+    if (prevDoc === undefined) delete g.document;
+    else g.document = prevDoc;
+    if (prevWin === undefined) delete g.window;
+    else g.window = prevWin;
+    if (prevStorage === undefined) delete g.localStorage;
+    else g.localStorage = prevStorage;
+    if (prevStorageClass === undefined) delete g.Storage;
+    else g.Storage = prevStorageClass;
+  }
 });

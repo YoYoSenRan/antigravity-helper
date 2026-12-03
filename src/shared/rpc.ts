@@ -1,4 +1,5 @@
 import { normalizeConfig, type ThemeConfig } from './config.ts';
+import type { CurrencyConfig } from './currency.ts';
 import type { HomeAnalyticsRequest, HomeAnalyticsResponse } from './home.ts';
 import type {
   MonitorOverviewRequest,
@@ -6,6 +7,7 @@ import type {
   MonitorRequestsQuery,
   MonitorRequestsResponse,
 } from './monitor.ts';
+import type { PerfBackendSnapshot, PerfGcResult } from './perf.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from './quota.ts';
 import type { ConversationTelemetrySnapshot } from './telemetry.ts';
 import type {
@@ -133,6 +135,14 @@ export type RpcWallpaperGetMediaResult =
       error: string;
     };
 
+export interface RpcCurrencyRefreshResult {
+  ok: boolean;
+  currency: CurrencyConfig;
+  provider: 'er-api' | 'frankfurter' | null;
+  changed: boolean;
+  error?: string;
+}
+
 export interface RpcContract {
   'config.get': {
     req: undefined;
@@ -149,6 +159,10 @@ export interface RpcContract {
     res: {
       config: ThemeConfig;
     };
+  };
+  'currency.refreshRate': {
+    req: undefined;
+    res: RpcCurrencyRefreshResult;
   };
   'wallpaper.update': {
     req: Partial<WallpaperConfig>;
@@ -212,6 +226,18 @@ export interface RpcContract {
     req: (MonitorOverviewRequest & { force?: boolean }) | undefined;
     res: MonitorOverviewResponse;
   };
+  'perf.snapshot': {
+    req: undefined;
+    res: PerfBackendSnapshot;
+  };
+  'perf.stop': {
+    req: undefined;
+    res: { ok: boolean };
+  };
+  'perf.gc': {
+    req: undefined;
+    res: PerfGcResult;
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -219,6 +245,7 @@ export type RpcMethod = keyof RpcContract;
 export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'config.get',
   'config.update',
+  'currency.refreshRate',
   'wallpaper.update',
   'wallpaper.upload',
   'wallpaper.clear',
@@ -232,11 +259,15 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'analytics.getHome',
   'monitor.queryRequests',
   'monitor.getOverview',
+  'perf.snapshot',
+  'perf.stop',
+  'perf.gc',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'config.get': 5_000,
   'config.update': 5_000,
+  'currency.refreshRate': 12_000,
   'wallpaper.update': 5_000,
   'wallpaper.upload': 15_000,
   'wallpaper.clear': 5_000,
@@ -250,6 +281,9 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'analytics.getHome': 15_000,
   'monitor.queryRequests': 15_000,
   'monitor.getOverview': 15_000,
+  'perf.snapshot': 6_000,
+  'perf.stop': 3_000,
+  'perf.gc': 8_000,
 };
 
 export interface RpcRequestEnvelope {
@@ -265,9 +299,14 @@ export interface RpcResponseEnvelope {
   error?: string;
 }
 
+export interface RpcDispatchMeta {
+  targetId?: string;
+}
+
 export type RpcHandlerMap = {
   [M in RpcMethod]: (
-    params: RpcContract[M]['req']
+    params: RpcContract[M]['req'],
+    meta?: RpcDispatchMeta
   ) => Promise<RpcContract[M]['res']> | RpcContract[M]['res'];
 };
 

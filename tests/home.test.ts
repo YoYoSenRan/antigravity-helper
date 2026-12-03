@@ -659,8 +659,8 @@ test('config, RPC whitelist, daemon handler, settings copy, and formatting helpe
     '项目外'
   );
   assert.equal(
-    formatProjectDisplayName('df22aec4-681a-4670-ba8f-b675b854246a', new Map([['df22aec4-681a-4670-ba8f-b675b854246a', 'antigravity-theme']]), 'zh'),
-    'antigravity-theme'
+    formatProjectDisplayName('df22aec4-681a-4670-ba8f-b675b854246a', new Map([['df22aec4-681a-4670-ba8f-b675b854246a', 'antigravity-helper']]), 'zh'),
+    'antigravity-helper'
   );
 });
 
