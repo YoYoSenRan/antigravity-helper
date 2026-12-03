@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createQuotaPoller } from '../src/runtime/toolbar/poller.ts';
-import { renderCardHtml } from '../src/runtime/toolbar/render.ts';
+import {
+  formatTriggerAriaLabel,
+  renderCardHtml,
+  renderTriggerHtml,
+} from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
   buildQuotaBucketKey,
@@ -16,7 +20,6 @@ import {
   formatQuotaDuration,
   formatQuotaPct,
   formatQuotaResetClock,
-  formatQuotaTriggerPct,
   hasExpiredQuotaBucket,
   matchActiveQuotaGroupIndex,
   parseQuotaBucket,
@@ -100,13 +103,27 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
   assert.equal(formatQuotaPct(0.9996), '99.9%');
   assert.equal(formatQuotaPct(0.0004), '0.1%');
   assert.equal(formatQuotaPct(0.9464), '94.6%');
+  assert.equal(formatQuotaPct(0.87), '87.0%');
   assert.equal(formatQuotaPct(0.0824), '8.2%');
-  assert.equal(formatQuotaTriggerPct(0), '0%');
-  assert.equal(formatQuotaTriggerPct(1), '100%');
-  assert.equal(formatQuotaTriggerPct(0.9996), '99%');
-  assert.equal(formatQuotaTriggerPct(0.9464), '95%');
-  assert.equal(formatQuotaTriggerPct(0.0824), '8.2%');
-  assert.equal(formatQuotaTriggerPct(0.0004), '0.1%');
+
+  const triggerGroups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remaining: { case: 'remainingFraction', value: 0.874 } },
+          { window: 'weekly', remaining: { case: 'remainingFraction', value: 0.6 } },
+        ],
+      },
+    ],
+  });
+  const triggerHtml = renderTriggerHtml(triggerGroups[0], null, false, 'zh');
+  assert.match(triggerHtml, /5h<\/span><span class="agt-toolbar-val">87\.4%<\/span>/);
+  assert.match(triggerHtml, /7d<\/span><span class="agt-toolbar-val">60\.0%<\/span>/);
+  assert.equal(
+    formatTriggerAriaLabel(triggerGroups[0], null, null, 'zh'),
+    'Gemini 额度 5h 87.4%，7d 60.0%'
+  );
 
   const groups = parseQuotaSummary({
     groups: [

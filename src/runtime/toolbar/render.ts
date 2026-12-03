@@ -26,7 +26,6 @@ import {
   formatQuotaDuration,
   formatQuotaPct,
   formatQuotaResetClock,
-  formatQuotaTriggerPct,
   type QuotaBucket,
   type QuotaBudgetEstimate,
   type QuotaGroup,
@@ -488,7 +487,7 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">5h</span>` +
-        `<span class="agt-toolbar-val">${formatQuotaTriggerPct(b.remainingFraction)}</span>` +
+        `<span class="agt-toolbar-val">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
@@ -498,7 +497,7 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">7d</span>` +
-        `<span class="agt-toolbar-val">${formatQuotaTriggerPct(b.remainingFraction)}</span>` +
+        `<span class="agt-toolbar-val">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
@@ -774,8 +773,8 @@ export function formatTriggerAriaLabel(
   }
   if (group) {
     const parts: string[] = [];
-    if (group.fiveHour) parts.push(`5h ${formatQuotaTriggerPct(group.fiveHour.remainingFraction)}`);
-    if (group.weekly) parts.push(`7d ${formatQuotaTriggerPct(group.weekly.remainingFraction)}`);
+    if (group.fiveHour) parts.push(`5h ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
+    if (group.weekly) parts.push(`7d ${formatQuotaPct(group.weekly.remainingFraction)}`);
     sections.push(s.ariaQuota(group.shortLabel, parts.join(s.listSep)));
   }
   if (updateVersion) {

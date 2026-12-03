@@ -157,14 +157,14 @@
   opacity: 0.45;
 }
 
-@container input-footer (max-width: 660px) {
+@container input-footer (max-width: 680px) {
   .agt-toolbar-btn .agt-toolbar-perf-divider,
   .agt-toolbar-btn .agt-toolbar-perf {
     display: none;
   }
 }
 
-@container input-footer (max-width: 500px) {
+@container input-footer (max-width: 520px) {
   .agt-toolbar-btn .agt-toolbar-sep,
   .agt-toolbar-btn .agt-toolbar-item:nth-of-type(n + 2) {
     display: none;

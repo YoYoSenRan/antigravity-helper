@@ -410,7 +410,7 @@ export function classifyQuotaLevel(pct: number, disabled?: boolean): QuotaLevel 
 }
 
 /**
- * Formats a quota remaining fraction (0..1) with 1 decimal place for detailed cards,
+ * Formats a quota remaining fraction (0..1) with 1 decimal place,
  * keeping exact 0% and 100% as integers and preventing (0, 1) values from rounding to fake 0% / 100%.
  */
 export function formatQuotaPct(remainingFraction: number): string {
@@ -420,17 +420,6 @@ export function formatQuotaPct(remainingFraction: number): string {
   if (rounded >= 100) return '99.9%';
   if (rounded <= 0) return '0.1%';
   return `${rounded.toFixed(1)}%`;
-}
-
-/**
- * Formats a quota remaining fraction concisely for the compact trigger bar:
- * integer normally, 1 decimal below 10% so low quota remains readable, never faking 0% / 100%.
- */
-export function formatQuotaTriggerPct(remainingFraction: number): string {
-  if (!Number.isFinite(remainingFraction) || remainingFraction <= 0) return '0%';
-  if (remainingFraction >= 1) return '100%';
-  if (remainingFraction < 0.1) return formatQuotaPct(remainingFraction);
-  return `${Math.min(99, Math.round(remainingFraction * 100))}%`;
 }
 
 export function hasExpiredQuotaBucket(groups: QuotaGroup[], nowMs: number): boolean {
