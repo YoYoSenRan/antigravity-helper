@@ -442,6 +442,9 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
       if (selector === '[data-testid="agent-input-box"]') {
         return this.attrs.get('data-testid') === 'agent-input-box';
       }
+      if (selector === '[contenteditable="true"]') {
+        return this.attrs.get('contenteditable') === 'true';
+      }
       return false;
     }
 
@@ -597,12 +600,18 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     assert.equal(findById(body, PET_MENU_ID), null);
     assert.equal(moCreated, 0);
 
-    // 2. Dynamically enable -> mounts full-width track + 3 independent hitboxes inside .surface-composer
+    // 2. Dynamically enable -> mounts body-level fixed overlay without mutating React composer subtree
     handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: true, preset: 'oat' });
     const stage = findById(body, PET_STAGE_ID);
     const menu = findById(body, PET_MENU_ID);
     assert.ok(stage, 'expected pet stage to mount when enabled');
-    assert.equal(stage.parentElement, surface);
+    assert.equal(stage.parentElement, body, 'stage must mount on body, never inside React composer');
+    assert.equal(surface.children.length, 0, 'composer subtree must remain untouched');
+    assert.equal(stage.getAttribute('data-anchored'), 'true');
+    assert.equal(stage.getAttribute('data-obstructed'), 'false');
+    assert.equal(stage.style.left, '118px');
+    assert.equal(stage.style.top, '600px');
+    assert.equal(stage.style.width, '684px');
     const track = stage.children.find((ch) => ch.className === 'agt-pet-track');
     assert.ok(track, 'expected full-width track inside pet stage');
     const hitboxes = track.children.filter((ch) => ch.className === 'agt-pet-hitbox');
@@ -615,6 +624,19 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     assert.equal(findById(body, PET_STAGE_ID), null);
     assert.equal(findById(body, PET_MENU_ID), null);
     assert.equal(moDisconnected, moCreated);
+
+    // 4. Host-update resilience: even if `.surface-composer` and `agent-input-box` are renamed,
+    // semantic editor fallback still locates and anchors the composer frame cleanly
+    surface.className = 'renamed-future-composer';
+    box.setAttribute('data-testid', 'renamed-future-box');
+    const editor = new MiniEl('div');
+    editor.setAttribute('contenteditable', 'true');
+    surface.appendChild(editor);
+    handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: true, preset: 'slate' });
+    const fallbackStage = findById(body, PET_STAGE_ID);
+    assert.ok(fallbackStage, 'expected fallback mount when host renames composer selectors');
+    assert.equal(fallbackStage.parentElement, body);
+    assert.equal(fallbackStage.getAttribute('data-anchored'), 'true');
 
     handle.dispose();
   } finally {

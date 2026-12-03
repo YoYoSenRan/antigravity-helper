@@ -114,3 +114,20 @@ html[data-agt-theme='light'] .agt-menu {
 .agt-menu-item[data-phase='error'] .agt-menu-label {
   color: var(--agt-low);
 }
+
+/* ===== Silent Slash Command Execution Suppression ===== */
+
+html[data-agt-silent-slash] [data-mention-menu],
+html[data-agt-silent-slash] [role='listbox'][aria-label='Mentions'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+
+html[data-agt-silent-slash] [data-agt-silent-composer] [contenteditable='true'],
+html[data-agt-silent-slash] [data-agt-silent-composer] textarea {
+  opacity: 0 !important;
+  caret-color: transparent !important;
+  transition: none !important;
+}

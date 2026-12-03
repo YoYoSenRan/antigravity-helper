@@ -402,7 +402,9 @@ html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-ho
   background: color-mix(in srgb, var(--agt-perf-bg) 88%, transparent);
 }
 
-/* Optional lightweight visual relief mode (default OFF; avoids breaking transitionend modals) */
+/* Optional large-surface backdrop-blur removal (default OFF; preserves all GPU pulse/shimmer/spinner effects) */
+html[data-agt-perf-relief='true'] .surface-glass,
+html[data-agt-perf-relief='true'] .agy-overlay,
 html[data-agt-perf-relief='true'] .agt-mon-card,
 html[data-agt-perf-relief='true'] .agt-mon-kpi,
 html[data-agt-perf-relief='true'] .agt-mon-drop-banner,
@@ -419,6 +421,8 @@ html[data-agt-perf-relief='true'] [class*='backdrop-blur'] {
   -webkit-backdrop-filter: none !important;
 }
 
+html[data-agt-perf-relief='true'] .surface-glass,
+html[data-agt-perf-relief='true'] .agy-overlay,
 html[data-agt-perf-relief='true'] .agt-mon-card,
 html[data-agt-perf-relief='true'] .agt-mon-kpi,
 html[data-agt-perf-relief='true'] .agt-mon-drop-banner,
@@ -429,14 +433,24 @@ html[data-agt-perf-relief='true'] .agt-perf-drawer {
   background: var(--onyx-raised, var(--card, var(--agt-surface))) !important;
 }
 
-html[data-agt-perf-relief='true'] .agt-op-dot-wave,
-html[data-agt-perf-relief='true'] .agt-perf-live-dot,
-html[data-agt-perf-relief='true'] #agt-pet-stage .agt-pet-glow {
-  animation: none !important;
+/* Optional offscreen message rendering skip for very long conversations (default OFF; skips active last turn) */
+html[data-agt-perf-offscreen='true']
+  [data-testid='conversation-view']
+  [data-testid='autoscroll-viewport']
+  [data-testid='agent-response'] {
+  contain: layout style;
 }
 
-html[data-agt-perf-relief='true'] [data-testid='status-loading-spinner'] * {
-  animation-duration: 3s !important;
+html[data-agt-perf-offscreen='true']
+  [data-testid='conversation-view']
+  [data-testid='autoscroll-viewport']
+  > div
+  > div
+  > div
+  > .flex.flex-col
+  > div:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
 }
 
 /* Independent KPI Cards */
@@ -745,9 +759,30 @@ html[data-agt-perf-relief='true'] [data-testid='status-loading-spinner'] * {
 
 .agt-perf-hint-text {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agt-perf-hint-cta {
+  appearance: none;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--agt-perf-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--agt-perf-accent) 14%, transparent);
+  color: var(--agt-perf-accent);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.agt-perf-hint-cta:hover {
+  background: color-mix(in srgb, var(--agt-perf-accent) 22%, transparent);
 }
 
 /* Process breakdown */

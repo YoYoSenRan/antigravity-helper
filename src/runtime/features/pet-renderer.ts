@@ -165,7 +165,7 @@ export interface PetRenderer {
   setObstructed: (obstructed: boolean) => void;
   setVisible: (visible: boolean) => void;
   setPointerPos: (clientX: number, clientY: number) => void;
-  syncTrackWidth: () => void;
+  syncTrackWidth: (widthHint?: number) => void;
   getActorX: (actor: 0 | 1 | 2) => number;
   getTrackWidth: () => number;
   startDrag: (actor: 0 | 1 | 2, clientX: number, clientY: number) => void;
@@ -615,9 +615,13 @@ export function createPetRenderer(
     return { minX: 28, maxX };
   };
 
-  const resizeCanvas = (force = false) => {
-    const measured = Math.round(stageEl.clientWidth || 0);
-    const nextW = Math.max(240, Math.min(1200, measured || trackW));
+  const resizeCanvas = (force = false, widthHint?: number) => {
+    const measured = Math.round(
+      widthHint && Number.isFinite(widthHint) && widthHint > 0
+        ? widthHint
+        : stageEl.clientWidth || 0
+    );
+    const nextW = Math.max(160, Math.min(1200, measured || trackW));
     const changed = nextW !== trackW;
     trackW = nextW;
     const targetPixW = trackW * dpr;
@@ -2067,8 +2071,8 @@ export function createPetRenderer(
       }
     },
 
-    syncTrackWidth() {
-      resizeCanvas();
+    syncTrackWidth(widthHint?: number) {
+      resizeCanvas(false, widthHint);
       syncHitboxes();
       drawScene(performance.now());
     },

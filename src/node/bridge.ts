@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import type { BootPayload } from '../runtime/index.ts';
-import type { ThemeConfig } from '../shared/config.ts';
+import type { PerfReliefOptions, ThemeConfig } from '../shared/config.ts';
 import {
   parseRpcRequest,
   RPC_MAX_CHUNK_COUNT,
   RPC_MAX_REASSEMBLED_CHARS,
+  RPC_PERF_EVENT_CALLBACK,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
@@ -219,6 +220,7 @@ export interface CdpBridge {
   refreshNewDocumentScripts: () => Promise<void>;
   broadcastUpdateStatus: (status: UpdateStatusSnapshot | null) => Promise<void>;
   broadcastWallpaperState: (snapshot: WallpaperStateSnapshot) => Promise<void>;
+  broadcastPerfRelief: (options: PerfReliefOptions) => Promise<void>;
   samplePerfTarget: (targetId?: string) => Promise<CdpTargetPerfSample | null>;
   disablePerfTarget: (targetId?: string) => Promise<void>;
   runPerfGcTarget: (targetId?: string) => Promise<PerfGcResult>;
@@ -836,6 +838,16 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     },
     async broadcastWallpaperState(snapshot) {
       const expr = `try { globalThis.${RPC_WALLPAPER_EVENT_CALLBACK}?.(${JSON.stringify(snapshot)}); } catch {}`;
+      await Promise.all(
+        Array.from(attached.values()).map((entry) =>
+          entry.ws.readyState === WebSocket.OPEN
+            ? entry.send('Runtime.evaluate', { expression: expr, awaitPromise: false }).catch(() => {})
+            : Promise.resolve()
+        )
+      );
+    },
+    async broadcastPerfRelief(perfOptions) {
+      const expr = `try { globalThis.${RPC_PERF_EVENT_CALLBACK}?.(${JSON.stringify(perfOptions)}); } catch {}`;
       await Promise.all(
         Array.from(attached.values()).map((entry) =>
           entry.ws.readyState === WebSocket.OPEN

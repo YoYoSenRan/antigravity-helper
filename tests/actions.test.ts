@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isProviderCompacting } from '../src/runtime/host/adapter.ts';
+import {
+  findComposerDirectSlashSubmitter,
+  isProviderCompacting,
+} from '../src/runtime/host/adapter.ts';
+import {
+  executeQuickAction,
+  SILENT_SLASH_COMPOSER_ATTR,
+  SILENT_SLASH_ROOT_ATTR,
+} from '../src/runtime/host/executor.ts';
 import {
   BUILTIN_ACTIONS,
   LOW_CONTEXT_CONFIRM_THRESHOLD_PCT,
@@ -342,4 +350,308 @@ test('isProviderCompacting detects active context_summary hooks and running chec
     }),
     false
   );
+});
+
+test('findComposerDirectSlashSubmitter resolves AgentInputBox handleSubmit and respects host guards', async () => {
+  const cascadeId = '6b0a095d-94ba-417d-b7bb-d3ca3b791f83';
+  const compactInfo = {
+    $typeName: 'exa.codeium_common_pb.SlashCommandInfo',
+    name: 'compact',
+    type: 1,
+  };
+  const calls: Array<{ items: unknown[]; media: unknown[]; hasClear: boolean }> = [];
+
+  const makeComposerWithProps = (
+    props: Record<string, unknown>,
+    childFooterProps?: Record<string, unknown>
+  ): HTMLElement => {
+    const agentInputBoxFiber = { memoizedProps: props, return: null };
+    const rootWrapperFiber = { memoizedProps: {}, return: agentInputBoxFiber };
+    const startFiber = childFooterProps
+      ? { memoizedProps: childFooterProps, return: rootWrapperFiber }
+      : rootWrapperFiber;
+    return { __reactFiber$test: startFiber } as unknown as HTMLElement;
+  };
+
+  const baseProps = {
+    cascadeId,
+    inExistingConversation: true,
+    isRunning: false,
+    isConvoLoading: false,
+    isCreatingEnvironment: false,
+    isSignedIn: true,
+    hasQuotaOrCredits: true,
+    slashCommandItems: [
+      { $typeName: 'exa.cortex_pb.WorkflowSpec', name: 'compact', path: 'fake' },
+      { info: { $typeName: 'exa.codeium_common_pb.SlashCommandInfo', name: 'plan', type: 1 } },
+      { info: compactInfo },
+    ],
+    handleSubmit: async (items: unknown[], media: unknown[], clearEditor: () => void) => {
+      calls.push({ items, media, hasClear: typeof clearEditor === 'function' });
+    },
+  };
+
+  // Skips child toolbar fiber (has handleSubmit + slashCommandItems but no cascadeId) and hits AgentInputBox.
+  const composer = makeComposerWithProps(baseProps, {
+    handleSubmit: () => {
+      throw new Error('should not invoke footer toolbar handleSubmit');
+    },
+    slashCommandItems: baseProps.slashCommandItems,
+  });
+
+  const submitter = findComposerDirectSlashSubmitter(composer, '/COMPACT');
+  assert.ok(submitter);
+  assert.equal(submitter.cascadeId, cascadeId);
+  await submitter.submit();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].hasClear, true);
+  assert.deepEqual(calls[0].media, []);
+  assert.deepEqual(calls[0].items, [
+    {
+      $typeName: 'exa.codeium_common_pb.TextOrScopeItem',
+      chunk: {
+        case: 'item',
+        value: {
+          $typeName: 'exa.codeium_common_pb.ContextScopeItem',
+          scopeItem: {
+            case: 'slashCommand',
+            value: {
+              $typeName: 'exa.codeium_common_pb.SlashCommandScopeItem',
+              info: compactInfo,
+              argumentValues: {},
+            },
+          },
+        },
+      },
+    },
+  ]);
+
+  // Guards return null so caller safely falls back or lets standard errors surface.
+  assert.equal(
+    findComposerDirectSlashSubmitter(makeComposerWithProps({ ...baseProps, isRunning: true }), 'compact'),
+    null
+  );
+  assert.equal(
+    findComposerDirectSlashSubmitter(
+      makeComposerWithProps({ ...baseProps, inExistingConversation: false }),
+      'compact'
+    ),
+    null
+  );
+  assert.equal(
+    findComposerDirectSlashSubmitter(
+      makeComposerWithProps({ ...baseProps, sendDisabledReason: 'Offline' }),
+      'compact'
+    ),
+    null
+  );
+  assert.equal(
+    findComposerDirectSlashSubmitter(
+      makeComposerWithProps({ ...baseProps, isSignedIn: false }),
+      'compact'
+    ),
+    null
+  );
+  assert.equal(
+    findComposerDirectSlashSubmitter(makeComposerWithProps(baseProps), 'nonexistent'),
+    null
+  );
+});
+
+test('executeQuickAction uses direct handleSubmit with zero editor touch and suppresses visuals cleanly on fallback', async () => {
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevRaf = (globalThis as Record<string, unknown>).requestAnimationFrame;
+  const prevInputEvent = (globalThis as Record<string, unknown>).InputEvent;
+  const prevTextarea = (globalThis as Record<string, unknown>).HTMLTextAreaElement;
+  const prevInput = (globalThis as Record<string, unknown>).HTMLInputElement;
+
+  class FakeEl {
+    isConnected = true;
+    attrs = new Map<string, string>();
+    textContent = '';
+    innerText = '';
+    focusCount = 0;
+    disabled = false;
+    onClick?: () => void;
+    onFocus?: () => void;
+    private childrenBySelector = new Map<string, FakeEl>();
+
+    setChild(sel: string, el: FakeEl) {
+      this.childrenBySelector.set(sel, el);
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attrs.has(name) ? (this.attrs.get(name) ?? null) : null;
+    }
+
+    setAttribute(name: string, value: string): void {
+      this.attrs.set(name, String(value));
+    }
+
+    removeAttribute(name: string): void {
+      this.attrs.delete(name);
+    }
+
+    getBoundingClientRect() {
+      return { width: 200, height: 32, top: 0, left: 0, right: 200, bottom: 32 };
+    }
+
+    focus() {
+      this.focusCount += 1;
+      this.onFocus?.();
+    }
+
+    click() {
+      this.onClick?.();
+    }
+
+    closest() {
+      return null;
+    }
+
+    querySelector(sel: string) {
+      return this.childrenBySelector.get(sel) ?? null;
+    }
+
+    querySelectorAll() {
+      return [];
+    }
+
+    dispatchEvent() {
+      return true;
+    }
+  }
+
+  const docEl = new FakeEl();
+  let execCommandCalls = 0;
+  let observedRootAttrDuringSim: string | null = null;
+  let observedComposerAttrDuringSim: string | null = null;
+
+  const compactAction = BUILTIN_ACTIONS.find((a) => a.id === 'compact');
+  assert.ok(compactAction);
+
+  try {
+    (globalThis as Record<string, unknown>).HTMLTextAreaElement = class {};
+    (globalThis as Record<string, unknown>).HTMLInputElement = class {};
+    (globalThis as Record<string, unknown>).InputEvent = class {
+      type: string;
+      init?: Record<string, unknown>;
+      constructor(type: string, init?: Record<string, unknown>) {
+        this.type = type;
+        this.init = init;
+      }
+    };
+    (globalThis as Record<string, unknown>).requestAnimationFrame = (cb: () => void) => {
+      cb();
+      return 1;
+    };
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      getSelection: () => null,
+    };
+
+    let activeEditor: FakeEl | null = null;
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: docEl,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      execCommand: (_cmd: string, _ui: boolean, val?: string) => {
+        execCommandCalls += 1;
+        if (activeEditor && typeof val === 'string') {
+          activeEditor.textContent += val;
+          activeEditor.innerText = activeEditor.textContent;
+        }
+        return true;
+      },
+    };
+
+    // 1. Primary path: direct handleSubmit succeeds without focusing editor or setting silent attrs.
+    const editorDirect = new FakeEl();
+    const composerDirect = new FakeEl();
+    composerDirect.setChild('[contenteditable="true"]', editorDirect);
+    let directCalls = 0;
+    (composerDirect as unknown as Record<string, unknown>).__reactFiber$test = {
+      memoizedProps: {
+        cascadeId: '6b0a095d-94ba-417d-b7bb-d3ca3b791f83',
+        inExistingConversation: true,
+        isRunning: false,
+        slashCommandItems: [
+          { info: { $typeName: 'exa.codeium_common_pb.SlashCommandInfo', name: 'compact', type: 1 } },
+        ],
+        handleSubmit: async () => {
+          directCalls += 1;
+        },
+      },
+      return: null,
+    };
+
+    const resDirect = await executeQuickAction(compactAction, {
+      composerBox: composerDirect as unknown as HTMLElement,
+      locale: 'zh',
+    });
+    assert.deepEqual(resDirect, { ok: true });
+    assert.equal(directCalls, 1);
+    assert.equal(editorDirect.focusCount, 0);
+    assert.equal(execCommandCalls, 0);
+    assert.equal(docEl.getAttribute(SILENT_SLASH_ROOT_ATTR), null);
+    assert.equal(composerDirect.getAttribute(SILENT_SLASH_COMPOSER_ATTR), null);
+
+    // 2. Fallback path: direct submit throws before running -> falls back to silent DOM simulation
+    //    and cleans up silent attributes in finally.
+    const editorFallback = new FakeEl();
+    activeEditor = editorFallback;
+    const sendBtn = new FakeEl();
+    const composerFallback = new FakeEl();
+    composerFallback.setChild('[contenteditable="true"]', editorFallback);
+    composerFallback.setChild('[data-testid="send-button"]', sendBtn);
+
+    editorFallback.onFocus = () => {
+      observedRootAttrDuringSim = docEl.getAttribute(SILENT_SLASH_ROOT_ATTR);
+      observedComposerAttrDuringSim = composerFallback.getAttribute(SILENT_SLASH_COMPOSER_ATTR);
+    };
+    sendBtn.onClick = () => {
+      editorFallback.textContent = '';
+      editorFallback.innerText = '';
+    };
+    (composerFallback as unknown as Record<string, unknown>).__reactFiber$test = {
+      memoizedProps: {
+        cascadeId: '6b0a095d-94ba-417d-b7bb-d3ca3b791f83',
+        inExistingConversation: true,
+        isRunning: false,
+        slashCommandItems: [
+          { info: { $typeName: 'exa.codeium_common_pb.SlashCommandInfo', name: 'compact', type: 1 } },
+        ],
+        handleSubmit: async () => {
+          throw new Error('simulated host signature mismatch');
+        },
+      },
+      return: null,
+    };
+
+    const resFallback = await executeQuickAction(compactAction, {
+      composerBox: composerFallback as unknown as HTMLElement,
+      locale: 'zh',
+    });
+    assert.deepEqual(resFallback, { ok: true });
+    assert.equal(observedRootAttrDuringSim, 'send');
+    assert.equal(observedComposerAttrDuringSim, 'send');
+    assert.ok(editorFallback.focusCount > 0);
+    assert.ok(execCommandCalls > 0);
+    assert.equal(docEl.getAttribute(SILENT_SLASH_ROOT_ATTR), null);
+    assert.equal(composerFallback.getAttribute(SILENT_SLASH_COMPOSER_ATTR), null);
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).window = prevWin;
+    (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as Record<string, unknown>).InputEvent = prevInputEvent;
+    (globalThis as Record<string, unknown>).HTMLTextAreaElement = prevTextarea;
+    (globalThis as Record<string, unknown>).HTMLInputElement = prevInput;
+  }
 });

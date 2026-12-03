@@ -24,6 +24,38 @@ export const PERF_SEVERE_INTERACTION_MS = 250;
 export const PERF_MAX_EVENTS = 200;
 export const PERF_MAX_SAMPLES = 60;
 export const PERF_POLL_INTERVAL_MS = 2_000;
+export const PERF_AUTO_GC_IDLE_MS = 90_000;
+export const PERF_AUTO_GC_HEAP_THRESHOLD_BYTES = 512 * 1024 * 1024;
+export const PERF_AUTO_GC_COOLDOWN_MS = 15 * 60_000;
+
+export interface IdleAutoGcCheckInput {
+  enabled: boolean;
+  rpcAvailable: boolean;
+  nowMs: number;
+  lastUserActivityMs: number;
+  lastAutoGcMs: number;
+  usedJsHeapBytes: number | null;
+  activeHostSessions: number;
+  idleMs?: number;
+  heapThresholdBytes?: number;
+  cooldownMs?: number;
+}
+
+/**
+ * Determines whether background idle auto-GC may run safely without interrupting active user or AI work.
+ */
+export function shouldTriggerIdleAutoGc(input: IdleAutoGcCheckInput): boolean {
+  if (!input.enabled || !input.rpcAvailable) return false;
+  if (input.activeHostSessions > 0) return false;
+  if (input.usedJsHeapBytes === null || !Number.isFinite(input.usedJsHeapBytes)) return false;
+  const heapThreshold = input.heapThresholdBytes ?? PERF_AUTO_GC_HEAP_THRESHOLD_BYTES;
+  if (input.usedJsHeapBytes < heapThreshold) return false;
+  const idleMs = input.idleMs ?? PERF_AUTO_GC_IDLE_MS;
+  if (input.nowMs - input.lastUserActivityMs < idleMs) return false;
+  const cooldownMs = input.cooldownMs ?? PERF_AUTO_GC_COOLDOWN_MS;
+  if (input.lastAutoGcMs > 0 && input.nowMs - input.lastAutoGcMs < cooldownMs) return false;
+  return true;
+}
 
 export interface PerfScriptDetail {
   invokerType: string;
@@ -651,11 +683,14 @@ export interface PerfStrings {
 
   hintBannerTag: string;
   hintDetachedDom: (allNodes: number, visibleNodes: number) => string;
+  hintOffscreenDom: (visibleNodes: number) => string;
   hintHighListeners: (listeners: number) => string;
   hintHighRss: (rss: string) => string;
   hintHighHeap: (heap: string) => string;
   hintExtensionJank: (count: number) => string;
   hintForcedReflow: (count: number) => string;
+  hintEnableOffscreenCta: string;
+  hintEnableAutoGcCta: string;
 }
 
 const EN_STRINGS: PerfStrings = {
@@ -682,8 +717,8 @@ const EN_STRINGS: PerfStrings = {
   btnReload: 'Safe reload',
   btnReloadConfirm: 'Click again to reload',
   btnReloadBlocked: (n) => (n > 0 ? `Blocked (${n} active)` : 'Blocked (active turn)'),
-  btnLiteMode: 'Lite mode',
-  btnLiteModeTitle: 'Disable frosted blur layers and calm decorative animations to lower GPU & style cost',
+  btnLiteMode: 'Disable blur',
+  btnLiteModeTitle: 'Disable large-surface frosted backdrop blur to lower GPU cost (preserves pulse & shimmer animations)',
   refreshTitle: 'Sample now',
   closeTitle: 'Close',
 
@@ -792,6 +827,8 @@ const EN_STRINGS: PerfStrings = {
   hintBannerTag: 'Diagnostic',
   hintDetachedDom: (allNodes, visibleNodes) =>
     `Total Blink nodes (${formatPerfCount(allNodes)}) far exceed visible DOM (${formatPerfCount(visibleNodes)}); long sessions may accumulate detached nodes.`,
+  hintOffscreenDom: (visibleNodes) =>
+    `Visible DOM reached ${formatPerfCount(visibleNodes)} nodes in this conversation; skipping offscreen turn rendering can ease scroll and typing jank.`,
   hintHighListeners: (listeners) =>
     `Event listener count is elevated (${formatPerfCount(listeners)}); consider reloading the window if UI feels sluggish.`,
   hintHighRss: (rss) =>
@@ -802,6 +839,8 @@ const EN_STRINGS: PerfStrings = {
     `${count} jank frames were attributed to ${APP_META.displayName}; check Settings if you notice stutter.`,
   hintForcedReflow: (count) =>
     `${count} frames contained heavy forced synchronous layout reflow.`,
+  hintEnableOffscreenCta: 'Enable offscreen skip',
+  hintEnableAutoGcCta: 'Enable idle GC',
 };
 
 const ZH_STRINGS: PerfStrings = {
@@ -828,8 +867,8 @@ const ZH_STRINGS: PerfStrings = {
   btnReload: '安全重载',
   btnReloadConfirm: '再次点击重载',
   btnReloadBlocked: (n) => (n > 0 ? `拦截：${n} 个会话运行中` : '拦截：存在活跃会话'),
-  btnLiteMode: '轻量减负',
-  btnLiteModeTitle: '关闭毛玻璃模糊层并降低装饰性动画开销，减轻 GPU 与样式重算负担',
+  btnLiteMode: '去大面积模糊',
+  btnLiteModeTitle: '关闭原应用浮层与大卡片的实时毛玻璃模糊（保留脉冲与流光动效）',
   refreshTitle: '立即采样',
   closeTitle: '关闭',
 
@@ -937,6 +976,8 @@ const ZH_STRINGS: PerfStrings = {
   hintBannerTag: '诊断提示',
   hintDetachedDom: (allNodes, visibleNodes) =>
     `全量 Blink 节点数（${formatPerfCount(allNodes)}）显著高于当前可见 DOM（${formatPerfCount(visibleNodes)}），长时运行可能累积离屏节点。`,
+  hintOffscreenDom: (visibleNodes) =>
+    `当前页面可见 DOM 已达 ${formatPerfCount(visibleNodes)} 个，开启离屏渲染加速可缓解超长对话滚动与输入卡顿。`,
   hintHighListeners: (listeners) =>
     `事件监听器数量偏高（${formatPerfCount(listeners)}），若体感变慢建议重载窗口释放。`,
   hintHighRss: (rss) => `Antigravity 整机内存占用已达 ${rss}，关闭闲置标签或重启可释放内存。`,
@@ -944,6 +985,8 @@ const ZH_STRINGS: PerfStrings = {
   hintExtensionJank: (count) =>
     `检测到 ${count} 次卡顿归因于本扩展脚本，可按需在设置页关闭部分视觉特效验证。`,
   hintForcedReflow: (count) => `捕获到 ${count} 次较重的强制同步重排，可能影响滚动与点击跟手度。`,
+  hintEnableOffscreenCta: '开启离屏加速',
+  hintEnableAutoGcCta: '开启空闲回收',
 };
 
 export function getPerfStrings(locale: PerfLocale): PerfStrings {

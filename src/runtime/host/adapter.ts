@@ -149,16 +149,25 @@ interface ReactFiberNode {
       next?: unknown;
     } | null;
   } | null;
-    memoizedProps?: {
+  memoizedProps?: {
+    cascadeId?: unknown;
+    inExistingConversation?: unknown;
+    isRunning?: unknown;
+    isConvoLoading?: unknown;
+    isCreatingEnvironment?: unknown;
+    sendDisabledReason?: unknown;
+    isSignedIn?: unknown;
+    hasQuotaOrCredits?: unknown;
+    handleSubmit?: unknown;
+    slashCommandItems?: unknown;
+    panelScope?: { cascadeId?: unknown } | null;
+    value?: Record<string, unknown> & {
       cascadeId?: unknown;
-      panelScope?: { cascadeId?: unknown } | null;
-      value?: Record<string, unknown> & {
-        cascadeId?: unknown;
-        core?: HostCore;
-        store?: unknown;
-      };
-      ['aria-label']?: string;
+      core?: HostCore;
+      store?: unknown;
     };
+    ['aria-label']?: string;
+  };
 }
 
 function getReactFiber(el: Element): ReactFiberNode | null {
@@ -734,6 +743,121 @@ export function findAgentStateManager(composerBox?: HTMLElement | null): AgentSt
   } catch {
     // Host DOM may still be mounting.
   }
+  return null;
+}
+
+export interface ComposerDirectSlashSubmitter {
+  cascadeId: string;
+  submit: () => Promise<void>;
+}
+
+/**
+ * Resolves Antigravity's native AgentInputBox `handleSubmit` callback and matching slash command
+ * metadata from the composer's React Fiber chain so `send`-mode slash commands bypass editor input.
+ */
+export function findComposerDirectSlashSubmitter(
+  composerBox: HTMLElement | null | undefined,
+  command: string,
+  editor?: HTMLElement | null
+): ComposerDirectSlashSubmitter | null {
+  const targetCmd = String(command || '').trim().replace(/^\/+/, '').toLowerCase();
+  if (!targetCmd) return null;
+
+  const anchors: Element[] = [];
+  if (composerBox) anchors.push(composerBox);
+  if (editor && editor !== composerBox) anchors.push(editor);
+  if (anchors.length === 0) return null;
+
+  try {
+    for (const el of anchors) {
+      let fiber = getReactFiber(el);
+      for (let i = 0; fiber && i < 40; i++, fiber = fiber.return ?? null) {
+        const props = fiber.memoizedProps;
+        if (!props) continue;
+        if (typeof props.handleSubmit !== 'function') continue;
+        if (!Array.isArray(props.slashCommandItems)) continue;
+        if (typeof props.cascadeId !== 'string') continue;
+
+        const cascadeId = props.cascadeId.trim();
+        if (!UUID_RE.test(cascadeId)) continue;
+        if (props.inExistingConversation !== true) continue;
+
+        // Respect the host composer's own send guards; return null to let standard error/fallback run.
+        if (
+          props.isRunning === true ||
+          props.isConvoLoading === true ||
+          props.isCreatingEnvironment === true ||
+          Boolean(props.sendDisabledReason) ||
+          props.isSignedIn === false ||
+          props.hasQuotaOrCredits === false
+        ) {
+          return null;
+        }
+
+        let matchedInfo: Record<string, unknown> | null = null;
+        for (const rawItem of props.slashCommandItems) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const info = (rawItem as { info?: unknown }).info;
+          if (!info || typeof info !== 'object') continue;
+          const infoRec = info as Record<string, unknown>;
+          const rawName =
+            typeof infoRec.name === 'string'
+              ? infoRec.name.trim().replace(/^\/+/, '').toLowerCase()
+              : '';
+          if (rawName !== targetCmd) continue;
+          if (
+            typeof infoRec.$typeName === 'string' &&
+            !infoRec.$typeName.endsWith('.SlashCommandInfo')
+          ) {
+            continue;
+          }
+          matchedInfo = infoRec;
+          break;
+        }
+
+        if (!matchedInfo) return null;
+
+        const rawTypeName = typeof matchedInfo.$typeName === 'string' ? matchedInfo.$typeName : '';
+        const dotIdx = rawTypeName.lastIndexOf('.');
+        const pkg = dotIdx > 0 ? rawTypeName.slice(0, dotIdx) : 'exa.codeium_common_pb';
+        const items = [
+          {
+            $typeName: `${pkg}.TextOrScopeItem`,
+            chunk: {
+              case: 'item',
+              value: {
+                $typeName: `${pkg}.ContextScopeItem`,
+                scopeItem: {
+                  case: 'slashCommand',
+                  value: {
+                    $typeName: `${pkg}.SlashCommandScopeItem`,
+                    info: matchedInfo,
+                    argumentValues: {},
+                  },
+                },
+              },
+            },
+          },
+        ];
+
+        const handleSubmit = props.handleSubmit as (
+          items: unknown[],
+          selectedMedia: unknown[],
+          clearEditor: () => void
+        ) => unknown;
+
+        return {
+          cascadeId,
+          submit: async () => {
+            await handleSubmit(items, [], () => {});
+          },
+        };
+      }
+    }
+  } catch {
+    // Host Fiber shape unavailable; caller will fall back to silent DOM simulation.
+  }
+
   return null;
 }
 

@@ -21,6 +21,7 @@ export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
 export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
 export const RPC_UPDATE_EVENT_CALLBACK = '__AGT_UPDATE_RECV__';
 export const RPC_WALLPAPER_EVENT_CALLBACK = '__AGT_WALLPAPER_RECV__';
+export const RPC_PERF_EVENT_CALLBACK = '__AGT_PERF_RECV__';
 
 /**
  * Chromium caps single CDP Runtime.bindingCalled frames at ~4 MB; chunk above 512 KB for headroom.

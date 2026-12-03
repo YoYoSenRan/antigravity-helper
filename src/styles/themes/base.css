@@ -69,7 +69,6 @@ html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   animation: agt-shimmer-accent 2.1s linear infinite;
-  will-change: background-position;
 }
 
 html[data-agt-theme] .animate-shimmer-text .text-muted-foreground,

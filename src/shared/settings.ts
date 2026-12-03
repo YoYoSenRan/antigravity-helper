@@ -109,6 +109,7 @@ export interface SettingsStrings {
   secToolbarMenu: string;
   secPanelsWorkspace: string;
   secPanelsAnalytics: string;
+  secPanelsHostPerf: string;
   toolbarEnabledLabel: string;
   toolbarEnabledDesc: string;
   toolbarContextLabel: string;
@@ -137,8 +138,12 @@ export interface SettingsStrings {
   monitorEnabledDesc: string;
   perfEnabledLabel: string;
   perfEnabledDesc: string;
+  perfOffscreenLabel: string;
+  perfOffscreenDesc: string;
   perfReliefLabel: string;
   perfReliefDesc: string;
+  perfIdleAutoGcLabel: string;
+  perfIdleAutoGcDesc: string;
 
   secUpdates: string;
   versionLabel: string;
@@ -336,6 +341,7 @@ const EN_STRINGS: SettingsStrings = {
   secToolbarMenu: 'Quick Menu',
   secPanelsWorkspace: 'Sidebar & Overview',
   secPanelsAnalytics: 'Analytics & Logs',
+  secPanelsHostPerf: 'Host Performance',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the status capsule and hover details card beside the composer.',
   toolbarContextLabel: 'Context usage',
@@ -365,9 +371,15 @@ const EN_STRINGS: SettingsStrings = {
   perfEnabledLabel: 'App performance monitor',
   perfEnabledDesc:
     'Add a sidebar entry to inspect UI jank, forced reflows, DOM growth, and process memory on demand.',
-  perfReliefLabel: 'Lightweight rendering (experimental)',
+  perfOffscreenLabel: 'Skip offscreen message rendering (experimental)',
+  perfOffscreenDesc:
+    'Use content-visibility to skip layout and paint for offscreen history turns in long conversations without removing DOM or breaking Find.',
+  perfReliefLabel: 'Disable large frosted blur',
   perfReliefDesc:
-    'Disable frosted backdrop blur and calm decorative pulses & pet patrol to reduce GPU and style recalculation load.',
+    'Replace real-time backdrop-filter blur on overlays and large cards with solid surfaces while preserving pulse, shimmer, and loading animations.',
+  perfIdleAutoGcLabel: 'Idle automatic garbage collection',
+  perfIdleAutoGcDesc:
+    'Trigger low-frequency memory cleanup only when no AI turn is running, the user is idle, and JS heap exceeds 512 MB (15 min cooldown).',
 
   secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
@@ -576,6 +588,7 @@ const ZH_STRINGS: SettingsStrings = {
   secToolbarMenu: '快捷菜单',
   secPanelsWorkspace: '侧边栏与概览',
   secPanelsAnalytics: '统计与日志',
+  secPanelsHostPerf: '原应用性能加速',
   toolbarEnabledLabel: '底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡。',
   toolbarContextLabel: '上下文占用',
@@ -604,8 +617,12 @@ const ZH_STRINGS: SettingsStrings = {
   monitorEnabledDesc: '在左侧栏添加入口，查看跨会话请求明细与缓存骤降。',
   perfEnabledLabel: '应用性能诊断',
   perfEnabledDesc: '在左侧栏添加入口，被动捕获卡顿长帧并按需查看进程内存、DOM 增长与归因。',
-  perfReliefLabel: '轻量渲染减负（实验）',
-  perfReliefDesc: '关闭毛玻璃模糊层并降低装饰性呼吸动画与宠物巡逻开销，减轻 GPU 与样式重算负担。',
+  perfOffscreenLabel: '长对话离屏渲染加速（实验）',
+  perfOffscreenDesc: '跳过视口外历史消息的布局与绘制，缓解超长对话滚动与输入卡顿，保留全部内容与页内搜索。',
+  perfReliefLabel: '关闭大面积毛玻璃模糊',
+  perfReliefDesc: '移除原应用浮层与大卡片的实时 backdrop-filter 模糊改为实色背景，完整保留脉冲、流光与加载动画。',
+  perfIdleAutoGcLabel: '空闲自动内存回收',
+  perfIdleAutoGcDesc: '仅在无运行中对话、用户空闲且 JS 堆超过 512 MB 时后台低频回收内存（至少间隔 15 分钟）。',
 
   secUpdates: '版本与更新',
   versionLabel: '当前版本',

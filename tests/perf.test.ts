@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAppPerfCollector } from '../src/node/perf.ts';
-import { createDaemonRpcHandlers } from '../src/node/runner.ts';
+import { computeCoreReloadSignature, createDaemonRpcHandlers } from '../src/node/runner.ts';
 import { resolvePaths } from '../src/node/paths.ts';
-import { mountPerfRelief, PERF_RELIEF_ATTR } from '../src/runtime/features/perf.ts';
-import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import {
+  mountPerfAccelerators,
+  mountPerfRelief,
+  PERF_OFFSCREEN_ATTR,
+  PERF_RELIEF_ATTR,
+} from '../src/runtime/features/perf.ts';
+import {
+  getBodyChildListSubscriberCount,
+  subscribeBodyChildList,
+} from '../src/runtime/host/dom-bus.ts';
+import { emitLocalPerfReliefOptions } from '../src/runtime/host/rpc.ts';
+import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import { APP_META } from '../src/shared/meta.ts';
 import {
   buildRuntimeSourceUrl,
@@ -19,7 +29,11 @@ import {
   formatPerfMs,
   getPerfStrings,
   parsePosixProcessList,
+  PERF_AUTO_GC_COOLDOWN_MS,
+  PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
+  PERF_AUTO_GC_IDLE_MS,
   PERF_RUNTIME_SOURCE_PATH,
+  shouldTriggerIdleAutoGc,
   type PerfJankEvent,
 } from '../src/shared/perf.ts';
 import { isRpcMethod } from '../src/shared/rpc.ts';
@@ -379,5 +393,191 @@ test('mountPerfRelief toggles root relief attribute and cleans up on dispose', (
     disposeOff();
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('host perf accelerators default off, hot-sync without full reload, and enforce idle auto-GC guards', () => {
+  assert.equal(DEFAULT_CONFIG.perf.skipOffscreenMessages, false);
+  assert.equal(DEFAULT_CONFIG.perf.idleAutoGc, false);
+
+  const normalized = normalizeConfig({
+    perf: {
+      enabled: true,
+      reduceVisualEffects: true,
+      skipOffscreenMessages: true,
+      idleAutoGc: true,
+    },
+  });
+  assert.deepEqual(normalized.perf, {
+    enabled: true,
+    reduceVisualEffects: true,
+    skipOffscreenMessages: true,
+    idleAutoGc: true,
+  });
+
+  for (const locale of ['en', 'zh'] as const) {
+    const s = getSettingsStrings(locale);
+    assert.ok(s.secPanelsHostPerf.length > 0);
+    assert.ok(s.perfOffscreenLabel.length > 0);
+    assert.ok(s.perfIdleAutoGcLabel.length > 0);
+  }
+
+  // Hot-switchable perf flags must NOT change core reload signature, while perf.enabled must.
+  const baseSig = computeCoreReloadSignature({
+    config: DEFAULT_CONFIG,
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+  const hotSig = computeCoreReloadSignature({
+    config: normalized,
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+  assert.equal(hotSig, baseSig);
+
+  const disabledEntrySig = computeCoreReloadSignature({
+    config: { ...DEFAULT_CONFIG, perf: { ...DEFAULT_CONFIG.perf, enabled: false } },
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+  assert.notEqual(disabledEntrySig, baseSig);
+
+  // Idle auto-GC decision enforces all 5 guards.
+  const now = 2_000_000;
+  const baseGc = {
+    enabled: true,
+    rpcAvailable: true,
+    nowMs: now,
+    lastUserActivityMs: now - PERF_AUTO_GC_IDLE_MS - 1_000,
+    lastAutoGcMs: now - PERF_AUTO_GC_COOLDOWN_MS - 1_000,
+    usedJsHeapBytes: PERF_AUTO_GC_HEAP_THRESHOLD_BYTES + 10_000_000,
+    activeHostSessions: 0,
+  };
+  assert.equal(shouldTriggerIdleAutoGc(baseGc), true);
+  assert.equal(shouldTriggerIdleAutoGc({ ...baseGc, enabled: false }), false);
+  assert.equal(shouldTriggerIdleAutoGc({ ...baseGc, rpcAvailable: false }), false);
+  assert.equal(shouldTriggerIdleAutoGc({ ...baseGc, activeHostSessions: 1 }), false);
+  assert.equal(
+    shouldTriggerIdleAutoGc({ ...baseGc, usedJsHeapBytes: PERF_AUTO_GC_HEAP_THRESHOLD_BYTES - 1 }),
+    false
+  );
+  assert.equal(
+    shouldTriggerIdleAutoGc({ ...baseGc, lastUserActivityMs: now - 30_000 }),
+    false
+  );
+  assert.equal(
+    shouldTriggerIdleAutoGc({ ...baseGc, lastAutoGcMs: now - 5 * 60_000 }),
+    false
+  );
+
+  // mountPerfAccelerators applies and hot-updates root attrs and cleans up on dispose.
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const attrs = new Map<string, string>();
+  const mockRoot = {
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    removeAttribute(k: string) {
+      attrs.delete(k);
+    },
+    getAttribute(k: string) {
+      return attrs.get(k) ?? null;
+    },
+  };
+  (globalThis as Record<string, unknown>).document = { documentElement: mockRoot };
+  try {
+    const dispose = mountPerfAccelerators({
+      reduceVisualEffects: false,
+      skipOffscreenMessages: false,
+      idleAutoGc: false,
+    });
+    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
+    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), null);
+
+    emitLocalPerfReliefOptions({
+      reduceVisualEffects: true,
+      skipOffscreenMessages: true,
+      idleAutoGc: false,
+    });
+    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), 'true');
+    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), 'true');
+
+    dispose();
+    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
+    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), null);
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('subscribeBodyChildList shares one MutationObserver and filters streaming chat mutations once', () => {
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevMO = g.MutationObserver;
+
+  let createdObservers = 0;
+  let disconnectedObservers = 0;
+  let latestCallback: (mutations: MutationRecord[]) => void = () => {};
+
+  class MockMutationObserver {
+    constructor(cb: (mutations: MutationRecord[]) => void) {
+      createdObservers += 1;
+      latestCallback = cb;
+    }
+    observe() {}
+    disconnect() {
+      disconnectedObservers += 1;
+    }
+  }
+
+  g.MutationObserver = MockMutationObserver;
+  g.document = { body: { nodeType: 1 } };
+
+  try {
+    const seenA: number[] = [];
+    const seenB: number[] = [];
+    const unsubA = subscribeBodyChildList((m) => seenA.push(m.length));
+    const unsubB = subscribeBodyChildList((m) => seenB.push(m.length));
+
+    assert.equal(createdObservers, 1);
+    assert.equal(getBodyChildListSubscriberCount(), 2);
+
+    // Streaming target inside [data-testid="agent-response"] must be skipped before fan-out.
+    const streamingContainer = { nodeType: 1, isConnected: true, parentElement: null, closest: () => null };
+    const streamingTarget = {
+      nodeType: 1,
+      isConnected: true,
+      parentElement: streamingContainer,
+      closest: (sel: string) => (sel.includes('agent-response') ? streamingContainer : null),
+    };
+    const shellTarget = {
+      nodeType: 1,
+      isConnected: true,
+      parentElement: null,
+      closest: () => null,
+    };
+
+    latestCallback([{ target: streamingTarget } as unknown as MutationRecord]);
+    assert.deepEqual(seenA, []);
+    assert.deepEqual(seenB, []);
+
+    latestCallback([
+      { target: streamingTarget } as unknown as MutationRecord,
+      { target: shellTarget } as unknown as MutationRecord,
+    ]);
+    assert.deepEqual(seenA, [1]);
+    assert.deepEqual(seenB, [1]);
+
+    unsubA();
+    assert.equal(disconnectedObservers, 0);
+    unsubB();
+    assert.equal(disconnectedObservers, 1);
+    assert.equal(getBodyChildListSubscriberCount(), 0);
+  } finally {
+    g.document = prevDoc;
+    g.MutationObserver = prevMO;
   }
 });

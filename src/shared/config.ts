@@ -26,6 +26,12 @@ export const UPDATE_CHECK_INTERVAL_MS: Readonly<
   '7d': 7 * 24 * 60 * 60 * 1000,
 };
 
+export interface PerfReliefOptions {
+  reduceVisualEffects: boolean;
+  skipOffscreenMessages: boolean;
+  idleAutoGc: boolean;
+}
+
 export interface ThemeConfig {
   enabled: boolean;
   theme: {
@@ -63,9 +69,8 @@ export interface ThemeConfig {
   monitor: {
     enabled: boolean;
   };
-  perf: {
+  perf: PerfReliefOptions & {
     enabled: boolean;
-    reduceVisualEffects: boolean;
   };
   updates: {
     checkInterval: UpdateCheckInterval;
@@ -117,6 +122,8 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   perf: {
     enabled: true,
     reduceVisualEffects: false,
+    skipOffscreenMessages: false,
+    idleAutoGc: false,
   },
   updates: {
     checkInterval: '24h',
@@ -250,6 +257,14 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawPerf.reduceVisualEffects === 'boolean'
           ? rawPerf.reduceVisualEffects
           : DEFAULT_CONFIG.perf.reduceVisualEffects,
+      skipOffscreenMessages:
+        typeof rawPerf.skipOffscreenMessages === 'boolean'
+          ? rawPerf.skipOffscreenMessages
+          : DEFAULT_CONFIG.perf.skipOffscreenMessages,
+      idleAutoGc:
+        typeof rawPerf.idleAutoGc === 'boolean'
+          ? rawPerf.idleAutoGc
+          : DEFAULT_CONFIG.perf.idleAutoGc,
     },
     updates: {
       checkInterval,

@@ -105,8 +105,7 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
     .agy-inset-shell,
     .agy-sheet:not([data-sheet-inset]),
     [data-main-content-body='true'],
-    [data-agt-wp-shell='1'],
-    [class*='bg-[var(--shell-canvas)]']
+    [data-agt-wp-shell='1']
   ):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
   background: transparent !important;
   background-color: transparent !important;

@@ -1,6 +1,7 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import type { ConfigPatch } from '../../shared/rpc.ts';
 import { SELECTORS } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
 export const OVERVIEW_MENU_ITEM_ATTR = 'data-agt-overview-menu-item';
@@ -218,7 +219,7 @@ export function mountOverviewMenu(
   let disposed = false;
   let isSyncingDom = false;
   let syncRafId: number | null = null;
-  let bodyObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
@@ -305,7 +306,6 @@ export function mountOverviewMenu(
         }
       }
     } finally {
-      bodyObserver?.takeRecords();
       isSyncingDom = false;
     }
   };
@@ -342,14 +342,14 @@ export function mountOverviewMenu(
   };
 
   if (document.body && typeof MutationObserver === 'function') {
-    bodyObserver = new MutationObserver((mutations) => {
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale() || isSyncingDom) return;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (!m) continue;
         if (
           m.target instanceof Element &&
-          m.target.closest('[data-testid="agent-response"], [data-testid="conversation-list-sidebar"]')
+          m.target.closest('[data-testid="conversation-list-sidebar"]')
         ) {
           continue;
         }
@@ -369,7 +369,6 @@ export function mountOverviewMenu(
         }
       }
     });
-    bodyObserver.observe(document.body, { childList: true, subtree: true });
   }
 
   document.addEventListener('click', onTriggerClick, true);
@@ -383,9 +382,9 @@ export function mountOverviewMenu(
       window.cancelAnimationFrame(syncRafId);
       syncRafId = null;
     }
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     document.removeEventListener('click', onTriggerClick, true);
     if (opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation) {

@@ -17,6 +17,7 @@ import {
   type MonitorTab,
 } from '../../shared/monitor.ts';
 import { findHostReduxStore, type HostReduxStore } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
 export const MONITOR_NAV_BTN_ID = 'agt-monitor-nav-btn';
@@ -31,6 +32,7 @@ const CONVERSATION_ROW_SELECTOR = '[data-testid="conversation-row-sidebar"]';
 const OBSERVER_DEBOUNCE_MS = 160;
 const SEARCH_DEBOUNCE_MS = 160;
 const RPC_TIMEOUT_MS = 15_000;
+const MANUAL_SPIN_MIN_MS = 560;
 const MODEL_COLOR_VARS = [
   'var(--agt-mon-m0)',
   'var(--agt-mon-m1)',
@@ -253,9 +255,13 @@ export function mountUsageMonitor(
   let paneEl: HTMLElement | null = null;
   let activeBodyHost: HTMLElement | null = null;
   let activeSidebarHost: HTMLElement | null = null;
-  let observer: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let observerTimer: number | null = null;
   let searchTimer: number | null = null;
+  let manualSpinActive = false;
+  let manualSpinStartedAt = 0;
+  let manualSpinTimer: number | null = null;
+  let manualSpinSeq = 0;
 
   const isStale = (): boolean =>
     disposed || (gen !== undefined && globalThis.__AGT_GEN__ !== gen);
@@ -543,7 +549,7 @@ export function mountUsageMonitor(
         if (action === 'close') {
           closeMonitor();
         } else if (action === 'refresh') {
-          void loadActiveTab(true);
+          void loadActiveTab(true, true);
         } else if (action === 'close-drawer') {
           closeDrawer();
         } else if (action === 'jump-session' && selectedRow) {
@@ -695,16 +701,53 @@ export function mountUsageMonitor(
     }
   };
 
+  const clearManualSpin = (): void => {
+    manualSpinSeq += 1;
+    manualSpinActive = false;
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+      manualSpinTimer = null;
+    }
+    paneEl?.querySelector<Element>('[data-mon-action="refresh"] svg')?.classList.remove('agt-mon-spin');
+  };
+
+  const startManualSpin = (): number => {
+    const seq = ++manualSpinSeq;
+    manualSpinActive = true;
+    manualSpinStartedAt = Date.now();
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+      manualSpinTimer = null;
+    }
+    paneEl?.querySelector<Element>('[data-mon-action="refresh"] svg')?.classList.add('agt-mon-spin');
+    return seq;
+  };
+
+  const stopManualSpin = (seq?: number): void => {
+    if (!manualSpinActive) return;
+    if (seq !== undefined && seq !== manualSpinSeq) return;
+    const targetSeq = manualSpinSeq;
+    const remaining = MANUAL_SPIN_MIN_MS - (Date.now() - manualSpinStartedAt);
+    if (remaining <= 0) {
+      clearManualSpin();
+      return;
+    }
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+    }
+    manualSpinTimer = window.setTimeout(() => {
+      manualSpinTimer = null;
+      if (isStale() || targetSeq !== manualSpinSeq) return;
+      clearManualSpin();
+    }, remaining);
+  };
+
   const setBusy = (busy: boolean): void => {
     isLoading = busy;
     const reqCard = getEl('requests-card');
     const ovCard = getEl('overview-card');
     if (reqCard) reqCard.setAttribute('data-busy', String(busy));
     if (ovCard) ovCard.setAttribute('data-busy', String(busy));
-    const refreshSvg = paneEl?.querySelector<SVGElement>('[data-mon-action="refresh"] svg');
-    if (refreshSvg) {
-      refreshSvg.classList.toggle('agt-mon-spin', busy);
-    }
   };
 
   const updateSessionHeaderText = (count: number): void => {
@@ -1258,7 +1301,7 @@ export function mountUsageMonitor(
     }
   };
 
-  const loadRequests = async (force: boolean): Promise<void> => {
+  const loadRequests = async (force: boolean, manualRefresh = false): Promise<void> => {
     if (!isOpen || isStale()) return;
     const seq = ++reqSeq;
     lastError = '';
@@ -1269,6 +1312,7 @@ export function mountUsageMonitor(
     }
 
     refreshSessionTitles();
+    const spinSeq = manualRefresh ? startManualSpin() : null;
     setBusy(true);
     if (!requestsSnap) renderRequestsView();
 
@@ -1300,6 +1344,9 @@ export function mountUsageMonitor(
       if (seq !== reqSeq || !isOpen || isStale()) return;
       lastError = `${strings.errorPrefix}${err instanceof Error ? err.message : String(err)}`;
     } finally {
+      if (spinSeq !== null) {
+        stopManualSpin(spinSeq);
+      }
       if (seq === reqSeq && !isStale()) {
         setBusy(false);
         renderRequestsView();
@@ -1307,7 +1354,7 @@ export function mountUsageMonitor(
     }
   };
 
-  const loadOverview = async (force: boolean): Promise<void> => {
+  const loadOverview = async (force: boolean, manualRefresh = false): Promise<void> => {
     if (!isOpen || isStale()) return;
     const seq = ++reqSeq;
     lastError = '';
@@ -1317,6 +1364,7 @@ export function mountUsageMonitor(
       return;
     }
 
+    const spinSeq = manualRefresh ? startManualSpin() : null;
     setBusy(true);
     if (!overviewSnap) renderOverviewView();
 
@@ -1339,6 +1387,9 @@ export function mountUsageMonitor(
       if (seq !== reqSeq || !isOpen || isStale()) return;
       lastError = `${strings.errorPrefix}${err instanceof Error ? err.message : String(err)}`;
     } finally {
+      if (spinSeq !== null) {
+        stopManualSpin(spinSeq);
+      }
       if (seq === reqSeq && !isStale()) {
         setBusy(false);
         renderOverviewView();
@@ -1346,11 +1397,11 @@ export function mountUsageMonitor(
     }
   };
 
-  const loadActiveTab = async (force: boolean): Promise<void> => {
+  const loadActiveTab = async (force: boolean, manualRefresh = false): Promise<void> => {
     if (activeTab === 'overview') {
-      await loadOverview(force);
+      await loadOverview(force, manualRefresh);
     } else {
-      await loadRequests(force);
+      await loadRequests(force, manualRefresh);
     }
   };
 
@@ -1437,6 +1488,7 @@ export function mountUsageMonitor(
     if (!isOpen && !activeBodyHost && !activeSidebarHost) return;
     isOpen = false;
     reqSeq += 1;
+    clearManualSpin();
     if (searchTimer !== null) {
       window.clearTimeout(searchTimer);
       searchTimer = null;
@@ -1502,7 +1554,7 @@ export function mountUsageMonitor(
   ensureNavButton();
 
   if (typeof MutationObserver === 'function' && document.body) {
-    observer = new MutationObserver((mutations) => {
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale()) return;
       if (navBtn && navBtn.isConnected) return;
       for (const m of mutations) {
@@ -1515,7 +1567,6 @@ export function mountUsageMonitor(
         }
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
   }
 
   document.addEventListener('click', onDocumentClickCapture, true);
@@ -1527,6 +1578,7 @@ export function mountUsageMonitor(
     if (disposed) return;
     disposed = true;
     closeMonitor();
+    clearManualSpin();
     if (observerTimer !== null) {
       window.clearTimeout(observerTimer);
       observerTimer = null;
@@ -1535,8 +1587,8 @@ export function mountUsageMonitor(
       window.clearTimeout(searchTimer);
       searchTimer = null;
     }
-    observer?.disconnect();
-    observer = null;
+    unsubBodyDom?.();
+    unsubBodyDom = null;
     document.removeEventListener('click', onDocumentClickCapture, true);
     document.removeEventListener('keydown', onDocumentKeyDown, true);
     window.removeEventListener('popstate', onHistoryNavigate);

@@ -40,6 +40,7 @@ import {
   type AgentStateProvider,
   type HostReduxStore,
 } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { executeQuickAction } from '../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 import {
@@ -77,17 +78,48 @@ function resolveThemeMode(): 'light' | 'dark' {
   return detectHostThemeMode();
 }
 
+function safeRun<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
 function isVisibleEl(el: HTMLElement | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 }
 
+function hasComposerBoxFrame(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.width < 220 || r.height < 36 || r.height > 360) return false;
+  if (typeof window.getComputedStyle !== 'function') return true;
+  try {
+    const cs = window.getComputedStyle(el);
+    const radius = parseFloat(cs.borderTopLeftRadius || '0');
+    const borderTop = parseFloat(cs.borderTopWidth || '0');
+    const bg = cs.backgroundColor || '';
+    const hasBg = bg !== '' && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)';
+    return radius >= 6 || borderTop >= 0.5 || hasBg;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Multi-tier resilient composer anchor discovery that degrades gracefully across host updates:
+ * 1) Active toolbar mount's `.surface-composer`
+ * 2) Visible `.surface-composer`
+ * 3) Visible `[data-testid="agent-input-box"]`
+ * 4) Semantic editor fallback (`[role="combobox"][contenteditable="true"]` / `textarea`) walking up to its outer frame
+ */
 function findActiveComposerSurface(): {
   composerBox: HTMLElement | null;
   surfaceEl: HTMLElement;
 } | null {
-  const mount = findToolbarMount();
+  const mount = safeRun(() => findToolbarMount());
   if (mount?.composerBox && mount.composerBox.isConnected) {
     const surface = mount.composerBox.matches(SELECTORS.composerSurface)
       ? mount.composerBox
@@ -96,8 +128,12 @@ function findActiveComposerSurface(): {
     if (surface && isVisibleEl(surface)) {
       return { composerBox: mount.composerBox, surfaceEl: surface };
     }
+    if (isVisibleEl(mount.composerBox) && hasComposerBoxFrame(mount.composerBox)) {
+      return { composerBox: mount.composerBox, surfaceEl: mount.composerBox };
+    }
   }
 
+  // Tier 2: Any visible `.surface-composer`
   try {
     const surfaces = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerSurface));
     for (const surface of surfaces) {
@@ -109,7 +145,68 @@ function findActiveComposerSurface(): {
   } catch {
     // Ignore transient DOM states.
   }
+
+  // Tier 3: Visible `[data-testid="agent-input-box"]` even if `.surface-composer` class was renamed
+  try {
+    const boxes = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerBox));
+    for (const box of boxes) {
+      if (isVisibleEl(box)) {
+        return { composerBox: box, surfaceEl: box };
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
+  // Tier 4: Pure semantic fallback via active/visible composer editor
+  try {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const candidates: HTMLElement[] = [];
+    for (const sel of SELECTORS.composerEditors) {
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+        if (!isVisibleEl(el)) continue;
+        if (el.closest('#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu')) continue;
+        if (activeEl && (el === activeEl || el.contains(activeEl))) {
+          candidates.unshift(el);
+        } else {
+          candidates.push(el);
+        }
+      }
+    }
+    for (const editor of candidates) {
+      let cur: HTMLElement | null = editor;
+      for (let depth = 0; depth < 6 && cur && cur !== document.body; depth += 1) {
+        if (hasComposerBoxFrame(cur)) {
+          const box = cur.closest<HTMLElement>(SELECTORS.composerBox) ?? cur;
+          return { composerBox: box, surfaceEl: cur };
+        }
+        cur = cur.parentElement;
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
   return null;
+}
+
+function isDynamicUpperSlotObstructing(el: HTMLElement | null, baselineHeight: number): boolean {
+  if (!el || !el.isConnected) return false;
+  const h = el.getBoundingClientRect().height;
+  const cls = typeof el.className === 'string' ? el.className : '';
+  // Native Antigravity collapsible approval / queue slot
+  if (cls.includes('hidden-if-empty')) {
+    return h > 4;
+  }
+  // Future-proof fallback: only duck when a sibling dynamically expands significantly above its initial baseline
+  if (h <= Math.max(24, baselineHeight + 20) || h > 420) {
+    return false;
+  }
+  try {
+    return Boolean(el.querySelector('button, [role="alert"], [role="status"]'));
+  } catch {
+    return false;
+  }
 }
 
 function clampBubbleLeft(x: number, trackW: number, pad = 56): number {
@@ -132,6 +229,7 @@ function buildStageDom(isZh: boolean): {
   const stageEl = document.createElement('div');
   stageEl.id = PET_STAGE_ID;
   stageEl.setAttribute('data-agt-i18n-ignore', 'true');
+  stageEl.setAttribute('data-anchored', 'false');
   stageEl.setAttribute('data-mood', 'idle');
   stageEl.setAttribute('data-glow', 'true');
   stageEl.setAttribute('data-interact', 'true');
@@ -222,7 +320,14 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let currentSurfaceEl: HTMLElement | null = null;
   let currentEditorEl: HTMLElement | null = null;
   let currentUpperSlotEl: HTMLElement | null = null;
+  let upperSlotBaselineH = 0;
   let currentCid: string | null = null;
+  let stageAnchored = false;
+  let surfaceInViewport = true;
+  let lastStageLeft = -999;
+  let lastStageTop = -999;
+  let lastStageW = -999;
+  let rectSyncRafId: number | null = null;
 
   let cachedAgentMgr: AgentStateManager | null = null;
   let subscribedProvider: AgentStateProvider | null = null;
@@ -231,7 +336,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let hostStore: HostReduxStore | null = null;
   let unsubStore: () => void = () => {};
 
-  let domObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let themeObserver: MutationObserver | null = null;
   let surfaceResizeObserver: ResizeObserver | null = null;
   let slotResizeObserver: ResizeObserver | null = null;
@@ -905,7 +1010,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const onVisibilityChange = () => {
     if (!activeRunning) return;
-    renderer?.setVisible(!document.hidden);
+    renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
     if (document.hidden) {
       if (awaySinceMs === 0) awaySinceMs = Date.now();
       stopActiveSkit();
@@ -914,6 +1019,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       workBanterTimer = clearTimer(workBanterTimer);
     } else {
       handleReturnFromAway();
+      scheduleRectSync();
       scheduleStateSync();
     }
   };
@@ -944,8 +1050,12 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const onWindowResize = () => {
     if (!activeRunning) return;
-    renderer?.syncTrackWidth();
-    layoutVisibleBubbles();
+    scheduleRectSync();
+  };
+
+  const onDocTransitionEnd = () => {
+    if (!activeRunning) return;
+    scheduleRectSync();
   };
 
   const scheduleBoundaryCheck = (nowMs: number, mood: PetMood) => {
@@ -1199,38 +1309,123 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (!activeRunning || stateTimer !== null) return;
     stateTimer = window.setTimeout(() => {
       stateTimer = null;
-      syncLiveState();
+      safeRun(syncLiveState);
     }, STATE_DEBOUNCE_MS);
+  };
+
+  const setStageAnchored = (anchored: boolean) => {
+    if (!stageRefs) return;
+    stageAnchored = anchored;
+    stageRefs.stageEl.setAttribute('data-anchored', anchored ? 'true' : 'false');
+    if (!anchored) {
+      stopActiveSkit();
+      stageRefs.capsuleEl.setAttribute('data-visible', 'false');
+      stageRefs.compactBtn.setAttribute('data-visible', 'false');
+      stageRefs.toastEl.setAttribute('data-visible', 'false');
+      renderer?.setVisible(false);
+    } else {
+      renderer?.setVisible(surfaceInViewport && !document.hidden);
+    }
+  };
+
+  const syncStageRect = () => {
+    if (isStale() || !activeRunning || !stageRefs || !renderer) return;
+    const el = currentSurfaceEl;
+    if (!el || !el.isConnected) {
+      if (stageAnchored) setStageAnchored(false);
+      return;
+    }
+
+    const r = el.getBoundingClientRect();
+    const viewH = window.innerHeight || 900;
+    const rightEdge = typeof r.right === 'number' ? r.right : r.left + r.width;
+    const valid =
+      r.width >= 120 &&
+      r.height >= 24 &&
+      r.top >= 32 &&
+      r.top <= viewH + 12 &&
+      rightEdge > 40;
+
+    if (!valid) {
+      if (stageAnchored) setStageAnchored(false);
+      return;
+    }
+
+    const inset = r.width >= 260 ? 18 : 8;
+    const nextLeft = Math.round(r.left + inset);
+    const nextTop = Math.round(r.top);
+    const nextW = Math.max(120, Math.round(r.width - inset * 2));
+
+    const moved =
+      Math.abs(nextLeft - lastStageLeft) > 0.5 ||
+      Math.abs(nextTop - lastStageTop) > 0.5 ||
+      Math.abs(nextW - lastStageW) > 0.5;
+
+    if (moved) {
+      lastStageLeft = nextLeft;
+      lastStageTop = nextTop;
+      lastStageW = nextW;
+      stageRefs.stageEl.style.left = `${nextLeft}px`;
+      stageRefs.stageEl.style.top = `${nextTop}px`;
+      stageRefs.stageEl.style.width = `${nextW}px`;
+      cachedTrackW = nextW;
+      renderer.syncTrackWidth(nextW);
+      layoutVisibleBubbles();
+    }
+
+    if (!stageAnchored) {
+      setStageAnchored(true);
+    }
+  };
+
+  const scheduleRectSync = () => {
+    if (!activeRunning || rectSyncRafId !== null) return;
+    rectSyncRafId = window.requestAnimationFrame(() => {
+      rectSyncRafId = null;
+      safeRun(syncStageRect);
+    });
   };
 
   const bindComposerSurface = (composerBox: HTMLElement | null, surfaceEl: HTMLElement) => {
     if (!stageRefs || !renderer) return;
 
-    const surfaceChanged = surfaceEl !== currentSurfaceEl || !stageRefs.stageEl.isConnected;
+    // Mount stage on document.body (zero DOM intrusion into React composer subtree; immune to overflow:hidden)
+    if (!stageRefs.stageEl.isConnected && document.body) {
+      document.body.appendChild(stageRefs.stageEl);
+    }
+
+    const surfaceChanged = surfaceEl !== currentSurfaceEl;
     currentComposerBox = composerBox;
 
     if (surfaceChanged) {
       currentSurfaceEl = surfaceEl;
-      surfaceEl.appendChild(stageRefs.stageEl);
+      surfaceInViewport = true;
+      lastStageLeft = -999;
+      lastStageTop = -999;
+      lastStageW = -999;
 
       surfaceResizeObserver?.disconnect();
       if (typeof ResizeObserver === 'function') {
         surfaceResizeObserver = new ResizeObserver(() => {
           if (!isStale() && activeRunning) {
-            renderer?.syncTrackWidth();
-            layoutVisibleBubbles();
+            scheduleRectSync();
           }
         });
         surfaceResizeObserver.observe(surfaceEl);
+        const convView = surfaceEl.closest<HTMLElement>(SELECTORS.conversationView);
+        if (convView && convView !== surfaceEl) surfaceResizeObserver.observe(convView);
+        if (document.body) surfaceResizeObserver.observe(document.body);
       }
 
-      // Watch native .hidden-if-empty upper slot above .surface-composer to duck gracefully
+      // Future-proof obstruction detection: native .hidden-if-empty slot or dynamic expansion above baseline
       slotResizeObserver?.disconnect();
       const prevSib = surfaceEl.previousElementSibling;
       currentUpperSlotEl = prevSib instanceof HTMLElement ? prevSib : null;
+      upperSlotBaselineH = currentUpperSlotEl
+        ? currentUpperSlotEl.getBoundingClientRect().height
+        : 0;
       const checkUpperSlot = () => {
-        const h = currentUpperSlotEl ? currentUpperSlotEl.getBoundingClientRect().height : 0;
-        const nextObs = h > 2;
+        const nextObs = isDynamicUpperSlotObstructing(currentUpperSlotEl, upperSlotBaselineH);
         if (nextObs !== obstructed) {
           obstructed = nextObs;
           renderer?.setObstructed(obstructed);
@@ -1239,6 +1434,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           }
           scheduleStateSync();
         }
+        scheduleRectSync();
       };
       if (currentUpperSlotEl && typeof ResizeObserver === 'function') {
         slotResizeObserver = new ResizeObserver(checkUpperSlot);
@@ -1252,17 +1448,19 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           (entries) => {
             const entry = entries[0];
             if (!entry) return;
-            renderer?.setVisible(entry.isIntersecting && !document.hidden);
+            surfaceInViewport = entry.isIntersecting;
+            renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
+            if (surfaceInViewport) scheduleRectSync();
           },
           { threshold: 0.01 }
         );
         intersectionObserver.observe(surfaceEl);
       }
-
-      renderer.syncTrackWidth();
     }
 
-    const editor = findComposerEditor(composerBox);
+    syncStageRect();
+
+    const editor = findComposerEditor(composerBox ?? surfaceEl);
     if (editor !== currentEditorEl) {
       detachEditorListeners();
       if (editor) {
@@ -1278,9 +1476,17 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const ensureMounted = () => {
     if (isStale() || !activeRunning) return;
-    const found = findActiveComposerSurface();
-    if (!found) return;
-    bindComposerSurface(found.composerBox, found.surfaceEl);
+    safeRun(() => {
+      const found = findActiveComposerSurface();
+      if (!found) {
+        currentSurfaceEl = null;
+        currentComposerBox = null;
+        detachEditorListeners();
+        setStageAnchored(false);
+        return;
+      }
+      bindComposerSurface(found.composerBox, found.surfaceEl);
+    });
   };
 
   const scheduleDiscover = () => {
@@ -1629,6 +1835,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     document.addEventListener('keydown', onDocKeydown);
     document.addEventListener('copy', onDocCopy);
     document.addEventListener('wheel', onDocWheel, { passive: true });
+    document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('dragover', onWindowDragOver);
@@ -1640,14 +1847,20 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     scheduleBreakCareCheck();
 
     if (typeof MutationObserver === 'function') {
-      domObserver = new MutationObserver(() => {
-        if (isStale() || !activeRunning) return;
-        if (!currentSurfaceEl || !currentSurfaceEl.isConnected || !stageRefs?.stageEl.isConnected) {
-          scheduleDiscover();
-        }
-      });
       if (document.body) {
-        domObserver.observe(document.body, { childList: true, subtree: true });
+        unsubBodyDom = subscribeBodyChildList(() => {
+          if (isStale() || !activeRunning) return;
+          if (
+            !currentSurfaceEl ||
+            !currentSurfaceEl.isConnected ||
+            !stageRefs?.stageEl.isConnected ||
+            !stageAnchored
+          ) {
+            scheduleDiscover();
+          } else {
+            scheduleRectSync();
+          }
+        });
       }
 
       themeObserver = new MutationObserver(() => {
@@ -1693,11 +1906,19 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     fileDragResetTimer = clearTimer(fileDragResetTimer);
     breakCareTimer = clearTimer(breakCareTimer);
     foodMissTimer = clearTimer(foodMissTimer);
+    if (rectSyncRafId !== null) {
+      window.cancelAnimationFrame(rectSyncRafId);
+      rectSyncRafId = null;
+    }
     fileDragActive = false;
+    stageAnchored = false;
+    lastStageLeft = -999;
+    lastStageTop = -999;
+    lastStageW = -999;
     hideAllBubbles();
 
-    domObserver?.disconnect();
-    domObserver = null;
+    unsubBodyDom?.();
+    unsubBodyDom = null;
     themeObserver?.disconnect();
     themeObserver = null;
     surfaceResizeObserver?.disconnect();
@@ -1722,6 +1943,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     document.removeEventListener('keydown', onDocKeydown);
     document.removeEventListener('copy', onDocCopy);
     document.removeEventListener('wheel', onDocWheel);
+    document.removeEventListener('transitionend', onDocTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('dragover', onWindowDragOver);

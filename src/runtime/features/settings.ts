@@ -1,3 +1,4 @@
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import {
   normalizeConfig,
   UPDATE_CHECK_INTERVALS,
@@ -59,11 +60,13 @@ import {
 } from '../../shared/wallpaper.ts';
 import {
   callDaemon,
+  emitLocalPerfReliefOptions,
   emitLocalUpdateStatus,
   emitLocalWallpaperState,
   getLatestUpdateStatus,
   getLatestWallpaperState,
   isDaemonRpcAvailable,
+  subscribePerfReliefOptions,
   subscribeUpdateStatus,
   subscribeWallpaperState,
 } from '../host/rpc.ts';
@@ -433,7 +436,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const navButtons = new Map<SettingsSectionId, HTMLButtonElement>();
   const navLabels = new Map<SettingsSectionId, HTMLElement>();
   let paneEl: HTMLDivElement | null = null;
-  let bodyObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let sidebarObserver: MutationObserver | null = null;
   let searchResultsObserver: MutationObserver | null = null;
   let sidebarClickHandler: ((e: MouseEvent) => void) | null = null;
@@ -1104,11 +1107,30 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.perf.enabled,
           disabled: controlsDisabled,
         }) +
+        `</div>` +
+        `</section>` +
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsHostPerf)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'perf.skipOffscreenMessages',
+          label: s.perfOffscreenLabel,
+          desc: s.perfOffscreenDesc,
+          checked: cfg.perf.skipOffscreenMessages,
+          disabled: controlsDisabled,
+        }) +
         renderSwitchRowHtml({
           key: 'perf.reduceVisualEffects',
           label: s.perfReliefLabel,
           desc: s.perfReliefDesc,
           checked: cfg.perf.reduceVisualEffects,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'perf.idleAutoGc',
+          label: s.perfIdleAutoGcLabel,
+          desc: s.perfIdleAutoGcDesc,
+          checked: cfg.perf.idleAutoGc,
           disabled: controlsDisabled,
         }) +
         `</div>` +
@@ -1877,7 +1899,30 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       case 'perf.reduceVisualEffects':
         cfg.perf.reduceVisualEffects = !cfg.perf.reduceVisualEffects;
+        emitLocalPerfReliefOptions({
+          reduceVisualEffects: cfg.perf.reduceVisualEffects,
+          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
+          idleAutoGc: cfg.perf.idleAutoGc,
+        });
         void submitConfigPatch({ perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } });
+        return;
+      case 'perf.skipOffscreenMessages':
+        cfg.perf.skipOffscreenMessages = !cfg.perf.skipOffscreenMessages;
+        emitLocalPerfReliefOptions({
+          reduceVisualEffects: cfg.perf.reduceVisualEffects,
+          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
+          idleAutoGc: cfg.perf.idleAutoGc,
+        });
+        void submitConfigPatch({ perf: { skipOffscreenMessages: cfg.perf.skipOffscreenMessages } });
+        return;
+      case 'perf.idleAutoGc':
+        cfg.perf.idleAutoGc = !cfg.perf.idleAutoGc;
+        emitLocalPerfReliefOptions({
+          reduceVisualEffects: cfg.perf.reduceVisualEffects,
+          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
+          idleAutoGc: cfg.perf.idleAutoGc,
+        });
+        void submitConfigPatch({ perf: { idleAutoGc: cfg.perf.idleAutoGc } });
         return;
       case 'sidebar.overviewStats':
         cfg.sidebar.overviewStats = !cfg.sidebar.overviewStats;
@@ -2709,6 +2754,19 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         }
       });
 
+  const unsubscribePerfRelief = subscribePerfReliefOptions((nextPerf) => {
+    if (isStale()) return;
+    state.config.perf = {
+      ...state.config.perf,
+      reduceVisualEffects: Boolean(nextPerf.reduceVisualEffects),
+      skipOffscreenMessages: Boolean(nextPerf.skipOffscreenMessages),
+      idleAutoGc: Boolean(nextPerf.idleAutoGc),
+    };
+    if (activeSection === 'panels') {
+      renderPane();
+    }
+  });
+
   const onWindowPointerRelease = () => {
     isDraggingWallpaperSlider = false;
   };
@@ -2747,7 +2805,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
   if (document.body) {
     checkAndSyncModal();
-    bodyObserver = new MutationObserver((mutations) => {
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale() || isSyncingSidebar) return;
       // Fast-path: while modal is open and still connected, ignore all chat/streaming DOM churn.
       if (currentSidebar) {
@@ -2767,7 +2825,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         }
       }
     });
-    bodyObserver.observe(document.body, { childList: true, subtree: true });
   }
 
   return () => {
@@ -2776,6 +2833,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     disposed = true;
     unsubscribeUpdate();
     unsubscribeWallpaper();
+    unsubscribePerfRelief();
     clearSavedPillTimer();
     if (wallpaperSliderTimer !== null) {
       clearTimeout(wallpaperSliderTimer);
@@ -2806,9 +2864,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
       syncRafId = null;
     }
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     detachFromModal();
   };

@@ -6,7 +6,7 @@ import { mountHomePanel } from './features/home.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
 import { mountUsageMonitor, type MonitorHandle } from './features/monitor.ts';
-import { mountAppPerf, mountPerfRelief, type AppPerfHandle } from './features/perf.ts';
+import { mountAppPerf, mountPerfAccelerators, type AppPerfHandle } from './features/perf.ts';
 import { mountOverviewMenu } from './features/overview-menu.ts';
 import { mountPet } from './features/pet.ts';
 import { mountOverviewProgress } from './features/progress.ts';
@@ -89,7 +89,12 @@ function main(): void {
         config: config.wallpaper,
         media: initialWallpaperMedia,
       },
-      boot.rpcAvailable
+      boot.rpcAvailable,
+      {
+        reduceVisualEffects: config.perf.reduceVisualEffects,
+        skipOffscreenMessages: config.perf.skipOffscreenMessages,
+        idleAutoGc: config.perf.idleAutoGc,
+      }
     )
   );
   if (rpcDispose) cleanups.push(rpcDispose);
@@ -137,8 +142,14 @@ function main(): void {
   }
   const maskDispose = safeMount(() => mountProjectMask(config.sidebar.maskProjectNames));
   if (maskDispose) cleanups.push(maskDispose);
-  const perfReliefDispose = safeMount(() => mountPerfRelief(config.perf.reduceVisualEffects));
-  if (perfReliefDispose) cleanups.push(perfReliefDispose);
+  const perfAcceleratorsDispose = safeMount(() =>
+    mountPerfAccelerators({
+      reduceVisualEffects: config.perf.reduceVisualEffects,
+      skipOffscreenMessages: config.perf.skipOffscreenMessages,
+      idleAutoGc: config.perf.idleAutoGc,
+    })
+  );
+  if (perfAcceleratorsDispose) cleanups.push(perfAcceleratorsDispose);
 
   let sidebarHandle: SidebarHandle | null = null;
   if (config.sidebar.enabled) {

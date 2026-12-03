@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../shared/config.ts';
+import type { PerfReliefOptions, ThemeConfig } from '../../shared/config.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import { APP_META } from '../../shared/meta.ts';
 import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
@@ -15,6 +15,9 @@ import {
   formatPerfMs,
   formatPerfUptime,
   getPerfStrings,
+  PERF_AUTO_GC_COOLDOWN_MS,
+  PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
+  PERF_AUTO_GC_IDLE_MS,
   PERF_INTERACTION_THRESHOLD_MS,
   PERF_LOAF_THRESHOLD_MS,
   PERF_MAX_EVENTS,
@@ -22,6 +25,7 @@ import {
   PERF_POLL_INTERVAL_MS,
   PERF_SEVERE_BLOCKING_MS,
   PERF_SEVERE_INTERACTION_MS,
+  shouldTriggerIdleAutoGc,
   type PerfAttribution,
   type PerfBackendSnapshot,
   type PerfEventFilter,
@@ -33,7 +37,13 @@ import {
   type PerfStrings,
   type PerfTrendMode,
 } from '../../shared/perf.ts';
-import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import {
+  callDaemon,
+  emitLocalPerfReliefOptions,
+  isDaemonRpcAvailable,
+  subscribePerfReliefOptions,
+} from '../host/rpc.ts';
 import { MONITOR_NAV_BTN_ID } from './monitor.ts';
 
 export const PERF_NAV_BTN_ID = 'agt-perf-nav-btn';
@@ -41,10 +51,46 @@ export const PERF_PANE_ID = 'agt-perf-pane';
 export const PERF_ACTIVE_ATTR = 'data-agt-perf-active';
 export const PERF_NAV_ACTIVE_ATTR = 'data-agt-perf-nav-active';
 export const PERF_RELIEF_ATTR = 'data-agt-perf-relief';
+export const PERF_OFFSCREEN_ATTR = 'data-agt-perf-offscreen';
+
+const AUTO_GC_STORAGE_KEY = 'agt:perf-last-auto-gc:v1';
+const AUTO_GC_CHECK_INTERVAL_MS = 60_000;
+
+function readCrossTabAutoGcTs(): number {
+  try {
+    const raw = Storage.prototype.getItem.call(localStorage, AUTO_GC_STORAGE_KEY);
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCrossTabAutoGcTs(ts: number): void {
+  try {
+    Storage.prototype.setItem.call(localStorage, AUTO_GC_STORAGE_KEY, String(ts));
+  } catch {
+    // Ignore restricted storage errors.
+  }
+}
+
+function applyPerfRootAttrs(options: PerfReliefOptions): void {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root) return;
+  if (options.reduceVisualEffects) {
+    root.setAttribute(PERF_RELIEF_ATTR, 'true');
+  } else {
+    root.removeAttribute(PERF_RELIEF_ATTR);
+  }
+  if (options.skipOffscreenMessages) {
+    root.setAttribute(PERF_OFFSCREEN_ATTR, 'true');
+  } else {
+    root.removeAttribute(PERF_OFFSCREEN_ATTR);
+  }
+}
 
 /**
- * Synchronizes the root attribute enabling optional lightweight visual relief (no backdrop blur,
- * calmer decorative animations, and reduced pet motion).
+ * Synchronizes the root attribute disabling large-surface backdrop-blur layers (preserves GPU animations).
  */
 export function mountPerfRelief(enabled: boolean): () => void {
   const root = document.documentElement;
@@ -56,6 +102,122 @@ export function mountPerfRelief(enabled: boolean): () => void {
   }
   return () => {
     root.removeAttribute(PERF_RELIEF_ATTR);
+  };
+}
+
+/**
+ * Mounts all optional host performance accelerators (large-blur removal, offscreen message skipping,
+ * and idle auto-GC) with zero-reload live synchronization across windows.
+ */
+export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
+  let disposed = false;
+  let current: PerfReliefOptions = {
+    reduceVisualEffects: Boolean(initial.reduceVisualEffects),
+    skipOffscreenMessages: Boolean(initial.skipOffscreenMessages),
+    idleAutoGc: Boolean(initial.idleAutoGc),
+  };
+
+  let lastUserActivityMs = Date.now();
+  let lastLocalAutoGcMs = 0;
+  let gcInFlight = false;
+  let idleTimer: number | null = null;
+  let activityListenersAttached = false;
+
+  const onUserActivity = () => {
+    lastUserActivityMs = Date.now();
+  };
+
+  const stopIdleGcWatcher = () => {
+    if (idleTimer !== null) {
+      window.clearInterval(idleTimer);
+      idleTimer = null;
+    }
+    if (activityListenersAttached) {
+      activityListenersAttached = false;
+      try {
+        document.removeEventListener('pointerdown', onUserActivity, true);
+        document.removeEventListener('keydown', onUserActivity, true);
+      } catch {
+        // Ignore teardown failures in mocked environments.
+      }
+    }
+  };
+
+  const runIdleGcCheck = () => {
+    if (disposed || gcInFlight || !current.idleAutoGc) return;
+    const nowMs = Date.now();
+    const heap = readLocalJsHeap();
+    const lastAutoGcMs = Math.max(lastLocalAutoGcMs, readCrossTabAutoGcTs());
+    if (
+      !shouldTriggerIdleAutoGc({
+        enabled: current.idleAutoGc,
+        rpcAvailable: isDaemonRpcAvailable(),
+        nowMs,
+        lastUserActivityMs,
+        lastAutoGcMs,
+        usedJsHeapBytes: heap?.usedBytes ?? null,
+        activeHostSessions: countActiveHostSessions(),
+        idleMs: PERF_AUTO_GC_IDLE_MS,
+        heapThresholdBytes: PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
+        cooldownMs: PERF_AUTO_GC_COOLDOWN_MS,
+      })
+    ) {
+      return;
+    }
+    gcInFlight = true;
+    lastLocalAutoGcMs = nowMs;
+    writeCrossTabAutoGcTs(nowMs);
+    void callDaemon('perf.gc', undefined, 8_000)
+      .catch(() => {})
+      .finally(() => {
+        gcInFlight = false;
+      });
+  };
+
+  const syncIdleGcWatcher = () => {
+    if (disposed || !current.idleAutoGc) {
+      stopIdleGcWatcher();
+      return;
+    }
+    if (!activityListenersAttached && typeof document !== 'undefined') {
+      activityListenersAttached = true;
+      lastUserActivityMs = Date.now();
+      try {
+        document.addEventListener('pointerdown', onUserActivity, { capture: true, passive: true });
+        document.addEventListener('keydown', onUserActivity, { capture: true, passive: true });
+      } catch {
+        // Ignore in mocked test environments.
+      }
+    }
+    if (idleTimer === null && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
+      idleTimer = window.setInterval(runIdleGcCheck, AUTO_GC_CHECK_INTERVAL_MS);
+    }
+  };
+
+  const applyOptions = (next: PerfReliefOptions) => {
+    if (disposed) return;
+    current = {
+      reduceVisualEffects: Boolean(next.reduceVisualEffects),
+      skipOffscreenMessages: Boolean(next.skipOffscreenMessages),
+      idleAutoGc: Boolean(next.idleAutoGc),
+    };
+    applyPerfRootAttrs(current);
+    syncIdleGcWatcher();
+  };
+
+  applyOptions(current);
+  const unsub = subscribePerfReliefOptions((next) => {
+    applyOptions(next);
+  });
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    unsub();
+    stopIdleGcWatcher();
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    root?.removeAttribute(PERF_RELIEF_ATTR);
+    root?.removeAttribute(PERF_OFFSCREEN_ATTR);
   };
 }
 
@@ -89,6 +251,7 @@ const SIDEBAR_ROOT_SELECTOR = '[role="navigation"]';
 const CONVERSATION_ROW_SELECTOR = '[data-testid="conversation-row-sidebar"]';
 const OBSERVER_DEBOUNCE_MS = 160;
 const RPC_TIMEOUT_MS = 6_000;
+const MANUAL_SPIN_MIN_MS = 560;
 
 const PASSIVE_POINTER_EVENTS = new Set([
   'pointerover',
@@ -404,7 +567,12 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let disposed = false;
   let isOpen = false;
   let isPaused = false;
-  let liteModeEnabled = Boolean(config.perf.reduceVisualEffects);
+  let perfOpts: PerfReliefOptions = {
+    reduceVisualEffects: Boolean(config.perf.reduceVisualEffects),
+    skipOffscreenMessages: Boolean(config.perf.skipOffscreenMessages),
+    idleAutoGc: Boolean(config.perf.idleAutoGc),
+  };
+  let liteModeEnabled = perfOpts.reduceVisualEffects;
   let gcRunning = false;
   let reloadArmed = false;
   let isTableHovered = false;
@@ -428,7 +596,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let activeBodyHost: HTMLElement | null = null;
   let activeSidebarHost: HTMLElement | null = null;
 
-  let domObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let domObserverTimer: number | null = null;
   let pollTimer: number | null = null;
   let copyResetTimer: number | null = null;
@@ -436,6 +604,10 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let reloadResetTimer: number | null = null;
   let sampleInFlight = false;
   let sampleSeq = 0;
+  let manualSpinActive = false;
+  let manualSpinStartedAt = 0;
+  let manualSpinTimer: number | null = null;
+  let manualSpinSeq = 0;
   let loafObserver: PerformanceObserver | null = null;
   let eventObserver: PerformanceObserver | null = null;
 
@@ -659,12 +831,56 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     }
   };
 
-  const runSampleOnce = async (): Promise<void> => {
-    if (isStale() || !isOpen || sampleInFlight) return;
+  const clearManualSpin = (): void => {
+    manualSpinSeq += 1;
+    manualSpinActive = false;
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+      manualSpinTimer = null;
+    }
+    paneEl?.querySelector<Element>('[data-perf-action="refresh"] svg')?.classList.remove('agt-perf-spin');
+  };
+
+  const startManualSpin = (): number => {
+    const seq = ++manualSpinSeq;
+    manualSpinActive = true;
+    manualSpinStartedAt = Date.now();
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+      manualSpinTimer = null;
+    }
+    paneEl?.querySelector<Element>('[data-perf-action="refresh"] svg')?.classList.add('agt-perf-spin');
+    return seq;
+  };
+
+  const stopManualSpin = (seq?: number): void => {
+    if (!manualSpinActive) return;
+    if (seq !== undefined && seq !== manualSpinSeq) return;
+    const targetSeq = manualSpinSeq;
+    const remaining = MANUAL_SPIN_MIN_MS - (Date.now() - manualSpinStartedAt);
+    if (remaining <= 0) {
+      clearManualSpin();
+      return;
+    }
+    if (manualSpinTimer !== null) {
+      window.clearTimeout(manualSpinTimer);
+    }
+    manualSpinTimer = window.setTimeout(() => {
+      manualSpinTimer = null;
+      if (isStale() || targetSeq !== manualSpinSeq) return;
+      clearManualSpin();
+    }, remaining);
+  };
+
+  const runSampleOnce = async (manual = false): Promise<void> => {
+    if (isStale() || !isOpen) return;
+    if (sampleInFlight) {
+      if (manual) startManualSpin();
+      return;
+    }
     sampleInFlight = true;
     const mySeq = ++sampleSeq;
-    const refreshIcon = paneEl?.querySelector<HTMLElement>('[data-perf-action="refresh"] svg');
-    refreshIcon?.classList.add('agt-perf-spin');
+    const spinSeq = manual ? startManualSpin() : null;
 
     try {
       latestVisibleDomNodes = readVisibleDomNodeCount();
@@ -718,7 +934,11 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       }
     } finally {
       sampleInFlight = false;
-      refreshIcon?.classList.remove('agt-perf-spin');
+      if (spinSeq !== null) {
+        stopManualSpin(spinSeq);
+      } else if (manualSpinActive) {
+        stopManualSpin();
+      }
     }
   };
 
@@ -880,11 +1100,42 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
 
     const hintEl = getEl('hint-banner');
     if (hintEl) {
+      const highVisibleDom = latestVisibleDomNodes >= 8_000;
+      const highHeapForAutoGc =
+        jsHeapBytes !== null && jsHeapBytes >= PERF_AUTO_GC_HEAP_THRESHOLD_BYTES;
+      const suggestOffscreen =
+        !perfOpts.skipOffscreenMessages &&
+        (highVisibleDom || peakReflow >= 12 || (domNodes !== null && domNodes >= 25_000));
+      const suggestAutoGc = !perfOpts.idleAutoGc && highHeapForAutoGc;
+
+      let hintText: string | null = null;
+      let ctaAction: 'enable-offscreen' | 'enable-idle-gc' | null = null;
+      let ctaLabel = '';
+
       if (health.hints.length > 0) {
+        hintText = health.hints[0];
+        if (suggestOffscreen) {
+          ctaAction = 'enable-offscreen';
+          ctaLabel = strings.hintEnableOffscreenCta;
+        } else if (suggestAutoGc) {
+          ctaAction = 'enable-idle-gc';
+          ctaLabel = strings.hintEnableAutoGcCta;
+        }
+      } else if (highVisibleDom && !perfOpts.skipOffscreenMessages) {
+        hintText = strings.hintOffscreenDom(latestVisibleDomNodes);
+        ctaAction = 'enable-offscreen';
+        ctaLabel = strings.hintEnableOffscreenCta;
+      }
+
+      if (hintText) {
         hintEl.hidden = false;
+        const ctaHtml = ctaAction
+          ? `<button type="button" class="agt-perf-hint-cta" data-perf-action="${ctaAction}">${escapeHtml(ctaLabel)}</button>`
+          : '';
         hintEl.innerHTML =
           `<span class="agt-perf-chip-warn">${escapeHtml(strings.hintBannerTag)}</span>` +
-          `<span class="agt-perf-hint-text">${escapeHtml(health.hints[0])}</span>`;
+          `<span class="agt-perf-hint-text" title="${escapeHtml(hintText)}">${escapeHtml(hintText)}</span>` +
+          ctaHtml;
       } else if (lastRpcError || !isDaemonRpcAvailable()) {
         hintEl.hidden = false;
         hintEl.innerHTML =
@@ -1310,7 +1561,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
         if (action === 'close') {
           closePerf();
         } else if (action === 'refresh') {
-          void runSampleOnce();
+          void runSampleOnce(true);
         } else if (action === 'toggle-pause') {
           isPaused = !isPaused;
           if (isPaused) {
@@ -1329,16 +1580,39 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           closeDrawer();
           renderAll();
         } else if (action === 'toggle-lite') {
-          liteModeEnabled = !liteModeEnabled;
-          const root = document.documentElement;
-          if (liteModeEnabled) root?.setAttribute(PERF_RELIEF_ATTR, 'true');
-          else root?.removeAttribute(PERF_RELIEF_ATTR);
+          perfOpts = { ...perfOpts, reduceVisualEffects: !perfOpts.reduceVisualEffects };
+          liteModeEnabled = perfOpts.reduceVisualEffects;
+          applyPerfRootAttrs(perfOpts);
+          emitLocalPerfReliefOptions(perfOpts);
           const liteBtn = getEl<HTMLButtonElement>('lite-btn');
           liteBtn?.setAttribute('data-active', String(liteModeEnabled));
           if (isDaemonRpcAvailable()) {
             void callDaemon('config.update', {
               perf: { reduceVisualEffects: liteModeEnabled },
             }).catch(() => {});
+          }
+        } else if (action === 'enable-offscreen') {
+          if (!perfOpts.skipOffscreenMessages) {
+            perfOpts = { ...perfOpts, skipOffscreenMessages: true };
+            applyPerfRootAttrs(perfOpts);
+            emitLocalPerfReliefOptions(perfOpts);
+            renderHeaderAndKpis();
+            if (isDaemonRpcAvailable()) {
+              void callDaemon('config.update', {
+                perf: { skipOffscreenMessages: true },
+              }).catch(() => {});
+            }
+          }
+        } else if (action === 'enable-idle-gc') {
+          if (!perfOpts.idleAutoGc) {
+            perfOpts = { ...perfOpts, idleAutoGc: true };
+            emitLocalPerfReliefOptions(perfOpts);
+            renderHeaderAndKpis();
+            if (isDaemonRpcAvailable()) {
+              void callDaemon('config.update', {
+                perf: { idleAutoGc: true },
+              }).catch(() => {});
+            }
           }
         } else if (action === 'run-gc') {
           if (gcRunning) return;
@@ -1674,6 +1948,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (!isOpen && !activeBodyHost && !activeSidebarHost) return;
     isOpen = false;
     sampleSeq += 1;
+    clearManualSpin();
     stopBackendSampling();
     closeDrawer();
     if (paneEl) {
@@ -1739,7 +2014,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   ensureNavButton();
 
   if (typeof MutationObserver === 'function' && document.body) {
-    domObserver = new MutationObserver((mutations) => {
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale()) return;
       if (navBtn && navBtn.isConnected) return;
       for (const m of mutations) {
@@ -1750,8 +2025,22 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
         }
       }
     });
-    domObserver.observe(document.body, { childList: true, subtree: true });
   }
+
+  const unsubPerfOpts = subscribePerfReliefOptions((next) => {
+    if (isStale()) return;
+    perfOpts = {
+      reduceVisualEffects: Boolean(next.reduceVisualEffects),
+      skipOffscreenMessages: Boolean(next.skipOffscreenMessages),
+      idleAutoGc: Boolean(next.idleAutoGc),
+    };
+    liteModeEnabled = perfOpts.reduceVisualEffects;
+    const liteBtn = getEl<HTMLButtonElement>('lite-btn');
+    liteBtn?.setAttribute('data-active', String(liteModeEnabled));
+    if (isOpen) {
+      renderHeaderAndKpis();
+    }
+  });
 
   document.addEventListener('click', onDocumentClickCapture, true);
   document.addEventListener('keydown', onDocumentKeyDown, true);
@@ -1763,6 +2052,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (disposed) return;
     disposed = true;
     closePerf();
+    clearManualSpin();
     if (domObserverTimer !== null) {
       window.clearTimeout(domObserverTimer);
       domObserverTimer = null;
@@ -1783,8 +2073,9 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     loafObserver = null;
     eventObserver?.disconnect();
     eventObserver = null;
-    domObserver?.disconnect();
-    domObserver = null;
+    unsubPerfOpts();
+    unsubBodyDom?.();
+    unsubBodyDom = null;
     document.removeEventListener('click', onDocumentClickCapture, true);
     document.removeEventListener('keydown', onDocumentKeyDown, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);

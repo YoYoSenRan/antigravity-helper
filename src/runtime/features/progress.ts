@@ -31,6 +31,7 @@ import {
   type AgentStateProvider,
   type HostReduxStore,
 } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { BASE_ZH_CN_DICT } from './i18n.ts';
 
 export const OVERVIEW_PROGRESS_ID = 'agt-overview-progress';
@@ -779,7 +780,7 @@ export function mountOverviewProgress(
   let currentProvider: AgentStateProvider | null = null;
   let unsubProvider: (() => void) | null = null;
 
-  let bodyObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let scrollObserver: MutationObserver | null = null;
   let discoverTimer: number | null = null;
   let tickTimer: number | null = null;
@@ -853,7 +854,6 @@ export function mountOverviewProgress(
       try {
         popoverDom.root.remove();
       } finally {
-        bodyObserver?.takeRecords();
         isSyncingDom = false;
       }
     }
@@ -915,7 +915,6 @@ export function mountOverviewProgress(
       try {
         document.body.appendChild(popoverDom.root);
       } finally {
-        bodyObserver?.takeRecords();
         isSyncingDom = false;
       }
     }
@@ -1162,7 +1161,6 @@ export function mountOverviewProgress(
       dom.root.remove();
     } finally {
       scrollObserver?.takeRecords();
-      bodyObserver?.takeRecords();
       isSyncingDom = false;
     }
   };
@@ -1175,7 +1173,6 @@ export function mountOverviewProgress(
       placeOverviewSection(container, dom.root, 'progress');
     } finally {
       scrollObserver?.takeRecords();
-      bodyObserver?.takeRecords();
       isSyncingDom = false;
     }
   };
@@ -1564,7 +1561,6 @@ export function mountOverviewProgress(
       }
     } finally {
       scrollObserver?.takeRecords();
-      bodyObserver?.takeRecords();
       isSyncingDom = false;
     }
 
@@ -1880,23 +1876,38 @@ export function mountOverviewProgress(
   };
 
   const startBodyObserver = () => {
-    if (!document.body || bodyObserver) return;
-    bodyObserver = new MutationObserver((mutations) => {
+    if (!document.body || unsubBodyDom) return;
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale() || isSyncingDom || !enabled || document.hidden) return;
       let relevant = false;
       for (let i = 0; i < mutations.length; i += 1) {
-        const t = mutations[i]?.target;
+        const m = mutations[i];
+        const t = m?.target;
         if (!(t instanceof Element)) {
           relevant = true;
           break;
         }
         if (
           t.closest(
-            `#${OVERVIEW_PROGRESS_ID}, #${OVERVIEW_PROGRESS_POPOVER_ID}, [data-testid="agent-response"], [data-testid="conversation-list-sidebar"]`
+            `#${OVERVIEW_PROGRESS_ID}, #${OVERVIEW_PROGRESS_POPOVER_ID}, [data-testid="conversation-list-sidebar"]`
           )
         ) {
           continue;
         }
+        let onlySelf = m.addedNodes.length + m.removedNodes.length > 0;
+        for (let j = 0; onlySelf && j < m.addedNodes.length; j += 1) {
+          const n = m.addedNodes[j];
+          if (!(n instanceof Element) || (n.id !== OVERVIEW_PROGRESS_ID && n.id !== OVERVIEW_PROGRESS_POPOVER_ID)) {
+            onlySelf = false;
+          }
+        }
+        for (let j = 0; onlySelf && j < m.removedNodes.length; j += 1) {
+          const n = m.removedNodes[j];
+          if (!(n instanceof Element) || (n.id !== OVERVIEW_PROGRESS_ID && n.id !== OVERVIEW_PROGRESS_POPOVER_ID)) {
+            onlySelf = false;
+          }
+        }
+        if (onlySelf) continue;
         relevant = true;
         break;
       }
@@ -1914,7 +1925,6 @@ export function mountOverviewProgress(
         }
       }, 180);
     });
-    bodyObserver.observe(document.body, { childList: true, subtree: true });
   };
 
   const stopActiveRuntime = (removeDom: boolean) => {
@@ -1924,9 +1934,9 @@ export function mountOverviewProgress(
     clearBodyObsTimer();
     cancelRaf();
     disconnectScrollObserver();
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     detachProvider();
     if (unsubscribeStore) {

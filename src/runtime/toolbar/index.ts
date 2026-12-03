@@ -29,6 +29,7 @@ import {
   type AgentStateProvider,
   type CommandsService,
 } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { executeQuickAction } from '../host/executor.ts';
 import {
   callDaemon,
@@ -895,7 +896,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }
   };
 
-  const observer = new MutationObserver(() => {
+  let unsubBodyDom: (() => void) | null = null;
+  const onBodyDomMutate = () => {
     if (isStaleGeneration()) {
       dispose();
       return;
@@ -905,7 +907,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       obsTimer = null;
       checkDomAndModel();
     }, 250);
-  });
+  };
 
   const onWake = () => {
     if (isStaleGeneration()) {
@@ -1019,7 +1021,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     unsubscribeUpdate();
     poller?.dispose();
     detachContextProvider();
-    observer.disconnect();
+    unsubBodyDom?.();
+    unsubBodyDom = null;
     composerResizeObserver?.disconnect();
     composerResizeObserver = null;
     hover.clearAll();
@@ -1054,7 +1057,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   try {
     if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
+      unsubBodyDom = subscribeBodyChildList(onBodyDomMutate);
     }
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);

@@ -2,6 +2,7 @@ import { matchSlashOptionText, type QuickActionDef } from '../../shared/actions.
 import type { UiLocale } from '../../shared/i18n.ts';
 import {
   findCommandsService,
+  findComposerDirectSlashSubmitter,
   findComposerEditor,
   findDomTarget,
   findSendButton,
@@ -332,6 +333,37 @@ async function submitComposer(composerBox: HTMLElement, editor: HTMLElement): Pr
   return Boolean(submitted);
 }
 
+export const SILENT_SLASH_ROOT_ATTR = 'data-agt-silent-slash';
+export const SILENT_SLASH_COMPOSER_ATTR = 'data-agt-silent-composer';
+
+let silentSlashDepth = 0;
+
+function beginSilentSlashExecution(
+  composerBox: HTMLElement,
+  mode: 'send' | 'prefill'
+): () => void {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  silentSlashDepth += 1;
+  const prevComposerAttr = composerBox.getAttribute(SILENT_SLASH_COMPOSER_ATTR);
+  root?.setAttribute(SILENT_SLASH_ROOT_ATTR, mode);
+  composerBox.setAttribute(SILENT_SLASH_COMPOSER_ATTR, mode);
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    silentSlashDepth = Math.max(0, silentSlashDepth - 1);
+    if (silentSlashDepth === 0) {
+      root?.removeAttribute(SILENT_SLASH_ROOT_ATTR);
+    }
+    if (prevComposerAttr === null) {
+      composerBox.removeAttribute(SILENT_SLASH_COMPOSER_ATTR);
+    } else {
+      composerBox.setAttribute(SILENT_SLASH_COMPOSER_ATTR, prevComposerAttr);
+    }
+  };
+}
+
 async function runSlashCommandAction(
   composerBox: HTMLElement | null,
   command: string,
@@ -355,53 +387,75 @@ async function runSlashCommandAction(
     return { ok: false, reason: err.hasDraft };
   }
 
-  editor.focus({ preventScroll: true });
-  await nextFrame();
-
-  const text = `/${command}`;
-  if (!(await insertTextIntoEditor(editor, text))) {
-    return { ok: false, reason: err.writeCommandFailed };
+  // Primary zero-flash path: invoke AgentInputBox.handleSubmit directly without touching editor DOM.
+  if (mode === 'send') {
+    const direct = findComposerDirectSlashSubmitter(composerBox, command, editor);
+    if (direct) {
+      try {
+        await direct.submit();
+        return { ok: true };
+      } catch {
+        // Avoid double-submitting if the host already began running or compacting.
+        if (isComposerRunning(composerBox) || isComposerCompacting(composerBox)) {
+          return { ok: true };
+        }
+      }
+    }
   }
 
-  // Wait for ARIA combobox menu so Antigravity converts /<command> into its native command chip.
-  const menuState = await waitFor(() => {
-    const options = collectVisibleSlashOptions(editor);
-    return options.length > 0 ? { opened: true, options } : null;
-  }, 460, 24);
-
-  if (menuState && menuState.options.length > 0) {
-    const matched = menuState.options.find((opt) =>
-      matchSlashOptionText(opt.innerText || opt.textContent || '', command)
-    );
-    if (!matched) {
-      await clearInsertedText(editor);
-      return { ok: false, reason: err.commandNotFound(command) };
-    }
-
-    const selected = await selectSlashOption(editor, matched);
-    if (!selected) {
-      await clearInsertedText(editor);
-      return { ok: false, reason: err.commandSelectFailed(command) };
-    }
+  const endSilent = beginSilentSlashExecution(composerBox, mode);
+  try {
+    editor.focus({ preventScroll: true });
     await nextFrame();
-  } else if (mode === 'prefill') {
-    // Plain-text fallback when a host version does not open a slash combobox menu.
-    await insertTextIntoEditor(editor, ' ');
-  }
 
-  if (mode === 'prefill') {
-    focusEditorAtEnd(editor);
-    if (readEditorPlainText(editor).length === 0 && !editor.querySelector('[data-lexical-decorator="true"]')) {
-      return { ok: false, reason: err.prefillFailed };
+    const text = `/${command}`;
+    if (!(await insertTextIntoEditor(editor, text))) {
+      return { ok: false, reason: err.writeCommandFailed };
+    }
+
+    // Wait for ARIA combobox menu so Antigravity converts /<command> into its native command chip.
+    const menuState = await waitFor(() => {
+      const options = collectVisibleSlashOptions(editor);
+      return options.length > 0 ? { opened: true, options } : null;
+    }, 460, 24);
+
+    if (menuState && menuState.options.length > 0) {
+      const matched = menuState.options.find((opt) =>
+        matchSlashOptionText(opt.innerText || opt.textContent || '', command)
+      );
+      if (!matched) {
+        await clearInsertedText(editor);
+        return { ok: false, reason: err.commandNotFound(command) };
+      }
+
+      const selected = await selectSlashOption(editor, matched);
+      if (!selected) {
+        await clearInsertedText(editor);
+        return { ok: false, reason: err.commandSelectFailed(command) };
+      }
+      await nextFrame();
+    } else if (mode === 'prefill') {
+      // Plain-text fallback when a host version does not open a slash combobox menu.
+      await insertTextIntoEditor(editor, ' ');
+    }
+
+    if (mode === 'prefill') {
+      endSilent();
+      focusEditorAtEnd(editor);
+      if (readEditorPlainText(editor).length === 0 && !editor.querySelector('[data-lexical-decorator="true"]')) {
+        return { ok: false, reason: err.prefillFailed };
+      }
+      return { ok: true };
+    }
+
+    const submitted = await submitComposer(composerBox, editor);
+    if (!submitted) {
+      return { ok: false, reason: err.submitFailed };
     }
     return { ok: true };
+  } finally {
+    endSilent();
   }
-
-  const submitted = await submitComposer(composerBox, editor);
-  if (!submitted) {
-    return { ok: false, reason: err.submitFailed };
-  }
-  return { ok: true };
 }
 
 async function runPromptSnippetAction(

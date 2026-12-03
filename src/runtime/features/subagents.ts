@@ -11,6 +11,7 @@ import {
   type AgentStateManager,
   type AgentStateProvider,
 } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
 export const SUBAGENT_META_ATTR = 'data-agt-sub-meta';
@@ -130,7 +131,7 @@ export function mountOverviewSubagents(
 ): () => void {
   let disposed = false;
   let manager: AgentStateManager | null = null;
-  let bodyObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let rafId: number | null = null;
   let syncScheduled = false;
   let isSyncing = false;
@@ -397,7 +398,6 @@ export function mountOverviewSubagents(
         fetchFallbackTelemetry(cid);
       }
     } finally {
-      bodyObserver?.takeRecords?.();
       isSyncing = false;
     }
 
@@ -420,7 +420,7 @@ export function mountOverviewSubagents(
   window.addEventListener('blur', hideTooltip);
 
   if (document.body) {
-    bodyObserver = new MutationObserver((mutations) => {
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale() || isSyncing) return;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
@@ -434,6 +434,21 @@ export function mountOverviewSubagents(
           ) {
             continue;
           }
+          // Ignore self-injected meta badges added or removed inside subagent rows.
+          let onlySelfMeta = m.addedNodes.length + m.removedNodes.length > 0;
+          for (let j = 0; onlySelfMeta && j < m.addedNodes.length; j += 1) {
+            const n = m.addedNodes[j];
+            if (!(n instanceof Element) || (!n.hasAttribute(SUBAGENT_META_ATTR) && n.id !== SUBAGENT_TOOLTIP_ID)) {
+              onlySelfMeta = false;
+            }
+          }
+          for (let j = 0; onlySelfMeta && j < m.removedNodes.length; j += 1) {
+            const n = m.removedNodes[j];
+            if (!(n instanceof Element) || (!n.hasAttribute(SUBAGENT_META_ATTR) && n.id !== SUBAGENT_TOOLTIP_ID)) {
+              onlySelfMeta = false;
+            }
+          }
+          if (onlySelfMeta) continue;
           if (target.closest(SELECTORS.overviewPanel)) {
             scheduleSync();
             return;
@@ -454,7 +469,6 @@ export function mountOverviewSubagents(
         }
       }
     });
-    bodyObserver.observe(document.body, { childList: true, subtree: true });
   }
 
   syncAll();
@@ -463,9 +477,9 @@ export function mountOverviewSubagents(
     if (disposed) return;
     disposed = true;
     cancelRaf();
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     syncProviderSubscriptions(new Set());
     document.removeEventListener('pointerover', onPointerOver, true);

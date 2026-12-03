@@ -1,3 +1,4 @@
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import { formatTps, formatDurationSec } from '../../shared/context.ts';
 import {
@@ -884,7 +885,7 @@ export function mountSessionStats(
   let discoverTimer: number | null = null;
   let tickTimer: number | null = null;
   let syncRafId: number | null = null;
-  let bodyObserver: MutationObserver | null = null;
+  let unsubBodyDom: (() => void) | null = null;
   let rpcUnsupportedUntilMs = 0;
   let lastHoveredSidebarCid: string | null = null;
 
@@ -1836,17 +1837,17 @@ export function mountSessionStats(
   };
 
   const startBodyObserver = () => {
-    if (!document.body || bodyObserver) return;
-    bodyObserver = new MutationObserver((mutations) => {
+    if (!document.body || unsubBodyDom) return;
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
       if (isStale() || (!overviewEnabled && !enableHover)) return;
       let sawOverviewPanel = false;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (!m) continue;
-        // Skip high-frequency streaming/virtualized mutations inside chat turns and sidebar rows.
+        // Skip high-frequency virtualized mutations inside sidebar rows (streaming turns are already filtered by dom-bus).
         if (
           m.target instanceof Element &&
-          m.target.closest('[data-testid="agent-response"], [data-testid="conversation-list-sidebar"]')
+          m.target.closest('[data-testid="conversation-list-sidebar"]')
         ) {
           continue;
         }
@@ -1881,8 +1882,6 @@ export function mountSessionStats(
         scheduleFullSync();
       }
     });
-    // Observe portal mounts & pane changes cheaply by watching childList on body and portal roots.
-    bodyObserver.observe(document.body, { childList: true, subtree: true });
   };
 
   const stopIdleWatchersIfInactive = () => {
@@ -1891,9 +1890,9 @@ export function mountSessionStats(
     stopTickTimer();
     clearHoverWarmTimer();
     cancelSyncRaf();
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     if (unsubscribeStore) {
       try {
@@ -1967,9 +1966,9 @@ export function mountSessionStats(
     clearHoverWarmTimer();
     cancelSyncRaf();
 
-    if (bodyObserver) {
-      bodyObserver.disconnect();
-      bodyObserver = null;
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
     }
     for (const binding of overviewPanels.values()) {
       teardownOverviewPanelBinding(binding);

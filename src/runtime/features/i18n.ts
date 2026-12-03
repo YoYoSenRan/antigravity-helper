@@ -42,6 +42,8 @@ const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR = [
   '#agt-home-tip',
   '#agt-monitor-nav-btn',
   '#agt-monitor-pane',
+  '#agt-perf-nav-btn',
+  '#agt-perf-pane',
   '#agt-quota',
   '#agt-quota-trigger',
   '#agt-quota-tray',
@@ -309,12 +311,41 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     return true;
   };
 
+  const findCachedExcludedAncestor = (
+    el: Element,
+    cache: WeakMap<Element, true>
+  ): boolean => {
+    let cur: Element | null = el;
+    for (let depth = 0; cur && depth < 6; depth += 1) {
+      if (cache.get(cur) === true) {
+        if (el.isConnected) cache.set(el, true);
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
+  const cacheExcludedPath = (
+    el: Element,
+    hit: Element,
+    cache: WeakMap<Element, true>
+  ): void => {
+    if (hit.isConnected) cache.set(hit, true);
+    let cur: Element | null = el;
+    for (let depth = 0; cur && cur !== hit && depth < 6; depth += 1) {
+      if (cur.isConnected) cache.set(cur, true);
+      cur = cur.parentElement;
+    }
+  };
+
   const isExcludedElement = (el: Element | null, batchSafeSet?: Set<Element>): boolean => {
     if (!el || el.nodeType !== 1) return true;
-    if (immutableTextExclCache.get(el) === true) return true;
+    if (findCachedExcludedAncestor(el, immutableTextExclCache)) return true;
     if (batchSafeSet && batchSafeSet.has(el)) return false;
-    if (el.closest(TEXT_IMMUTABLE_EXCLUDE_SELECTOR)) {
-      if (el.isConnected) immutableTextExclCache.set(el, true);
+    const hit = el.closest(TEXT_IMMUTABLE_EXCLUDE_SELECTOR);
+    if (hit) {
+      cacheExcludedPath(el, hit, immutableTextExclCache);
       return true;
     }
     if (el.closest(EXTRA_EXCLUDE_SELECTOR)) {
@@ -327,9 +358,10 @@ export function mountI18n(options?: MountI18nOptions): () => void {
   const canTranslateElementAttrs = (el: Element | null, batchSafeSet?: Set<Element>): boolean => {
     if (!el || el.nodeType !== 1) return false;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      if (immutableContainerExclCache.get(el) === true) return false;
-      if (el.closest(CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR)) {
-        if (el.isConnected) immutableContainerExclCache.set(el, true);
+      if (findCachedExcludedAncestor(el, immutableContainerExclCache)) return false;
+      const hit = el.closest(CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR);
+      if (hit) {
+        cacheExcludedPath(el, hit, immutableContainerExclCache);
         return false;
       }
       return !el.closest(EXTRA_EXCLUDE_SELECTOR);
