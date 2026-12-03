@@ -137,12 +137,17 @@ export function formatTokenCount(tokens: number): string {
 }
 
 /**
- * Formats a context percentage cleanly with 1 decimal place (integer at 0% and 100%).
+ * Formats a context percentage with 1 to 2 decimal places (shows the 2nd decimal when non-zero),
+ * keeping exact 0% and 100% as integers and preventing (0, 100) values from rounding to fake 0% / 100%.
  */
 export function formatContextPct(pctExact: number): string {
   if (!Number.isFinite(pctExact) || pctExact <= 0) return '0%';
   if (pctExact >= 100) return '100%';
-  return `${pctExact.toFixed(1)}%`;
+  const rounded = Math.round(pctExact * 100) / 100;
+  if (rounded >= 100) return '99.99%';
+  if (rounded <= 0) return '0.01%';
+  const fixed2 = rounded.toFixed(2);
+  return `${fixed2.endsWith('0') ? fixed2.slice(0, -1) : fixed2}%`;
 }
 
 /**
@@ -578,7 +583,12 @@ export function parseContextSnapshot(
   const remainingTokens = Math.max(0, maxTokens - usedTokens);
   const ratioPct = Math.min(100, (usedTokens / maxTokens) * 100);
   const pct = Math.min(100, Math.round(ratioPct));
-  const pctExact = Math.min(100, Math.round(ratioPct * 10) / 10);
+  const pctExact =
+    usedTokens <= 0
+      ? 0
+      : usedTokens >= maxTokens
+        ? 100
+        : Math.min(99.99, Math.max(0.01, Math.round(ratioPct * 100) / 100));
   const level = classifyContextLevel(pct);
   const categories = aggregateTokenGroups(rawContextWindowUsage.tokenGroups, locale);
   const latestInputCache = !compacted ? parseLatestInputCache(latestModelUsage) : null;

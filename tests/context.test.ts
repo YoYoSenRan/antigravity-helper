@@ -453,9 +453,13 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   assert.doesNotMatch(noPerfCard, /agt-ctx-legend-tail has-perf/);
 });
 
-test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and latest-step cache breakdown', () => {
+test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and latest-step cache breakdown', () => {
   assert.equal(formatContextPct(0), '0%');
+  assert.equal(formatContextPct(30), '30.0%');
   assert.equal(formatContextPct(29.2), '29.2%');
+  assert.equal(formatContextPct(29.17), '29.17%');
+  assert.equal(formatContextPct(99.996), '99.99%');
+  assert.equal(formatContextPct(0.003), '0.01%');
   assert.equal(formatContextPct(100), '100%');
 
   const parsedCache = parseLatestInputCache({
@@ -488,12 +492,12 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     3
   );
   assert.ok(snap);
-  assert.equal(snap.pctExact, 29.2);
+  assert.equal(snap.pctExact, 29.17);
   assert.equal(snap.compactionCount, 3);
   assert.equal(snap.latestInputCache?.cacheHitPct, 92.85);
 
   const triggerHtml = renderTriggerHtml(null, snap, false);
-  assert.match(triggerHtml, /29\.2%/);
+  assert.match(triggerHtml, /29\.17%/);
 
   const sampleSessionPerf = {
     avgTps: 120,
@@ -534,7 +538,7 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     new Map()
   );
   assert.match(cardHtml, /Compacted ×3/);
-  assert.match(cardHtml, /29\.2%/);
+  assert.match(cardHtml, /29\.17%/);
   assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.match(cardHtml, /Session Cache Hit.*12 reqs/);

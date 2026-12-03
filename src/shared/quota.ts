@@ -410,16 +410,18 @@ export function classifyQuotaLevel(pct: number, disabled?: boolean): QuotaLevel 
 }
 
 /**
- * Formats a quota remaining fraction (0..1) with 1 decimal place,
- * keeping exact 0% and 100% as integers and preventing (0, 1) values from rounding to fake 0% / 100%.
+ * Formats a quota remaining fraction (0..1) with 1 to 2 decimal places
+ * (shows the 2nd decimal when non-zero), keeping exact 0% and 100% as integers
+ * and preventing (0, 1) values from rounding to fake 0% / 100%.
  */
 export function formatQuotaPct(remainingFraction: number): string {
   if (!Number.isFinite(remainingFraction) || remainingFraction <= 0) return '0%';
   if (remainingFraction >= 1) return '100%';
-  const rounded = Math.round(remainingFraction * 1000) / 10;
-  if (rounded >= 100) return '99.9%';
-  if (rounded <= 0) return '0.1%';
-  return `${rounded.toFixed(1)}%`;
+  const rounded = Math.round(remainingFraction * 10000) / 100;
+  if (rounded >= 100) return '99.99%';
+  if (rounded <= 0) return '0.01%';
+  const fixed2 = rounded.toFixed(2);
+  return `${fixed2.endsWith('0') ? fixed2.slice(0, -1) : fixed2}%`;
 }
 
 export function hasExpiredQuotaBucket(groups: QuotaGroup[], nowMs: number): boolean {
