@@ -12,6 +12,7 @@ export const SETTINGS_SECTIONS = [
   'toolbar',
   'panels',
   'pet',
+  'privacy',
   'updates',
 ] as const;
 
@@ -110,6 +111,7 @@ export interface SettingsStrings {
   secPanelsWorkspace: string;
   secPanelsAnalytics: string;
   secPanelsHostPerf: string;
+  secPrivacyMasking: string;
   toolbarEnabledLabel: string;
   toolbarEnabledDesc: string;
   toolbarContextLabel: string;
@@ -130,6 +132,8 @@ export interface SettingsStrings {
   sidebarHoverStatsDesc: string;
   sidebarMaskProjectNamesLabel: string;
   sidebarMaskProjectNamesDesc: string;
+  sidebarMaskConversationTitlesLabel: string;
+  sidebarMaskConversationTitlesDesc: string;
   overviewProgressLabel: string;
   overviewProgressDesc: string;
   homeEnabledLabel: string;
@@ -138,8 +142,6 @@ export interface SettingsStrings {
   monitorEnabledDesc: string;
   perfEnabledLabel: string;
   perfEnabledDesc: string;
-  perfOffscreenLabel: string;
-  perfOffscreenDesc: string;
   perfReliefLabel: string;
   perfReliefDesc: string;
   perfIdleAutoGcLabel: string;
@@ -204,6 +206,11 @@ const EN_STRINGS: SettingsStrings = {
       navLabel: 'Companion',
       title: 'Companion',
       subtitle: 'Customize the pixel companion on the composer border and its interactions.',
+    },
+    privacy: {
+      navLabel: 'Privacy & Security',
+      title: 'Privacy & Security',
+      subtitle: 'Manage on-screen privacy masking and data protection options.',
     },
     updates: {
       navLabel: 'About & Updates',
@@ -342,6 +349,7 @@ const EN_STRINGS: SettingsStrings = {
   secPanelsWorkspace: 'Sidebar & Overview',
   secPanelsAnalytics: 'Analytics & Logs',
   secPanelsHostPerf: 'Host Performance',
+  secPrivacyMasking: 'Privacy Masking',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the status capsule and hover details card beside the composer.',
   toolbarContextLabel: 'Context usage',
@@ -359,7 +367,11 @@ const EN_STRINGS: SettingsStrings = {
   sidebarHoverStatsLabel: 'Hover card details',
   sidebarHoverStatsDesc: 'Add status, session metrics, and latest message preview to sidebar hover cards.',
   sidebarMaskProjectNamesLabel: 'Blur project names',
-  sidebarMaskProjectNamesDesc: 'Mask project names (sidebar, breadcrumb, Settings) and account info for screenshots.',
+  sidebarMaskProjectNamesDesc:
+    'Blur project names (sidebar, breadcrumb, pickers, Home, Settings) and account info.',
+  sidebarMaskConversationTitlesLabel: 'Blur conversation titles',
+  sidebarMaskConversationTitlesDesc:
+    'Blur conversation titles in the sidebar, history list, breadcrumb, hover cards, and call logs.',
   overviewProgressLabel: 'Task progress',
   overviewProgressDesc: 'Show current-turn tool steps and durations in the right Overview panel.',
   sidebarOverviewStatsLabel: 'Session stats',
@@ -371,9 +383,6 @@ const EN_STRINGS: SettingsStrings = {
   perfEnabledLabel: 'App performance monitor',
   perfEnabledDesc:
     'Add a sidebar entry to inspect UI jank, forced reflows, DOM growth, and process memory on demand.',
-  perfOffscreenLabel: 'Skip offscreen message rendering (experimental)',
-  perfOffscreenDesc:
-    'Use content-visibility to skip layout and paint for offscreen history turns in long conversations without removing DOM or breaking Find.',
   perfReliefLabel: 'Disable large frosted blur',
   perfReliefDesc:
     'Replace real-time backdrop-filter blur on overlays and large cards with solid surfaces while preserving pulse, shimmer, and loading animations.',
@@ -454,6 +463,11 @@ const ZH_STRINGS: SettingsStrings = {
       navLabel: '像素伙伴',
       title: '像素伙伴',
       subtitle: '自定义输入框顶边的像素伙伴外观、活动方式与互动效果。',
+    },
+    privacy: {
+      navLabel: '隐私与安全',
+      title: '隐私与安全',
+      subtitle: '管理界面内容打码与其他隐私保护选项。',
     },
     updates: {
       navLabel: '关于与更新',
@@ -589,6 +603,7 @@ const ZH_STRINGS: SettingsStrings = {
   secPanelsWorkspace: '侧边栏与概览',
   secPanelsAnalytics: '统计与日志',
   secPanelsHostPerf: '原应用性能加速',
+  secPrivacyMasking: '隐私打码',
   toolbarEnabledLabel: '底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡。',
   toolbarContextLabel: '上下文占用',
@@ -606,7 +621,11 @@ const ZH_STRINGS: SettingsStrings = {
   sidebarHoverStatsLabel: '悬停详情卡片',
   sidebarHoverStatsDesc: '在侧边栏悬停卡片底部追加状态、统计与最新消息预览。',
   sidebarMaskProjectNamesLabel: '项目名打码',
-  sidebarMaskProjectNamesDesc: '模糊侧边栏、顶部面包屑与设置中的项目名及左下角账号信息，方便截图分享。',
+  sidebarMaskProjectNamesDesc:
+    '模糊侧边栏、顶部面包屑、选择器、首页与设置中的项目名及左下角账号信息。',
+  sidebarMaskConversationTitlesLabel: '会话标题打码',
+  sidebarMaskConversationTitlesDesc:
+    '模糊侧边栏、历史列表、顶部面包屑、悬停卡片与调用日志中的会话标题。',
   overviewProgressLabel: '任务进度',
   overviewProgressDesc: '在右侧概览展示本轮工具调用步骤与耗时。',
   sidebarOverviewStatsLabel: '会话统计',
@@ -617,8 +636,6 @@ const ZH_STRINGS: SettingsStrings = {
   monitorEnabledDesc: '在左侧栏添加入口，查看跨会话请求明细与缓存骤降。',
   perfEnabledLabel: '应用性能诊断',
   perfEnabledDesc: '在左侧栏添加入口，被动捕获卡顿长帧并按需查看进程内存、DOM 增长与归因。',
-  perfOffscreenLabel: '长对话离屏渲染加速（实验）',
-  perfOffscreenDesc: '跳过视口外历史消息的布局与绘制，缓解超长对话滚动与输入卡顿，保留全部内容与页内搜索。',
   perfReliefLabel: '关闭大面积毛玻璃模糊',
   perfReliefDesc: '移除原应用浮层与大卡片的实时 backdrop-filter 模糊改为实色背景，完整保留脉冲、流光与加载动画。',
   perfIdleAutoGcLabel: '空闲自动内存回收',

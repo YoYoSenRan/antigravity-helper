@@ -12,7 +12,7 @@ import { mountPet } from './features/pet.ts';
 import { mountOverviewProgress } from './features/progress.ts';
 import { mountSessionStats } from './features/session-stats.ts';
 import { mountSettings } from './features/settings.ts';
-import { mountProjectMask, mountSidebar, type SidebarHandle } from './features/sidebar.ts';
+import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/sidebar.ts';
 import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
 import { clearWallpaperBlobCache, mountWallpaper } from './features/wallpaper.ts';
@@ -92,7 +92,6 @@ function main(): void {
       boot.rpcAvailable,
       {
         reduceVisualEffects: config.perf.reduceVisualEffects,
-        skipOffscreenMessages: config.perf.skipOffscreenMessages,
         idleAutoGc: config.perf.idleAutoGc,
       }
     )
@@ -140,12 +139,16 @@ function main(): void {
     );
     if (menuDispose) cleanups.push(menuDispose);
   }
-  const maskDispose = safeMount(() => mountProjectMask(config.sidebar.maskProjectNames));
+  const maskDispose = safeMount(() =>
+    mountPrivacyMask({
+      maskProjectNames: config.sidebar.maskProjectNames,
+      maskConversationTitles: config.sidebar.maskConversationTitles,
+    })
+  );
   if (maskDispose) cleanups.push(maskDispose);
   const perfAcceleratorsDispose = safeMount(() =>
     mountPerfAccelerators({
       reduceVisualEffects: config.perf.reduceVisualEffects,
-      skipOffscreenMessages: config.perf.skipOffscreenMessages,
       idleAutoGc: config.perf.idleAutoGc,
     })
   );

@@ -433,26 +433,6 @@ html[data-agt-perf-relief='true'] .agt-perf-drawer {
   background: var(--onyx-raised, var(--card, var(--agt-surface))) !important;
 }
 
-/* Optional offscreen message rendering skip for very long conversations (default OFF; skips active last turn) */
-html[data-agt-perf-offscreen='true']
-  [data-testid='conversation-view']
-  [data-testid='autoscroll-viewport']
-  [data-testid='agent-response'] {
-  contain: layout style;
-}
-
-html[data-agt-perf-offscreen='true']
-  [data-testid='conversation-view']
-  [data-testid='autoscroll-viewport']
-  > div
-  > div
-  > div
-  > .flex.flex-col
-  > div:not(:last-child) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
-}
-
 /* Independent KPI Cards */
 .agt-perf-kpi-band {
   display: grid;

@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { mountProjectMask, PROJECT_MASK_ATTR } from '../src/runtime/features/sidebar.ts';
+import {
+  applyPrivacyMaskAttrs,
+  CONVERSATION_MASK_ATTR,
+  mountPrivacyMask,
+  PROJECT_MASK_ATTR,
+} from '../src/runtime/features/sidebar.ts';
 import {
   extractLastViewedMs,
   extractRunningFromStoreState,
@@ -219,7 +224,7 @@ test('persisted run starts and completed durations serialize cleanly and discard
   assert.equal(parsePersistedCompletedRuns('not-json', now).size, 0);
 });
 
-test('mountProjectMask toggles root attribute and restores cleanly on dispose', () => {
+test('mountPrivacyMask toggles project and conversation mask attributes independently and cleans up on dispose', () => {
   const prevDoc = (globalThis as Record<string, unknown>).document;
   const attrs = new Map<string, string>();
   const mockRoot = {
@@ -236,17 +241,40 @@ test('mountProjectMask toggles root attribute and restores cleanly on dispose', 
   (globalThis as Record<string, unknown>).document = { documentElement: mockRoot };
 
   try {
-    const disposeOn = mountProjectMask(true);
+    const disposeProjectsOnly = mountPrivacyMask({
+      maskProjectNames: true,
+      maskConversationTitles: false,
+    });
     assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), 'true');
-
-    disposeOn();
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), null);
+    disposeProjectsOnly();
     assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), null);
+
+    const disposeConversationsOnly = mountPrivacyMask({
+      maskProjectNames: false,
+      maskConversationTitles: true,
+    });
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), 'true');
+
+    applyPrivacyMaskAttrs({ maskProjectNames: true, maskConversationTitles: true });
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), 'true');
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), 'true');
+
+    disposeConversationsOnly();
+    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), null);
 
     mockRoot.setAttribute(PROJECT_MASK_ATTR, 'true');
-    const disposeOff = mountProjectMask(false);
+    mockRoot.setAttribute(CONVERSATION_MASK_ATTR, 'true');
+    const disposeOff = mountPrivacyMask({
+      maskProjectNames: false,
+      maskConversationTitles: false,
+    });
     assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
+    assert.equal(mockRoot.getAttribute(CONVERSATION_MASK_ATTR), null);
     disposeOff();
-    assert.equal(mockRoot.getAttribute(PROJECT_MASK_ATTR), null);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
   }
@@ -255,6 +283,7 @@ test('mountProjectMask toggles root attribute and restores cleanly on dispose', 
     path.resolve(import.meta.dirname, '../src/styles/components/sidebar.css'),
     'utf8'
   );
+  // Project masking selectors
   assert.match(
     sidebarCss,
     /html\[data-agt-mask-projects='true'\]\s+\[data-testid='settings-sidebar'\][\s\S]*button\[data-testid\^='settings-nav-item-'\]\s+>\s+span/
@@ -262,5 +291,42 @@ test('mountProjectMask toggles root attribute and restores cleanly on dispose', 
   assert.match(
     sidebarCss,
     /html\[data-agt-mask-projects='true'\]\s+\[data-testid='settings-nav-item-Account'\]\s+>\s+div/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-projects='true'\]\s+\[data-testid\^='conversation-row-'\]\s+\[data-project-glyph\]\s+\+\s+span/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-projects='true'\]\s+\[data-testid='project-selector-trigger'\]:has\(\[data-project-icon\]\)\s+>\s+span\.truncate/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-projects='true'\]\s+#agt-home-panel\s+\.agt-home-focus-project/
+  );
+  // Conversation title masking selectors (independent from project masking)
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+\[data-testid='conversation-row-sidebar'\]\s+div\s+>\s+span\.truncate/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+\[data-testid='conversation-row-history'\]\s+div\s+>\s+span\.truncate/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+\[data-testid='breadcrumb-segment'\]\[aria-label\^='Conversation:' i\]\s+>\s+span/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+\[data-hover-card-popup\]\s+>\s+div:first-child:not\(\[data-mention-menu\]\)\s+>\s+div\.line-clamp-3/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+#agt-monitor-pane\s+\.agt-mon-session-name/
+  );
+  assert.match(
+    sidebarCss,
+    /html\[data-agt-mask-conversations='true'\]\s+#agt-monitor-pane\s+\.agt-mon-drawer-session/
   );
 });

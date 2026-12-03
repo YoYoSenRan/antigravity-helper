@@ -640,12 +640,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   const extractPerfRelief = (cfg: ThemeConfig): PerfReliefOptions => ({
     reduceVisualEffects: Boolean(cfg.perf.reduceVisualEffects),
-    skipOffscreenMessages: Boolean(cfg.perf.skipOffscreenMessages),
     idleAutoGc: Boolean(cfg.perf.idleAutoGc),
   });
 
   const computePerfReliefSignature = (opts: PerfReliefOptions) =>
-    `${opts.reduceVisualEffects ? 1 : 0}:${opts.skipOffscreenMessages ? 1 : 0}:${opts.idleAutoGc ? 1 : 0}`;
+    `${opts.reduceVisualEffects ? 1 : 0}:${opts.idleAutoGc ? 1 : 0}`;
 
   let lastReloadSig = computeReloadSignature();
   let lastWallpaperSig = computeWallpaperSignature({

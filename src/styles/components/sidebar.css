@@ -29,8 +29,67 @@ html[data-agt-mask-projects='true']
   > span,
 html[data-agt-mask-projects='true']
   [data-testid='settings-nav-item-Account']
-  > div {
+  > div,
+html[data-agt-mask-projects='true']
+  [data-testid^='conversation-row-']
+  [data-project-glyph]
+  + span,
+html[data-agt-mask-projects='true']
+  [data-hover-card-popup]
+  span:has(> [data-project-glyph])
+  + span,
+html[data-agt-mask-projects='true']
+  [data-testid='project-selector-trigger']:has([data-project-icon])
+  > span.truncate,
+html[data-agt-mask-projects='true']
+  [data-testid='project-selector-item']
+  > span.truncate,
+html[data-agt-mask-projects='true']
+  #agt-home-project-trigger[data-has-project='true']
+  .agt-home-pop-trigger-lbl,
+html[data-agt-mask-projects='true']
+  #agt-home-popover
+  .agt-home-pop-name:not(.agt-home-pop-name-all),
+html[data-agt-mask-projects='true']
+  #agt-home-panel
+  .agt-home-focus-project,
+html[data-agt-mask-conversations='true']
+  [data-testid='conversation-row-sidebar']
+  div
+  > span.truncate,
+html[data-agt-mask-conversations='true']
+  [data-testid='conversation-row-history']
+  div
+  > span.truncate,
+html[data-agt-mask-conversations='true']
+  [data-testid='breadcrumb-segment'][aria-label^='Conversation:' i]
+  > span,
+html[data-agt-mask-conversations='true']
+  a[data-testid='breadcrumb-segment'][href*='/c/']
+  > span,
+html[data-agt-mask-conversations='true']
+  [data-hover-card-popup]
+  > div:first-child:not([data-mention-menu])
+  > div.line-clamp-3,
+html[data-agt-mask-conversations='true']
+  #agt-monitor-pane
+  .agt-mon-session-name,
+html[data-agt-mask-conversations='true']
+  #agt-monitor-pane
+  [data-dd-key='session']:not([data-dd-pick='all'])
+  .agt-mon-dd-item-text,
+html[data-agt-mask-conversations='true']
+  #agt-monitor-pane
+  [data-mon-el='dd-label-session'][data-has-session='true'],
+html[data-agt-mask-conversations='true']
+  #agt-monitor-pane
+  .agt-mon-drawer-session {
   filter: blur(5.5px);
   user-select: none;
   -webkit-user-select: none;
+}
+
+html[data-agt-mask-projects='true'] #agt-home-panel .agt-home-focus-project,
+html[data-agt-mask-conversations='true'] #agt-monitor-pane .agt-mon-drawer-session {
+  display: inline-block;
 }

@@ -103,7 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/
 
 - **实时任务进度**：显示在右侧「概览」面板中，实时同步当前轮次的工具调用列表、执行状态与单步耗时，可在概览右上角「自定义显示模块」里随时开关。
 - **会话统计与子代理指标**：右侧概览底部和左侧会话悬浮窗都会展示累计 Token、缓存命中率、估算费用、平均速度、TTFT 以及思考/回答拆分；子代理行同步显示上下文占比和模型徽标。
-- **运行计时与一键打码**：左侧会话列表实时记录运行时间，结束后定格到你点开查看为止；需要截图或录屏时，可以一键模糊项目名称与左下角账号信息。
+- **运行计时与隐私打码**：左侧会话列表实时记录运行时间，结束后定格到你点开查看为止；需要截图或录屏时，可以分别对项目名称（含账号信息）和会话标题独立打码。
 
 ### 3. 首页活跃度、调用日志与性能诊断
 
@@ -209,7 +209,8 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
     "enabled": true,
     "overviewStats": true,
     "hoverStats": true,
-    "maskProjectNames": false
+    "maskProjectNames": false,
+    "maskConversationTitles": false
   },
   "overview": {
     "progress": true
@@ -243,7 +244,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 6. `currency`：费用展示币种（`usd` / `cny`）、汇率值与同步模式（`auto` / `manual`）。
 7. `toolbar`：底栏胶囊与悬浮详情卡的上下文、额度、其他模型池与快捷操作开关。
 8. `menu.enabled`：右键斜杠命令菜单开关。
-9. `sidebar`：侧边栏计时、概览底部统计 `overviewStats`、悬浮窗统计 `hoverStats`、项目名打码 `maskProjectNames`。
+9. `sidebar`：侧边栏计时、概览底部统计 `overviewStats`、悬浮窗统计 `hoverStats`、项目名打码 `maskProjectNames`、会话标题打码 `maskConversationTitles`。
 10. `overview.progress`：右侧概览「任务进度」开关。
 11. `home.enabled` / `monitor.enabled`：首页工作强度面板与「会话调用日志」视图开关。
 12. `perf`：「应用性能」诊断视图开关 `enabled` 与「轻量渲染减负」开关 `reduceVisualEffects`。

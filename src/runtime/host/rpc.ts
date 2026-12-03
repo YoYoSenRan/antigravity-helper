@@ -188,7 +188,6 @@ export function mountRpc(
     if (options && typeof options === 'object') {
       notifyPerfReliefListeners({
         reduceVisualEffects: Boolean(options.reduceVisualEffects),
-        skipOffscreenMessages: Boolean(options.skipOffscreenMessages),
         idleAutoGc: Boolean(options.idleAutoGc),
       });
     }

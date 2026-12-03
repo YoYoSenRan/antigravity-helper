@@ -20,6 +20,7 @@ import {
 
 export const SIDEBAR_TIMER_ATTR = 'data-agt-sidebar-timer';
 export const PROJECT_MASK_ATTR = 'data-agt-mask-projects';
+export const CONVERSATION_MASK_ATTR = 'data-agt-mask-conversations';
 const SIDEBAR_TIMER_STATE_ATTR = 'data-agt-sidebar-state';
 const SIDEBAR_TIMER_SELECTOR = `[${SIDEBAR_TIMER_ATTR}="true"]`;
 const STARTS_STORAGE_KEY = 'agt:sidebar-run-starts:v1';
@@ -545,18 +546,38 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
   };
 }
 
+export interface PrivacyMaskOptions {
+  maskProjectNames: boolean;
+  maskConversationTitles: boolean;
+}
+
 /**
- * Synchronizes the root attribute driving continuous blur masking for sidebar and top breadcrumb project names.
+ * Applies root HTML attributes driving independent blur masking for project names and conversation titles.
  */
-export function mountProjectMask(enabled: boolean): () => void {
-  const root = document.documentElement;
-  if (!root) return () => {};
-  if (enabled) {
+export function applyPrivacyMaskAttrs(options: PrivacyMaskOptions): void {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root) return;
+  if (options.maskProjectNames) {
     root.setAttribute(PROJECT_MASK_ATTR, 'true');
   } else {
     root.removeAttribute(PROJECT_MASK_ATTR);
   }
+  if (options.maskConversationTitles) {
+    root.setAttribute(CONVERSATION_MASK_ATTR, 'true');
+  } else {
+    root.removeAttribute(CONVERSATION_MASK_ATTR);
+  }
+}
+
+/**
+ * Synchronizes root attributes driving continuous blur masking for project names and conversation titles.
+ */
+export function mountPrivacyMask(options: PrivacyMaskOptions): () => void {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root) return () => {};
+  applyPrivacyMaskAttrs(options);
   return () => {
     root.removeAttribute(PROJECT_MASK_ATTR);
+    root.removeAttribute(CONVERSATION_MASK_ATTR);
   };
 }

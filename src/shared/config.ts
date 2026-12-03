@@ -28,7 +28,6 @@ export const UPDATE_CHECK_INTERVAL_MS: Readonly<
 
 export interface PerfReliefOptions {
   reduceVisualEffects: boolean;
-  skipOffscreenMessages: boolean;
   idleAutoGc: boolean;
 }
 
@@ -59,6 +58,7 @@ export interface ThemeConfig {
     overviewStats: boolean;
     hoverStats: boolean;
     maskProjectNames: boolean;
+    maskConversationTitles: boolean;
   };
   overview: {
     progress: boolean;
@@ -109,6 +109,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     overviewStats: true,
     hoverStats: true,
     maskProjectNames: false,
+    maskConversationTitles: false,
   },
   overview: {
     progress: true,
@@ -122,7 +123,6 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   perf: {
     enabled: true,
     reduceVisualEffects: false,
-    skipOffscreenMessages: false,
     idleAutoGc: false,
   },
   updates: {
@@ -233,6 +233,10 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawSidebar.maskProjectNames === 'boolean'
           ? rawSidebar.maskProjectNames
           : DEFAULT_CONFIG.sidebar.maskProjectNames,
+      maskConversationTitles:
+        typeof rawSidebar.maskConversationTitles === 'boolean'
+          ? rawSidebar.maskConversationTitles
+          : DEFAULT_CONFIG.sidebar.maskConversationTitles,
     },
     overview: {
       progress:
@@ -257,10 +261,6 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawPerf.reduceVisualEffects === 'boolean'
           ? rawPerf.reduceVisualEffects
           : DEFAULT_CONFIG.perf.reduceVisualEffects,
-      skipOffscreenMessages:
-        typeof rawPerf.skipOffscreenMessages === 'boolean'
-          ? rawPerf.skipOffscreenMessages
-          : DEFAULT_CONFIG.perf.skipOffscreenMessages,
       idleAutoGc:
         typeof rawPerf.idleAutoGc === 'boolean'
           ? rawPerf.idleAutoGc

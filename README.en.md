@@ -103,7 +103,7 @@ Every module has its own live toggle inside Antigravity's native **Settings** di
 
 - **Live Task Progress**: Appears inside the right-hand Overview panel with current-turn tool calls, statuses, and per-step timings; toggleable from **Customize Sections**.
 - **Session stats & subagent metrics**: Collapsible session totals in Overview plus enriched sidebar hover cards showing cumulative tokens, cache hit rate, estimated cost, speed, TTFT, and thinking/response split; subagent rows display context occupancy and model badges.
-- **Live timer & one-click blur**: Tracks elapsed run time beside active chats in the sidebar (frozen on the unread dot until viewed), and lets you blur project names and account info in one click before taking screenshots.
+- **Live timer & privacy masking**: Tracks elapsed run time beside active chats in the sidebar (frozen on the unread dot until viewed), and lets you independently blur project names (with account info) and conversation titles before taking screenshots.
 
 ### 3. Home Activity, Call Logs & App Performance
 
@@ -209,7 +209,8 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
     "enabled": true,
     "overviewStats": true,
     "hoverStats": true,
-    "maskProjectNames": false
+    "maskProjectNames": false,
+    "maskConversationTitles": false
   },
   "overview": {
     "progress": true
@@ -243,7 +244,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 6. `currency`: Cost currency (`usd` / `cny`), exchange rate, and rate sync mode (`auto` / `manual`).
 7. `toolbar`: Composer status pill and hover card sub-toggles.
 8. `menu.enabled`: Right-click slash command menu toggle.
-9. `sidebar`: Sidebar working timer, Overview session stats (`overviewStats`), hover stats (`hoverStats`), and project name blur (`maskProjectNames`).
+9. `sidebar`: Sidebar working timer, Overview session stats (`overviewStats`), hover stats (`hoverStats`), project name blur (`maskProjectNames`), and conversation title blur (`maskConversationTitles`).
 10. `overview.progress`: Live Task Progress section inside Overview.
 11. `home.enabled` / `monitor.enabled`: Home intensity panel and Session Call Logs view toggles.
 12. `perf`: App Performance view (`enabled`) and lightweight rendering reduction (`reduceVisualEffects`).

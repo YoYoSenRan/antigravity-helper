@@ -6,7 +6,6 @@ import { resolvePaths } from '../src/node/paths.ts';
 import {
   mountPerfAccelerators,
   mountPerfRelief,
-  PERF_OFFSCREEN_ATTR,
   PERF_RELIEF_ATTR,
 } from '../src/runtime/features/perf.ts';
 import {
@@ -397,28 +396,26 @@ test('mountPerfRelief toggles root relief attribute and cleans up on dispose', (
 });
 
 test('host perf accelerators default off, hot-sync without full reload, and enforce idle auto-GC guards', () => {
-  assert.equal(DEFAULT_CONFIG.perf.skipOffscreenMessages, false);
+  assert.equal(DEFAULT_CONFIG.perf.reduceVisualEffects, false);
   assert.equal(DEFAULT_CONFIG.perf.idleAutoGc, false);
 
   const normalized = normalizeConfig({
     perf: {
       enabled: true,
       reduceVisualEffects: true,
-      skipOffscreenMessages: true,
       idleAutoGc: true,
     },
   });
   assert.deepEqual(normalized.perf, {
     enabled: true,
     reduceVisualEffects: true,
-    skipOffscreenMessages: true,
     idleAutoGc: true,
   });
 
   for (const locale of ['en', 'zh'] as const) {
     const s = getSettingsStrings(locale);
     assert.ok(s.secPanelsHostPerf.length > 0);
-    assert.ok(s.perfOffscreenLabel.length > 0);
+    assert.ok(s.perfReliefLabel.length > 0);
     assert.ok(s.perfIdleAutoGcLabel.length > 0);
   }
 
@@ -473,9 +470,9 @@ test('host perf accelerators default off, hot-sync without full reload, and enfo
     false
   );
 
-  // mountPerfAccelerators applies and hot-updates root attrs and cleans up on dispose.
+  // mountPerfAccelerators applies and hot-updates root attrs, clears legacy offscreen attr, and cleans up on dispose.
   const prevDoc = (globalThis as Record<string, unknown>).document;
-  const attrs = new Map<string, string>();
+  const attrs = new Map<string, string>([['data-agt-perf-offscreen', 'true']]);
   const mockRoot = {
     setAttribute(k: string, v: string) {
       attrs.set(k, v);
@@ -491,23 +488,19 @@ test('host perf accelerators default off, hot-sync without full reload, and enfo
   try {
     const dispose = mountPerfAccelerators({
       reduceVisualEffects: false,
-      skipOffscreenMessages: false,
       idleAutoGc: false,
     });
     assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
-    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), null);
+    assert.equal(mockRoot.getAttribute('data-agt-perf-offscreen'), null);
 
     emitLocalPerfReliefOptions({
       reduceVisualEffects: true,
-      skipOffscreenMessages: true,
       idleAutoGc: false,
     });
     assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), 'true');
-    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), 'true');
 
     dispose();
     assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
-    assert.equal(mockRoot.getAttribute(PERF_OFFSCREEN_ATTR), null);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
   }

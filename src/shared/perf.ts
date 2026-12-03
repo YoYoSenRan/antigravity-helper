@@ -683,13 +683,11 @@ export interface PerfStrings {
 
   hintBannerTag: string;
   hintDetachedDom: (allNodes: number, visibleNodes: number) => string;
-  hintOffscreenDom: (visibleNodes: number) => string;
   hintHighListeners: (listeners: number) => string;
   hintHighRss: (rss: string) => string;
   hintHighHeap: (heap: string) => string;
   hintExtensionJank: (count: number) => string;
   hintForcedReflow: (count: number) => string;
-  hintEnableOffscreenCta: string;
   hintEnableAutoGcCta: string;
 }
 
@@ -827,8 +825,6 @@ const EN_STRINGS: PerfStrings = {
   hintBannerTag: 'Diagnostic',
   hintDetachedDom: (allNodes, visibleNodes) =>
     `Total Blink nodes (${formatPerfCount(allNodes)}) far exceed visible DOM (${formatPerfCount(visibleNodes)}); long sessions may accumulate detached nodes.`,
-  hintOffscreenDom: (visibleNodes) =>
-    `Visible DOM reached ${formatPerfCount(visibleNodes)} nodes in this conversation; skipping offscreen turn rendering can ease scroll and typing jank.`,
   hintHighListeners: (listeners) =>
     `Event listener count is elevated (${formatPerfCount(listeners)}); consider reloading the window if UI feels sluggish.`,
   hintHighRss: (rss) =>
@@ -839,7 +835,6 @@ const EN_STRINGS: PerfStrings = {
     `${count} jank frames were attributed to ${APP_META.displayName}; check Settings if you notice stutter.`,
   hintForcedReflow: (count) =>
     `${count} frames contained heavy forced synchronous layout reflow.`,
-  hintEnableOffscreenCta: 'Enable offscreen skip',
   hintEnableAutoGcCta: 'Enable idle GC',
 };
 
@@ -976,8 +971,6 @@ const ZH_STRINGS: PerfStrings = {
   hintBannerTag: '诊断提示',
   hintDetachedDom: (allNodes, visibleNodes) =>
     `全量 Blink 节点数（${formatPerfCount(allNodes)}）显著高于当前可见 DOM（${formatPerfCount(visibleNodes)}），长时运行可能累积离屏节点。`,
-  hintOffscreenDom: (visibleNodes) =>
-    `当前页面可见 DOM 已达 ${formatPerfCount(visibleNodes)} 个，开启离屏渲染加速可缓解超长对话滚动与输入卡顿。`,
   hintHighListeners: (listeners) =>
     `事件监听器数量偏高（${formatPerfCount(listeners)}），若体感变慢建议重载窗口释放。`,
   hintHighRss: (rss) => `Antigravity 整机内存占用已达 ${rss}，关闭闲置标签或重启可释放内存。`,
@@ -985,7 +978,6 @@ const ZH_STRINGS: PerfStrings = {
   hintExtensionJank: (count) =>
     `检测到 ${count} 次卡顿归因于本扩展脚本，可按需在设置页关闭部分视觉特效验证。`,
   hintForcedReflow: (count) => `捕获到 ${count} 次较重的强制同步重排，可能影响滚动与点击跟手度。`,
-  hintEnableOffscreenCta: '开启离屏加速',
   hintEnableAutoGcCta: '开启空闲回收',
 };
 

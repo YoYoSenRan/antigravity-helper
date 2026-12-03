@@ -23,7 +23,13 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       actions: false,
     },
     menu: { enabled: false },
-    sidebar: { enabled: false, overviewStats: false, hoverStats: false, maskProjectNames: true },
+    sidebar: {
+      enabled: false,
+      overviewStats: false,
+      hoverStats: false,
+      maskProjectNames: true,
+      maskConversationTitles: true,
+    },
     overview: { progress: false },
     perf: { enabled: false, reduceVisualEffects: true },
     updates: { checkInterval: '6H' },
@@ -51,6 +57,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(cfg.sidebar.overviewStats, false);
   assert.equal(cfg.sidebar.hoverStats, false);
   assert.equal(cfg.sidebar.maskProjectNames, true);
+  assert.equal(cfg.sidebar.maskConversationTitles, true);
   assert.equal(cfg.overview.progress, false);
   assert.equal(cfg.perf.enabled, false);
   assert.equal(cfg.perf.reduceVisualEffects, true);
@@ -67,7 +74,13 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     i18n: { enabled: 'yes' },
     toolbar: { enabled: 'yes', context: 1, quota: null, showOtherPools: 'no', actions: 0 },
     menu: { enabled: 'nope' },
-    sidebar: { enabled: 'nope', overviewStats: 1, hoverStats: 'no', maskProjectNames: 'yes' },
+    sidebar: {
+      enabled: 'nope',
+      overviewStats: 1,
+      hoverStats: 'no',
+      maskProjectNames: 'yes',
+      maskConversationTitles: 1,
+    },
     overview: { progress: 'nope' },
     perf: { enabled: 'nope', reduceVisualEffects: 'yes' },
     updates: { checkInterval: '1m' },
@@ -89,6 +102,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(fallbackCfg.sidebar.overviewStats, true);
   assert.equal(fallbackCfg.sidebar.hoverStats, true);
   assert.equal(fallbackCfg.sidebar.maskProjectNames, false);
+  assert.equal(fallbackCfg.sidebar.maskConversationTitles, false);
   assert.equal(fallbackCfg.overview.progress, true);
   assert.equal(fallbackCfg.perf.enabled, true);
   assert.equal(fallbackCfg.perf.reduceVisualEffects, false);

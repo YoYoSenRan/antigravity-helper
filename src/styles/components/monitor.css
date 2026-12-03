@@ -826,6 +826,15 @@ html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-ho
   color: var(--agt-mon-secondary);
 }
 
+.agt-mon-session-name {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 .agt-mon-hit-wrap {
   display: inline-flex;
   align-items: center;

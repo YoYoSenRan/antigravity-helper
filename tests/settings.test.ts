@@ -35,6 +35,7 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(en.sections.toolbar.navLabel, 'Toolbar & Menu');
   assert.equal(en.sections.panels.navLabel, 'Panels & Logs');
   assert.equal(en.sections.pet.navLabel, 'Companion');
+  assert.equal(en.sections.privacy.navLabel, 'Privacy & Security');
   assert.equal(en.sections.updates.navLabel, 'About & Updates');
   assert.equal(en.languageLabel, 'Interface language');
   assert.equal(en.languages.zh, '简体中文');
@@ -45,6 +46,7 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.secToolbarMenu.length > 0);
   assert.ok(en.secPanelsWorkspace.length > 0);
   assert.ok(en.secPanelsAnalytics.length > 0);
+  assert.ok(en.secPrivacyMasking.length > 0);
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(isSettingsSectionId(id), true);
     assert.equal(en.sections[id].title, en.sections[id].navLabel);
@@ -70,12 +72,15 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.statusRolledBack('0.1.0', true).includes('0.1.0'));
   assert.ok(en.sidebarMaskProjectNamesLabel.length > 0);
   assert.ok(en.sidebarMaskProjectNamesDesc.length > 0);
+  assert.ok(en.sidebarMaskConversationTitlesLabel.length > 0);
+  assert.ok(en.sidebarMaskConversationTitlesDesc.length > 0);
 
   assert.equal(zh.navGroupTitle, '助手');
   assert.equal(zh.sections.theme.navLabel, '主题与背景');
   assert.equal(zh.sections.toolbar.navLabel, '工具条与菜单');
   assert.equal(zh.sections.panels.navLabel, '面板与日志');
   assert.equal(zh.sections.pet.navLabel, '像素伙伴');
+  assert.equal(zh.sections.privacy.navLabel, '隐私与安全');
   assert.equal(zh.sections.updates.navLabel, '关于与更新');
   assert.equal(zh.languageLabel, '界面语言');
   assert.equal(zh.languages.zh, '简体中文');
@@ -86,6 +91,7 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.secToolbarMenu, '快捷菜单');
   assert.equal(zh.secPanelsWorkspace, '侧边栏与概览');
   assert.equal(zh.secPanelsAnalytics, '统计与日志');
+  assert.equal(zh.secPrivacyMasking, '隐私打码');
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(zh.sections[id].title, zh.sections[id].navLabel);
     assert.ok(zh.sections[id].subtitle.length > 0);
@@ -105,6 +111,8 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(zh.statusRolledBack('0.1.0', false).includes('0.1.0'));
   assert.ok(zh.sidebarMaskProjectNamesLabel.length > 0);
   assert.ok(zh.sidebarMaskProjectNamesDesc.length > 0);
+  assert.ok(zh.sidebarMaskConversationTitlesLabel.length > 0);
+  assert.ok(zh.sidebarMaskConversationTitlesDesc.length > 0);
 
   const now = 1_700_000_000_000;
   assert.equal(formatRelativeCheckTime(null, now, 'zh'), '尚未检查');
@@ -540,14 +548,23 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.match(pane.innerHTML, /data-agt-toggle="home\.enabled"/);
     assert.match(pane.innerHTML, /data-agt-toggle="monitor\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
 
     // Switch to pet -> renders companion section
     navBtns[3].btn.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'pet');
     assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
 
-    // Switch to updates -> renders version & advanced toggle only
+    // Switch to privacy -> renders privacy masking toggles independently
     navBtns[4].btn.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'privacy');
+    assert.match(pane.innerHTML, /Privacy Masking/);
+    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
+
+    // Switch to updates -> renders version & advanced toggle only
+    navBtns[5].btn.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'updates');
     assert.match(pane.innerHTML, /data-agt-cmd="update\.check"/);
     assert.match(pane.innerHTML, /data-agt-cmd="toggle-advanced"/);
@@ -560,7 +577,7 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     }
     assert.equal(rightCol.getAttribute('data-agt-settings-active'), null);
     assert.equal(pane.getAttribute('data-visible'), 'false');
-    assert.equal(navBtns[4].btn.getAttribute('data-active'), 'false');
+    assert.equal(navBtns[5].btn.getAttribute('data-active'), 'false');
 
     // Simulate search opening: searchResults becomes visible
     searchResults.hidden = false;

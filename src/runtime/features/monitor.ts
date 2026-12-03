@@ -689,6 +689,7 @@ export function mountUsageMonitor(
     if (sessionLbl) {
       if (sessionFilter === 'all') {
         sessionLbl.textContent = strings.allSessions;
+        sessionLbl.removeAttribute('data-has-session');
       } else {
         const facet = requestsSnap?.sessions.find((s) => s.cascadeId === sessionFilter);
         sessionLbl.textContent = resolveSessionLabel(
@@ -697,6 +698,7 @@ export function mountUsageMonitor(
           sessionTitles,
           strings
         );
+        sessionLbl.setAttribute('data-has-session', 'true');
       }
     }
   };
@@ -973,7 +975,7 @@ export function mountUsageMonitor(
             )}" data-selected="${String(isSelected)}">` +
             `<td class="agt-mon-td-muted">${escapeHtml(formatMonitorTime(r.timestampMs))}</td>` +
             `<td class="agt-mon-td-model" title="${escapeHtml(r.model)}"><span class="agt-mon-model-cell"><span class="agt-mon-model-dot" style="background:${dotColor}"></span><span class="agt-mon-trunc">${escapeHtml(r.model)}</span></span></td>` +
-            `<td class="agt-mon-td-session" title="${escapeHtml(sessionName)}">${escapeHtml(sessionName)}</td>` +
+            `<td class="agt-mon-td-session" title="${escapeHtml(sessionName)}"><span class="agt-mon-session-name">${escapeHtml(sessionName)}</span></td>` +
             `<td class="agt-mon-num ${r.tps === null ? 'agt-mon-td-muted' : ''}"${
               speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ''
             }>${escapeHtml(speedText)}</td>` +
@@ -1210,7 +1212,10 @@ export function mountUsageMonitor(
 
     const sessionName = resolveSessionLabel(row.cascadeId, row.fallbackTitle, sessionTitles, strings);
     titleEl.textContent = row.model;
-    subEl.textContent = `${formatMonitorTime(row.timestampMs)} · ${sessionName} · #${row.stepIdx}`;
+    subEl.innerHTML =
+      `${escapeHtml(formatMonitorTime(row.timestampMs))} · ` +
+      `<span class="agt-mon-drawer-session">${escapeHtml(sessionName)}</span> · ` +
+      `#${escapeHtml(String(row.stepIdx))}`;
 
     const totalPrompt = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
     const hitPct = row.cacheHitRate !== null ? row.cacheHitRate * 100 : null;

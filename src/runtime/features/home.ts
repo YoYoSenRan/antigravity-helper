@@ -480,10 +480,16 @@ function renderMetricsStripHtml(
   const streakVal = `${s.streakPrefix}${snap.streak.currentDays}${locale === 'zh' ? ` ${s.daysUnit}` : s.daysUnit}`;
 
   let focusSub = '—';
+  let focusSubHtml = '—';
   if (snap.projectId === 'all' && sum.topProjectId) {
-    focusSub = `${s.focusProjectPrefix}${formatProjectDisplayName(sum.topProjectId, projectNameMap, locale)}`;
+    const focusProjectName = formatProjectDisplayName(sum.topProjectId, projectNameMap, locale);
+    focusSub = `${s.focusProjectPrefix}${focusProjectName}`;
+    focusSubHtml =
+      `${escapeHtml(s.focusProjectPrefix)}` +
+      `<span class="agt-home-focus-project">${escapeHtml(focusProjectName)}</span>`;
   } else if (sum.topModel) {
     focusSub = `${s.favModelPrefix}${sum.topModel}`;
+    focusSubHtml = escapeHtml(focusSub);
   }
 
   const streakBarsHtml = snap.sparkline.active14d
@@ -531,7 +537,7 @@ function renderMetricsStripHtml(
     `<span class="agt-home-metric-ratio">${escapeHtml(activeDaysRatio)}</span>` +
     `</div>` +
     `<div class="agt-home-metric-val">${escapeHtml(streakVal)}</div>` +
-    `<div class="agt-home-metric-sub" title="${escapeHtml(focusSub)}">${escapeHtml(focusSub)}</div>` +
+    `<div class="agt-home-metric-sub" title="${escapeHtml(focusSub)}">${focusSubHtml}</div>` +
     `</div>` +
     `<div class="agt-home-streak-bars" aria-hidden="true">${streakBarsHtml}</div>` +
     `</div>` +
@@ -1347,7 +1353,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       `<button type="button" role="tab" class="agt-home-seg-btn" data-home-set="tab" data-val="intensity" data-active="${tab === 'intensity'}" aria-selected="${tab === 'intensity'}">${escapeHtml(strings.tabIntensity)}</button>` +
       `<button type="button" role="tab" class="agt-home-seg-btn" data-home-set="tab" data-val="trends" data-active="${tab === 'trends'}" aria-selected="${tab === 'trends'}">${escapeHtml(strings.tabTrends)}</button>` +
       `</div>` +
-      `<button type="button" id="${HOME_PROJECT_TRIGGER_ID}" class="agt-home-pop-trigger" data-home-action="togglePop" aria-haspopup="listbox" aria-expanded="${popoverOpen}" aria-label="${escapeHtml(strings.projectFilterAria)}" title="${escapeHtml(curProjLabel)}">` +
+      `<button type="button" id="${HOME_PROJECT_TRIGGER_ID}" class="agt-home-pop-trigger" data-home-action="togglePop" data-has-project="${projectId !== 'all'}" aria-haspopup="listbox" aria-expanded="${popoverOpen}" aria-label="${escapeHtml(strings.projectFilterAria)}" title="${escapeHtml(curProjLabel)}">` +
       `<span class="agt-home-pop-trigger-lbl">${escapeHtml(curProjLabel)}</span>` +
       `<svg class="agt-home-pop-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5" /></svg>` +
       `</button>` +

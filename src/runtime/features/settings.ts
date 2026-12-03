@@ -72,6 +72,7 @@ import {
 } from '../host/rpc.ts';
 import { buildPetPresetThumbSvg } from './pet-renderer.ts';
 import type { PetHandle } from './pet.ts';
+import { applyPrivacyMaskAttrs } from './sidebar.ts';
 import { seedWallpaperBlobCache, type WallpaperHandle } from './wallpaper.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
@@ -1061,13 +1062,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         renderSwitchRowHtml({
-          key: 'sidebar.maskProjectNames',
-          label: s.sidebarMaskProjectNamesLabel,
-          desc: s.sidebarMaskProjectNamesDesc,
-          checked: cfg.sidebar.maskProjectNames,
-          disabled: controlsDisabled,
-        }) +
-        renderSwitchRowHtml({
           key: 'overview.progress',
           label: s.overviewProgressLabel,
           desc: s.overviewProgressDesc,
@@ -1113,13 +1107,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `<h3 class="agt-s-section-title">${escHtml(s.secPanelsHostPerf)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
-          key: 'perf.skipOffscreenMessages',
-          label: s.perfOffscreenLabel,
-          desc: s.perfOffscreenDesc,
-          checked: cfg.perf.skipOffscreenMessages,
-          disabled: controlsDisabled,
-        }) +
-        renderSwitchRowHtml({
           key: 'perf.reduceVisualEffects',
           label: s.perfReliefLabel,
           desc: s.perfReliefDesc,
@@ -1131,6 +1118,30 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           label: s.perfIdleAutoGcLabel,
           desc: s.perfIdleAutoGcDesc,
           checked: cfg.perf.idleAutoGc,
+          disabled: controlsDisabled,
+        }) +
+        `</div>` +
+        `</section>`
+      );
+    };
+
+    const renderPrivacyBody = (): string => {
+      return (
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPrivacyMasking)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'sidebar.maskProjectNames',
+          label: s.sidebarMaskProjectNamesLabel,
+          desc: s.sidebarMaskProjectNamesDesc,
+          checked: cfg.sidebar.maskProjectNames,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'sidebar.maskConversationTitles',
+          label: s.sidebarMaskConversationTitlesLabel,
+          desc: s.sidebarMaskConversationTitlesDesc,
+          checked: cfg.sidebar.maskConversationTitles,
           disabled: controlsDisabled,
         }) +
         `</div>` +
@@ -1325,6 +1336,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         break;
       case 'pet':
         bodyHtml = renderPetBody();
+        break;
+      case 'privacy':
+        bodyHtml = renderPrivacyBody();
         break;
       case 'updates':
         bodyHtml = renderUpdatesBody();
@@ -1788,6 +1802,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (isStale()) return;
       state.config = normalizeConfig(res.config);
       opts.pet?.setConfig(state.config.pet);
+      applyPrivacyMaskAttrs({
+        maskProjectNames: state.config.sidebar.maskProjectNames,
+        maskConversationTitles: state.config.sidebar.maskConversationTitles,
+      });
       state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
       state.cdpPortDraft = String(state.config.cdp.fallbackPort);
       state.cdpPathDraft = state.config.cdp.portFile;
@@ -1811,6 +1829,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (isStale()) return;
       state.config = prevConfig;
       opts.pet?.setConfig(state.config.pet);
+      applyPrivacyMaskAttrs({
+        maskProjectNames: state.config.sidebar.maskProjectNames,
+        maskConversationTitles: state.config.sidebar.maskConversationTitles,
+      });
       state.saving = false;
       state.saveIndicator = 'idle';
       state.errorBanner = err instanceof Error ? err.message : String(err);
@@ -1901,25 +1923,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.perf.reduceVisualEffects = !cfg.perf.reduceVisualEffects;
         emitLocalPerfReliefOptions({
           reduceVisualEffects: cfg.perf.reduceVisualEffects,
-          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
           idleAutoGc: cfg.perf.idleAutoGc,
         });
         void submitConfigPatch({ perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } });
-        return;
-      case 'perf.skipOffscreenMessages':
-        cfg.perf.skipOffscreenMessages = !cfg.perf.skipOffscreenMessages;
-        emitLocalPerfReliefOptions({
-          reduceVisualEffects: cfg.perf.reduceVisualEffects,
-          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
-          idleAutoGc: cfg.perf.idleAutoGc,
-        });
-        void submitConfigPatch({ perf: { skipOffscreenMessages: cfg.perf.skipOffscreenMessages } });
         return;
       case 'perf.idleAutoGc':
         cfg.perf.idleAutoGc = !cfg.perf.idleAutoGc;
         emitLocalPerfReliefOptions({
           reduceVisualEffects: cfg.perf.reduceVisualEffects,
-          skipOffscreenMessages: cfg.perf.skipOffscreenMessages,
           idleAutoGc: cfg.perf.idleAutoGc,
         });
         void submitConfigPatch({ perf: { idleAutoGc: cfg.perf.idleAutoGc } });
@@ -1934,7 +1945,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       case 'sidebar.maskProjectNames':
         cfg.sidebar.maskProjectNames = !cfg.sidebar.maskProjectNames;
+        applyPrivacyMaskAttrs({
+          maskProjectNames: cfg.sidebar.maskProjectNames,
+          maskConversationTitles: cfg.sidebar.maskConversationTitles,
+        });
         void submitConfigPatch({ sidebar: { maskProjectNames: cfg.sidebar.maskProjectNames } });
+        return;
+      case 'sidebar.maskConversationTitles':
+        cfg.sidebar.maskConversationTitles = !cfg.sidebar.maskConversationTitles;
+        applyPrivacyMaskAttrs({
+          maskProjectNames: cfg.sidebar.maskProjectNames,
+          maskConversationTitles: cfg.sidebar.maskConversationTitles,
+        });
+        void submitConfigPatch({
+          sidebar: { maskConversationTitles: cfg.sidebar.maskConversationTitles },
+        });
         return;
       case 'cdp.autoRelaunch':
         cfg.cdp.autoRelaunch = !cfg.cdp.autoRelaunch;
@@ -2759,7 +2784,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     state.config.perf = {
       ...state.config.perf,
       reduceVisualEffects: Boolean(nextPerf.reduceVisualEffects),
-      skipOffscreenMessages: Boolean(nextPerf.skipOffscreenMessages),
       idleAutoGc: Boolean(nextPerf.idleAutoGc),
     };
     if (activeSection === 'panels') {

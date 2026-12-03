@@ -51,7 +51,7 @@ export const PERF_PANE_ID = 'agt-perf-pane';
 export const PERF_ACTIVE_ATTR = 'data-agt-perf-active';
 export const PERF_NAV_ACTIVE_ATTR = 'data-agt-perf-nav-active';
 export const PERF_RELIEF_ATTR = 'data-agt-perf-relief';
-export const PERF_OFFSCREEN_ATTR = 'data-agt-perf-offscreen';
+const LEGACY_PERF_OFFSCREEN_ATTR = 'data-agt-perf-offscreen';
 
 const AUTO_GC_STORAGE_KEY = 'agt:perf-last-auto-gc:v1';
 const AUTO_GC_CHECK_INTERVAL_MS = 60_000;
@@ -77,15 +77,11 @@ function writeCrossTabAutoGcTs(ts: number): void {
 function applyPerfRootAttrs(options: PerfReliefOptions): void {
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   if (!root) return;
+  root.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
   if (options.reduceVisualEffects) {
     root.setAttribute(PERF_RELIEF_ATTR, 'true');
   } else {
     root.removeAttribute(PERF_RELIEF_ATTR);
-  }
-  if (options.skipOffscreenMessages) {
-    root.setAttribute(PERF_OFFSCREEN_ATTR, 'true');
-  } else {
-    root.removeAttribute(PERF_OFFSCREEN_ATTR);
   }
 }
 
@@ -106,14 +102,13 @@ export function mountPerfRelief(enabled: boolean): () => void {
 }
 
 /**
- * Mounts all optional host performance accelerators (large-blur removal, offscreen message skipping,
- * and idle auto-GC) with zero-reload live synchronization across windows.
+ * Mounts optional host performance accelerators (large-blur removal and idle auto-GC)
+ * with zero-reload live synchronization across windows.
  */
 export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
   let disposed = false;
   let current: PerfReliefOptions = {
     reduceVisualEffects: Boolean(initial.reduceVisualEffects),
-    skipOffscreenMessages: Boolean(initial.skipOffscreenMessages),
     idleAutoGc: Boolean(initial.idleAutoGc),
   };
 
@@ -198,7 +193,6 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
     if (disposed) return;
     current = {
       reduceVisualEffects: Boolean(next.reduceVisualEffects),
-      skipOffscreenMessages: Boolean(next.skipOffscreenMessages),
       idleAutoGc: Boolean(next.idleAutoGc),
     };
     applyPerfRootAttrs(current);
@@ -217,7 +211,7 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
     stopIdleGcWatcher();
     const root = typeof document !== 'undefined' ? document.documentElement : null;
     root?.removeAttribute(PERF_RELIEF_ATTR);
-    root?.removeAttribute(PERF_OFFSCREEN_ATTR);
+    root?.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
   };
 }
 
@@ -569,7 +563,6 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let isPaused = false;
   let perfOpts: PerfReliefOptions = {
     reduceVisualEffects: Boolean(config.perf.reduceVisualEffects),
-    skipOffscreenMessages: Boolean(config.perf.skipOffscreenMessages),
     idleAutoGc: Boolean(config.perf.idleAutoGc),
   };
   let liteModeEnabled = perfOpts.reduceVisualEffects;
@@ -1100,37 +1093,15 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
 
     const hintEl = getEl('hint-banner');
     if (hintEl) {
-      const highVisibleDom = latestVisibleDomNodes >= 8_000;
       const highHeapForAutoGc =
         jsHeapBytes !== null && jsHeapBytes >= PERF_AUTO_GC_HEAP_THRESHOLD_BYTES;
-      const suggestOffscreen =
-        !perfOpts.skipOffscreenMessages &&
-        (highVisibleDom || peakReflow >= 12 || (domNodes !== null && domNodes >= 25_000));
       const suggestAutoGc = !perfOpts.idleAutoGc && highHeapForAutoGc;
 
-      let hintText: string | null = null;
-      let ctaAction: 'enable-offscreen' | 'enable-idle-gc' | null = null;
-      let ctaLabel = '';
-
       if (health.hints.length > 0) {
-        hintText = health.hints[0];
-        if (suggestOffscreen) {
-          ctaAction = 'enable-offscreen';
-          ctaLabel = strings.hintEnableOffscreenCta;
-        } else if (suggestAutoGc) {
-          ctaAction = 'enable-idle-gc';
-          ctaLabel = strings.hintEnableAutoGcCta;
-        }
-      } else if (highVisibleDom && !perfOpts.skipOffscreenMessages) {
-        hintText = strings.hintOffscreenDom(latestVisibleDomNodes);
-        ctaAction = 'enable-offscreen';
-        ctaLabel = strings.hintEnableOffscreenCta;
-      }
-
-      if (hintText) {
+        const hintText = health.hints[0];
         hintEl.hidden = false;
-        const ctaHtml = ctaAction
-          ? `<button type="button" class="agt-perf-hint-cta" data-perf-action="${ctaAction}">${escapeHtml(ctaLabel)}</button>`
+        const ctaHtml = suggestAutoGc
+          ? `<button type="button" class="agt-perf-hint-cta" data-perf-action="enable-idle-gc">${escapeHtml(strings.hintEnableAutoGcCta)}</button>`
           : '';
         hintEl.innerHTML =
           `<span class="agt-perf-chip-warn">${escapeHtml(strings.hintBannerTag)}</span>` +
@@ -1591,18 +1562,6 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
               perf: { reduceVisualEffects: liteModeEnabled },
             }).catch(() => {});
           }
-        } else if (action === 'enable-offscreen') {
-          if (!perfOpts.skipOffscreenMessages) {
-            perfOpts = { ...perfOpts, skipOffscreenMessages: true };
-            applyPerfRootAttrs(perfOpts);
-            emitLocalPerfReliefOptions(perfOpts);
-            renderHeaderAndKpis();
-            if (isDaemonRpcAvailable()) {
-              void callDaemon('config.update', {
-                perf: { skipOffscreenMessages: true },
-              }).catch(() => {});
-            }
-          }
         } else if (action === 'enable-idle-gc') {
           if (!perfOpts.idleAutoGc) {
             perfOpts = { ...perfOpts, idleAutoGc: true };
@@ -2031,7 +1990,6 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (isStale()) return;
     perfOpts = {
       reduceVisualEffects: Boolean(next.reduceVisualEffects),
-      skipOffscreenMessages: Boolean(next.skipOffscreenMessages),
       idleAutoGc: Boolean(next.idleAutoGc),
     };
     liteModeEnabled = perfOpts.reduceVisualEffects;
