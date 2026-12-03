@@ -24,6 +24,7 @@ import {
   findCascadeIdFromElement,
   findHostReduxStore,
   findOverviewScrollContainer,
+  findSidebarHoverCardCascadeId,
   getActiveConversationId,
   getOverviewConversationId,
   OVERVIEW_SECTION_ATTR,
@@ -1477,10 +1478,19 @@ export function mountSessionStats(
 
   const attachHoverPopup = (popupEl: HTMLElement) => {
     if (!enableHover || isStale() || !popupEl.isConnected) return;
-    const cid =
-      findCascadeIdFromElement(popupEl) ??
-      findCascadeIdFromElement(popupEl.firstElementChild);
-    if (!cid) return;
+    const cid = findSidebarHoverCardCascadeId(popupEl);
+    if (!cid) {
+      const existing = hoverPopups.get(popupEl);
+      if (existing) {
+        teardownHoverPopupBinding(existing, true);
+        hoverPopups.delete(popupEl);
+        syncTickLifecycle();
+      } else {
+        popupEl.querySelector<HTMLDivElement>(HOVER_STATS_SELECTOR)?.remove();
+        popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+      }
+      return;
+    }
 
     const existing = hoverPopups.get(popupEl);
     if (existing && existing.sectionEl.isConnected) {

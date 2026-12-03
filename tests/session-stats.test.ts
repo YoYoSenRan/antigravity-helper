@@ -15,6 +15,7 @@ import {
   computeHoverPopupViewportFit,
 } from '../src/runtime/features/session-stats.ts';
 import {
+  findSidebarHoverCardCascadeId,
   OVERVIEW_SECTION_ATTR,
   placeOverviewSection,
 } from '../src/runtime/host/adapter.ts';
@@ -698,4 +699,101 @@ test('createTelemetryStore deduplicates concurrent RPCs across consumers, refres
 
   unsubA();
   unsubB();
+});
+
+test('findSidebarHoverCardCascadeId matches only sidebar conversation hover cards', () => {
+  type FakeFiber = {
+    memoizedProps?: Record<string, unknown>;
+    dependencies?: { firstContext?: { memoizedValue?: unknown; next?: unknown } | null } | null;
+    return?: FakeFiber | null;
+  };
+
+  const makePopup = (
+    chain: FakeFiber[],
+    opts?: { childTestIds?: string[] }
+  ): Element => {
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      chain[i]!.return = chain[i + 1]!;
+    }
+    const childTestIds = new Set(opts?.childTestIds ?? []);
+    const el: Record<string, unknown> = {
+      querySelector(sel: string) {
+        for (const id of childTestIds) {
+          if (sel.includes(`"${id}"`)) return {};
+        }
+        return null;
+      },
+      __reactFiber$test: chain[0] ?? null,
+    };
+    return el as unknown as Element;
+  };
+
+  const cid = '9A1E400B-C8F6-4344-AE7B-8DB9C8624412';
+
+  // 1. Sidebar conversation hover card (pgd/ugd) under conversation-list-sidebar -> matches
+  const sidebarPopup = makePopup([
+    { memoizedProps: {} }, // div[data-hover-card-popup]
+    { memoizedProps: {} }, // HoverCardPopup wrapper
+    { memoizedProps: { cascadeId: cid } }, // pgd / ugd
+    { memoizedProps: { cascadeId: cid } }, // sidebar row memo wrapper
+    { memoizedProps: { 'data-testid': 'conversation-list-sidebar' } },
+  ]);
+  assert.equal(findSidebarHoverCardCascadeId(sidebarPopup), cid.toLowerCase());
+
+  // 2. Left-rail conversation navigator turn hover card (with rendered card child) -> rejected
+  const navWithChild = makePopup(
+    [
+      { memoizedProps: {} },
+      { memoizedProps: { 'data-testid': 'conversation-navigator' } },
+      { memoizedProps: { cascadeId: cid } },
+      { memoizedProps: { 'data-testid': 'conversation-view', 'data-cascade-id': cid } },
+    ],
+    { childTestIds: ['conversation-navigator-card'] }
+  );
+  assert.equal(findSidebarHoverCardCascadeId(navWithChild), null);
+
+  // 3. Left-rail conversation navigator popup mid-mount (before child renders) -> rejected
+  const navMidMount = makePopup([
+    { memoizedProps: {} },
+    { memoizedProps: { 'data-testid': 'conversation-navigator' } },
+    { memoizedProps: { cascadeId: cid } },
+    { memoizedProps: { 'data-testid': 'conversation-view' } },
+  ]);
+  assert.equal(findSidebarHoverCardCascadeId(navMidMount), null);
+
+  // 4. Generic hover card inside conversation view inheriting Context cascadeId -> rejected
+  const convoContextPopup = makePopup([
+    { memoizedProps: {} },
+    {
+      memoizedProps: {},
+      dependencies: { firstContext: { memoizedValue: { cascadeId: cid }, next: null } },
+    },
+    { memoizedProps: { value: { cascadeId: cid } } },
+    { memoizedProps: { 'data-testid': 'conversation-view' } },
+  ]);
+  assert.equal(findSidebarHoverCardCascadeId(convoContextPopup), null);
+
+  // 5. Tooltip hover card triggered from a button inside a sidebar row -> rejected
+  const innerRowTooltip = makePopup([
+    { memoizedProps: {} },
+    { memoizedProps: { 'data-testid': 'conversation-row-sidebar' } },
+    { memoizedProps: { cascadeId: cid } },
+    { memoizedProps: { 'data-testid': 'conversation-list-sidebar' } },
+  ]);
+  assert.equal(findSidebarHoverCardCascadeId(innerRowTooltip), null);
+
+  // 6. Coordinator agent sidebar hover card (no cascadeId) -> rejected
+  const agentSidebarPopup = makePopup([
+    { memoizedProps: {} },
+    { memoizedProps: { agent: { id: 'a1' } } },
+    { memoizedProps: { 'data-testid': 'conversation-list-sidebar' } },
+  ]);
+  assert.equal(findSidebarHoverCardCascadeId(agentSidebarPopup), null);
+
+  // 7. Running-items popup -> rejected
+  const runningItemsPopup = makePopup(
+    [{ memoizedProps: { cascadeId: cid } }],
+    { childTestIds: ['running-items-card'] }
+  );
+  assert.equal(findSidebarHoverCardCascadeId(runningItemsPopup), null);
 });

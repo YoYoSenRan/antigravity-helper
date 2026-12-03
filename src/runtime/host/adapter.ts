@@ -167,12 +167,14 @@ interface ReactFiberNode {
     handleSubmit?: unknown;
     slashCommandItems?: unknown;
     panelScope?: { cascadeId?: unknown } | null;
+    surface?: unknown;
     value?: Record<string, unknown> & {
       cascadeId?: unknown;
       core?: HostCore;
       store?: unknown;
     };
     ['aria-label']?: string;
+    ['data-testid']?: unknown;
   };
 }
 
@@ -625,8 +627,8 @@ export function findHostReduxStore(anchor?: Element | null): HostReduxStore | nu
 }
 
 /**
- * Resolves the conversation UUID bound to a specific DOM element (such as a hover card popup
- * or overview panel host) by checking data attributes and walking its React Fiber return chain.
+ * Resolves the conversation UUID bound to a specific DOM element (such as an overview panel host)
+ * by checking data attributes and walking its React Fiber return chain.
  */
 export function findCascadeIdFromElement(el: Element | null | undefined): string | null {
   if (!el) return null;
@@ -659,6 +661,68 @@ export function findCascadeIdFromElement(el: Element | null | undefined): string
         dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
       }
     }
+  } catch {
+    // Ignore transient DOM/Fiber states.
+  }
+  return null;
+}
+
+const NON_SIDEBAR_HOVER_CARD_SELECTOR = [
+  '[data-testid="conversation-navigator-card"]',
+  '[data-testid="running-items-card"]',
+  '[data-testid="ask-question-option-hover-card"]',
+  '[data-testid="settings-app-version-card"]',
+  '[data-mention-menu]',
+].join(', ');
+
+const NON_SIDEBAR_HOVER_ANCESTOR_TESTIDS = new Set([
+  'conversation-view',
+  'conversation-navigator',
+  'conversation-row-sidebar',
+]);
+
+/**
+ * Resolves the conversation UUID only when `popupEl` belongs to a sidebar conversation hover card.
+ * Other host popups (turn navigator, running items, ask-question options, LSP hover, sandbox info)
+ * share `[data-hover-card-popup]` and can sit under a conversation view Context.
+ */
+export function findSidebarHoverCardCascadeId(
+  popupEl: Element | null | undefined
+): string | null {
+  if (!popupEl) return null;
+  try {
+    if (
+      typeof popupEl.querySelector === 'function' &&
+      popupEl.querySelector(NON_SIDEBAR_HOVER_CARD_SELECTOR)
+    ) {
+      return null;
+    }
+
+    let fiber = getReactFiber(popupEl);
+    let directCascadeId: string | null = null;
+    let inSidebarList = false;
+
+    for (let i = 0; fiber && i < 80; i++, fiber = fiber.return ?? null) {
+      const props = fiber.memoizedProps;
+      const testId = typeof props?.['data-testid'] === 'string' ? props['data-testid'] : '';
+      if (testId && NON_SIDEBAR_HOVER_ANCESTOR_TESTIDS.has(testId)) {
+        return null;
+      }
+
+      if (!directCascadeId && typeof props?.cascadeId === 'string') {
+        const trimmed = props.cascadeId.trim();
+        if (UUID_RE.test(trimmed)) {
+          directCascadeId = trimmed.toLowerCase();
+        }
+      }
+
+      if (testId === 'conversation-list-sidebar' || props?.surface === 'sidebar') {
+        inSidebarList = true;
+        if (directCascadeId) return directCascadeId;
+      }
+    }
+
+    return inSidebarList ? directCascadeId : null;
   } catch {
     // Ignore transient DOM/Fiber states.
   }
