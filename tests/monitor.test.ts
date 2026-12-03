@@ -448,7 +448,7 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.ok(getSettingsStrings('en').monitorEnabledLabel.length > 0);
 
   // UI locale strictly follows config.i18n.enabled (never falls back to OS language)
-  assert.equal(resolveUiLocale(DEFAULT_CONFIG), 'en');
+  assert.equal(resolveUiLocale(DEFAULT_CONFIG), 'zh');
   assert.equal(resolveUiLocale({ i18n: { enabled: false } }), 'en');
   assert.equal(resolveUiLocale({ i18n: { enabled: true } }), 'zh');
   const zhMonitor = getMonitorStrings('zh');

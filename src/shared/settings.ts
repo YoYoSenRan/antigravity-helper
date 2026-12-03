@@ -124,6 +124,21 @@ export interface SettingsStrings {
   toolbarActionsDesc: string;
   menuEnabledLabel: string;
   menuEnabledDesc: string;
+  menuFileEnabledLabel: string;
+  menuFileEnabledDesc: string;
+  menuEditorLabel: string;
+  menuEditorDesc: string;
+  menuEditorAutoDetected: (label: string) => string;
+  menuEditorAutoNone: string;
+  menuEditorCustomOption: string;
+  menuEditorNotFoundSuffix: string;
+  menuEditorRefreshBtn: string;
+  menuEditorRefreshingBtn: string;
+  menuCustomEditorLabel: string;
+  menuCustomEditorDesc: string;
+  menuCustomEditorPlaceholder: string;
+  menuCustomEditorInvalidError: string;
+  menuCustomEditorWinCmdError: string;
   sidebarEnabledLabel: string;
   sidebarEnabledDesc: string;
   sidebarOverviewStatsLabel: string;
@@ -171,6 +186,16 @@ export interface SettingsStrings {
   statusAppliedRestarting: (version: string) => string;
   statusAppliedReloaded: (version: string) => string;
   statusRolledBack: (version: string, restarting: boolean) => string;
+
+  changelogToggleLabel: string;
+  changelogPendingTitle: (latest: string) => string;
+  changelogPendingRangeTitle: (from: string, to: string) => string;
+  changelogNewBadge: string;
+  changelogCurrentBadge: string;
+  changelogLoading: string;
+  changelogEmpty: string;
+  changelogViewGithub: string;
+  changelogVersionCount: (n: number) => string;
 
   advancedToggleLabel: string;
   cdpAutoRelaunchLabel: string;
@@ -362,6 +387,24 @@ const EN_STRINGS: SettingsStrings = {
   toolbarActionsDesc: 'Show quick buttons such as one-click /compact inside the card.',
   menuEnabledLabel: 'Right-click quick menu',
   menuEnabledDesc: 'Open a compact action menu on the toolbar and blank conversation areas.',
+  menuFileEnabledLabel: 'File context menu',
+  menuFileEnabledDesc:
+    'Right-click file links, changed files, local artifacts, and file tree items to open, reveal, save, or copy paths.',
+  menuEditorLabel: 'External editor',
+  menuEditorDesc:
+    'Primary editor shown in the file context menu; auto-discovers installed editors by default.',
+  menuEditorAutoDetected: (label) => `Auto (${label})`,
+  menuEditorAutoNone: 'Auto (Default App)',
+  menuEditorCustomOption: 'Custom command',
+  menuEditorNotFoundSuffix: ' (Not found)',
+  menuEditorRefreshBtn: 'Rescan',
+  menuEditorRefreshingBtn: 'Scanning…',
+  menuCustomEditorLabel: 'Custom editor command',
+  menuCustomEditorDesc:
+    'Executable path or command; supports optional {path} and {line} placeholders.',
+  menuCustomEditorPlaceholder: 'e.g. /Applications/Cursor.app or nvim +{line} {path}',
+  menuCustomEditorInvalidError: 'Unclosed quotes or invalid syntax in custom command.',
+  menuCustomEditorWinCmdError: 'Specify the .exe binary directly instead of a .cmd/.bat script.',
   sidebarEnabledLabel: 'Working timer',
   sidebarEnabledDesc: 'Show live elapsed time while running and freeze it until viewed.',
   sidebarHoverStatsLabel: 'Hover card details',
@@ -427,6 +470,16 @@ const EN_STRINGS: SettingsStrings = {
     restarting
       ? `Rolled back to v${version}. Restarting daemon…`
       : `Rolled back to v${version}.`,
+
+  changelogToggleLabel: 'Release notes',
+  changelogPendingTitle: (latest) => `What's new in v${latest}`,
+  changelogPendingRangeTitle: (from, to) => `Changes from v${from} to v${to}`,
+  changelogNewBadge: 'New',
+  changelogCurrentBadge: 'Current',
+  changelogLoading: 'Loading release notes…',
+  changelogEmpty: 'No release notes bundled in this build.',
+  changelogViewGithub: 'All releases on GitHub',
+  changelogVersionCount: (n) => `${n} release${n === 1 ? '' : 's'}`,
 
   advancedToggleLabel: 'Connection & CDP',
   cdpAutoRelaunchLabel: 'Auto-enable debug port on launch',
@@ -616,6 +669,22 @@ const ZH_STRINGS: SettingsStrings = {
   toolbarActionsDesc: '在卡片内提供一键 /compact 等常用操作。',
   menuEnabledLabel: '右键快捷菜单',
   menuEnabledDesc: '在工具条与会话空白区域右键呼出快捷操作菜单。',
+  menuFileEnabledLabel: '文件右键菜单',
+  menuFileEnabledDesc:
+    '在会话文件链接、变更文件卡片、本地 Artifact 与文件树上右键呼出文件操作菜单。',
+  menuEditorLabel: '外部编辑器',
+  menuEditorDesc: '文件右键菜单中用于打开本地文件的主编辑器，默认自动发现本机已安装应用。',
+  menuEditorAutoDetected: (label) => `自动发现（${label}）`,
+  menuEditorAutoNone: '自动发现（系统默认应用）',
+  menuEditorCustomOption: '自定义命令',
+  menuEditorNotFoundSuffix: '（未检测到）',
+  menuEditorRefreshBtn: '重新检测',
+  menuEditorRefreshingBtn: '检测中…',
+  menuCustomEditorLabel: '自定义编辑器命令',
+  menuCustomEditorDesc: '填写可执行路径或命令，可选 {path} 与 {line} 占位符，留空默认追加文件路径。',
+  menuCustomEditorPlaceholder: '例如：/Applications/Cursor.app 或 nvim +{line} {path}',
+  menuCustomEditorInvalidError: '命令格式有误（请检查引号是否闭合）。',
+  menuCustomEditorWinCmdError: 'Windows 下请直接填写 .exe 路径，不要使用 .cmd/.bat 脚本。',
   sidebarEnabledLabel: '工作时长计时',
   sidebarEnabledDesc: '运行中实时计时，完成后保留耗时直到查看已读。',
   sidebarHoverStatsLabel: '悬停详情卡片',
@@ -676,6 +745,16 @@ const ZH_STRINGS: SettingsStrings = {
   statusAppliedReloaded: (version) => `已更新至 v${version} 并完成重载。`,
   statusRolledBack: (version, restarting) =>
     restarting ? `已回滚至 v${version}，正在重启后台服务…` : `已回滚至 v${version}。`,
+
+  changelogToggleLabel: '更新日志',
+  changelogPendingTitle: (latest) => `v${latest} 更新内容`,
+  changelogPendingRangeTitle: (from, to) => `v${from} → v${to} 更新内容`,
+  changelogNewBadge: '新版本',
+  changelogCurrentBadge: '当前',
+  changelogLoading: '正在加载更新日志…',
+  changelogEmpty: '当前构建未附带更新日志。',
+  changelogViewGithub: '查看 GitHub 全部发布',
+  changelogVersionCount: (n) => `最近 ${n} 个版本`,
 
   advancedToggleLabel: '连接与调试（CDP）',
   cdpAutoRelaunchLabel: '启动时自动启用调试端口',

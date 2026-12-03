@@ -3,6 +3,12 @@ import {
   parseSessionPerfSnapshot,
   type ContextSnapshot,
 } from '../../shared/context.ts';
+import {
+  detectRendererPlatform,
+  parseLocalFileUri,
+  type HostPlatform,
+  type ParsedLocalFile,
+} from '../../shared/file-menu.ts';
 import type { UiLocale } from '../../shared/i18n.ts';
 import { cleanModelLabel } from '../../shared/quota.ts';
 
@@ -1029,4 +1035,290 @@ export function placeOverviewSection(
   }
   container.appendChild(node);
   return true;
+}
+
+export type FileContextTargetKind = 'file-pill' | 'file-title' | 'artifact' | 'file-tree';
+
+export interface FileContextTarget {
+  kind: FileContextTargetKind;
+  parsed: ParsedLocalFile;
+  targetEl: HTMLElement;
+  openEl: HTMLElement;
+  isDirectory: boolean;
+  workspaceUris: string[];
+}
+
+const FILE_CONTEXT_PROTECTED_SELECTOR = [
+  '.file-viewer-root',
+  'nav[aria-label="File path breadcrumbs"]',
+  '[data-testid="builtin-browser-pane"]',
+  '[data-testid="conversation-row-sidebar"]',
+  '[data-testid="conversation-list-sidebar"]',
+  '[contenteditable="true"]',
+  'textarea',
+  'input',
+  '[role="textbox"]',
+  'img',
+  'video',
+  'audio',
+  'pre',
+].join(', ');
+
+function collectWorkspaceUrisFromFiber(el: Element | null): string[] {
+  if (!el) return [];
+  const uris: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val === 'string' && val.trim() && !uris.includes(val.trim())) {
+      uris.push(val.trim());
+    }
+  };
+  try {
+    let fiber = getReactFiber(el);
+    for (let i = 0; fiber && i < 8; i += 1, fiber = fiber.return ?? null) {
+      const p = fiber.memoizedProps as Record<string, unknown> | undefined;
+      if (!p) continue;
+      push(p.workspaceUri);
+      if (Array.isArray(p.workspaceUris)) {
+        for (const u of p.workspaceUris) push(u);
+      }
+      if (uris.length > 0) break;
+    }
+  } catch {
+    // Ignore transient fiber access errors.
+  }
+  return uris;
+}
+
+function isNestedInteractiveButton(el: Element, container: HTMLElement): boolean {
+  const btn = el.closest('button');
+  return Boolean(btn && btn !== container && container.contains(btn));
+}
+
+/**
+ * Resolves a right-click target to a local file/directory entry across Antigravity surfaces:
+ * conversation file pills, changed-files / diff FileTitle rows, local artifact cards/rows,
+ * and Overview/sidebar file tree items. Always yields to native web/bookmark/viewer menus.
+ */
+export function resolveFileContextTarget(
+  target: Node | null,
+  platform: HostPlatform = detectRendererPlatform()
+): FileContextTarget | null {
+  try {
+    const el = target instanceof Element ? target : target?.parentElement ?? null;
+    if (!el) return null;
+    if (el.closest(FILE_CONTEXT_PROTECTED_SELECTOR)) return null;
+
+    const overlay = el.closest('[role="menu"], [role="listbox"], [role="dialog"]');
+    if (overlay) return null;
+
+    // 1. Native <a href="...">: handle local file:// anchors and immediately yield web links.
+    const anchor = el.closest<HTMLAnchorElement>('a[href]');
+    if (anchor) {
+      const href = anchor.getAttribute('href') || '';
+      const parsed = parseLocalFileUri(href, platform);
+      if (!parsed) return null;
+      return {
+        kind: 'file-pill',
+        parsed,
+        targetEl: anchor,
+        openEl: anchor,
+        isDirectory: false,
+        workspaceUris: collectWorkspaceUrisFromFiber(anchor),
+      };
+    }
+
+    // 2. Pure-DOM inline file pills: [data-uri^="file://"]
+    const uriEl = el.closest<HTMLElement>('[data-uri]');
+    if (uriEl) {
+      const rawUri = uriEl.getAttribute('data-uri') || '';
+      const parsed = parseLocalFileUri(rawUri, platform);
+      if (parsed) {
+        return {
+          kind: 'file-pill',
+          parsed,
+          targetEl: uriEl,
+          openEl: uriEl,
+          isDirectory: false,
+          workspaceUris: collectWorkspaceUrisFromFiber(uriEl),
+        };
+      }
+      // Non-file data-uri (e.g. slashCommand:, http://): do not fall through into an artifact card.
+      return null;
+    }
+
+    // 3. Pure-DOM FileTitle rows: changed-files-card-file, Diff headers, Overview changed files.
+    const fileTitleEl = el.closest<HTMLElement>('[data-file-uri]');
+    if (fileTitleEl && !isNestedInteractiveButton(el, fileTitleEl)) {
+      const rawUri = fileTitleEl.getAttribute('data-file-uri') || '';
+      const parsed = parseLocalFileUri(rawUri, platform);
+      if (parsed) {
+        const openEl =
+          fileTitleEl.getAttribute('role') === 'button'
+            ? fileTitleEl
+            : fileTitleEl.querySelector<HTMLElement>('[data-testid="file-title-name"]') ?? fileTitleEl;
+        return {
+          kind: 'file-title',
+          parsed,
+          targetEl: fileTitleEl,
+          openEl,
+          isDirectory: false,
+          workspaceUris: collectWorkspaceUrisFromFiber(fileTitleEl),
+        };
+      }
+    }
+
+    // 4. Local Artifact cards and Overview artifact rows (yields web/bookmark artifacts to native menu).
+    // Protect standalone inline <code> outside explicit file links/titles.
+    if (el.closest('code')) return null;
+
+    const artEl = el.closest<HTMLElement>(
+      '[data-testid="artifact-card"], [data-testid="artifact-row"]'
+    );
+    if (artEl && !isNestedInteractiveButton(el, artEl)) {
+      let fiber = getReactFiber(artEl);
+      let candidateUri = '';
+      for (let i = 0; fiber && i < 10; i += 1, fiber = fiber.return ?? null) {
+        const p = fiber.memoizedProps as Record<string, unknown> | undefined;
+        if (!p) continue;
+        const targetRec =
+          p.target && typeof p.target === 'object' ? (p.target as Record<string, unknown>) : null;
+        if (
+          p.bookmarkUri ||
+          p.targetUrl ||
+          targetRec?.isBookmarkCard === true ||
+          targetRec?.targetUrl
+        ) {
+          return null;
+        }
+        if (typeof p.href === 'string' && /^https?:\/\//i.test(p.href)) {
+          return null;
+        }
+        if (!candidateUri) {
+          const artObj =
+            p.artifact && typeof p.artifact === 'object'
+              ? (p.artifact as Record<string, unknown>)
+              : null;
+          const raw =
+            (typeof p.uri === 'string' && p.uri) ||
+            (typeof p.fileUri === 'string' && p.fileUri) ||
+            (typeof artObj?.uri === 'string' && artObj.uri) ||
+            (typeof artObj?.sourceUri === 'string' && artObj.sourceUri) ||
+            '';
+          if (raw) candidateUri = raw;
+        }
+      }
+      if (candidateUri) {
+        const parsed = parseLocalFileUri(candidateUri, platform);
+        if (parsed) {
+          return {
+            kind: 'artifact',
+            parsed,
+            targetEl: artEl,
+            openEl: artEl,
+            isDirectory: false,
+            workspaceUris: [],
+          };
+        }
+      }
+    }
+
+    // 5. File tree nodes ([role="tree"] [role="treeitem"]).
+    const treeItemEl = el.closest<HTMLElement>('[role="tree"] [role="treeitem"]');
+    if (treeItemEl) {
+      let fiber = getReactFiber(treeItemEl);
+      for (let i = 0; fiber && i < 6; i += 1, fiber = fiber.return ?? null) {
+        const p = fiber.memoizedProps as Record<string, unknown> | undefined;
+        const entry =
+          p?.entry && typeof p.entry === 'object' ? (p.entry as Record<string, unknown>) : null;
+        if (entry && typeof entry.uri === 'string') {
+          const parsed = parseLocalFileUri(entry.uri, platform);
+          if (parsed) {
+            const isDirectory =
+              entry.fileType === 2 || treeItemEl.hasAttribute('aria-expanded');
+            return {
+              kind: 'file-tree',
+              parsed,
+              targetEl: treeItemEl,
+              openEl: treeItemEl,
+              isDirectory,
+              workspaceUris: [],
+            };
+          }
+          break;
+        }
+      }
+    }
+  } catch {
+    // Never break native contextmenu propagation on unexpected host DOM/Fiber changes.
+  }
+  return null;
+}
+
+/**
+ * Reads local workspace root URIs for the conversation enclosing `target` (or active route).
+ */
+export function getConversationWorkspaceUris(target?: Node | null): string[] {
+  const result: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val === 'string' && val.trim() && !result.includes(val.trim())) {
+      result.push(val.trim());
+    }
+  };
+
+  try {
+    const el = target instanceof Element ? target : target?.parentElement ?? null;
+    for (const uri of collectWorkspaceUrisFromFiber(el)) {
+      push(uri);
+    }
+
+    const cid =
+      findCascadeIdFromElement(el) ??
+      getActiveConversationId(findComposerBoxForTarget(target ?? null));
+    if (!cid) return result;
+
+    const store = findHostReduxStore();
+    const state = store?.getState?.();
+    if (!state || typeof state !== 'object') return result;
+
+    const ts = state.trajectorySummaries as
+      | {
+          summaries?: Record<string, Record<string, unknown>>;
+          externalSummaries?: Record<string, Record<string, unknown>>;
+        }
+      | undefined;
+
+    const entry =
+      ts?.summaries?.[cid] ??
+      ts?.summaries?.[cid.toLowerCase()] ??
+      ts?.externalSummaries?.[cid] ??
+      ts?.externalSummaries?.[cid.toLowerCase()];
+
+    if (entry && typeof entry === 'object') {
+      const workspaces = entry.workspaces;
+      if (Array.isArray(workspaces)) {
+        for (const ws of workspaces) {
+          if (ws && typeof ws === 'object') {
+            push((ws as Record<string, unknown>).workspaceFolderAbsoluteUri);
+            push((ws as Record<string, unknown>).gitRootAbsoluteUri);
+          }
+        }
+      }
+      const meta = entry.trajectoryMetadata as Record<string, unknown> | undefined;
+      if (meta && typeof meta === 'object') {
+        if (Array.isArray(meta.workspaceUris)) {
+          for (const u of meta.workspaceUris) push(u);
+        }
+        if (Array.isArray(meta.workspaces)) {
+          for (const ws of meta.workspaces) {
+            if (ws && typeof ws === 'object') {
+              push((ws as Record<string, unknown>).workspaceFolderAbsoluteUri);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore transient host store errors.
+  }
+  return result;
 }

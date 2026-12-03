@@ -948,7 +948,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
       },
     };
 
-    const handle = mountOverviewProgress(DEFAULT_CONFIG, {
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: false } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
       resolveProvider: () => ({ conversationId: 'conv-1', provider }),
     });
@@ -2188,7 +2188,7 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
     };
 
     const provider: AgentStateProvider = { getState: () => state };
-    const handle = mountOverviewProgress(DEFAULT_CONFIG, {
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: false } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
       resolveProvider: () => ({ conversationId: 'conv-hover', provider }),
     });

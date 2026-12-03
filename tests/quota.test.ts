@@ -253,7 +253,7 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
     0,
     'Gemini 4 Neon',
     null,
-    DEFAULT_CONFIG,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
     now,
     now,
     'idle',
@@ -380,12 +380,13 @@ test('quota pool classification, window derivation, and budget projection enforc
   assert.equal(estLow.estimatedFullUsd, null);
 
   // Render Plan A sub-rows and hover popover budget details
+  const enConfig = { ...DEFAULT_CONFIG, i18n: { enabled: false } };
   const html = renderCardHtml(
     groups,
     0,
     'Gemini 4 Neon',
     null,
-    DEFAULT_CONFIG,
+    enConfig,
     now,
     now,
     'idle',
@@ -450,7 +451,7 @@ test('quota pool classification, window derivation, and budget projection enforc
     0,
     'Gemini 4 Neon',
     null,
-    DEFAULT_CONFIG,
+    enConfig,
     now,
     now,
     'idle',

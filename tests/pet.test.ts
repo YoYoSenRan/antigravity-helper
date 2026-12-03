@@ -62,10 +62,10 @@ function baseSignalInput(overrides: Partial<PetSignalInput> = {}): PetSignalInpu
 test('normalizePetConfig applies safe defaults and rejects unknown enum values', () => {
   const def = normalizePetConfig(undefined);
   assert.deepEqual(def, DEFAULT_PET_CONFIG);
-  assert.equal(def.enabled, false);
+  assert.equal(def.enabled, true);
 
   const valid = normalizePetConfig({
-    enabled: true,
+    enabled: false,
     preset: 'SLATE',
     motion: 'walk',
     companions: 'solo',
@@ -75,7 +75,7 @@ test('normalizePetConfig applies safe defaults and rejects unknown enum values',
     nightEaster: false,
   });
   assert.deepEqual(valid, {
-    enabled: true,
+    enabled: false,
     preset: 'slate',
     motion: 'walk',
     companions: 'solo',
@@ -593,8 +593,8 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
     (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
 
-    // 1. Disabled by default -> zero DOM nodes, zero observers
-    const cfg = normalizeConfig({});
+    // 1. Disabled explicitly -> zero DOM nodes, zero observers
+    const cfg = normalizeConfig({ pet: { enabled: false } });
     const handle = mountPet(cfg);
     assert.equal(findById(body, PET_STAGE_ID), null);
     assert.equal(findById(body, PET_MENU_ID), null);

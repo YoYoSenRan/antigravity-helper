@@ -31,6 +31,7 @@ import {
   type ConversationTelemetryReader,
 } from './telemetry.ts';
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from './analytics.ts';
+import { createFileOpsService, type FileOpsService } from './file-ops.ts';
 import { createMonitorDataReader, type MonitorDataReader } from './monitor.ts';
 import {
   createAppPerfCollector,
@@ -133,6 +134,7 @@ export interface DaemonRpcContext {
   telemetryReader?: ConversationTelemetryReader;
   homeAnalyticsReader?: HomeAnalyticsReader;
   monitorDataReader?: MonitorDataReader;
+  fileOpsService?: FileOpsService;
   perfCollector?: AppPerfCollector;
   wallpaperStore?: WallpaperStore;
   fetchImpl?: FetchLike;
@@ -145,24 +147,31 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
   const homeAnalyticsReader = ctx.homeAnalyticsReader ?? createHomeAnalyticsReader();
   const monitorDataReader = ctx.monitorDataReader ?? createMonitorDataReader();
+  const fileOpsService = ctx.fileOpsService ?? createFileOpsService();
   const wallpaperStore = ctx.wallpaperStore ?? createWallpaperStore();
   let updateMutationInFlight = false;
   return {
     'config.get': () => {
       const paths = ctx.getPaths();
-      const installed = readManifest(paths.runtimeDir) ?? readManifest(ctx.distDir);
+      const runtimeManifest = readManifest(paths.runtimeDir);
+      const distManifest = readManifest(ctx.distDir);
+      const installed = runtimeManifest ?? distManifest;
       const backup = readManifest(paths.backupDir);
+      const changelog = installed?.changelog?.length
+        ? installed.changelog
+        : (distManifest?.changelog ?? []);
       const updateStatus = ctx.updateCoordinator
         ? ctx.updateCoordinator.getSnapshot()
         : toUpdateStatusSnapshot(
             readUpdateState(paths.updateStateFile),
-            readManifest(paths.runtimeDir)?.version ?? null
+            runtimeManifest?.version ?? null
           );
       return {
         config: ctx.getConfig(),
         version: installed?.version ?? null,
         backupVersion: backup?.version ?? null,
         updateStatus,
+        changelog,
         wallpaperMedia: wallpaperStore.readMeta(paths),
       };
     },
@@ -280,6 +289,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           releaseUrl: res.releaseUrl,
           checkedAt: res.checkedAt,
           dismissedVersion: res.dismissedVersion,
+          ...(res.releaseNotes.length > 0 ? { releaseNotes: res.releaseNotes } : {}),
           error: res.error,
         };
       }
@@ -297,6 +307,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         releaseUrl: res.releaseUrl,
         checkedAt: res.ok ? Date.now() : null,
         dismissedVersion: null,
+        ...(res.releaseNotes.length > 0 ? { releaseNotes: res.releaseNotes } : {}),
         error: res.error,
       };
     },
@@ -475,6 +486,43 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         };
       }
       return ctx.perfCollector.gc(meta?.targetId);
+    },
+
+    'file.listEditors': async (params) => {
+      return fileOpsService.listEditors(
+        params && typeof params === 'object' ? { force: params.force === true } : undefined
+      );
+    },
+
+    'file.inspect': async (params) => {
+      const filePath = params && typeof params === 'object' ? params.path : '';
+      return fileOpsService.inspectFile(filePath);
+    },
+
+    'file.openInEditor': async (params) => {
+      if (!params || typeof params !== 'object') {
+        return { ok: false, error: 'Missing file open request' };
+      }
+      return fileOpsService.openInEditor(params);
+    },
+
+    'file.reveal': async (params) => {
+      const filePath = params && typeof params === 'object' ? params.path : '';
+      return fileOpsService.revealInFileManager(filePath);
+    },
+
+    'file.readForSave': async (params) => {
+      const filePath = params && typeof params === 'object' ? params.path : '';
+      return fileOpsService.readForSave(filePath);
+    },
+
+    'file.saveAsNative': async (params) => {
+      const filePath = params && typeof params === 'object' ? params.path : '';
+      const suggestedName =
+        params && typeof params === 'object' && typeof params.suggestedName === 'string'
+          ? params.suggestedName
+          : undefined;
+      return fileOpsService.saveAsNative(filePath, suggestedName);
     },
   };
 }

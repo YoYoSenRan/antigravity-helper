@@ -1,4 +1,9 @@
 import type { QuickActionIcon, ResolvedQuickAction } from '../../shared/actions.ts';
+import {
+  countChangelogItems,
+  flattenChangelogItems,
+  getChangelogCategoryLabel,
+} from '../../shared/changelog.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
   formatCacheHitPct,
@@ -52,6 +57,7 @@ export type ToolbarUpdatePhase = 'idle' | 'applying' | 'error';
 export interface ToolbarUpdateUiState {
   phase: ToolbarUpdatePhase;
   error?: string;
+  notesOpen?: boolean;
 }
 
 export interface ToolbarStrings {
@@ -156,6 +162,9 @@ export interface ToolbarStrings {
   updateDismiss: string;
   updateApplying: string;
   updateApply: string;
+  updateNotesShow: string;
+  updateNotesHide: string;
+  updateNotesMore: (n: number) => string;
 }
 
 const EN_STRINGS: ToolbarStrings = {
@@ -261,6 +270,9 @@ const EN_STRINGS: ToolbarStrings = {
   updateDismiss: 'Skip',
   updateApplying: 'Updating…',
   updateApply: 'Update now',
+  updateNotesShow: 'Notes',
+  updateNotesHide: 'Hide',
+  updateNotesMore: (n) => `+${n} more in Settings`,
 };
 
 const ZH_STRINGS: ToolbarStrings = {
@@ -366,6 +378,9 @@ const ZH_STRINGS: ToolbarStrings = {
   updateDismiss: '忽略此版',
   updateApplying: '更新中…',
   updateApply: '立即更新',
+  updateNotesShow: '更新内容',
+  updateNotesHide: '收起',
+  updateNotesMore: (n) => `其余 ${n} 项更新详见设置页`,
 };
 
 export function getToolbarStrings(locale: UiLocale): ToolbarStrings {
@@ -378,6 +393,15 @@ function escHtml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function formatInlineCodeHtml(value: string): string {
+  const parts = String(value || '').split(/`([^`\n]+)`/g);
+  return parts
+    .map((part, idx) =>
+      idx % 2 === 1 ? `<code class="agt-cl-code">${escHtml(part)}</code>` : escHtml(part)
+    )
+    .join('');
 }
 
 function pad2(n: number): string {
@@ -1410,10 +1434,13 @@ function renderQuotaSection(
   return `<div class="agt-quota-grid">${leftCol}${rightCol}</div>${renderAccountShortcutRow(s)}`;
 }
 
+const MAX_TOOLBAR_UPDATE_NOTES = 5;
+
 function renderUpdateBanner(
   updateStatus: UpdateStatusSnapshot | null | undefined,
   updateUi: ToolbarUpdateUiState | undefined,
   rpcAvailable: boolean,
+  locale: UiLocale,
   s: ToolbarStrings
 ): string {
   if (!shouldShowToolbarUpdateNotice(updateStatus) || !updateStatus) return '';
@@ -1432,7 +1459,49 @@ function renderUpdateBanner(
       : '';
   const disabledAttr = applying || !rpcAvailable ? ' disabled' : '';
 
+  const pendingReleases = !hasError ? (updateStatus.releaseNotes ?? []) : [];
+  const totalNotesCount = countChangelogItems(pendingReleases);
+  const hasNotes = totalNotesCount > 0;
+  const notesOpen = hasNotes && Boolean(updateUi?.notesOpen);
+  const visibleItems = notesOpen
+    ? flattenChangelogItems(pendingReleases, MAX_TOOLBAR_UPDATE_NOTES)
+    : [];
+  const multiVersion = pendingReleases.length > 1;
+  const remainingCount = Math.max(0, totalNotesCount - visibleItems.length);
+
+  const notesBtnHtml = hasNotes
+    ? `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-notes" aria-expanded="${
+        notesOpen ? 'true' : 'false'
+      }">${escHtml(notesOpen ? s.updateNotesHide : s.updateNotesShow)}</button>`
+    : '';
+
+  const notesBodyHtml = notesOpen
+    ? `<div class="agt-update-notes">` +
+      `<ul class="agt-update-notes-list">` +
+      visibleItems
+        .map(
+          (item) =>
+            `<li class="agt-update-notes-item">` +
+            `<span class="agt-update-notes-cat" data-cat="${item.category}">${escHtml(
+              getChangelogCategoryLabel(item.category, locale)
+            )}</span>` +
+            `<span class="agt-update-notes-text">${
+              multiVersion
+                ? `<span class="agt-update-notes-ver">v${escHtml(item.version)}</span> `
+                : ''
+            }${formatInlineCodeHtml(item.text)}</span>` +
+            `</li>`
+        )
+        .join('') +
+      `</ul>` +
+      (remainingCount > 0
+        ? `<div class="agt-update-notes-more">${escHtml(s.updateNotesMore(remainingCount))}</div>`
+        : '') +
+      `</div>`
+    : '';
+
   return (
+    `<div class="agt-update-wrap">` +
     `<div class="agt-update-bar"${hasError ? ' data-tone="error"' : ''}>` +
     `<div class="agt-update-info">` +
     `<span class="agt-update-dot" aria-hidden="true"></span>` +
@@ -1440,11 +1509,14 @@ function renderUpdateBanner(
     curMeta +
     `</div>` +
     `<div class="agt-update-actions">` +
+    notesBtnHtml +
     `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
     `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
       applying ? s.updateApplying : s.updateApply
     )}</button>` +
     `</div>` +
+    `</div>` +
+    notesBodyHtml +
     `</div>`
   );
 }
@@ -1505,6 +1577,6 @@ export function renderCardHtml(
           .join('') +
         `</div>`
       : '';
-  const updateHtml = renderUpdateBanner(updateStatus, updateUi, rpcAvailable, s);
+  const updateHtml = renderUpdateBanner(updateStatus, updateUi, rpcAvailable, locale, s);
   return ctxHtml + quotaHtml + footerHtml + updateHtml;
 }

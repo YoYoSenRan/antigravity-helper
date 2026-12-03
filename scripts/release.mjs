@@ -2,13 +2,27 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildFallbackSectionsFromCommits,
+  parseChangelogMarkdown,
+  promoteUnreleasedInMarkdown,
+  upsertUnreleasedDraftInMarkdown,
+} from '../src/shared/changelog.ts';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgPath = path.join(rootDir, 'package.json');
+const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 
 function readCurrentVersion() {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   return String(pkg.version || '0.0.0').trim();
+}
+
+function formatLocalIsoDate(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function getLatestTag() {
@@ -71,8 +85,91 @@ function getFlagValue(argv, flag) {
   return null;
 }
 
+function hasAnyFlag(argv, flags) {
+  return argv.some((arg) => flags.some((f) => arg === f || arg.startsWith(`${f}=`)));
+}
+
+function getDirtyGitEntries() {
+  const res = spawnSync('git', ['status', '--porcelain'], {
+    cwd: rootDir,
+    encoding: 'utf8',
+  });
+  if (res.status !== 0) return null;
+  return String(res.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+}
+
+function readChangelogSafe() {
+  return fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
+}
+
+function runFinalizeChangelog() {
+  const version = readCurrentVersion();
+  const latestTag = getLatestTag();
+  const commits = getCommitsSince(latestTag);
+  const fallbackSections = buildFallbackSectionsFromCommits(commits);
+  const existingMd = readChangelogSafe();
+
+  const promoted = promoteUnreleasedInMarkdown(existingMd, {
+    version,
+    date: formatLocalIsoDate(),
+    fallbackSections,
+  });
+
+  if (promoted.alreadyExists) {
+    console.log(`[release] CHANGELOG.md already has v${version} (${promoted.itemCount} items).`);
+    return;
+  }
+
+  fs.writeFileSync(changelogPath, promoted.content, 'utf8');
+  if (promoted.usedFallback) {
+    console.log(
+      `[release] CHANGELOG.md Unreleased was empty; populated v${version} from ${promoted.itemCount} commit(s).`
+    );
+  } else {
+    console.log(`[release] Promoted CHANGELOG.md Unreleased -> v${version} (${promoted.itemCount} items).`);
+  }
+}
+
+function runDraftChangelog() {
+  const latestTag = getLatestTag();
+  const commits = getCommitsSince(latestTag);
+  if (commits.length === 0) {
+    console.log(`[release] No new commits since ${latestTag || 'initial commit'} to draft.`);
+    return;
+  }
+  const sections = buildFallbackSectionsFromCommits(commits);
+  if (sections.length === 0) {
+    console.log('[release] No user-facing commits found since last tag.');
+    return;
+  }
+  const existingMd = readChangelogSafe();
+  const res = upsertUnreleasedDraftInMarkdown(existingMd, sections);
+  if (res.addedCount === 0) {
+    console.log('[release] CHANGELOG.md Unreleased already contains all commit drafts.');
+    return;
+  }
+  fs.writeFileSync(changelogPath, res.content, 'utf8');
+  console.log(
+    `[release] Added ${res.addedCount} draft item(s) to CHANGELOG.md [Unreleased]. Review & edit before releasing.`
+  );
+}
+
 function runMain() {
   const rawArgs = process.argv.slice(2).filter((a) => a !== '--');
+
+  if (rawArgs.includes('--finalize-changelog')) {
+    runFinalizeChangelog();
+    return;
+  }
+
+  if (rawArgs.includes('--draft')) {
+    runDraftChangelog();
+    return;
+  }
+
   const dryRun = rawArgs.includes('--dry-run');
   const passThroughArgs = rawArgs.filter((a) => a !== '--dry-run');
   const explicitRelease = getFlagValue(passThroughArgs, '--release');
@@ -92,12 +189,52 @@ function runMain() {
     ? { type: explicitRelease, reason: 'explicit --release argument' }
     : inferBumpFromCommits(commits, currentVersion);
 
+  const parsedChangelog = parseChangelogMarkdown(readChangelogSafe());
+  const unreleasedCount = parsedChangelog.unreleased.reduce((sum, s) => sum + s.items.length, 0);
+  const fallbackCount = buildFallbackSectionsFromCommits(commits).reduce(
+    (sum, s) => sum + s.items.length,
+    0
+  );
+  const skipGitCheck = hasAnyFlag(passThroughArgs, ['--no-git-check']);
+  const dirtyEntries = getDirtyGitEntries();
+
   console.log(`Current version: ${currentVersion}`);
   console.log(`Last tag:        ${latestTag || 'none'}`);
   console.log(`New commits:     ${commits.length}`);
   console.log(`Release bump:    ${inferred.type} (${inferred.reason})`);
+  console.log(
+    `Changelog:       ${
+      unreleasedCount > 0
+        ? `Unreleased ready (${unreleasedCount} item${unreleasedCount > 1 ? 's' : ''})`
+        : `Unreleased empty (will fallback to ${fallbackCount} commit item${fallbackCount > 1 ? 's' : ''}; run "pnpm release --draft" to edit first)`
+    }`
+  );
+  if (dirtyEntries && dirtyEntries.length > 0) {
+    console.log(
+      `Working tree:    dirty (${dirtyEntries.length} uncommitted/untracked path${dirtyEntries.length > 1 ? 's' : ''})`
+    );
+  }
 
   if (dryRun) return;
+
+  if (!skipGitCheck) {
+    if (dirtyEntries === null) {
+      console.error('[release] Failed to inspect git working tree status.');
+      process.exit(1);
+    }
+    if (dirtyEntries.length > 0) {
+      console.error(
+        '[release] Git working tree is not clean. Commit or stash all changes before releasing (bumpp --all would otherwise include them):'
+      );
+      for (const entry of dirtyEntries.slice(0, 20)) {
+        console.error(`  ${entry}`);
+      }
+      if (dirtyEntries.length > 20) {
+        console.error(`  ... and ${dirtyEntries.length - 20} more`);
+      }
+      process.exit(1);
+    }
+  }
 
   execFileSync('pnpm', ['typecheck'], { cwd: rootDir, stdio: 'inherit' });
   execFileSync('pnpm', ['test'], { cwd: rootDir, stdio: 'inherit' });
@@ -105,6 +242,12 @@ function runMain() {
   const bumppArgs = ['exec', 'bumpp', '--git-check'];
   if (!explicitRelease) {
     bumppArgs.push('--release', inferred.type);
+  }
+  if (!hasAnyFlag(passThroughArgs, ['-a', '--all'])) {
+    bumppArgs.push('--all');
+  }
+  if (!hasAnyFlag(passThroughArgs, ['-x', '--execute'])) {
+    bumppArgs.push('--execute', 'node scripts/release.mjs --finalize-changelog');
   }
   bumppArgs.push(...passThroughArgs);
 

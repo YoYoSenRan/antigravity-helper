@@ -124,9 +124,9 @@ Every module has its own live toggle inside Antigravity's native **Settings** di
 
 ### 4. Localization, Appearance, Companion & Shortcuts
 
-- **Simplified Chinese UI (off by default)**: One-click toggle bundling 2,400+ dictionary entries and dynamic templates while automatically skipping code blocks, terminals, chat prose, and file paths. Supports live overrides via `~/.antigravity-helper/i18n.override.json`.
+- **Simplified Chinese UI (on by default)**: Enabled out of the box with 2,400+ dictionary entries and dynamic templates while automatically skipping code blocks, terminals, chat prose, and file paths; toggle off in Settings to switch back to English, or override entries via `~/.antigravity-helper/i18n.override.json`.
 - **Theme sync & wallpapers**: Follows `auto` / `light` / `dark` appearance; supports local `JPG`, `PNG`, `WebP`, `GIF`, and `AVIF` wallpapers for the chat area or full window with opacity, blur, scrim, fit mode, and hold-to-peek preview.
-- **Composer pixel companion (off by default)**: Optional low-chroma pixel companion along the composer top edge reacting to thinking, streaming, tool execution, and approval states, with 4 palettes, 1–3 squad members, dock/patrol movement, click/drag interactions, and a late-night coffee easter egg.
+- **Composer pixel companion (on by default)**: Low-chroma pixel companion along the composer top edge reacting to thinking, streaming, tool execution, and approval states, with 4 palettes, 1–3 squad members, dock/patrol movement, click/drag interactions, and a late-night coffee easter egg (can be turned off in Settings).
 - **Right-click slash menu**: Right-click the status pill or empty conversation areas to trigger 10 common slash commands (`/compact`, `/plan`, `/learn`, `/boost`, `/goal`, etc.). Hold `Shift + Right-click` for the native menu.
 
 ![Composer pixel companion and status pill](docs/assets/en/pet.gif)
@@ -177,7 +177,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
     "scrim": 0.45
   },
   "pet": {
-    "enabled": false,
+    "enabled": true,
     "preset": "clay",
     "motion": "dock",
     "companions": "trio",
@@ -187,7 +187,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
     "nightEaster": true
   },
   "i18n": {
-    "enabled": false
+    "enabled": true
   },
   "currency": {
     "code": "usd",

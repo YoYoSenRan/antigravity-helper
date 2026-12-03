@@ -184,16 +184,16 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     const state = await callDaemon('config.get');
     assert.equal(state.version, '0.1.0');
     assert.equal(state.backupVersion, null);
-    assert.equal(state.config.i18n.enabled, false);
+    assert.equal(state.config.i18n.enabled, true);
     assert.equal(state.updateStatus, null);
 
     // 2. config.update persists to disk and updates in-memory state
     const updated = await callDaemon('config.update', {
-      i18n: { enabled: true },
+      i18n: { enabled: false },
       theme: { mode: 'dark' },
       updates: { checkInterval: '6h' },
     });
-    assert.equal(updated.config.i18n.enabled, true);
+    assert.equal(updated.config.i18n.enabled, false);
     assert.equal(updated.config.theme.mode, 'dark');
     assert.equal(updated.config.updates.checkInterval, '6h');
     assert.equal(loadConfig(paths.configFile).updates.checkInterval, '6h');

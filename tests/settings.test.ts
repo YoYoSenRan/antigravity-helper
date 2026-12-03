@@ -19,11 +19,11 @@ import {
   validateCdpDraft,
 } from '../src/shared/settings.ts';
 
-test('resolveSettingsLocale follows i18n.enabled with English default', () => {
-  assert.equal(resolveSettingsLocale(DEFAULT_CONFIG), 'en');
+test('resolveSettingsLocale follows i18n.enabled with Chinese default', () => {
+  assert.equal(resolveSettingsLocale(DEFAULT_CONFIG), 'zh');
 
-  const zhConfig = normalizeConfig({ i18n: { enabled: true } });
-  assert.equal(resolveSettingsLocale(zhConfig), 'zh');
+  const enConfig = normalizeConfig({ i18n: { enabled: false } });
+  assert.equal(resolveSettingsLocale(enConfig), 'en');
 });
 
 test('getSettingsStrings returns complete English and Chinese copy', () => {

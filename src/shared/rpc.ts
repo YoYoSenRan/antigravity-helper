@@ -1,5 +1,15 @@
+import type { ChangelogRelease } from './changelog.ts';
 import { normalizeConfig, type ThemeConfig } from './config.ts';
 import type { CurrencyConfig } from './currency.ts';
+import type {
+  EditorDiscoveryResult,
+  FileInspectResult,
+  FileOpenEditorRequest,
+  FileOpenEditorResult,
+  FileReadForSaveResult,
+  FileRevealResult,
+  FileSaveAsResult,
+} from './file-menu.ts';
 import type { HomeAnalyticsRequest, HomeAnalyticsResponse } from './home.ts';
 import type {
   MonitorOverviewRequest,
@@ -56,6 +66,7 @@ export interface UpdateStatusSnapshot {
   releaseUrl: string;
   checkedAt: number | null;
   dismissedVersion: string | null;
+  releaseNotes?: ChangelogRelease[];
 }
 
 export function hasPendingUpdate(status: UpdateStatusSnapshot | null | undefined): boolean {
@@ -80,6 +91,7 @@ export interface RpcUpdateCheckSummary {
   releaseUrl: string;
   checkedAt: number | null;
   dismissedVersion: string | null;
+  releaseNotes?: ChangelogRelease[];
   error?: string;
 }
 
@@ -152,6 +164,7 @@ export interface RpcContract {
       version: string | null;
       backupVersion: string | null;
       updateStatus: UpdateStatusSnapshot | null;
+      changelog?: ChangelogRelease[];
       wallpaperMedia: WallpaperMeta | null;
     };
   };
@@ -239,6 +252,30 @@ export interface RpcContract {
     req: undefined;
     res: PerfGcResult;
   };
+  'file.listEditors': {
+    req: { force?: boolean } | undefined;
+    res: EditorDiscoveryResult;
+  };
+  'file.inspect': {
+    req: { path: string };
+    res: FileInspectResult;
+  };
+  'file.openInEditor': {
+    req: FileOpenEditorRequest;
+    res: FileOpenEditorResult;
+  };
+  'file.reveal': {
+    req: { path: string };
+    res: FileRevealResult;
+  };
+  'file.readForSave': {
+    req: { path: string };
+    res: FileReadForSaveResult;
+  };
+  'file.saveAsNative': {
+    req: { path: string; suggestedName?: string };
+    res: FileSaveAsResult;
+  };
 }
 
 export type RpcMethod = keyof RpcContract;
@@ -263,6 +300,12 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'perf.snapshot',
   'perf.stop',
   'perf.gc',
+  'file.listEditors',
+  'file.inspect',
+  'file.openInEditor',
+  'file.reveal',
+  'file.readForSave',
+  'file.saveAsNative',
 ]);
 
 export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
@@ -285,6 +328,12 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'perf.snapshot': 6_000,
   'perf.stop': 3_000,
   'perf.gc': 8_000,
+  'file.listEditors': 6_000,
+  'file.inspect': 3_000,
+  'file.openInEditor': 6_000,
+  'file.reveal': 5_000,
+  'file.readForSave': 15_000,
+  'file.saveAsNative': 180_000,
 };
 
 export interface RpcRequestEnvelope {

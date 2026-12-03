@@ -21,7 +21,7 @@ export interface PetConfig {
 }
 
 export const DEFAULT_PET_CONFIG: PetConfig = {
-  enabled: false,
+  enabled: true,
   preset: 'clay',
   motion: 'dock',
   companions: 'trio',

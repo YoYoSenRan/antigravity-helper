@@ -266,7 +266,7 @@ test('computeCoreReloadSignature ignores wallpaper tweaks while RPC wallpaper ac
   assert.equal(afterWpSig, baseSig, 'wallpaper config edits must not change full-reload signature');
 
   const coreChangedSig = computeCoreReloadSignature({
-    config: normalizeConfig({ i18n: { enabled: true } }),
+    config: normalizeConfig({ i18n: { enabled: false } }),
     i18nOverrides: {},
     runtimeJs: 'console.log(1)',
     cssText: 'body{}',

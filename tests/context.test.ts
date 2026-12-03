@@ -375,12 +375,13 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   assert.match(aria, /Cache 42\.00%, Speed 153 tok\/s/);
   assert.doesNotMatch(aria, /[\u4e00-\u9fff]/);
 
+  const enConfig = { ...DEFAULT_CONFIG, i18n: { enabled: false } };
   const cardHtml = renderCardHtml(
     null,
     -1,
     'Gemini 4 Neon',
     ctx,
-    DEFAULT_CONFIG,
+    enConfig,
     0,
     1_700_000_000_000,
     'idle',
@@ -440,7 +441,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     -1,
     '',
     noPerfCtx,
-    DEFAULT_CONFIG,
+    enConfig,
     0,
     1_700_000_000_000,
     'idle',
@@ -524,7 +525,7 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     0,
     'Gemini 4 Neon',
     snapWithPerf,
-    DEFAULT_CONFIG,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
     0,
     1_700_000_000_000,
     'idle',
@@ -683,7 +684,7 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     -1,
     'Gemini 4 Neon',
     ctx,
-    DEFAULT_CONFIG,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
     0,
     1_700_000_000_000,
     'idle',

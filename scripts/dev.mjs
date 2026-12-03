@@ -4,12 +4,56 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
+import {
+  MAX_MANIFEST_CHANGELOG_RELEASES,
+  parseChangelogMarkdown,
+} from '../src/shared/changelog.ts';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
 const daemonEntry = path.join(distDir, 'daemon.mjs');
+const devBundleFiles = ['cli.mjs', 'daemon.mjs', 'runtime.bundle.js', 'styles.bundle.css'];
 
 fs.mkdirSync(distDir, { recursive: true });
+
+function writeDevManifest() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    const files = {};
+    for (const name of devBundleFiles) {
+      const fullPath = path.join(distDir, name);
+      if (!fs.existsSync(fullPath)) return;
+      const buf = fs.readFileSync(fullPath);
+      files[name] = {
+        sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+        bytes: buf.byteLength,
+      };
+    }
+    const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+    let changelog = [];
+    if (fs.existsSync(changelogPath)) {
+      const parsed = parseChangelogMarkdown(fs.readFileSync(changelogPath, 'utf8'));
+      changelog = parsed.releases
+        .filter((rel) => rel.sections.length > 0)
+        .slice(0, MAX_MANIFEST_CHANGELOG_RELEASES);
+    }
+    const minNodeMatch = String(pkg.engines?.node || '22.13.0').match(/(\d+\.\d+\.\d+)/);
+    const manifest = {
+      name: pkg.name || 'antigravity-helper',
+      version: pkg.version || '0.0.0',
+      minNodeVersion: minNodeMatch ? minNodeMatch[1] : '22.13.0',
+      files,
+      ...(changelog.length > 0 ? { changelog } : {}),
+    };
+    fs.writeFileSync(
+      path.join(distDir, 'manifest.json'),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      'utf8'
+    );
+  } catch {
+    // Best-effort dev manifest refresh.
+  }
+}
 
 function hashFileSafe(filePath) {
   try {
@@ -149,14 +193,43 @@ const stylesCtx = await esbuild.context({
 });
 
 await Promise.all([daemonCtx.rebuild(), runtimeCtx.rebuild(), stylesCtx.rebuild()]);
+writeDevManifest();
 lastDaemonHash = hashFileSafe(daemonEntry);
 await Promise.all([daemonCtx.watch(), runtimeCtx.watch(), stylesCtx.watch()]);
+
+let changelogWatchTimer = null;
+let changelogWatcher = null;
+const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+try {
+  if (fs.existsSync(changelogPath)) {
+    changelogWatcher = fs.watch(changelogPath, () => {
+      if (shuttingDown) return;
+      if (changelogWatchTimer) clearTimeout(changelogWatchTimer);
+      changelogWatchTimer = setTimeout(() => {
+        changelogWatchTimer = null;
+        if (!shuttingDown) {
+          writeDevManifest();
+        }
+      }, 150);
+    });
+  }
+} catch {
+  // Ignore watcher limitations on unsupported filesystems.
+}
 
 spawnDaemonProcess();
 
 async function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (changelogWatchTimer) {
+    clearTimeout(changelogWatchTimer);
+    changelogWatchTimer = null;
+  }
+  try {
+    changelogWatcher?.close();
+  } catch {}
+  changelogWatcher = null;
   const activeDaemon = daemon;
   daemon = null;
   await Promise.all([

@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  normalizeChangelogReleases,
+  selectPendingChangelog,
+  type ChangelogRelease,
+} from '../shared/changelog.ts';
+import {
   UPDATE_CHECK_INTERVAL_MS,
   type ThemeConfig,
   type UpdateCheckInterval,
@@ -42,6 +47,7 @@ export interface UpdateCheckResult {
   targetTag: string | null;
   releaseUrl: string;
   remoteManifest: AppManifest | null;
+  releaseNotes: ChangelogRelease[];
   error?: string;
 }
 
@@ -53,6 +59,7 @@ export interface UpdateApplyResult {
   previousVersion: string | null;
   backupCreated: boolean;
   releaseUrl: string;
+  releaseNotes?: ChangelogRelease[];
   message: string;
   error?: string;
 }
@@ -104,6 +111,7 @@ export async function checkForUpdate(options: {
         targetTag,
         releaseUrl,
         remoteManifest: null,
+        releaseNotes: [],
         error: `Failed to fetch release manifest (${manifestUrl}): HTTP ${res.status}`,
       };
     }
@@ -119,14 +127,29 @@ export async function checkForUpdate(options: {
         targetTag,
         releaseUrl,
         remoteManifest: null,
+        releaseNotes: [],
         error: 'Remote manifest.json is invalid or missing required bundle hashes.',
       };
     }
 
-    const latestVersion = raw.version;
+    const remoteChangelog = normalizeChangelogReleases(raw.changelog);
+    const normalizedManifest: AppManifest =
+      remoteChangelog.length > 0
+        ? { ...raw, changelog: remoteChangelog }
+        : {
+            name: raw.name,
+            version: raw.version,
+            minNodeVersion: raw.minNodeVersion,
+            files: raw.files,
+          };
+    const latestVersion = normalizedManifest.version;
     const cmp = currentVersion ? compareSemver(latestVersion, currentVersion) : 1;
-    const hashChanged = !manifestsHaveSameFiles(localManifest, raw);
+    const hashChanged = !manifestsHaveSameFiles(localManifest, normalizedManifest);
     const updateAvailable = currentVersion === null || cmp > 0;
+    const releaseNotes =
+      updateAvailable || hashChanged
+        ? selectPendingChangelog(remoteChangelog, currentVersion, latestVersion)
+        : [];
 
     return {
       ok: true,
@@ -136,7 +159,8 @@ export async function checkForUpdate(options: {
       hashChanged,
       targetTag,
       releaseUrl,
-      remoteManifest: raw,
+      remoteManifest: normalizedManifest,
+      releaseNotes,
     };
   } catch (err) {
     return {
@@ -148,6 +172,7 @@ export async function checkForUpdate(options: {
       targetTag,
       releaseUrl,
       remoteManifest: null,
+      releaseNotes: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }
@@ -250,6 +275,7 @@ export async function applyReleaseUpdate(options: {
       previousVersion: deployRes.previousVersion,
       backupCreated: deployRes.backupCreated,
       releaseUrl: check.releaseUrl,
+      ...(check.releaseNotes.length > 0 ? { releaseNotes: check.releaseNotes } : {}),
       message: `Updated to v${deployRes.version}${deployRes.backupCreated ? ' (previous version saved in backup/)' : ''}.`,
     };
   } catch (err) {
@@ -276,6 +302,7 @@ export interface PersistedUpdateState {
   hashChanged: boolean;
   releaseUrl: string;
   dismissedVersion: string | null;
+  releaseNotes?: ChangelogRelease[];
 }
 
 const DEFAULT_STARTUP_CHECK_DELAY_MS = 20_000;
@@ -297,6 +324,7 @@ export function readUpdateState(filePath: string): PersistedUpdateState | null {
     if (!fs.existsSync(filePath)) return null;
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const releaseNotes = normalizeChangelogReleases(raw.releaseNotes);
     return {
       lastCheckedAt: parseOptionalTimestamp(raw.lastCheckedAt),
       lastAttemptAt: parseOptionalTimestamp(raw.lastAttemptAt),
@@ -309,6 +337,7 @@ export function readUpdateState(filePath: string): PersistedUpdateState | null {
           ? raw.releaseUrl.trim()
           : `${APP_META.releaseDownloadBaseUrl}/latest`,
       dismissedVersion: parseOptionalVersion(raw.dismissedVersion),
+      ...(releaseNotes.length > 0 ? { releaseNotes } : {}),
     };
   } catch {
     return null;
@@ -359,6 +388,11 @@ export function toUpdateStatusSnapshot(
     }
   }
 
+  const releaseNotes =
+    updateAvailable || hashChanged
+      ? selectPendingChangelog(state.releaseNotes, currentVersion, state.latestVersion)
+      : [];
+
   return {
     currentVersion,
     latestVersion: state.latestVersion,
@@ -367,6 +401,7 @@ export function toUpdateStatusSnapshot(
     releaseUrl: state.releaseUrl,
     checkedAt: state.lastCheckedAt,
     dismissedVersion,
+    ...(releaseNotes.length > 0 ? { releaseNotes } : {}),
   };
 }
 
@@ -586,6 +621,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
         hashChanged: res.hashChanged,
         releaseUrl: res.releaseUrl,
         dismissedVersion,
+        ...(res.releaseNotes.length > 0 ? { releaseNotes: res.releaseNotes } : {}),
       };
       writeUpdateState(paths.updateStateFile, nextState);
       const snapshot = toUpdateStatusSnapshot(nextState, readInstalledVersion(paths));
@@ -613,6 +649,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       hashChanged: prev?.hashChanged ?? false,
       releaseUrl: prev?.releaseUrl ?? res.releaseUrl,
       dismissedVersion: prev?.dismissedVersion ?? null,
+      ...(prev?.releaseNotes?.length ? { releaseNotes: prev.releaseNotes } : {}),
     };
     writeUpdateState(paths.updateStateFile, failedState);
     if (source === 'auto') {

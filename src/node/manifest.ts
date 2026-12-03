@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  normalizeChangelogReleases,
+  type ChangelogRelease,
+} from '../shared/changelog.ts';
+import {
   APP_BUNDLE_FILES,
   APP_META,
   MANIFEST_FILE_NAME,
@@ -18,6 +22,7 @@ export interface AppManifest {
   version: string;
   minNodeVersion: string;
   files: Record<string, BundleFileMeta>;
+  changelog?: ChangelogRelease[];
 }
 
 export interface IntegrityIssue {
@@ -119,7 +124,14 @@ export function readManifest(dir: string): AppManifest | null {
   if (!fs.existsSync(manifestPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown;
-    return isValidManifest(parsed) ? parsed : null;
+    if (!isValidManifest(parsed)) return null;
+    const changelog = normalizeChangelogReleases(parsed.changelog);
+    return changelog.length > 0 ? { ...parsed, changelog } : {
+      name: parsed.name,
+      version: parsed.version,
+      minNodeVersion: parsed.minNodeVersion,
+      files: parsed.files,
+    };
   } catch {
     return null;
   }
@@ -127,7 +139,12 @@ export function readManifest(dir: string): AppManifest | null {
 
 export function buildManifestFromDir(
   dir: string,
-  meta?: { name?: string; version?: string; minNodeVersion?: string }
+  meta?: {
+    name?: string;
+    version?: string;
+    minNodeVersion?: string;
+    changelog?: readonly ChangelogRelease[];
+  }
 ): AppManifest {
   const files: Record<string, BundleFileMeta> = {};
   for (const name of APP_BUNDLE_FILES) {
@@ -142,11 +159,13 @@ export function buildManifestFromDir(
     };
   }
 
+  const changelog = meta?.changelog ? normalizeChangelogReleases(meta.changelog) : [];
   return {
     name: meta?.name || APP_META.appId,
     version: meta?.version || '0.0.0',
     minNodeVersion: meta?.minNodeVersion || APP_META.minNodeVersion,
     files,
+    ...(changelog.length > 0 ? { changelog } : {}),
   };
 }
 

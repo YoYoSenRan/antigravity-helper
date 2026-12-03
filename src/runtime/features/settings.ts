@@ -1,5 +1,11 @@
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import {
+  cleanVersionString,
+  getChangelogCategoryLabel,
+  mergeChangelogLists,
+  type ChangelogRelease,
+} from '../../shared/changelog.ts';
+import {
   normalizeConfig,
   UPDATE_CHECK_INTERVALS,
   type DisplayCurrency,
@@ -7,6 +13,7 @@ import {
   type ThemeMode,
   type UpdateCheckInterval,
 } from '../../shared/config.ts';
+import { APP_META } from '../../shared/meta.ts';
 import {
   DISPLAY_CURRENCIES,
   formatExchangeRate,
@@ -14,6 +21,16 @@ import {
   shouldAutoRefreshCurrencyRate,
   validateCnyRateDraft,
 } from '../../shared/currency.ts';
+import {
+  detectRendererPlatform,
+  getKnownEditorLabel,
+  isKnownEditorId,
+  normalizeCustomEditorCommand,
+  normalizeMenuEditorPreference,
+  tokenizeCommandLine,
+  type DetectedEditorInfo,
+  type MenuEditorPreference,
+} from '../../shared/file-menu.ts';
 import {
   hasPendingUpdate,
   type ConfigPatch,
@@ -86,6 +103,7 @@ interface PersistedSettingsUiState {
   activeSection: SettingsSectionId | null;
   scrollTop: number;
   advancedOpen: boolean;
+  changelogOpen: boolean;
 }
 
 declare global {
@@ -112,6 +130,8 @@ interface SettingsRuntimeState {
   updateStatus: UpdateStatusSnapshot | null;
   updateStatusText: string;
   updateStatusTone: 'neutral' | 'ok' | 'warn' | 'error';
+  changelog: ChangelogRelease[];
+  changelogOpen: boolean;
   wallpaperMedia: WallpaperMeta | null;
   wallpaperPreviewUrl: string;
   wallpaperTone: 'light' | 'dark';
@@ -124,6 +144,10 @@ interface SettingsRuntimeState {
   currencyRefreshError: string;
   cdpPortDraft: string;
   cdpPathDraft: string;
+  detectedEditors: DetectedEditorInfo[];
+  editorsLoaded: boolean;
+  editorsRefreshing: boolean;
+  customEditorDraft: string;
 }
 
 interface PreparedWallpaperUpload {
@@ -310,6 +334,67 @@ function escHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function formatInlineCodeHtml(value: string): string {
+  const parts = String(value || '').split(/`([^`\n]+)`/g);
+  return parts
+    .map((part, idx) =>
+      idx % 2 === 1 ? `<code class="agt-cl-code">${escHtml(part)}</code>` : escHtml(part)
+    )
+    .join('');
+}
+
+function safeGithubReleaseHref(rawUrl: string | null | undefined): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (/^https:\/\/github\.com\//i.test(trimmed)) return trimmed;
+  return APP_META.releaseDownloadBaseUrl;
+}
+
+function renderChangelogReleaseBlockHtml(
+  rel: ChangelogRelease,
+  options: {
+    locale: SettingsLocale;
+    badge?: { text: string; tone: 'new' | 'current' } | null;
+    compact?: boolean;
+  }
+): string {
+  const itemsHtml = rel.sections
+    .flatMap((sec) =>
+      sec.items.map(
+        (item) =>
+          `<li class="agt-s-cl-item">` +
+          `<span class="agt-s-cl-cat" data-cat="${sec.category}">${escHtml(
+            getChangelogCategoryLabel(sec.category, options.locale)
+          )}</span>` +
+          `<span class="agt-s-cl-text">${formatInlineCodeHtml(item)}</span>` +
+          `</li>`
+      )
+    )
+    .join('');
+  if (!itemsHtml) return '';
+
+  const badgeHtml = options.badge
+    ? `<span class="agt-s-cl-badge" data-tone="${options.badge.tone}">${escHtml(
+        options.badge.text
+      )}</span>`
+    : '';
+  const dateHtml = rel.date
+    ? `<span class="agt-s-cl-date">${escHtml(rel.date)}</span>`
+    : '';
+
+  return (
+    `<div class="agt-s-cl-release${options.compact ? ' is-compact' : ''}">` +
+    `<div class="agt-s-cl-rel-head">` +
+    `<div class="agt-s-cl-rel-title">` +
+    `<span class="agt-s-cl-ver">v${escHtml(rel.version)}</span>` +
+    badgeHtml +
+    `</div>` +
+    dateHtml +
+    `</div>` +
+    `<ul class="agt-s-cl-list">${itemsHtml}</ul>` +
+    `</div>`
+  );
+}
+
 function findRightColumnHost(sidebar: HTMLElement): HTMLElement | null {
   for (let cur: HTMLElement | null = sidebar, depth = 0; cur && depth < 6; cur = cur.parentElement, depth += 1) {
     const parent = cur.parentElement;
@@ -402,6 +487,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     updateStatus: initialUpdateStatus,
     updateStatusText: '',
     updateStatusTone: 'neutral',
+    changelog: [],
+    changelogOpen: Boolean(persisted?.changelogOpen),
     wallpaperMedia: initialWpSnap?.media ?? initialRpcWp?.media ?? null,
     wallpaperPreviewUrl: initialWpSnap?.previewUrl ?? '',
     wallpaperTone: initialWpSnap?.tone ?? 'dark',
@@ -414,16 +501,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     currencyRefreshError: '',
     cdpPortDraft: String(initialConfig.cdp.fallbackPort),
     cdpPathDraft: initialConfig.cdp.portFile,
+    detectedEditors: [],
+    editorsLoaded: false,
+    editorsRefreshing: false,
+    customEditorDraft: seededConfig.menu.customEditorCommand,
   };
 
   let disposed = false;
   let activeSection: SettingsSectionId | null = null;
-  let openSelectMenu: 'language' | 'currency' | null = null;
+  let openSelectMenu: 'language' | 'currency' | 'editor' | null = null;
   let selectMenuStyle = '';
   let selectMenuDir: 'down' | 'up' = 'down';
   let isDraggingWallpaperSlider = false;
   let configOpSeq = 0;
   let currencyRefreshSeq = 0;
+  let editorScanSeq = 0;
   let wallpaperOpSeq = 0;
   let wallpaperPendingOps = 0;
   let wallpaperSliderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -456,6 +548,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       activeSection: activeSection && currentSidebar?.isConnected ? activeSection : null,
       scrollTop: paneEl ? paneEl.scrollTop : 0,
       advancedOpen: state.advancedOpen,
+      changelogOpen: state.changelogOpen,
     };
   };
 
@@ -978,11 +1071,139 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       );
     };
 
-    const renderToolbarBody = (): string => {
+    const renderToolbarBody = (): { body: string; overlay: string } => {
       const toolbarSubDisabled = controlsDisabled || !cfg.toolbar.enabled;
       const otherPoolsDisabled = toolbarSubDisabled || !cfg.toolbar.quota;
+      const fileMenuDisabled = controlsDisabled || !cfg.menu.enabled;
+      const editorRowDisabled = fileMenuDisabled || !cfg.menu.fileMenu;
+      const editorMenuOpen = openSelectMenu === 'editor' && !editorRowDisabled;
 
-      return (
+      const checkSvg =
+        `<svg class="agt-s-select-check" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>`;
+      const chevronSvg =
+        `<svg class="agt-s-select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M4.5 6.25L8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>`;
+
+      const autoEditorLabel = state.detectedEditors[0]
+        ? s.menuEditorAutoDetected(state.detectedEditors[0].label)
+        : s.menuEditorAutoNone;
+
+      const editorOptions: Array<{ value: MenuEditorPreference; label: string }> = [
+        { value: 'auto', label: autoEditorLabel },
+      ];
+      for (const ed of state.detectedEditors) {
+        editorOptions.push({ value: ed.id, label: ed.label });
+      }
+      if (
+        cfg.menu.editor !== 'auto' &&
+        cfg.menu.editor !== 'custom' &&
+        !editorOptions.some((o) => o.value === cfg.menu.editor)
+      ) {
+        const missingLabel = isKnownEditorId(cfg.menu.editor)
+          ? `${getKnownEditorLabel(cfg.menu.editor)}${s.menuEditorNotFoundSuffix}`
+          : cfg.menu.editor;
+        editorOptions.push({ value: cfg.menu.editor, label: missingLabel });
+      }
+      editorOptions.push({ value: 'custom', label: s.menuEditorCustomOption });
+
+      const currentEditorOpt =
+        editorOptions.find((o) => o.value === cfg.menu.editor) ?? editorOptions[0];
+
+      const editorOptionsHtml = editorOptions
+        .map((opt) => {
+          const selected = cfg.menu.editor === opt.value;
+          return (
+            `<button type="button" role="option" class="agt-s-select-opt" data-agt-editor-option="${escHtml(
+              opt.value
+            )}" aria-selected="${selected ? 'true' : 'false'}">` +
+            `<span class="agt-s-select-opt-label">${escHtml(opt.label)}</span>` +
+            (selected ? checkSvg : '') +
+            `</button>`
+          );
+        })
+        .join('');
+
+      const editorOverlay = editorMenuOpen
+        ? `<div id="agt-s-editor-menu" class="agt-s-select-menu" role="listbox" ` +
+          `aria-labelledby="agt-s-lbl-menu-editor" data-dir="${selectMenuDir}"${
+            selectMenuStyle ? ` style="${escHtml(selectMenuStyle)}"` : ''
+          }>${editorOptionsHtml}</div>`
+        : '';
+
+      const validateCustomEditorDraft = (
+        draft: string
+      ): { ok: boolean; normalized: string; dirty: boolean; error: string } => {
+        const normalized = normalizeCustomEditorCommand(draft);
+        const dirty = normalized !== cfg.menu.customEditorCommand;
+        if (!normalized) return { ok: true, normalized, dirty, error: '' };
+        const tokens = tokenizeCommandLine(normalized);
+        if (!tokens || !tokens[0]) {
+          return { ok: false, normalized, dirty, error: s.menuCustomEditorInvalidError };
+        }
+        if (detectRendererPlatform() === 'win32' && /\.(?:cmd|bat)$/i.test(tokens[0])) {
+          return { ok: false, normalized, dirty, error: s.menuCustomEditorWinCmdError };
+        }
+        return { ok: true, normalized, dirty, error: '' };
+      };
+
+      const customCheck = validateCustomEditorDraft(state.customEditorDraft);
+      const customCanSave = !editorRowDisabled && customCheck.ok && customCheck.dirty;
+
+      const customRowHtml =
+        cfg.menu.editor === 'custom'
+          ? `<div class="agt-s-row agt-s-row-wrap" data-indent="true"${
+              editorRowDisabled ? ' data-disabled="true"' : ''
+            }>` +
+            `<div class="agt-s-row-info">` +
+            `<label class="agt-s-row-label" for="agt-s-custom-editor">${escHtml(
+              s.menuCustomEditorLabel
+            )}</label>` +
+            `<span class="agt-s-row-desc${customCheck.ok ? '' : ' agt-s-field-err'}" data-agt-custom-editor-desc="true" data-default-desc="${escHtml(
+              s.menuCustomEditorDesc
+            )}">${escHtml(customCheck.ok ? s.menuCustomEditorDesc : customCheck.error)}</span>` +
+            `</div>` +
+            `<div class="agt-s-row-control agt-s-custom-editor-wrap">` +
+            `<input id="agt-s-custom-editor" class="agt-s-input agt-s-input-path" type="text" placeholder="${escHtml(
+              s.menuCustomEditorPlaceholder
+            )}" value="${escHtml(state.customEditorDraft)}"${
+              editorRowDisabled ? ' disabled' : ''
+            } />` +
+            `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-custom-editor"${
+              customCanSave ? '' : ' disabled'
+            }>${escHtml(s.saveCdpBtn)}</button>` +
+            `</div>` +
+            `</div>`
+          : '';
+
+      const menuEditorRowsHtml =
+        `<div class="agt-s-row agt-s-row-wrap" data-indent="true"${
+          editorRowDisabled ? ' data-disabled="true"' : ''
+        }>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-menu-editor">${escHtml(s.menuEditorLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.menuEditorDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control agt-s-editor-wrap">` +
+        `<button type="button" role="combobox" class="agt-s-select-btn agt-s-editor-select-btn" ` +
+        `data-agt-editor-trigger="true" aria-labelledby="agt-s-lbl-menu-editor" ` +
+        `aria-haspopup="listbox" aria-expanded="${editorMenuOpen ? 'true' : 'false'}" ` +
+        `aria-controls="agt-s-editor-menu"${editorRowDisabled ? ' disabled' : ''}>` +
+        `<span class="agt-s-select-value">${escHtml(currentEditorOpt.label)}</span>` +
+        chevronSvg +
+        `</button>` +
+        `<button type="button" class="agt-s-btn" data-agt-cmd="refresh-editors"${
+          editorRowDisabled || state.editorsRefreshing ? ' disabled' : ''
+        }>${escHtml(
+          state.editorsRefreshing ? s.menuEditorRefreshingBtn : s.menuEditorRefreshBtn
+        )}</button>` +
+        `</div>` +
+        `</div>` +
+        customRowHtml;
+
+      const body =
         `<section class="agt-s-section">` +
         `<h3 class="agt-s-section-title">${escHtml(s.secToolbarBar)}</h3>` +
         `<div class="agt-s-card">` +
@@ -1037,9 +1258,19 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.menu.enabled,
           disabled: controlsDisabled,
         }) +
+        renderSwitchRowHtml({
+          key: 'menu.fileMenu',
+          label: s.menuFileEnabledLabel,
+          desc: s.menuFileEnabledDesc,
+          checked: cfg.menu.fileMenu,
+          disabled: fileMenuDisabled,
+          indent: true,
+        }) +
+        menuEditorRowsHtml +
         `</div>` +
-        `</section>`
-      );
+        `</section>`;
+
+      return { body, overlay: editorOverlay };
     };
 
     const renderPanelsBody = (): string => {
@@ -1207,6 +1438,75 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const rollbackBtnLabel =
         state.updatePhase === 'rollingBack' ? s.rollingBackBtn : s.rollbackBtn;
 
+      const pendingNotes = pendingUpdate ? (state.updateStatus?.releaseNotes ?? []) : [];
+      const pendingReleaseHref = safeGithubReleaseHref(state.updateStatus?.releaseUrl);
+      const pendingNotesHeading =
+        pendingNotes.length > 1 && state.version && latestVer
+          ? s.changelogPendingRangeTitle(state.version, latestVer)
+          : s.changelogPendingTitle(latestVer || pendingNotes[0]?.version || '');
+
+      const pendingNotesHtml =
+        pendingNotes.length > 0
+          ? `<div class="agt-s-cl-pending">` +
+            `<div class="agt-s-cl-pending-head">` +
+            `<span class="agt-s-cl-pending-title">${escHtml(pendingNotesHeading)}</span>` +
+            `<a class="agt-s-cl-link" href="${escHtml(pendingReleaseHref)}" target="_blank" rel="noopener noreferrer">${escHtml(
+              s.changelogViewGithub
+            )} ↗</a>` +
+            `</div>` +
+            `<div class="agt-s-cl-pending-body">` +
+            pendingNotes
+              .map((rel) =>
+                renderChangelogReleaseBlockHtml(rel, {
+                  locale,
+                  badge: { text: s.changelogNewBadge, tone: 'new' },
+                  compact: true,
+                })
+              )
+              .join('') +
+            `</div>` +
+            `</div>`
+          : '';
+
+      const mergedHistory = mergeChangelogLists(pendingNotes, state.changelog);
+      const pendingVersionSet = new Set(pendingNotes.map((r) => cleanVersionString(r.version)));
+      const installedClean = state.version ? cleanVersionString(state.version) : null;
+      const changelogCountMeta =
+        mergedHistory.length > 0
+          ? `<span class="agt-s-cl-toggle-meta">${escHtml(
+              s.changelogVersionCount(mergedHistory.length)
+            )}</span>`
+          : '';
+
+      const changelogHistoryBodyHtml = state.changelogOpen
+        ? `<div class="agt-s-card agt-s-cl-card">` +
+          (mergedHistory.length > 0
+            ? `<div class="agt-s-cl-scroll">` +
+              mergedHistory
+                .map((rel) => {
+                  const cleanVer = cleanVersionString(rel.version);
+                  const badge = pendingVersionSet.has(cleanVer)
+                    ? { text: s.changelogNewBadge, tone: 'new' as const }
+                    : installedClean && cleanVer === installedClean
+                      ? { text: s.changelogCurrentBadge, tone: 'current' as const }
+                      : null;
+                  return renderChangelogReleaseBlockHtml(rel, { locale, badge });
+                })
+                .join('') +
+              `</div>`
+            : `<div class="agt-s-cl-empty">${escHtml(
+                rpcOk && (state.metaLoadState === 'idle' || state.metaLoadState === 'loading')
+                  ? s.changelogLoading
+                  : s.changelogEmpty
+              )}</div>`) +
+          `<div class="agt-s-cl-foot">` +
+          `<a class="agt-s-cl-link" href="${escHtml(
+            APP_META.releaseDownloadBaseUrl
+          )}" target="_blank" rel="noopener noreferrer">${escHtml(s.changelogViewGithub)} ↗</a>` +
+          `</div>` +
+          `</div>`
+        : '';
+
       return (
         `<section class="agt-s-section">` +
         `<div class="agt-s-section-head">` +
@@ -1260,8 +1560,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
               : '') +
             `</div>`
           : '') +
+        pendingNotesHtml +
         `</div>` +
         `</section>` +
+        `<div class="agt-s-advanced-wrap">` +
+        `<button type="button" class="agt-s-advanced-btn" data-agt-cmd="toggle-changelog" aria-expanded="${
+          state.changelogOpen ? 'true' : 'false'
+        }">` +
+        `<span>${escHtml(s.changelogToggleLabel)}</span>` +
+        changelogCountMeta +
+        `<svg class="agt-s-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+        `<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>` +
+        `</button>` +
+        changelogHistoryBodyHtml +
+        `</div>` +
         `<div class="agt-s-advanced-wrap">` +
         `<button type="button" class="agt-s-advanced-btn" data-agt-cmd="toggle-advanced" aria-expanded="${
           state.advancedOpen ? 'true' : 'false'
@@ -1328,9 +1641,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         overlayHtml = appearance.overlay;
         break;
       }
-      case 'toolbar':
-        bodyHtml = renderToolbarBody();
+      case 'toolbar': {
+        const toolbar = renderToolbarBody();
+        bodyHtml = toolbar.body;
+        overlayHtml = toolbar.overlay;
         break;
+      }
       case 'panels':
         bodyHtml = renderPanelsBody();
         break;
@@ -1412,12 +1728,37 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const prevMenu = openSelectMenu;
     if (!prevMenu) return;
     openSelectMenu = null;
-    if (options.rerender !== false && activeSection === 'theme') {
+    if (options.rerender !== false && (activeSection === 'theme' || activeSection === 'toolbar')) {
       renderPane();
       if (options.focusTrigger) {
         const triggerSel =
-          prevMenu === 'currency' ? '[data-agt-currency-trigger]' : '[data-agt-lang-trigger]';
+          prevMenu === 'currency'
+            ? '[data-agt-currency-trigger]'
+            : prevMenu === 'editor'
+              ? '[data-agt-editor-trigger]'
+              : '[data-agt-lang-trigger]';
         paneEl?.querySelector<HTMLButtonElement>(triggerSel)?.focus();
+      }
+    }
+  };
+
+  const loadDetectedEditors = async (force = false) => {
+    if (!isDaemonRpcAvailable()) return;
+    if (!force && (state.editorsLoaded || state.editorsRefreshing)) return;
+    const seq = ++editorScanSeq;
+    state.editorsRefreshing = true;
+    if (activeSection === 'toolbar') renderPane();
+    try {
+      const res = await callDaemon('file.listEditors', force ? { force: true } : undefined);
+      if (isStale() || seq !== editorScanSeq) return;
+      state.detectedEditors = Array.isArray(res?.editors) ? res.editors : [];
+      state.editorsLoaded = true;
+    } catch {
+      // Leave previous list intact if daemon RPC fails transiently.
+    } finally {
+      if (!isStale() && seq === editorScanSeq) {
+        state.editorsRefreshing = false;
+        if (activeSection === 'toolbar') renderPane();
       }
     }
   };
@@ -1451,6 +1792,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
     if (isOpen) {
       renderPane({ resetScroll: options.resetScroll });
+      if (next === 'toolbar' && !state.editorsLoaded && !state.editorsRefreshing) {
+        void loadDetectedEditors(false);
+      }
     }
     renderNav();
     persistUiState();
@@ -1477,12 +1821,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
         state.cdpPortDraft = String(state.config.cdp.fallbackPort);
         state.cdpPathDraft = state.config.cdp.portFile;
+        state.customEditorDraft = state.config.menu.customEditorCommand;
       } else if (canSyncWp) {
         state.config.wallpaper = remoteCfg.wallpaper;
       }
       state.version = res.version;
       state.backupVersion = res.backupVersion;
       state.updateStatus = res.updateStatus;
+      state.changelog = Array.isArray(res.changelog) ? res.changelog : [];
       emitLocalUpdateStatus(res.updateStatus);
       if (canSyncWp) {
         state.wallpaperMedia = res.wallpaperMedia ?? null;
@@ -1899,6 +2245,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.menu.enabled = !cfg.menu.enabled;
         void submitConfigPatch({ menu: { enabled: cfg.menu.enabled } });
         return;
+      case 'menu.fileMenu':
+        cfg.menu.fileMenu = !cfg.menu.fileMenu;
+        void submitConfigPatch({ menu: { fileMenu: cfg.menu.fileMenu } });
+        return;
       case 'sidebar.enabled':
         cfg.sidebar.enabled = !cfg.sidebar.enabled;
         void submitConfigPatch({ sidebar: { enabled: cfg.sidebar.enabled } });
@@ -1996,6 +2346,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             releaseUrl: res.releaseUrl,
             checkedAt: res.checkedAt,
             dismissedVersion: res.dismissedVersion,
+            ...(res.releaseNotes?.length ? { releaseNotes: res.releaseNotes } : {}),
           };
           state.updateStatus = nextStatus;
           emitLocalUpdateStatus(nextStatus);
@@ -2047,6 +2398,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             ? s.statusAppliedRestarting(res.version || '')
             : s.statusAppliedReloaded(res.version || '');
           state.updateStatusTone = 'ok';
+          if (!res.restarting) {
+            state.metaLoadState = 'idle';
+            void loadRemoteMetadata(true);
+          }
         }
         renderNav();
         renderPane();
@@ -2074,6 +2429,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (res.replacedVersion) state.backupVersion = res.replacedVersion;
         state.updateStatusText = s.statusRolledBack(res.restoredVersion || '', res.restarting);
         state.updateStatusTone = 'ok';
+        if (!res.restarting) {
+          state.metaLoadState = 'idle';
+          void loadRemoteMetadata(true);
+        }
       }
       renderPane();
     } catch (err) {
@@ -2145,6 +2504,33 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (isDisplayCurrency(nextCode) && nextCode !== state.config.currency.code) {
           state.config.currency.code = nextCode as DisplayCurrency;
           void submitConfigPatch({ currency: { code: nextCode } });
+        } else {
+          renderPane();
+        }
+        return;
+      }
+
+      const editorTrigger = target.closest<HTMLButtonElement>('[data-agt-editor-trigger]');
+      if (editorTrigger && !editorTrigger.disabled) {
+        if (openSelectMenu === 'editor') {
+          closeSelectMenu();
+        } else {
+          positionSelectMenu(editorTrigger);
+          openSelectMenu = 'editor';
+          renderPane();
+        }
+        return;
+      }
+
+      const editorOpt = target.closest<HTMLButtonElement>('[data-agt-editor-option]');
+      if (editorOpt && !editorOpt.disabled) {
+        const nextEditor = normalizeMenuEditorPreference(
+          editorOpt.getAttribute('data-agt-editor-option')
+        );
+        openSelectMenu = null;
+        if (nextEditor !== state.config.menu.editor) {
+          state.config.menu.editor = nextEditor;
+          void submitConfigPatch({ menu: { editor: nextEditor } });
         } else {
           renderPane();
         }
@@ -2248,7 +2634,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           });
           return;
         }
-        if (cmd === 'toggle-advanced') {
+        if (cmd === 'toggle-changelog') {
+          state.changelogOpen = !state.changelogOpen;
+          persistUiState();
+          renderPane();
+        } else if (cmd === 'toggle-advanced') {
           state.advancedOpen = !state.advancedOpen;
           persistUiState();
           renderPane();
@@ -2262,6 +2652,20 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             state.cnyRateDraft = formatExchangeRate(check.cnyRate);
             state.currencyRefreshError = '';
             void submitConfigPatch({ currency: { cnyRate: check.cnyRate, rateSource: 'manual' } });
+          }
+        } else if (cmd === 'refresh-editors') {
+          void loadDetectedEditors(true);
+        } else if (cmd === 'save-custom-editor') {
+          const nextCmd = normalizeCustomEditorCommand(state.customEditorDraft);
+          const tokens = nextCmd ? tokenizeCommandLine(nextCmd) : [];
+          const winCmdBlocked =
+            Boolean(tokens?.[0]) &&
+            detectRendererPlatform() === 'win32' &&
+            /\.(?:cmd|bat)$/i.test(tokens![0]);
+          if (tokens && !winCmdBlocked && nextCmd !== state.config.menu.customEditorCommand) {
+            state.config.menu.customEditorCommand = nextCmd;
+            state.customEditorDraft = nextCmd;
+            void submitConfigPatch({ menu: { customEditorCommand: nextCmd } });
           }
         } else if (cmd === 'save-cdp') {
           const check = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, state.config.cdp);
@@ -2343,9 +2747,47 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         }
         return;
       }
+      if (e.key === 'Enter' && target instanceof HTMLInputElement && target.id === 'agt-s-custom-editor') {
+        e.preventDefault();
+        const nextCmd = normalizeCustomEditorCommand(state.customEditorDraft);
+        const tokens = nextCmd ? tokenizeCommandLine(nextCmd) : [];
+        const winCmdBlocked =
+          Boolean(tokens?.[0]) &&
+          detectRendererPlatform() === 'win32' &&
+          /\.(?:cmd|bat)$/i.test(tokens![0]);
+        if (
+          tokens &&
+          !winCmdBlocked &&
+          nextCmd !== state.config.menu.customEditorCommand &&
+          isDaemonRpcAvailable() &&
+          !state.saving
+        ) {
+          state.config.menu.customEditorCommand = nextCmd;
+          state.customEditorDraft = nextCmd;
+          void submitConfigPatch({ menu: { customEditorCommand: nextCmd } });
+        }
+        return;
+      }
+      const editorTrigger = target.closest<HTMLButtonElement>('[data-agt-editor-trigger]');
+      if (editorTrigger && !editorTrigger.disabled && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        if (openSelectMenu !== 'editor') {
+          positionSelectMenu(editorTrigger);
+          openSelectMenu = 'editor';
+          renderPane();
+          paneEl
+            ?.querySelector<HTMLButtonElement>('[data-agt-editor-option][aria-selected="true"]')
+            ?.focus();
+        }
+        return;
+      }
       if (openSelectMenu && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         const optSel =
-          openSelectMenu === 'currency' ? '[data-agt-currency-option]' : '[data-agt-lang-option]';
+          openSelectMenu === 'currency'
+            ? '[data-agt-currency-option]'
+            : openSelectMenu === 'editor'
+              ? '[data-agt-editor-option]'
+              : '[data-agt-lang-option]';
         const opt = target.closest<HTMLButtonElement>(optSel);
         if (opt) {
           e.preventDefault();
@@ -2400,6 +2842,40 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             state.currencyRefreshing ||
             !check.ok ||
             !check.dirty;
+        }
+        return;
+      }
+
+      if (target.id === 'agt-s-custom-editor') {
+        state.customEditorDraft = target.value;
+        const s = getStrings();
+        const nextCmd = normalizeCustomEditorCommand(state.customEditorDraft);
+        const tokens = nextCmd ? tokenizeCommandLine(nextCmd) : [];
+        const winCmdBlocked =
+          Boolean(tokens?.[0]) &&
+          detectRendererPlatform() === 'win32' &&
+          /\.(?:cmd|bat)$/i.test(tokens![0]);
+        const valid = Boolean(tokens) && !winCmdBlocked;
+        const errText = !tokens
+          ? s.menuCustomEditorInvalidError
+          : winCmdBlocked
+            ? s.menuCustomEditorWinCmdError
+            : '';
+        const descEl = el.querySelector<HTMLElement>('[data-agt-custom-editor-desc]');
+        if (descEl) {
+          const baseDesc = descEl.getAttribute('data-default-desc') || s.menuCustomEditorDesc;
+          descEl.textContent = valid ? baseDesc : errText;
+          descEl.className = valid ? 'agt-s-row-desc' : 'agt-s-row-desc agt-s-field-err';
+        }
+        const saveBtn = el.querySelector<HTMLButtonElement>('[data-agt-cmd="save-custom-editor"]');
+        if (saveBtn) {
+          saveBtn.disabled =
+            !isDaemonRpcAvailable() ||
+            state.saving ||
+            !state.config.menu.enabled ||
+            !state.config.menu.fileMenu ||
+            !valid ||
+            nextCmd === state.config.menu.customEditorCommand;
         }
         return;
       }
@@ -2799,7 +3275,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const target = e.target instanceof Element ? e.target : null;
     if (
       target?.closest(
-        '[data-agt-lang-trigger], #agt-s-lang-menu, [data-agt-currency-trigger], #agt-s-currency-menu'
+        '[data-agt-lang-trigger], #agt-s-lang-menu, [data-agt-currency-trigger], #agt-s-currency-menu, [data-agt-editor-trigger], #agt-s-editor-menu'
       )
     ) {
       return;

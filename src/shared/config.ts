@@ -4,6 +4,12 @@ import {
   type CurrencyConfig,
   type DisplayCurrency,
 } from './currency.ts';
+import {
+  DEFAULT_MENU_CONFIG,
+  normalizeMenuConfig,
+  type MenuConfig,
+  type MenuEditorPreference,
+} from './file-menu.ts';
 import { DEFAULT_PET_CONFIG, normalizePetConfig, type PetConfig } from './pet.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
@@ -11,7 +17,7 @@ import {
   type WallpaperConfig,
 } from './wallpaper.ts';
 
-export type { CurrencyConfig, DisplayCurrency };
+export type { CurrencyConfig, DisplayCurrency, MenuConfig, MenuEditorPreference };
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type UpdateCheckInterval = 'off' | '6h' | '24h' | '7d';
@@ -50,9 +56,7 @@ export interface ThemeConfig {
     showOtherPools: boolean;
     actions: boolean;
   };
-  menu: {
-    enabled: boolean;
-  };
+  menu: MenuConfig;
   sidebar: {
     enabled: boolean;
     overviewStats: boolean;
@@ -91,7 +95,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   wallpaper: { ...DEFAULT_WALLPAPER_CONFIG },
   pet: { ...DEFAULT_PET_CONFIG },
   i18n: {
-    enabled: false,
+    enabled: true,
   },
   currency: { ...DEFAULT_CURRENCY_CONFIG },
   toolbar: {
@@ -101,9 +105,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     showOtherPools: true,
     actions: true,
   },
-  menu: {
-    enabled: true,
-  },
+  menu: { ...DEFAULT_MENU_CONFIG },
   sidebar: {
     enabled: true,
     overviewStats: true,
@@ -149,7 +151,6 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawTheme = isRecord(obj.theme) ? obj.theme : {};
   const rawI18n = isRecord(obj.i18n) ? obj.i18n : {};
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
-  const rawMenu = isRecord(obj.menu) ? obj.menu : {};
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
   const rawOverview = isRecord(obj.overview) ? obj.overview : {};
   const rawHome = isRecord(obj.home) ? obj.home : {};
@@ -212,10 +213,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
           ? rawToolbar.actions
           : DEFAULT_CONFIG.toolbar.actions,
     },
-    menu: {
-      enabled:
-        typeof rawMenu.enabled === 'boolean' ? rawMenu.enabled : DEFAULT_CONFIG.menu.enabled,
-    },
+    menu: normalizeMenuConfig(obj.menu),
     sidebar: {
       enabled:
         typeof rawSidebar.enabled === 'boolean'

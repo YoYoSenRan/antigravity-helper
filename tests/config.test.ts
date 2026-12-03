@@ -3,6 +3,8 @@ import test from 'node:test';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 
 test('normalizeConfig returns defaults for null or non-object inputs', () => {
+  assert.equal(DEFAULT_CONFIG.i18n.enabled, true);
+  assert.equal(DEFAULT_CONFIG.pet.enabled, true);
   assert.deepEqual(normalizeConfig(null), DEFAULT_CONFIG);
   assert.deepEqual(normalizeConfig('invalid'), DEFAULT_CONFIG);
   assert.deepEqual(normalizeConfig([]), DEFAULT_CONFIG);
@@ -13,7 +15,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     enabled: false,
     theme: { enabled: true, mode: 'DARK' },
     wallpaper: { enabled: true, scope: 'WINDOW', fit: 'CONTAIN', opacity: 0.6, blurPx: 6, scrim: 0.3 },
-    i18n: { enabled: true },
+    i18n: { enabled: false },
     quota: { enabled: false, style: 'compact' },
     toolbar: {
       enabled: false,
@@ -22,7 +24,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       showOtherPools: false,
       actions: false,
     },
-    menu: { enabled: false },
+    menu: { enabled: false, fileMenu: false, editor: 'CURSOR', customEditorCommand: ' nvim {path} ' },
     sidebar: {
       enabled: false,
       overviewStats: false,
@@ -46,13 +48,16 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     blurPx: 6,
     scrim: 0.3,
   });
-  assert.equal(cfg.i18n.enabled, true);
+  assert.equal(cfg.i18n.enabled, false);
   assert.equal(cfg.toolbar.enabled, false);
   assert.equal(cfg.toolbar.context, false);
   assert.equal(cfg.toolbar.quota, false);
   assert.equal(cfg.toolbar.showOtherPools, false);
   assert.equal(cfg.toolbar.actions, false);
   assert.equal(cfg.menu.enabled, false);
+  assert.equal(cfg.menu.fileMenu, false);
+  assert.equal(cfg.menu.editor, 'cursor');
+  assert.equal(cfg.menu.customEditorCommand, 'nvim {path}');
   assert.equal(cfg.sidebar.enabled, false);
   assert.equal(cfg.sidebar.overviewStats, false);
   assert.equal(cfg.sidebar.hoverStats, false);
@@ -73,7 +78,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     wallpaper: { enabled: 'yes', scope: 'bad', fit: 'stretch', opacity: 9, blurPx: -5, scrim: 'x' },
     i18n: { enabled: 'yes' },
     toolbar: { enabled: 'yes', context: 1, quota: null, showOtherPools: 'no', actions: 0 },
-    menu: { enabled: 'nope' },
+    menu: { enabled: 'nope', fileMenu: 1, editor: 'invalid-ide', customEditorCommand: 123 },
     sidebar: {
       enabled: 'nope',
       overviewStats: 1,
@@ -95,9 +100,12 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     blurPx: 0,
     scrim: 0.45,
   });
-  assert.equal(fallbackCfg.i18n.enabled, false);
+  assert.equal(fallbackCfg.i18n.enabled, true);
   assert.deepEqual(fallbackCfg.toolbar, DEFAULT_CONFIG.toolbar);
   assert.equal(fallbackCfg.menu.enabled, true);
+  assert.equal(fallbackCfg.menu.fileMenu, true);
+  assert.equal(fallbackCfg.menu.editor, 'auto');
+  assert.equal(fallbackCfg.menu.customEditorCommand, '');
   assert.equal(fallbackCfg.sidebar.enabled, true);
   assert.equal(fallbackCfg.sidebar.overviewStats, true);
   assert.equal(fallbackCfg.sidebar.hoverStats, true);

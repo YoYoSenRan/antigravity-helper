@@ -2,6 +2,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  countChangelogItems,
+  flattenChangelogItems,
+  getChangelogCategoryLabel,
+  type ChangelogRelease,
+} from '../shared/changelog.ts';
 import { APP_META } from '../shared/meta.ts';
 import { normalizeConfig } from '../shared/config.ts';
 import { discoverCdpPort, listEligibleTargets, resolveActivePortFile } from '../node/bridge.ts';
@@ -653,6 +659,35 @@ async function runInstall(sourceDistDir: string, argv: string[], ui: CliReporter
   }
 }
 
+function formatCliReleaseNotesLines(
+  releases: readonly ChangelogRelease[] | undefined,
+  isZh: boolean,
+  style: CliReporter['style'],
+  maxItems = 8
+): string[] {
+  if (!releases || releases.length === 0) return [];
+  const total = countChangelogItems(releases);
+  if (total === 0) return [];
+  const locale = isZh ? 'zh' : 'en';
+  const items = flattenChangelogItems(releases, maxItems);
+  const multiVersion = releases.length > 1;
+  const lines: string[] = [style.bold(isZh ? '更新内容：' : "What's new:")];
+  for (const item of items) {
+    const cat = getChangelogCategoryLabel(item.category, locale);
+    const verPrefix = multiVersion ? `${style.gray(`v${item.version}`)} ` : '';
+    lines.push(`  ${style.cyan(`[${cat}]`)} ${verPrefix}${item.text}`);
+  }
+  const remaining = total - items.length;
+  if (remaining > 0) {
+    lines.push(
+      `  ${style.gray(
+        isZh ? `… 其余 ${remaining} 项详见 Release 页面` : `… +${remaining} more on the Release page`
+      )}`
+    );
+  }
+  return lines;
+}
+
 async function runUpdate(sourceDistDir: string, argv: string[], ui: CliReporter): Promise<void> {
   const isZh = ui.locale === 'zh';
   const s = ui.style;
@@ -685,6 +720,7 @@ async function runUpdate(sourceDistDir: string, argv: string[], ui: CliReporter)
         `${s.gray(isZh ? '发布地址' : 'Release')}  ${check.releaseUrl}`,
       ]
     );
+    const notesLines = hasUpdate ? formatCliReleaseNotesLines(check.releaseNotes, isZh, s) : [];
     ui.box(
       hasUpdate ? 'info' : 'ok',
       hasUpdate
@@ -696,6 +732,7 @@ async function runUpdate(sourceDistDir: string, argv: string[], ui: CliReporter)
           : `Up to Date (v${check.latestVersion})`,
       hasUpdate
         ? [
+            ...(notesLines.length > 0 ? [...notesLines, ''] : []),
             isZh
               ? `运行以下命令完成校验升级：${s.bold(`${cliCmd} update`)}`
               : `Run ${s.bold(`${cliCmd} update`)} to download and apply.`,
@@ -746,7 +783,9 @@ async function runUpdate(sourceDistDir: string, argv: string[], ui: CliReporter)
         : [s.gray(isZh ? '产物已就绪，下次启动守护进程时生效。' : 'Bundles updated.')]
   );
 
+  const appliedNotesLines = formatCliReleaseNotesLines(res.releaseNotes, isZh, s);
   ui.box('ok', isZh ? `已更新至 v${res.version}` : `Updated to v${res.version}`, [
+    ...(appliedNotesLines.length > 0 ? [...appliedNotesLines, ''] : []),
     isZh
       ? `如遇异常，可随时运行 ${s.bold(`${cliCmd} rollback`)} 退回上一版本。`
       : `If anything looks off, run ${s.bold(`${cliCmd} rollback`)} to restore the previous version.`,

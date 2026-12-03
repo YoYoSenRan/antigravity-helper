@@ -1,8 +1,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { APP_META, type AppIdentity } from '../shared/meta.ts';
+import {
+  APP_META,
+  compareSemver,
+  parseSemverTuple,
+  type AppIdentity,
+} from '../shared/meta.ts';
 import type { ThemeConfig } from '../shared/config.ts';
+
+export { compareSemver, parseSemverTuple };
 
 export interface ResolvedPaths {
   home: string;
@@ -53,25 +60,6 @@ export function parsePortFileContent(content: string): number | null {
   const port = Number(firstLine);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
   return port;
-}
-
-export function parseSemverTuple(raw: string): [number, number, number] | null {
-  const m = String(raw || '')
-    .trim()
-    .replace(/^v/i, '')
-    .match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
-export function compareSemver(a: string, b: string): number {
-  const pa = parseSemverTuple(a);
-  const pb = parseSemverTuple(b);
-  if (!pa || !pb) return 0;
-  for (let i = 0; i < 3; i += 1) {
-    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
-  }
-  return 0;
 }
 
 export function isNodeVersionSupported(

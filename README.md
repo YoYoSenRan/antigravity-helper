@@ -124,9 +124,9 @@ curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/
 
 ### 4. 中文界面、外观、小宠与快捷操作
 
-- **简体中文界面（默认关闭）**：设置页一键开启，内置 2,400+ 词条与动态句式，会自动跳过代码块、终端、对话正文和文件路径；需要改译文可在 `~/.antigravity-helper/i18n.override.json` 覆写，保存即生效，关掉立刻切回英文。
+- **简体中文界面（默认开启）**：开箱即用，内置 2,400+ 词条与动态句式，会自动跳过代码块、终端、对话正文和文件路径；需要改译文可在 `~/.antigravity-helper/i18n.override.json` 覆写，保存即生效，设置页关闭即可切回英文。
 - **主题与背景壁纸**：支持 `auto` / `light` / `dark` 主题同步；支持上传 `JPG`、`PNG`、`WebP`、`GIF`、`AVIF` 本地图片作为会话区或全窗口背景，可实时调透明度、模糊度、遮罩和填充方式，并支持按住预览原图。
-- **输入框像素小宠（默认关闭）**：开启后在输入框顶边陪伴，跟随思考、生成、调工具、等确认切换动作，提供 4 套配色、1–3 只小队、停靠或巡逻、点击摸头互动及深夜咖啡彩蛋。
+- **输入框像素小宠（默认开启）**：在输入框顶边陪伴，跟随思考、生成、调工具、等确认切换动作，提供 4 套配色、1–3 只小队、停靠或巡逻、点击摸头互动及深夜咖啡彩蛋，可在设置页随时关闭。
 - **右键常用命令**：在底栏胶囊或空白处右键，可直接触发 `/compact`、`/plan`、`/learn`、`/boost`、`/goal` 等 10 项常用斜杠命令；按住 `Shift + 右键` 保留系统原生菜单。
 
 ![输入框顶边像素小宠与底栏状态胶囊](docs/assets/zh/pet.gif)
@@ -177,7 +177,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
     "scrim": 0.45
   },
   "pet": {
-    "enabled": false,
+    "enabled": true,
     "preset": "clay",
     "motion": "dock",
     "companions": "trio",
@@ -187,7 +187,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
     "nightEaster": true
   },
   "i18n": {
-    "enabled": false
+    "enabled": true
   },
   "currency": {
     "code": "usd",

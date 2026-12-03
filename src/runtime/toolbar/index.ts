@@ -850,6 +850,11 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           });
           return;
         }
+        if (toolbarCmd === 'update-notes') {
+          updateUi = { ...updateUi, notesOpen: !updateUi.notesOpen };
+          render();
+          return;
+        }
         if (toolbarCmd === 'update-dismiss') {
           void handleToolbarUpdateDismiss();
           return;
@@ -1121,9 +1126,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
     if (isInactive()) return;
+    const prevLatest = updateStatus?.latestVersion ?? null;
     updateStatus = nextStatus;
-    if (!shouldShowToolbarUpdateNotice(nextStatus) && updateUi.phase !== 'idle') {
+    if (!shouldShowToolbarUpdateNotice(nextStatus)) {
       updateUi = { phase: 'idle' };
+    } else if (prevLatest !== (nextStatus?.latestVersion ?? null)) {
+      updateUi = { ...updateUi, notesOpen: false };
     }
     render();
   });
