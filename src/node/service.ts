@@ -154,10 +154,11 @@ export function isDaemonRunning(pidFile: string): { running: boolean; pid: numbe
 function isPidDaemonProcess(pid: number): boolean {
   try {
     if (process.platform === 'win32') {
-      const cmd = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).CommandLine`;
+      const cmd = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).CommandLine`;
+      const encoded = Buffer.from(cmd, 'utf16le').toString('base64');
       const res = spawnSync(
         'powershell',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
         { encoding: 'utf8', timeout: 6000, windowsHide: true }
       );
       if (res.status !== 0) return false;

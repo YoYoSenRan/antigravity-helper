@@ -242,45 +242,63 @@ test(
   'Windows integration: ensureCdpLauncher and removeCdpLauncher patch, keep idempotent, and restore .lnk shortcuts',
   { skip: process.platform !== 'win32' },
   () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-win-lnk-测试 '));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-win-lnk-space '));
     try {
-      const lnkDir = path.join(root, 'shortcuts');
+      const stagingDir = path.join(root, 'staging');
+      const lnkDir = path.join(root, '中文 快捷方式');
+      fs.mkdirSync(stagingDir, { recursive: true });
       fs.mkdirSync(lnkDir, { recursive: true });
       const fakeAgExe = path.join(root, 'Antigravity.exe');
       const fakeOtherExe = path.join(root, 'OtherApp.exe');
       fs.writeFileSync(fakeAgExe, '');
       fs.writeFileSync(fakeOtherExe, '');
 
-      const agPlainLnk = path.join(lnkDir, 'Antigravity.lnk');
-      const agArgsLnk = path.join(lnkDir, 'Antigravity Work.lnk');
-      const otherLnk = path.join(lnkDir, 'Other.lnk');
+      const stagedPlain = path.join(stagingDir, 'Antigravity.lnk');
+      const stagedArgs = path.join(stagingDir, 'Antigravity Work.lnk');
+      const stagedOther = path.join(stagingDir, 'Other.lnk');
 
       const esc = (s: string) => s.replace(/'/g, "''");
-      const setupPs = [
-        `$wsh = New-Object -ComObject WScript.Shell`,
-        `$s1 = $wsh.CreateShortcut('${esc(agPlainLnk)}'); $s1.TargetPath = '${esc(fakeAgExe)}'; $s1.Arguments = ''; $s1.Save()`,
-        `$s2 = $wsh.CreateShortcut('${esc(agArgsLnk)}'); $s2.TargetPath = '${esc(fakeAgExe)}'; $s2.Arguments = '--profile=work'; $s2.Save()`,
-        `$s3 = $wsh.CreateShortcut('${esc(otherLnk)}'); $s3.TargetPath = '${esc(fakeOtherExe)}'; $s3.Arguments = '--keep'; $s3.Save()`,
-      ].join('\n');
-      const setupRes = spawnSync(
-        'powershell',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', setupPs],
-        { windowsHide: true, encoding: 'utf8', timeout: 8000 }
-      );
-      assert.equal(setupRes.status, 0, setupRes.stderr);
-
-      const readLnkArgs = (lnkPath: string): string => {
-        const res = spawnSync(
+      const runPs = (script: string) =>
+        spawnSync(
           'powershell',
           [
             '-NoProfile',
             '-NonInteractive',
             '-ExecutionPolicy',
             'Bypass',
-            '-Command',
-            `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (New-Object -ComObject WScript.Shell).CreateShortcut('${esc(lnkPath)}').Arguments`,
+            '-EncodedCommand',
+            Buffer.from(script, 'utf16le').toString('base64'),
           ],
           { windowsHide: true, encoding: 'utf8', timeout: 8000 }
+        );
+
+      // Create .lnk fixtures in an ASCII path (WScript.Shell creation is ANSI-codepage bound),
+      // then move them into a Unicode + space directory to verify cross-locale patching/cleanup.
+      const setupPs = [
+        `$wsh = New-Object -ComObject WScript.Shell`,
+        `$s1 = $wsh.CreateShortcut('${esc(stagedPlain)}'); $s1.TargetPath = '${esc(fakeAgExe)}'; $s1.Arguments = ''; $s1.Save()`,
+        `$s2 = $wsh.CreateShortcut('${esc(stagedArgs)}'); $s2.TargetPath = '${esc(fakeAgExe)}'; $s2.Arguments = '--profile=work'; $s2.Save()`,
+        `$s3 = $wsh.CreateShortcut('${esc(stagedOther)}'); $s3.TargetPath = '${esc(fakeOtherExe)}'; $s3.Arguments = '--keep'; $s3.Save()`,
+      ].join('\n');
+      const setupRes = runPs(setupPs);
+      assert.equal(setupRes.status, 0, setupRes.stderr);
+
+      const agPlainLnk = path.join(lnkDir, 'Antigravity.lnk');
+      const agArgsLnk = path.join(lnkDir, 'Antigravity Work.lnk');
+      const otherLnk = path.join(lnkDir, 'Other.lnk');
+      fs.renameSync(stagedPlain, agPlainLnk);
+      fs.renameSync(stagedArgs, agArgsLnk);
+      fs.renameSync(stagedOther, otherLnk);
+
+      const readLnkArgs = (lnkPath: string): string => {
+        const dir = path.dirname(lnkPath);
+        const name = path.basename(lnkPath);
+        const res = runPs(
+          [
+            `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
+            `$sh = New-Object -ComObject Shell.Application`,
+            `$sh.NameSpace('${esc(dir)}').ParseName('${esc(name)}').GetLink.Arguments`,
+          ].join('\n')
         );
         assert.equal(res.status, 0, res.stderr);
         return String(res.stdout || '').trim();

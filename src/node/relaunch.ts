@@ -210,6 +210,38 @@ export function findAntigravityAppPath(
   return candidates.find((p) => fs.existsSync(p)) ?? null;
 }
 
+function encodePowerShellUtf16(script: string): string {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+function runPowerShellSync(
+  script: string,
+  options?: { timeout?: number; ignoreStdio?: boolean }
+): { status: number | null; stdout: string } {
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-EncodedCommand',
+    encodePowerShellUtf16(script),
+  ];
+  if (options?.ignoreStdio) {
+    const res = spawnSync('powershell', args, {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: options.timeout ?? 8000,
+    });
+    return { status: res.status, stdout: '' };
+  }
+  const res = spawnSync('powershell', args, {
+    windowsHide: true,
+    encoding: 'utf8',
+    timeout: options?.timeout ?? 8000,
+  });
+  return { status: res.status, stdout: String(res.stdout || '') };
+}
+
 export function probeAntigravityHostProcesses(
   platform: NodeJS.Platform = process.platform
 ): HostProcessInfo[] {
@@ -280,11 +312,7 @@ export function probeAntigravityHostProcesses(
       `$procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe'" | Where-Object { $_.CommandLine -notmatch '--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node' } | ForEach-Object { $age = if ($_.CreationDate) { [Math]::Max(0, [int][Math]::Round(($now - ([DateTime]$_.CreationDate).ToUniversalTime()).TotalSeconds)) } else { 999999 }; @{ pid = [int]$_.ProcessId; exe = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine; elapsedSec = $age } })`,
       `$procs | ConvertTo-Json -Compress -Depth 3`,
     ].join('\n');
-    const r = spawnSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-      { windowsHide: true, encoding: 'utf8', timeout: 5000 }
-    );
+    const r = runPowerShellSync(psScript, { timeout: 5000 });
     if (r.status !== 0 || !r.stdout?.trim()) return [];
     try {
       const parsed = JSON.parse(r.stdout.trim()) as unknown;
@@ -497,18 +525,29 @@ export function ensureCdpLauncher(
     const psPatch = [
       `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
       `$ErrorActionPreference = 'SilentlyContinue'`,
+      `$shell = New-Object -ComObject Shell.Application`,
       `$wsh = New-Object -ComObject WScript.Shell`,
       buildWinShortcutDirsPsExpr(options?.winShortcutDirs),
       `$patched = @()`,
       `foreach ($d in $dirs) {`,
       `  Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
       `    try {`,
-      `      $sc = $wsh.CreateShortcut($_.FullName)`,
-      `      if ([IO.Path]::GetFileName([string]$sc.TargetPath) -ieq 'Antigravity.exe') {`,
-      `        $a = [string]$sc.Arguments`,
+      `      $link = $null`,
+      `      $target = ''`,
+      `      try {`,
+      `        $folder = $shell.NameSpace($_.DirectoryName)`,
+      `        $item = if ($folder) { $folder.ParseName($_.Name) } else { $null }`,
+      `        if ($item) { $link = $item.GetLink; $target = [string]$link.Path }`,
+      `      } catch {}`,
+      `      if (-not $target) {`,
+      `        $link = $wsh.CreateShortcut($_.FullName)`,
+      `        $target = [string]$link.TargetPath`,
+      `      }`,
+      `      if ([IO.Path]::GetFileName($target) -ieq 'Antigravity.exe') {`,
+      `        $a = [string]$link.Arguments`,
       `        if ($a -notmatch '--remote-debugging-port') {`,
-      `          $sc.Arguments = if ($a.Trim()) { "$($a.Trim()) --remote-debugging-port=0" } else { '--remote-debugging-port=0' }`,
-      `          $sc.Save()`,
+      `          $link.Arguments = if ($a.Trim()) { "$($a.Trim()) --remote-debugging-port=0" } else { '--remote-debugging-port=0' }`,
+      `          $link.Save()`,
       `          $patched += $_.FullName`,
       `        }`,
       `      }`,
@@ -517,11 +556,7 @@ export function ensureCdpLauncher(
       `}`,
       `$patched | ConvertTo-Json -Compress`,
     ].join('\n');
-    const r = spawnSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psPatch],
-      { windowsHide: true, encoding: 'utf8', timeout: 8000 }
-    );
+    const r = runPowerShellSync(psPatch, { timeout: 8000 });
     const patched = parsePsStringListJson(r.stdout);
     return { platform, mode: 'win-lnk', createdOrPatched: patched, removed: [] };
   }
@@ -585,19 +620,30 @@ export function removeCdpLauncher(
     const psClean = [
       `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
       `$ErrorActionPreference = 'SilentlyContinue'`,
+      `$shell = New-Object -ComObject Shell.Application`,
       `$wsh = New-Object -ComObject WScript.Shell`,
       buildWinShortcutDirsPsExpr(options?.winShortcutDirs),
       `$cleaned = @()`,
       `foreach ($d in $dirs) {`,
       `  Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
       `    try {`,
-      `      $sc = $wsh.CreateShortcut($_.FullName)`,
-      `      if ([IO.Path]::GetFileName([string]$sc.TargetPath) -ieq 'Antigravity.exe') {`,
-      `        $orig = [string]$sc.Arguments`,
+      `      $link = $null`,
+      `      $target = ''`,
+      `      try {`,
+      `        $folder = $shell.NameSpace($_.DirectoryName)`,
+      `        $item = if ($folder) { $folder.ParseName($_.Name) } else { $null }`,
+      `        if ($item) { $link = $item.GetLink; $target = [string]$link.Path }`,
+      `      } catch {}`,
+      `      if (-not $target) {`,
+      `        $link = $wsh.CreateShortcut($_.FullName)`,
+      `        $target = [string]$link.TargetPath`,
+      `      }`,
+      `      if ([IO.Path]::GetFileName($target) -ieq 'Antigravity.exe') {`,
+      `        $orig = [string]$link.Arguments`,
       `        $clean = ($orig -replace '(^|\\s)--remote-debugging-port(=\\d+)?(\\s|$)', ' ').Trim()`,
       `        if ($clean -ne $orig.Trim()) {`,
-      `          $sc.Arguments = $clean`,
-      `          $sc.Save()`,
+      `          $link.Arguments = $clean`,
+      `          $link.Save()`,
       `          $cleaned += $_.FullName`,
       `        }`,
       `      }`,
@@ -606,11 +652,7 @@ export function removeCdpLauncher(
       `}`,
       `$cleaned | ConvertTo-Json -Compress`,
     ].join('\n');
-    const r = spawnSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psClean],
-      { windowsHide: true, encoding: 'utf8', timeout: 8000 }
-    );
+    const r = runPowerShellSync(psClean, { timeout: 8000 });
     removed.push(...parsePsStringListJson(r.stdout));
     return removed;
   }
@@ -645,11 +687,7 @@ function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void
     for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) sleepSync(100);
   } else if (platform === 'win32') {
     const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
-    spawnSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', stopPs],
-      { windowsHide: true, stdio: 'ignore', timeout: 7000 }
-    );
+    runPowerShellSync(stopPs, { timeout: 7000, ignoreStdio: true });
   }
 
   if (isPidAlive(proc.pid)) {
