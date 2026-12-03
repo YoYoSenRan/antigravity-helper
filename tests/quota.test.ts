@@ -14,7 +14,9 @@ import {
   doesModelMatchQuotaPool,
   formatQuotaCountdown,
   formatQuotaDuration,
+  formatQuotaPct,
   formatQuotaResetClock,
+  formatQuotaTriggerPct,
   hasExpiredQuotaBucket,
   matchActiveQuotaGroupIndex,
   parseQuotaBucket,
@@ -92,6 +94,19 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
   assert.equal(classifyQuotaLevel(30), 'warn');
   assert.equal(classifyQuotaLevel(10), 'low');
   assert.equal(classifyQuotaLevel(90, true), 'disabled');
+
+  assert.equal(formatQuotaPct(0), '0%');
+  assert.equal(formatQuotaPct(1), '100%');
+  assert.equal(formatQuotaPct(0.9996), '99.9%');
+  assert.equal(formatQuotaPct(0.0004), '0.1%');
+  assert.equal(formatQuotaPct(0.9464), '94.6%');
+  assert.equal(formatQuotaPct(0.0824), '8.2%');
+  assert.equal(formatQuotaTriggerPct(0), '0%');
+  assert.equal(formatQuotaTriggerPct(1), '100%');
+  assert.equal(formatQuotaTriggerPct(0.9996), '99%');
+  assert.equal(formatQuotaTriggerPct(0.9464), '95%');
+  assert.equal(formatQuotaTriggerPct(0.0824), '8.2%');
+  assert.equal(formatQuotaTriggerPct(0.0004), '0.1%');
 
   const groups = parseQuotaSummary({
     groups: [
@@ -252,7 +267,7 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.equal(tickMatches.length, 2);
   assert.match(html, /--agt-pace-x:36\.7%/);
   assert.doesNotMatch(html, /agt-quota-pace-badge|节奏充裕|消耗偏快|消耗略快|刚起步/);
-  assert.match(html, /Time left 37% · Quota left 89%/);
+  assert.match(html, /Time left 37% · Quota left 89\.0%/);
   assert.match(html, /est\. 83% left/);
   assert.match(html, /At current pace, runs out in ~16h 35m \(before reset\)/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
@@ -272,7 +287,7 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
     [],
     new Map()
   );
-  assert.match(zhHtml, /剩余时间 37% · 剩余额度 89%/);
+  assert.match(zhHtml, /剩余时间 37% · 剩余额度 89\.0%/);
   assert.match(zhHtml, /预计剩 83%/);
   assert.match(zhHtml, /按当前均速约 16h 35m 后耗尽（早于重置）/);
 });
@@ -411,12 +426,12 @@ test('quota pool classification, window derivation, and budget projection enforc
       updatedAtMs: now,
     }
   );
-  assert.match(html, /Used <b class="agt-quota-budget-val">≈\$94\.6<\/b>.*170M/);
-  assert.match(html, /Full <b class="agt-quota-budget-val">≈\$946<\/b>/);
+  assert.match(html, /Used <b class="agt-quota-budget-val">≈\$94\.60<\/b>.*170M/);
+  assert.match(html, /Full <b class="agt-quota-budget-val">≈\$946\.0<\/b>/);
   assert.match(html, /Used &lt;5%, full not projected/);
   assert.match(html, /No usage in window/);
   assert.match(html, /Est\. full \/ left/);
-  assert.match(html, /≈\$946 \(left ≈\$851\)/);
+  assert.match(html, /≈\$946\.0 \(left ≈\$851\.4\)/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
 
   // Overflow model chip (+N) renders a vertical popover listing all models in the pool

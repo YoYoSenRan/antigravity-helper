@@ -4,7 +4,10 @@ import {
   type QuickActionEnv,
 } from '../../shared/actions.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
-import type { ContextSnapshot } from '../../shared/context.ts';
+import {
+  resolveSessionPerfWithTelemetry,
+  type ContextSnapshot,
+} from '../../shared/context.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
   buildQuotaUsageQueryWindows,
@@ -38,6 +41,7 @@ import {
   isDaemonRpcAvailable,
   subscribeUpdateStatus,
 } from '../host/rpc.ts';
+import { sharedTelemetryStore } from '../host/telemetry-store.ts';
 import { createHoverController } from './hover.ts';
 import { createQuotaPoller, type SyncStatusKind } from './poller.ts';
 import {
@@ -62,6 +66,22 @@ const ACTION_ERROR_HINT_MS = 2_600;
 const QUOTA_USAGE_CACHE_TTL_MS = 20_000;
 const QUOTA_USAGE_RPC_TIMEOUT_MS = 10_000;
 const QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS = 30_000;
+const TELEMETRY_RETRY_DELAY_MS = 1_500;
+const MAX_TELEMETRY_LAG_RETRIES = 2;
+
+function readProviderStepCount(provider: AgentStateProvider | null): number {
+  if (!provider) return 0;
+  try {
+    const state = provider.getState();
+    const trajSlice = state?.trajectorySlice as Record<string, unknown> | undefined;
+    const total = trajSlice?.totalStepsLength;
+    return typeof total === 'number' && Number.isFinite(total) && total > 0
+      ? Math.floor(total)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function contextSignature(
   cid: string | null,
@@ -71,7 +91,7 @@ function contextSignature(
   if (!ctx) return `${cid ?? ''}|none|${compacting ? 1 : 0}`;
   const cats = ctx.categories.map((c) => `${c.key}:${c.tokens}`).join(',');
   const perf = ctx.perf
-    ? `${ctx.perf.rateSamples}:${ctx.perf.avgTps !== null ? Math.round(ctx.perf.avgTps * 10) : '-'}:${ctx.perf.latestTps !== null ? Math.round(ctx.perf.latestTps * 10) : '-'}:${ctx.perf.cacheRequests}:${ctx.perf.cacheReadTokens}/${ctx.perf.totalInputTokens}`
+    ? `${ctx.perf.scope ?? 'recent'}:${ctx.perf.rateSamples}:${ctx.perf.avgTps !== null ? Math.round(ctx.perf.avgTps * 10) : '-'}:${ctx.perf.latestTps !== null ? Math.round(ctx.perf.latestTps * 10) : '-'}:${ctx.perf.cacheRequests}:${ctx.perf.cacheReadTokens}/${ctx.perf.totalInputTokens}:${ctx.perf.cacheWriteTokens}`
     : 'none';
   const latestCache = ctx.latestInputCache
     ? `${ctx.latestInputCache.cacheReadTokens}/${ctx.latestInputCache.freshInputTokens}`
@@ -121,6 +141,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let clickTimer: number | null = null;
   let ctxTimer: number | null = null;
   let tickTimer: number | null = null;
+  let telemetryRetryTimer: number | null = null;
+  let activeCid = '';
+  let lastTelemetryLagKey = '';
+  let telemetryLagAttempts = 0;
 
   const isStaleGeneration = (): boolean =>
     generation !== undefined && globalThis.__AGT_GEN__ !== generation;
@@ -180,8 +204,65 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }, CONTEXT_DEBOUNCE_MS);
   };
 
-  const syncContextFromHost = (composerBox: HTMLElement | null): boolean => {
+  const clearTelemetryRetryTimer = () => {
+    if (telemetryRetryTimer !== null) {
+      window.clearTimeout(telemetryRetryTimer);
+      telemetryRetryTimer = null;
+    }
+  };
+
+  const scheduleTelemetryRetryIfNeeded = (
+    cid: string,
+    running: boolean,
+    stepCount: number
+  ) => {
+    if (isInactive() || document.hidden || !config.toolbar.context || !cid) return;
+    if (telemetryRetryTimer !== null) return;
+
+    const needsBaseRetry = sharedTelemetryStore.needsRetry(cid, {
+      isRunning: running,
+      stepCount,
+    });
+    const snap = sharedTelemetryStore.getSnapshot(cid);
+    const stepLagged = Boolean(
+      snap && snap.source === 'sqlite' && stepCount > 0 && (snap.stepCount ?? 0) < stepCount
+    );
+    let allowLagRetry = false;
+    if (stepLagged) {
+      const lagKey = `${cid}:${stepCount}`;
+      if (lagKey !== lastTelemetryLagKey) {
+        lastTelemetryLagKey = lagKey;
+        telemetryLagAttempts = 0;
+      }
+      allowLagRetry = telemetryLagAttempts < MAX_TELEMETRY_LAG_RETRIES;
+    }
+
+    if (!needsBaseRetry && !allowLagRetry) return;
+
+    telemetryRetryTimer = window.setTimeout(() => {
+      telemetryRetryTimer = null;
+      if (isInactive() || document.hidden || activeCid !== cid) return;
+      if (allowLagRetry) {
+        telemetryLagAttempts += 1;
+      }
+      const box = currentComposerBox?.isConnected
+        ? currentComposerBox
+        : (findToolbarMount()?.composerBox ?? null);
+      sharedTelemetryStore.request(cid, {
+        isRunning: isComposerRunning(box),
+        stepCount: readProviderStepCount(subscribedProvider),
+        force: allowLagRetry,
+      });
+    }, TELEMETRY_RETRY_DELAY_MS);
+  };
+
+  const syncContextFromHost = (
+    composerBox: HTMLElement | null,
+    syncOpts?: { skipTelemetryRequest?: boolean }
+  ): boolean => {
     if (!config.toolbar.context) {
+      activeCid = '';
+      clearTelemetryRetryTimer();
       if (lastContext !== null) {
         detachContextProvider();
         lastContext = null;
@@ -193,6 +274,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
     const cid = getActiveConversationId(composerBox);
     if (!cid) {
+      activeCid = '';
+      clearTelemetryRetryTimer();
       detachContextProvider();
       const nextSig = contextSignature(null, null, false);
       if (nextSig !== lastContextSig) {
@@ -201,6 +284,14 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         return true;
       }
       return false;
+    }
+
+    const normalizedCid = cid.trim().toLowerCase();
+    if (normalizedCid !== activeCid) {
+      activeCid = normalizedCid;
+      lastTelemetryLagKey = '';
+      telemetryLagAttempts = 0;
+      clearTelemetryRetryTimer();
     }
 
     const nowMs = Date.now();
@@ -253,7 +344,29 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       }
     }
 
-    const nextCtx = provider ? readContextFromProvider(provider, locale) : null;
+    const running = isComposerRunning(composerBox);
+    const liveStepCount = readProviderStepCount(provider);
+    if (!syncOpts?.skipTelemetryRequest) {
+      sharedTelemetryStore.request(normalizedCid, {
+        isRunning: running,
+        stepCount: liveStepCount,
+      });
+    }
+
+    const memoryCtx = provider ? readContextFromProvider(provider, locale) : null;
+    const telemetrySnap = sharedTelemetryStore.getSnapshot(normalizedCid);
+    const nextCtx = memoryCtx
+      ? (() => {
+          const resolvedPerf = resolveSessionPerfWithTelemetry(
+            memoryCtx.perf ?? null,
+            telemetrySnap
+          );
+          return resolvedPerf === memoryCtx.perf ? memoryCtx : { ...memoryCtx, perf: resolvedPerf };
+        })()
+      : null;
+
+    scheduleTelemetryRetryIfNeeded(normalizedCid, running, liveStepCount);
+
     const nextCompacting = isComposerCompacting(composerBox, provider);
     const nextSig = contextSignature(cid, nextCtx, nextCompacting);
     if (nextSig !== lastContextSig) {
@@ -1015,12 +1128,26 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     render();
   });
 
+  const unsubscribeTelemetry = config.toolbar.context
+    ? sharedTelemetryStore.subscribe((cid) => {
+        if (isInactive() || document.hidden || !activeCid || cid !== activeCid) return;
+        const box = currentComposerBox?.isConnected
+          ? currentComposerBox
+          : (findToolbarMount()?.composerBox ?? null);
+        if (syncContextFromHost(box, { skipTelemetryRequest: true })) {
+          render();
+        }
+      })
+    : () => {};
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     unsubscribeUpdate();
+    unsubscribeTelemetry();
     poller?.dispose();
     detachContextProvider();
+    clearTelemetryRetryTimer();
     unsubBodyDom?.();
     unsubBodyDom = null;
     composerResizeObserver?.disconnect();

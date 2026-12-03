@@ -185,7 +185,7 @@
 
 .agt-stats-tile {
   min-width: 0;
-  padding: 7px 9px;
+  padding: 7px 8px;
   border-radius: 8px;
   background: var(--muted, var(--agt-surface));
   border: 1px solid var(--border, var(--agt-border));
@@ -193,7 +193,7 @@
 }
 
 .agt-stats-grid-compact .agt-stats-tile {
-  padding: 6px 8px;
+  padding: 6px 7px;
 }
 
 .agt-stats-tile-lbl {
@@ -233,7 +233,7 @@
 
 .agt-stats-tile-sub {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 10px;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;

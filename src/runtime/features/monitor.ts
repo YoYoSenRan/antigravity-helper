@@ -1,4 +1,5 @@
 import type { ThemeConfig } from '../../shared/config.ts';
+import { formatCacheHitPct } from '../../shared/context.ts';
 import { formatExchangeRate } from '../../shared/currency.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
@@ -844,7 +845,7 @@ export function mountUsageMonitor(
     if (kpiBand) {
       const tpsStr = sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—';
       const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
-      const hitStr = hitPct !== null ? `${hitPct.toFixed(1)}%` : '—';
+      const hitStr = hitPct !== null ? formatCacheHitPct(hitPct) : '—';
       const hitState =
         hitPct === null ? '' : hitPct >= 85 ? 'ok' : hitPct >= 50 ? 'warn' : 'err';
       const hitCls =
@@ -992,7 +993,7 @@ export function mountUsageMonitor(
               : r.cacheDrop
                 ? `<span class="agt-mon-chip-err">${escapeHtml(strings.dropTag)}</span>`
                 : '') +
-            `<span class="${hitCls}">${hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'}</span>` +
+            `<span class="${hitCls}">${hitPct !== null ? formatCacheHitPct(hitPct) : '—'}</span>` +
             `</span></td>` +
             `<td class="agt-mon-num">${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
             `<td class="agt-mon-num ${costCls}">${escapeHtml(
@@ -1079,7 +1080,7 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon"${hitState ? ` data-state="${hitState}"` : ''}>${ICON_KPI_CACHE_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></span></div>` +
-      `<div class="agt-mon-kpi-val ${hitCls}">${hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'}</div>` +
+      `<div class="agt-mon-kpi-val ${hitCls}">${hitPct !== null ? formatCacheHitPct(hitPct) : '—'}</div>` +
       ovHitFootHtml +
       `</div>` +
       `<div class="agt-mon-kpi">` +
@@ -1119,7 +1120,7 @@ export function mountUsageMonitor(
             .slice(0, 6)
             .map((m, idx) => {
               const color = pickModelDotColor(m.model) || MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
-              const mHit = m.avgCacheHitRate !== null ? `${(m.avgCacheHitRate * 100).toFixed(1)}%` : '—';
+              const mHit = m.avgCacheHitRate !== null ? formatCacheHitPct(m.avgCacheHitRate * 100) : '—';
               const mTps = m.avgTps !== null ? `${m.avgTps.toFixed(0)} tok/s` : '—';
               return (
                 `<div class="agt-mon-tile">` +
@@ -1228,8 +1229,8 @@ export function mountUsageMonitor(
           `<div class="agt-mon-strong" style="margin-bottom:2px">${escapeHtml(strings.drawerDropTitle)}</div>` +
           `<div>${escapeHtml(
             strings.drawerDropDetail(
-              prevPct !== null ? `${prevPct.toFixed(1)}%` : '—',
-              hitPct !== null ? `${hitPct.toFixed(1)}%` : '—',
+              prevPct !== null ? formatCacheHitPct(prevPct) : '—',
+              hitPct !== null ? formatCacheHitPct(hitPct) : '—',
               formatMonitorTokens(row.inputTokens)
             )
           )}</div>` +
@@ -1239,10 +1240,10 @@ export function mountUsageMonitor(
       `<div class="agt-mon-tile">` +
       `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.drawerCacheHit)}</div>` +
       `<div class="agt-mon-drawer-val ${row.cacheDrop ? 'agt-mon-tone-err' : 'agt-mon-tone-ok'}">${
-        hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'
+        hitPct !== null ? formatCacheHitPct(hitPct) : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(
-        strings.drawerPrevHit(prevPct !== null ? `${prevPct.toFixed(1)}%` : '—')
+        strings.drawerPrevHit(prevPct !== null ? formatCacheHitPct(prevPct) : '—')
       )}</div>` +
       `</div>` +
       `<div class="agt-mon-tile">` +

@@ -16,6 +16,8 @@ export interface ContextCategoryBucket {
   items: ContextTokenItem[];
 }
 
+export type SessionPerfScope = 'session' | 'recent';
+
 export interface SessionPerfSnapshot {
   avgTps: number | null;
   latestTps: number | null;
@@ -28,6 +30,21 @@ export interface SessionPerfSnapshot {
   cacheWriteTokens: number;
   cacheRequests: number;
   cacheWarn: boolean;
+  scope?: SessionPerfScope;
+}
+
+export interface TelemetryPerfSource {
+  source: 'sqlite' | 'memory';
+  requestCount: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRate: number | null;
+  cacheWarn: boolean;
+  avgTps: number | null;
+  latestTps?: number | null;
+  avgTtftSec: number | null;
+  speedHistory?: ReadonlyArray<{ seq: number }>;
 }
 
 export interface LatestInputCacheBreakdown {
@@ -101,7 +118,7 @@ export function classifyContextLevel(pct: number): ContextLevel {
 }
 
 /**
- * Formats a token count concisely for UI readouts (e.g. 566, 12.0k, 188.9k, 512k, 1.05M).
+ * Formats a token count concisely for UI readouts (e.g. 566, 12K, 189K, 512K, 1.05M).
  */
 export function formatTokenCount(tokens: number): string {
   const n = Math.max(0, Math.round(Number(tokens) || 0));
@@ -110,11 +127,11 @@ export function formatTokenCount(tokens: number): string {
     return `${m >= 10 ? m.toFixed(1) : m.toFixed(2).replace(/\.?0+$/, '')}M`;
   }
   if (n >= 100_000) {
-    return `${Math.round(n / 1_000)}k`;
+    return `${Math.round(n / 1_000)}K`;
   }
   if (n >= 1_000) {
     const k = n / 1_000;
-    return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
+    return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}K`;
   }
   return String(n);
 }
@@ -126,6 +143,19 @@ export function formatContextPct(pctExact: number): string {
   if (!Number.isFinite(pctExact) || pctExact <= 0) return '0%';
   if (pctExact >= 100) return '100%';
   return `${pctExact.toFixed(1)}%`;
+}
+
+/**
+ * Formats a cache hit percentage (0..100) to 2 decimal places, keeping exact 0% and 100%
+ * as integers and never rounding strictly sub-100% or non-zero values to a fake 100% / 0%.
+ */
+export function formatCacheHitPct(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  if (pct >= 100) return '100%';
+  const rounded = Math.round(pct * 100) / 100;
+  if (rounded >= 100) return '99.99%';
+  if (rounded <= 0) return '0.01%';
+  return `${rounded.toFixed(2)}%`;
 }
 
 /**
@@ -340,6 +370,58 @@ export function parseSessionPerfSnapshot(rawSteps: unknown): SessionPerfSnapshot
     cacheWriteTokens,
     cacheRequests,
     cacheWarn,
+    scope: 'recent',
+  };
+}
+
+/**
+ * Unifies toolbar perf/cache readout with full-conversation telemetry when available,
+ * falling back cleanly to the in-memory trajectory slice when SQLite data is not yet ready.
+ */
+export function resolveSessionPerfWithTelemetry(
+  memoryPerf: SessionPerfSnapshot | null,
+  telemetry: TelemetryPerfSource | null | undefined
+): SessionPerfSnapshot | null {
+  if (!telemetry || telemetry.requestCount <= 0) {
+    return memoryPerf;
+  }
+
+  const inputTokens = Math.max(0, telemetry.inputTokens);
+  const cacheReadTokens = Math.max(0, telemetry.cacheReadTokens);
+  const cacheWriteTokens = Math.max(0, telemetry.cacheWriteTokens);
+  const totalInputTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const cacheHitRate =
+    telemetry.cacheHitRate !== null
+      ? telemetry.cacheHitRate
+      : totalInputTokens > 0
+        ? cacheReadTokens / totalInputTokens
+        : null;
+
+  const avgTps = telemetry.avgTps ?? memoryPerf?.avgTps ?? null;
+  const latestTps = telemetry.latestTps ?? memoryPerf?.latestTps ?? null;
+  const avgTtftSec = telemetry.avgTtftSec ?? memoryPerf?.avgTtftSec ?? null;
+  const history = telemetry.speedHistory;
+  const lastSeq = history && history.length > 0 ? history[history.length - 1].seq : 0;
+  const rateSamples =
+    lastSeq > 0 ? lastSeq : telemetry.avgTps !== null ? 0 : (memoryPerf?.rateSamples ?? 0);
+
+  if (avgTps === null && latestTps === null && cacheHitRate === null) {
+    return memoryPerf;
+  }
+
+  return {
+    avgTps,
+    latestTps,
+    avgTtftSec,
+    rateSamples,
+    cacheHitRate,
+    cacheReadTokens,
+    totalInputTokens,
+    uncachedInputTokens: inputTokens,
+    cacheWriteTokens,
+    cacheRequests: telemetry.requestCount,
+    cacheWarn: telemetry.cacheWarn,
+    scope: telemetry.source === 'sqlite' ? 'session' : 'recent',
   };
 }
 
@@ -454,7 +536,13 @@ export function parseLatestInputCache(rawUsage: unknown): LatestInputCacheBreakd
   const totalTokens = input + read + write;
   if (totalTokens <= 0) return null;
   const freshInputTokens = input + write;
-  const cacheHitPct = Math.max(0, Math.min(100, Math.round((read / totalTokens) * 1000) / 10));
+  const rawPct = (read / totalTokens) * 100;
+  const cacheHitPct =
+    read >= totalTokens
+      ? 100
+      : read <= 0
+        ? 0
+        : Math.min(99.99, Math.max(0.01, Math.round(rawPct * 100) / 100));
   return {
     cacheReadTokens: read,
     freshInputTokens,

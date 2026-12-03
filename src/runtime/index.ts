@@ -17,6 +17,7 @@ import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
 import { clearWallpaperBlobCache, mountWallpaper } from './features/wallpaper.ts';
 import { mountRpc } from './host/rpc.ts';
+import { resetSharedTelemetryStore } from './host/telemetry-store.ts';
 import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
 
 export interface BootPayload {
@@ -52,6 +53,7 @@ function main(): void {
   const config = normalizeConfig(boot.config);
   if (!config.enabled) {
     clearWallpaperBlobCache();
+    resetSharedTelemetryStore();
     return;
   }
 
@@ -97,6 +99,8 @@ function main(): void {
     )
   );
   if (rpcDispose) cleanups.push(rpcDispose);
+  resetSharedTelemetryStore();
+  cleanups.push(resetSharedTelemetryStore);
 
   const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
   if (themeDispose) cleanups.push(themeDispose);

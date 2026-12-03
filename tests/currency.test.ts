@@ -98,7 +98,8 @@ test('currency formatters convert USD to CNY consistently across compact, monito
   assert.equal(formatCompactCurrency(0, cny), '¥0');
   assert.equal(formatCompactCurrency(0.001, cny), '<¥0.01');
   assert.equal(formatCompactCurrency(1, cny), '¥7.20');
-  assert.equal(formatCompactCurrency(10, cny), '¥72.0');
+  assert.equal(formatCompactCurrency(10, cny), '¥72.00');
+  assert.equal(formatCompactCurrency(20, cny), '¥144.0');
   assert.equal(formatCompactCurrency(200, cny), '¥1,440');
   assert.equal(formatCostUsd(1, cny), '¥7.20');
 
@@ -107,8 +108,8 @@ test('currency formatters convert USD to CNY consistently across compact, monito
   assert.equal(formatMonitorCurrency(1.25, false, cny), '¥9.00');
   assert.equal(formatMonitorCost(200, true, cny), '~¥1,440');
 
-  assert.equal(formatBudgetCurrency(10, cny), '¥72.0');
-  assert.equal(formatBudgetCurrency(20, cny), '¥144');
+  assert.equal(formatBudgetCurrency(10, cny), '¥72.00');
+  assert.equal(formatBudgetCurrency(20, cny), '¥144.0');
   assert.equal(formatBudgetCurrency(200, cny), '¥1,440');
 
   assert.equal(formatRatePerMCurrency(2, cny), '¥14.4');
@@ -145,7 +146,7 @@ test('session stats tooltip and toolbar quota budget render converted CNY amount
   };
 
   const zhTip = buildCostTileTooltip(snap, true, cny);
-  assert.match(zhTip, /入 ¥14\.4 \/ 出 ¥86\.4 \/ 缓存 ¥1\.44/);
+  assert.match(zhTip, /输入 ¥14\.4 \/ 输出 ¥86\.4 \/ 缓存 ¥1\.44/);
   assert.match(zhTip, /按 1 USD = 7\.2 CNY 换算/);
 
   const nowMs = 1_700_000_000_000;
@@ -200,8 +201,8 @@ test('session stats tooltip and toolbar quota budget render converted CNY amount
     true,
     quotaUsage
   );
-  assert.match(cardHtml, /≈¥72\.0/);
-  assert.match(cardHtml, /≈¥720/);
+  assert.match(cardHtml, /≈¥72\.00/);
+  assert.match(cardHtml, /≈¥720\.0/);
 });
 
 test('fetchLiveUsdToCnyRate falls back across providers and rejects corrupted/oversized payloads', async () => {

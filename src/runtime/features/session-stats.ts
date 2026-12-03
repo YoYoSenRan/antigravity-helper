@@ -1,6 +1,6 @@
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
-import { formatTps, formatDurationSec } from '../../shared/context.ts';
+import { formatCacheHitPct, formatDurationSec, formatTps } from '../../shared/context.ts';
 import {
   DEFAULT_CURRENCY_CONFIG,
   formatExchangeRate,
@@ -9,7 +9,6 @@ import {
 } from '../../shared/currency.ts';
 import { formatElapsedClock } from '../../shared/sidebar.ts';
 import {
-  buildTelemetryFromMemorySteps,
   extractLiveConversationStatus,
   formatClockHms,
   formatCompactDurationSec,
@@ -22,7 +21,6 @@ import {
   type SpeedSample,
 } from '../../shared/telemetry.ts';
 import {
-  findAgentStateManager,
   findCascadeIdFromElement,
   findHostReduxStore,
   findOverviewScrollContainer,
@@ -30,13 +28,13 @@ import {
   getOverviewConversationId,
   OVERVIEW_SECTION_ATTR,
   placeOverviewSection,
-  readSelectedModelLabel,
   SELECTORS,
-  type AgentStateManager,
   type HostReduxStore,
 } from '../host/adapter.ts';
-import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
+import { classifyTelemetryRpcError, sharedTelemetryStore } from '../host/telemetry-store.ts';
 import type { SidebarTiming } from './sidebar.ts';
+
+export { classifyTelemetryRpcError };
 
 export const OVERVIEW_STATS_ATTR = 'data-agt-overview-stats';
 export const HOVER_STATS_ATTR = 'data-agt-hover-stats';
@@ -97,25 +95,8 @@ export function computeHoverPopupViewportFit(input: {
     scrollable: false,
   };
 }
-const IDLE_CACHE_TTL_MS = 15_000;
-const RUNNING_CACHE_TTL_MS = 4_000;
-const FAILED_CACHE_TTL_MS = 2_000;
-const TELEMETRY_RPC_TIMEOUT_MS = 5_000;
-const RPC_UNSUPPORTED_COOLDOWN_MS = 30_000;
-const MAX_EMPTY_RETRIES = 4;
 const DISCOVER_INTERVAL_MS = 1_000;
 const TICK_INTERVAL_MS = 1_000;
-const MAX_CLIENT_CACHE = 48;
-
-/**
- * Distinguishes a legacy daemon missing `telemetry.get` from transient RPC failures (timeout/busy/dispose).
- */
-export function classifyTelemetryRpcError(message: string): 'unsupported' | 'transient' {
-  if (/unsupported|unknown\s+method|not\s+implemented/i.test(message)) {
-    return 'unsupported';
-  }
-  return 'transient';
-}
 
 export interface MountSessionStatsOptions {
   generation?: number;
@@ -126,17 +107,6 @@ export interface SessionStatsHandle {
   dispose: () => void;
   setOverviewEnabled: (enabled: boolean) => void;
   isOverviewEnabled: () => boolean;
-}
-
-interface TelemetryCacheEntry {
-  snapshot: ConversationTelemetrySnapshot | null;
-  fetchedAtMs: number;
-  stepCount: number;
-  lastModifiedMs: number | null;
-  lastFetchOk: boolean;
-  viaRpc: boolean;
-  consecutiveMisses: number;
-  inFlight: Promise<ConversationTelemetrySnapshot | null> | null;
 }
 
 interface LiveElapsedBinding {
@@ -219,18 +189,18 @@ interface UiLabels {
 const ZH_LABELS: UiLabels = {
   cardTitle: '会话统计',
   totalTokens: '总 Token',
-  inputShort: '入',
-  outputShort: '出',
+  inputShort: '输入',
+  outputShort: '输出',
   cacheHit: '缓存命中',
   cacheReadShort: '缓存',
-  cacheWriteShort: '写',
+  cacheWriteShort: '写入',
   estCost: '估算费用',
   requestsSuffix: '次请求',
   recentOnlyShort: '仅近期',
   avgSpeed: '平均速度',
   latestSpeed: '最近速度',
-  avgShort: '均',
-  peakShort: '峰',
+  avgShort: '平均',
+  peakShort: '峰值',
   modelTime: '模型用时',
   toolTime: '工具用时',
   ttftLabel: '首字延迟',
@@ -260,7 +230,7 @@ const EN_LABELS: UiLabels = {
   outputShort: 'Out',
   cacheHit: 'Cache Hit',
   cacheReadShort: 'Cached',
-  cacheWriteShort: 'W',
+  cacheWriteShort: 'Write',
   estCost: 'Est. Cost',
   requestsSuffix: 'reqs',
   recentOnlyShort: 'recent',
@@ -273,7 +243,7 @@ const EN_LABELS: UiLabels = {
   ttftLabel: 'TTFT',
   thinkShort: 'Think',
   replyShort: 'Reply',
-  outputLabel: 'Out',
+  outputLabel: 'Output',
   statusRunning: 'Running',
   statusWaiting: (n) => (n > 0 ? `Waiting (${n})` : 'Waiting'),
   statusBackground: (n) => (n > 0 ? `Background (${n})` : 'Background'),
@@ -445,7 +415,7 @@ export function buildCostTileTooltip(
 
   if (pricing) {
     const baseRates = isZh
-      ? `参考单价（每百万 Token）：入 ${formatRatePerMCurrency(pricing.inputPerM, currency)} / 出 ${formatRatePerMCurrency(pricing.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`
+      ? `参考单价（每百万 Token）：输入 ${formatRatePerMCurrency(pricing.inputPerM, currency)} / 输出 ${formatRatePerMCurrency(pricing.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`
       : `Ref rates (per 1M): In ${formatRatePerMCurrency(pricing.inputPerM, currency)} / Out ${formatRatePerMCurrency(pricing.outputPerM, currency)} / Cache ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`;
     parts.push(baseRates);
 
@@ -453,7 +423,7 @@ export function buildCostTileTooltip(
       const lc = pricing.longContext;
       const thK = Math.round(lc.thresholdTokens / 1000);
       const lcRates = isZh
-        ? `入 ${formatRatePerMCurrency(lc.inputPerM, currency)} / 出 ${formatRatePerMCurrency(lc.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`
+        ? `输入 ${formatRatePerMCurrency(lc.inputPerM, currency)} / 输出 ${formatRatePerMCurrency(lc.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`
         : `In ${formatRatePerMCurrency(lc.inputPerM, currency)} / Out ${formatRatePerMCurrency(lc.outputPerM, currency)} / Cache ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`;
       if (snap.longContextRequests > 0) {
         parts.push(
@@ -493,7 +463,7 @@ function buildGridHtml(
   const totalTok = formatTelemetryTokens(snap.totalTokens);
   const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)} · ${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
 
-  const cacheVal = snap.cacheHitRate !== null ? `${(snap.cacheHitRate * 100).toFixed(1)}%` : '--';
+  const cacheVal = snap.cacheHitRate !== null ? formatCacheHitPct(snap.cacheHitRate * 100) : '--';
   const cacheLevel = snap.cacheWarn
     ? 'warn'
     : snap.cacheHitRate !== null && snap.cacheHitRate >= 0.7
@@ -881,12 +851,11 @@ export function mountSessionStats(
   let visibilityBound = false;
   let store: HostReduxStore | null = null;
   let unsubscribeStore: (() => void) | null = null;
-  let agentMgr: AgentStateManager | null = null;
   let discoverTimer: number | null = null;
   let tickTimer: number | null = null;
   let syncRafId: number | null = null;
   let unsubBodyDom: (() => void) | null = null;
-  let rpcUnsupportedUntilMs = 0;
+  let unsubTelemetry: (() => void) | null = null;
   let lastHoveredSidebarCid: string | null = null;
 
   let lastTrajectoryRef: unknown = undefined;
@@ -894,7 +863,6 @@ export function mountSessionStats(
   let lastConversationRef: unknown = undefined;
   let lastLayoutRef: unknown = undefined;
 
-  const cache = new Map<string, TelemetryCacheEntry>();
   const overviewPanels = new Map<HTMLElement, OverviewPanelBinding>();
   const hoverPopups = new Map<HTMLElement, HoverPopupBinding>();
 
@@ -937,142 +905,14 @@ export function mountSessionStats(
     return extractLiveConversationStatus(getStoreState(), cascadeId, timing);
   };
 
-  const readMemoryFallback = (cascadeId: string): ConversationTelemetrySnapshot | null => {
-    if (!agentMgr) {
-      agentMgr = findAgentStateManager();
-    }
-    if (!agentMgr) return null;
-    try {
-      const provider = agentMgr.peek(cascadeId);
-      const state = provider?.getState();
-      const trajSlice = state?.trajectorySlice as Record<string, unknown> | undefined;
-      const steps = trajSlice?.stepsInSlice;
-      const turnCount = Array.isArray(state?.turns) ? state.turns.length : undefined;
-      const stepCount =
-        typeof trajSlice?.totalStepsLength === 'number' ? trajSlice.totalStepsLength : undefined;
-      const fallbackModel = readSelectedModelLabel();
-      return buildTelemetryFromMemorySteps(cascadeId, steps, fallbackModel, {
-        turnCount,
-        stepCount,
-      });
-    } catch {
-      return null;
-    }
-  };
-
-  const touchCacheEntry = (cid: string, entry: TelemetryCacheEntry) => {
-    cache.delete(cid);
-    cache.set(cid, entry);
-    if (cache.size > MAX_CLIENT_CACHE) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-  };
-
   const requestTelemetry = (cascadeId: string, live: LiveConversationStatus): void => {
     if (isStale() || !cascadeId || document.hidden) return;
-    const nowMs = Date.now();
-    const existing = cache.get(cascadeId);
-    const canCallRpc = isDaemonRpcAvailable() && nowMs >= rpcUnsupportedUntilMs;
-    const metaChanged =
-      existing &&
-      (existing.stepCount !== live.stepCount || existing.lastModifiedMs !== live.lastModifiedMs);
-    const rpcJustRecovered = Boolean(existing && !existing.viaRpc && canCallRpc);
-    const baseTtlMs =
-      live.isRunning || live.kind === 'background' ? RUNNING_CACHE_TTL_MS : IDLE_CACHE_TTL_MS;
-    const ttlMs = existing && !existing.lastFetchOk ? FAILED_CACHE_TTL_MS : baseTtlMs;
-
-    if (existing) {
-      if (existing.inFlight) return;
-      if (!metaChanged && !rpcJustRecovered && nowMs - existing.fetchedAtMs < ttlMs) return;
-    }
-
-    if (!canCallRpc) {
-      const memSnap = readMemoryFallback(cascadeId);
-      const nextEntry: TelemetryCacheEntry = {
-        snapshot: memSnap ?? existing?.snapshot ?? null,
-        fetchedAtMs: nowMs,
-        stepCount: live.stepCount,
-        lastModifiedMs: live.lastModifiedMs,
-        lastFetchOk: Boolean(memSnap && memSnap.requestCount > 0),
-        viaRpc: false,
-        consecutiveMisses: memSnap && memSnap.requestCount > 0 ? 0 : (existing?.consecutiveMisses ?? 0) + 1,
-        inFlight: null,
-      };
-      touchCacheEntry(cascadeId, nextEntry);
-      if (memSnap) scheduleRenderForCascade(cascadeId);
-      return;
-    }
-
-    const entry: TelemetryCacheEntry = existing ?? {
-      snapshot: readMemoryFallback(cascadeId),
-      fetchedAtMs: 0,
-      stepCount: live.stepCount,
-      lastModifiedMs: live.lastModifiedMs,
-      lastFetchOk: false,
-      viaRpc: false,
-      consecutiveMisses: 0,
-      inFlight: null,
-    };
-
-    const reqPromise = callDaemon('telemetry.get', { cascadeId }, TELEMETRY_RPC_TIMEOUT_MS)
-      .then((res): { snap: ConversationTelemetrySnapshot | null; ok: boolean } => {
-        if (isStale()) return { snap: null, ok: false };
-        if (res.ok && res.snapshot) {
-          if (res.snapshot.requestCount > 0) {
-            return { snap: res.snapshot, ok: true };
-          }
-          const memSnap = readMemoryFallback(cascadeId);
-          if (memSnap && memSnap.requestCount > 0) {
-            return { snap: memSnap, ok: false };
-          }
-          // SQLite DB exists with 0 gen_metadata rows; keep retrying briefly if conversation has activity.
-          const expectsData = live.isRunning || live.kind === 'background' || live.stepCount > 0;
-          return { snap: res.snapshot, ok: !expectsData };
-        }
-        return { snap: readMemoryFallback(cascadeId), ok: false };
-      })
-      .catch((err): { snap: ConversationTelemetrySnapshot | null; ok: boolean } => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (classifyTelemetryRpcError(msg) === 'unsupported') {
-          rpcUnsupportedUntilMs = Date.now() + RPC_UNSUPPORTED_COOLDOWN_MS;
-        }
-        return { snap: readMemoryFallback(cascadeId), ok: false };
-      })
-      .then(({ snap, ok }) => {
-        if (isStale()) return null;
-        const latestLive = getLiveStatus(cascadeId);
-        entry.inFlight = null;
-        entry.fetchedAtMs = Date.now();
-        entry.stepCount = latestLive.stepCount;
-        entry.lastModifiedMs = latestLive.lastModifiedMs;
-        entry.viaRpc = true;
-        const hasMetrics = Boolean(snap && snap.requestCount > 0);
-        entry.lastFetchOk = ok && hasMetrics;
-        entry.consecutiveMisses = hasMetrics ? 0 : metaChanged ? 1 : entry.consecutiveMisses + 1;
-        if (snap && (snap.requestCount > 0 || !entry.snapshot || entry.snapshot.requestCount === 0)) {
-          entry.snapshot = snap;
-        } else if (entry.snapshot === null) {
-          entry.snapshot = null;
-        }
-        touchCacheEntry(cascadeId, entry);
-        scheduleRenderForCascade(cascadeId);
-        return entry.snapshot;
-      });
-
-    entry.inFlight = reqPromise;
-    touchCacheEntry(cascadeId, entry);
+    sharedTelemetryStore.request(cascadeId, live);
   };
 
   const needsTelemetryRetry = (cascadeId: string): boolean => {
-    if (!cascadeId || !isDaemonRpcAvailable() || Date.now() < rpcUnsupportedUntilMs) return false;
-    const live = getLiveStatus(cascadeId);
-    if (live.isRunning || live.kind === 'background') return true;
-    if (live.stepCount <= 0) return false;
-    const entry = cache.get(cascadeId);
-    if (!entry) return true;
-    if (entry.snapshot && entry.snapshot.requestCount > 0) return false;
-    return !entry.lastFetchOk && entry.consecutiveMisses < MAX_EMPTY_RETRIES;
+    if (!cascadeId) return false;
+    return sharedTelemetryStore.needsRetry(cascadeId, getLiveStatus(cascadeId));
   };
 
   const hasActiveLiveTickers = (): boolean => {
@@ -1145,7 +985,7 @@ export function mountSessionStats(
     const live = getLiveStatus(cid);
     requestTelemetry(cid, live);
 
-    const entry = cache.get(cid);
+    const entry = sharedTelemetryStore.getEntry(cid);
     const snap = entry?.snapshot ?? null;
     const loading = !snap && Boolean(entry?.inFlight);
     const nowMs = Date.now();
@@ -1239,7 +1079,7 @@ export function mountSessionStats(
     const live = getLiveStatus(cascadeId);
     requestTelemetry(cascadeId, live);
 
-    const entry = cache.get(cascadeId);
+    const entry = sharedTelemetryStore.getEntry(cascadeId);
     const snap = entry?.snapshot ?? null;
     const loading = !snap && Boolean(entry?.inFlight);
     const nowMs = Date.now();
@@ -1339,13 +1179,18 @@ export function mountSessionStats(
 
   const scheduleRenderForCascade = (cascadeId: string) => {
     if (isStale()) return;
+    const targetCid = cascadeId.trim().toLowerCase();
     for (const binding of overviewPanels.values()) {
-      if (binding.cascadeId === cascadeId && binding.sectionEl.isConnected) {
+      if (
+        binding.cascadeId &&
+        binding.cascadeId.trim().toLowerCase() === targetCid &&
+        binding.sectionEl.isConnected
+      ) {
         renderOverviewSection(binding);
       }
     }
     for (const binding of hoverPopups.values()) {
-      if (binding.cascadeId === cascadeId && binding.popupEl.isConnected) {
+      if (binding.cascadeId.trim().toLowerCase() === targetCid && binding.popupEl.isConnected) {
         renderHoverSection(binding);
       }
     }
@@ -1970,6 +1815,10 @@ export function mountSessionStats(
       unsubBodyDom();
       unsubBodyDom = null;
     }
+    if (unsubTelemetry) {
+      unsubTelemetry();
+      unsubTelemetry = null;
+    }
     for (const binding of overviewPanels.values()) {
       teardownOverviewPanelBinding(binding);
     }
@@ -1989,8 +1838,6 @@ export function mountSessionStats(
       unsubscribeStore = null;
     }
     store = null;
-    agentMgr = null;
-    cache.clear();
 
     if (enableHover) {
       document.removeEventListener('pointerover', onPointerOver, true);
@@ -2006,6 +1853,11 @@ export function mountSessionStats(
   };
 
   removeAllInjected();
+  unsubTelemetry = sharedTelemetryStore.subscribe((cid) => {
+    if (!isStale()) {
+      scheduleRenderForCascade(cid);
+    }
+  });
   if (enableHover) {
     document.addEventListener('pointerover', onPointerOver, true);
     window.addEventListener('resize', onWindowResize, { passive: true });

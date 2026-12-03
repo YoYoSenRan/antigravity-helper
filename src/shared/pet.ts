@@ -1,3 +1,4 @@
+import { formatCacheHitPct } from './context.ts';
 import type { TurnProgressPhase } from './progress.ts';
 
 export type PetPresetId = 'clay' | 'oat' | 'mist' | 'slate';
@@ -1288,9 +1289,8 @@ export function derivePetState(input: PetSignalInput): PetDerivedState {
     parts.push(`${Math.round(input.latestTps)} tok/s`);
   }
   if (input.cacheHitPct !== null && input.cacheHitPct >= PET_HIGH_CACHE_PCT) {
-    parts.push(
-      isZh ? `缓存 ${input.cacheHitPct.toFixed(0)}%` : `Cache ${input.cacheHitPct.toFixed(0)}%`
-    );
+    const pctText = formatCacheHitPct(input.cacheHitPct);
+    parts.push(isZh ? `缓存 ${pctText}` : `Cache ${pctText}`);
   }
   if (parallelTaskCount > 0) {
     parts.push(

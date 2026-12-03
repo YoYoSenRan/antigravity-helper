@@ -343,7 +343,7 @@ test('formatting helpers render tokens, cost, clock, and Chinese verbose duratio
   assert.equal(formatTelemetryTokens(7_670_000), '7.67M');
   assert.equal(formatTelemetryTokens(966_300), '966.3K');
   assert.equal(formatTelemetryTokens(820), '820');
-  assert.equal(formatCostUsd(72.34), '$72.3');
+  assert.equal(formatCostUsd(72.34), '$72.34');
   assert.equal(formatCostUsd(4.856), '$4.86');
   assert.equal(formatCostUsd(0.004), '<$0.01');
   assert.equal(formatCostUsd(null), '--');

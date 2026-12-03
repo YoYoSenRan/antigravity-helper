@@ -18,6 +18,7 @@ import {
   OVERVIEW_SECTION_ATTR,
   placeOverviewSection,
 } from '../src/runtime/host/adapter.ts';
+import { createTelemetryStore } from '../src/runtime/host/telemetry-store.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import type { ConfigPatch } from '../src/shared/rpc.ts';
 import type {
@@ -164,8 +165,8 @@ test('buildCostTileTooltip details base rates, >200K tier hits, and memory-slice
     makeSnap({ requestCount: 595, longContextRequests: 374, source: 'sqlite' }),
     true
   );
-  assert.match(tieredZh, /入 \$2 \/ 出 \$12 \/ 缓存 \$0\.2/);
-  assert.match(tieredZh, />200K 阶梯价（入 \$4 \/ 出 \$18 \/ 缓存 \$0\.4）命中 374\/595 次/);
+  assert.match(tieredZh, /输入 \$2 \/ 输出 \$12 \/ 缓存 \$0\.2/);
+  assert.match(tieredZh, />200K 阶梯价（输入 \$4 \/ 输出 \$18 \/ 缓存 \$0\.4）命中 374\/595 次/);
   assert.doesNotMatch(tieredZh, /内存切片/);
 
   const memEn = buildCostTileTooltip(
@@ -569,4 +570,132 @@ test('mountOverviewMenu injects progress and stats checkboxes into Customize Sec
   } finally {
     Object.assign(globalThis, orig);
   }
+});
+
+test('createTelemetryStore deduplicates concurrent RPCs across consumers, refreshes on step change/force, and ignores stale resets', async () => {
+  let nowMs = 1_000_000;
+  let fetchCount = 0;
+  let deferredResolve:
+    | ((v: { ok: boolean; snapshot: ConversationTelemetrySnapshot | null }) => void)
+    | null = null;
+
+  const makeSnap = (
+    requestCount: number,
+    cacheReadTokens: number,
+    inputTokens: number,
+    stepCount: number
+  ): ConversationTelemetrySnapshot => ({
+    cascadeId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    source: 'sqlite',
+    requestCount,
+    turnCount: 3,
+    stepCount,
+    totalTokens: cacheReadTokens + inputTokens + 5_000,
+    inputTokens,
+    outputTokens: 5_000,
+    responseOutputTokens: 3_000,
+    thinkingOutputTokens: 2_000,
+    cacheReadTokens,
+    cacheWriteTokens: 0,
+    cacheHitRate: cacheReadTokens / (cacheReadTokens + inputTokens),
+    cacheWarn: false,
+    avgTps: 138,
+    peakTps: 240,
+    latestTps: 137.5,
+    speedHistory: [{ seq: requestCount, tps: 137.5, modelId: 'gemini-4-neon', timestampMs: nowMs }],
+    avgTtftSec: 8.6,
+    modelTimeSec: 60,
+    toolTimeSec: 20,
+    estimatedCostUsd: 1.5,
+    costEstimated: true,
+    longContextRequests: 0,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    startedAtMs: nowMs - 10_000,
+    lastUserInputMs: nowMs - 1_000,
+    lastUserMessage: 'hi',
+    maxGenIdx: requestCount - 1,
+    updatedAtMs: nowMs,
+  });
+
+  const store = createTelemetryStore({
+    now: () => nowMs,
+    isHidden: () => false,
+    isRpcAvailable: () => true,
+    readStoreState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee': {
+            status: 0,
+            stepCount: 10,
+            lastModifiedTime: { seconds: 1_700_000_000 },
+          },
+        },
+      },
+    }),
+    readMemoryFallback: () => null,
+    fetchTelemetry: () => {
+      fetchCount += 1;
+      return new Promise((resolve) => {
+        deferredResolve = resolve;
+      });
+    },
+  });
+
+  const notificationsA: number[] = [];
+  const notificationsB: number[] = [];
+  const unsubA = store.subscribe((cid, entry) => {
+    if (cid === 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') {
+      notificationsA.push(entry.snapshot?.requestCount ?? 0);
+    }
+  });
+  const unsubB = store.subscribe((cid, entry) => {
+    if (cid === 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') {
+      notificationsB.push(entry.snapshot?.requestCount ?? 0);
+    }
+  });
+
+  // Two callers (mixed casing) request concurrently -> exactly 1 RPC
+  store.request('AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE', { isRunning: false, stepCount: 10 });
+  store.request('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', { isRunning: false });
+  assert.equal(fetchCount, 1);
+
+  const firstInFlight = store.getEntry('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')?.inFlight;
+  assert.ok(firstInFlight);
+  deferredResolve!({ ok: true, snapshot: makeSnap(20, 980_000, 20_000, 10) });
+  await firstInFlight;
+
+  assert.deepEqual(notificationsA, [20]);
+  assert.deepEqual(notificationsB, [20]);
+  assert.equal(store.getSnapshot('AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE')?.requestCount, 20);
+
+  // Within idle TTL with unchanged metadata -> no second RPC even if toolbar omits lastModifiedMs
+  nowMs += 2_000;
+  store.request('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', { isRunning: false, stepCount: 10 });
+  assert.equal(fetchCount, 1);
+
+  // New step from provider -> immediate refresh
+  store.request('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', { isRunning: false, stepCount: 11 });
+  assert.equal(fetchCount, 2);
+  const secondInFlight = store.getEntry('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')?.inFlight;
+  assert.ok(secondInFlight);
+  deferredResolve!({ ok: true, snapshot: makeSnap(21, 1_050_000, 22_000, 10) });
+  await secondInFlight;
+  assert.equal(store.getSnapshot('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')?.requestCount, 21);
+
+  // Force refresh bypasses idle TTL (used for bounded WAL flush lag retry)
+  store.request('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', { isRunning: false, stepCount: 11, force: true });
+  assert.equal(fetchCount, 3);
+  const thirdInFlight = store.getEntry('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')?.inFlight;
+  assert.ok(thirdInFlight);
+
+  // Reset mid-flight discards stale resolution and clears listeners/cache
+  store.reset();
+  deferredResolve!({ ok: true, snapshot: makeSnap(22, 1_100_000, 23_000, 11) });
+  await thirdInFlight;
+  assert.equal(store.getSnapshot('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), null);
+  assert.deepEqual(notificationsA, [20, 21]);
+
+  unsubA();
+  unsubB();
 });

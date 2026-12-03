@@ -424,7 +424,10 @@ function createCommandWashEl(command: string, outputLines: readonly string[]): H
   const wash = document.createElement('div');
   wash.className = 'agt-op-pop-wash agt-op-pop-cmd-wash';
   wash.setAttribute('data-tone', 'neutral');
-  wash.appendChild(createCommandLineEl(command));
+  const cmdBox = document.createElement('div');
+  cmdBox.className = 'agt-op-pop-cmd-box';
+  cmdBox.appendChild(createCommandLineEl(command));
+  wash.appendChild(cmdBox);
 
   if (outputLines.length > 0) {
     const out = document.createElement('div');
@@ -458,20 +461,23 @@ function fillStepPopoverDom(
 
   if (item.state === 'error' && (p.errorMessage || p.errorCode)) {
     const errWash = document.createElement('div');
-    errWash.className = 'agt-op-pop-wash agt-op-pop-err-wash';
+    errWash.className = 'agt-op-pop-wash';
     errWash.setAttribute('data-tone', 'error');
+    const errText = document.createElement('div');
+    errText.className = 'agt-op-pop-err-text';
     if (p.errorCode) {
       const codeEl = document.createElement('span');
       codeEl.className = 'agt-op-pop-err-code';
       codeEl.textContent = p.errorCode;
-      errWash.appendChild(codeEl);
+      errText.appendChild(codeEl);
     }
     if (p.errorMessage) {
       const msgEl = document.createElement('span');
       msgEl.className = 'agt-op-pop-err-msg';
       msgEl.textContent = p.errorMessage;
-      errWash.appendChild(msgEl);
+      errText.appendChild(msgEl);
     }
+    errWash.appendChild(errText);
     bodyNodes.push(errWash);
 
     if (p.filePath) {

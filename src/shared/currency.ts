@@ -129,7 +129,7 @@ export function convertUsdAmount(
 
 /**
  * Formats a USD-denominated cost into the active display currency using compact card style
- * (e.g. $72.3, $4.86, <$0.01, ¥520.6, ¥34.9, --).
+ * (e.g. $72.34, $4.86, <$0.01, ¥520.6, ¥72.00, --).
  */
 export function formatCompactCurrency(
   usd: number | null,
@@ -140,7 +140,7 @@ export function formatCompactCurrency(
   const val = convertUsdAmount(usd, currency);
   if (val === 0) return `${sym}0`;
   if (val < 0.01) return `<${sym}0.01`;
-  if (val < 10) return `${sym}${val.toFixed(2)}`;
+  if (val < 100) return `${sym}${val.toFixed(2)}`;
   if (val < 1000) return `${sym}${val.toFixed(1)}`;
   return `${sym}${Math.round(val).toLocaleString('en-US')}`;
 }
@@ -173,10 +173,6 @@ export function formatBudgetCurrency(
   currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
 ): string {
   if (!Number.isFinite(usd) || usd < 0) return '--';
-  const sym = resolveCurrencySymbol(currency.code);
-  const val = convertUsdAmount(usd, currency);
-  if (val >= 1_000) return `${sym}${Math.round(val).toLocaleString('en-US')}`;
-  if (val >= 100) return `${sym}${Math.round(val)}`;
   return formatCompactCurrency(usd, currency);
 }
 

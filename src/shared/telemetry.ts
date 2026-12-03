@@ -1447,11 +1447,11 @@ export function formatTelemetryTokens(tokens: number): string {
   }
   if (n >= 1_000_000) {
     const m = n / 1_000_000;
-    return `${m >= 100 ? m.toFixed(2).replace(/\.?0+$/, '') : m.toFixed(2).replace(/\.?0+$/, '')}M`;
+    return `${m.toFixed(2).replace(/\.?0+$/, '')}M`;
   }
   if (n >= 1_000) {
     const k = n / 1_000;
-    return `${k >= 100 ? k.toFixed(1).replace(/\.0$/, '') : k.toFixed(1).replace(/\.0$/, '')}K`;
+    return `${k.toFixed(1).replace(/\.0$/, '')}K`;
   }
   return String(n);
 }

@@ -10,6 +10,7 @@ import {
   aggregateTokenGroups,
   classifyContextLevel,
   computeModelUsageContextTokens,
+  formatCacheHitPct,
   formatContextPct,
   formatDurationSec,
   formatTokenCount,
@@ -17,6 +18,7 @@ import {
   parseContextSnapshot,
   parseLatestInputCache,
   parseSessionPerfSnapshot,
+  resolveSessionPerfWithTelemetry,
 } from '../src/shared/context.ts';
 
 test('classifyContextLevel applies 70% warn and 85% low thresholds', () => {
@@ -30,11 +32,18 @@ test('classifyContextLevel applies 70% warn and 85% low thresholds', () => {
 
 test('formatTokenCount formats tokens cleanly across scales', () => {
   assert.equal(formatTokenCount(566), '566');
-  assert.equal(formatTokenCount(1433), '1.4k');
-  assert.equal(formatTokenCount(12000), '12k');
-  assert.equal(formatTokenCount(188869), '189k');
-  assert.equal(formatTokenCount(512000), '512k');
+  assert.equal(formatTokenCount(1433), '1.4K');
+  assert.equal(formatTokenCount(12000), '12K');
+  assert.equal(formatTokenCount(188869), '189K');
+  assert.equal(formatTokenCount(512000), '512K');
   assert.equal(formatTokenCount(1048576), '1.05M');
+
+  assert.equal(formatCacheHitPct(0), '0%');
+  assert.equal(formatCacheHitPct(100), '100%');
+  assert.equal(formatCacheHitPct(99.996), '99.99%');
+  assert.equal(formatCacheHitPct(0.003), '0.01%');
+  assert.equal(formatCacheHitPct(99.486), '99.49%');
+  assert.equal(formatCacheHitPct(42), '42.00%');
 });
 
 test('computeModelUsageContextTokens sums prompt tokens plus non-thinking output', () => {
@@ -359,11 +368,11 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
 
   const triggerHtml = renderTriggerHtml(null, ctx, false);
   assert.match(triggerHtml, /agt-toolbar-perf-divider/);
-  assert.match(triggerHtml, /data-warn="true".*Cache.*42%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.match(triggerHtml, /data-warn="true".*Cache.*42\.00%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
   assert.doesNotMatch(triggerHtml, /[\u4e00-\u9fff]/);
 
   const aria = formatTriggerAriaLabel(null, ctx, null);
-  assert.match(aria, /Cache 42%, Speed 153 tok\/s/);
+  assert.match(aria, /Cache 42\.00%, Speed 153 tok\/s/);
   assert.doesNotMatch(aria, /[\u4e00-\u9fff]/);
 
   const cardHtml = renderCardHtml(
@@ -380,10 +389,13 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
-  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val">42%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val">42\.00%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
   assert.match(cardHtml, /Latest 152\.9 tok\/s · Recent avg 128\.4 tok\/s · TTFT 5\.4s · Last 12 outputs/);
-  assert.match(cardHtml, /Cache hit 42\.0% · Hit 42k \/ Input 100k · New 58k · Last 15 reqs/);
-  assert.match(cardHtml, /agt-ctx-perf-item" data-warn="true"/);
+  assert.match(cardHtml, /Cache hit 42\.00% · Hit 42K \/ Input 100K · New 58K · Last 15 reqs/);
+  assert.match(cardHtml, /agt-ctx-perf-item" data-perf-kind="cache" data-warn="true"/);
+  assert.match(cardHtml, /Recent Cache Hit.*Last 15 reqs.*42K \/ 100K.*Low hit rate/);
+  assert.match(cardHtml, /Output Throughput.*Last 12 outputs.*152\.9 tok\/s.*128\.4 tok\/s.*5\.4s/);
+  assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
   const zhConfig = { ...DEFAULT_CONFIG, i18n: { enabled: true } };
@@ -399,8 +411,8 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     'zh'
   );
   assert.ok(ctxZh);
-  assert.match(renderTriggerHtml(null, ctxZh, false, 'zh'), /缓存.*42%/);
-  assert.match(formatTriggerAriaLabel(null, ctxZh, null, 'zh'), /缓存 42%，速率 153 tok\/s/);
+  assert.match(renderTriggerHtml(null, ctxZh, false, 'zh'), /缓存.*42\.00%/);
+  assert.match(formatTriggerAriaLabel(null, ctxZh, null, 'zh'), /缓存 42\.00%，速率 153 tok\/s/);
   const zhCardHtml = renderCardHtml(
     null,
     -1,
@@ -415,7 +427,9 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(zhCardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
-  assert.match(zhCardHtml, /缓存命中 42\.0% · 命中 42k \/ 总输入 100k · 新增 58k · 近 15 次请求/);
+  assert.match(zhCardHtml, /缓存命中 42\.00% · 命中 42K \/ 总输入 100K · 新增 58K · 近 15 次请求/);
+  assert.match(zhCardHtml, /近期缓存命中率.*近 15 次请求.*命中偏低/);
+  assert.match(zhCardHtml, /模型输出速率.*近 12 次有效输出.*平均首字 \(TTFT\)/);
 
   // Without perf, neither trigger nor card renders perf elements
   const noPerfCtx = parseContextSnapshot({ estimatedTokensUsed: 10_000, maxContextTokens: 512_000 });
@@ -452,7 +466,7 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
   assert.equal(parsedCache.cacheReadTokens, 266_200);
   assert.equal(parsedCache.freshInputTokens, 20_500);
   assert.equal(parsedCache.totalTokens, 286_700);
-  assert.equal(parsedCache.cacheHitPct, 92.8);
+  assert.equal(parsedCache.cacheHitPct, 92.85);
 
   const snap = parseContextSnapshot(
     {
@@ -475,10 +489,26 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
   assert.ok(snap);
   assert.equal(snap.pctExact, 29.2);
   assert.equal(snap.compactionCount, 3);
-  assert.equal(snap.latestInputCache?.cacheHitPct, 92.8);
+  assert.equal(snap.latestInputCache?.cacheHitPct, 92.85);
 
   const triggerHtml = renderTriggerHtml(null, snap, false);
   assert.match(triggerHtml, /29\.2%/);
+
+  const sampleSessionPerf = {
+    avgTps: 120,
+    latestTps: 135,
+    avgTtftSec: 2.1,
+    rateSamples: 8,
+    cacheHitRate: 0.9542,
+    cacheReadTokens: 954_200,
+    totalInputTokens: 1_000_000,
+    uncachedInputTokens: 45_800,
+    cacheWriteTokens: 0,
+    cacheRequests: 12,
+    cacheWarn: false,
+    scope: 'session' as const,
+  };
+  const snapWithPerf = { ...snap, perf: sampleSessionPerf };
 
   const cardHtml = renderCardHtml(
     [
@@ -493,7 +523,7 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     ],
     0,
     'Gemini 4 Neon',
-    snap,
+    snapWithPerf,
     DEFAULT_CONFIG,
     0,
     1_700_000_000_000,
@@ -505,9 +535,9 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
   assert.match(cardHtml, /Compacted ×3/);
   assert.match(cardHtml, /29\.2%/);
   assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
-  assert.match(cardHtml, /Step cache/);
-  assert.match(cardHtml, /92\.8%/);
-  assert.match(cardHtml, /New/);
+  assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
+  assert.match(cardHtml, /Session Cache Hit.*12 reqs/);
+  assert.match(cardHtml, /Latest request.*92\.85% · \+20\.5K/);
   assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
@@ -524,7 +554,7 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     ],
     0,
     'Gemini 4 Neon',
-    snap,
+    snapWithPerf,
     { ...DEFAULT_CONFIG, i18n: { enabled: true } },
     0,
     1_700_000_000_000,
@@ -534,8 +564,9 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
     new Map()
   );
   assert.match(zhCardHtml, /已压缩 3 次/);
-  assert.match(zhCardHtml, /本步缓存/);
-  assert.match(zhCardHtml, /新增/);
+  assert.doesNotMatch(zhCardHtml, /本步缓存/);
+  assert.match(zhCardHtml, /全会话缓存命中率.*共 12 次请求/);
+  assert.match(zhCardHtml, /最近 1 次请求.*92\.85% · 新增 20\.5K/);
 
   // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache
   const compactedSnap = parseContextSnapshot(
@@ -551,4 +582,115 @@ test('parseContextSnapshot tracks compactionCount, 1-decimal pctExact, and lates
   assert.ok(compactedSnap);
   assert.equal(compactedSnap.compactionCount, 1);
   assert.equal(compactedSnap.latestInputCache, null);
+});
+
+test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics with full SQLite telemetry', () => {
+  const memoryPerf = {
+    avgTps: 140.2,
+    latestTps: 137.5,
+    avgTtftSec: 6.1,
+    rateSamples: 10,
+    cacheHitRate: 0.991,
+    cacheReadTokens: 4_400_000,
+    totalInputTokens: 4_440_000,
+    uncachedInputTokens: 40_000,
+    cacheWriteTokens: 0,
+    cacheRequests: 12,
+    cacheWarn: false,
+    scope: 'recent' as const,
+  };
+
+  // Null or empty telemetry keeps memory slice perf untouched
+  assert.equal(resolveSessionPerfWithTelemetry(memoryPerf, null), memoryPerf);
+  assert.equal(
+    resolveSessionPerfWithTelemetry(memoryPerf, {
+      source: 'sqlite',
+      requestCount: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cacheHitRate: null,
+      cacheWarn: false,
+      avgTps: null,
+      latestTps: null,
+      avgTtftSec: null,
+    }),
+    memoryPerf
+  );
+
+  // Full SQLite telemetry overrides memory slice and marks scope as 'session'
+  const unified = resolveSessionPerfWithTelemetry(memoryPerf, {
+    source: 'sqlite',
+    requestCount: 134,
+    inputTokens: 647_100,
+    cacheReadTokens: 31_920_000,
+    cacheWriteTokens: 0,
+    cacheHitRate: 31_920_000 / (31_920_000 + 647_100),
+    cacheWarn: false,
+    avgTps: 138.0,
+    latestTps: 137.5,
+    avgTtftSec: 8.6,
+    speedHistory: [
+      { seq: 91 },
+      { seq: 92 },
+    ],
+  });
+  assert.ok(unified);
+  assert.equal(unified.scope, 'session');
+  assert.equal(unified.cacheRequests, 134);
+  assert.equal(unified.rateSamples, 92);
+  assert.equal(unified.cacheReadTokens, 31_920_000);
+  assert.equal(unified.totalInputTokens, 32_567_100);
+  assert.equal(unified.uncachedInputTokens, 647_100);
+  assert.equal(formatCacheHitPct((unified.cacheHitRate ?? 0) * 100), '98.01%');
+
+  const ctx = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 449_000,
+      maxContextTokens: 512_000,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 424_000 }],
+    },
+    undefined,
+    unified,
+    0,
+    'zh'
+  );
+  assert.ok(ctx);
+
+  const triggerZh = renderTriggerHtml(null, ctx, false, 'zh');
+  assert.match(triggerZh, /缓存.*98\.01%.*138<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.match(formatTriggerAriaLabel(null, ctx, null, 'zh'), /缓存 98\.01%，速率 138 tok\/s/);
+
+  const cardZh = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    ctx,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(cardZh, /缓存<\/span><b class="agt-ctx-perf-val">98\.01%<\/b>/);
+  assert.match(cardZh, /缓存命中 98\.01% · 命中 31\.9M \/ 总输入 32\.6M · 新增 647K · 共 134 次请求/);
+  assert.match(cardZh, /最近 137\.5 tok\/s · 会话均速 138\.0 tok\/s · 首字 8\.6s · 共 92 次有效输出/);
+
+  const cardEn = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    ctx,
+    DEFAULT_CONFIG,
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(cardEn, /Cache hit 98\.01% · Hit 31\.9M \/ Input 32\.6M · New 647K · 134 reqs/);
+  assert.match(cardEn, /Latest 137\.5 tok\/s · Session avg 138\.0 tok\/s · TTFT 8\.6s · 92 outputs/);
 });

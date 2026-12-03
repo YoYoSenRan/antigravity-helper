@@ -1,4 +1,5 @@
 import type { ThemeConfig } from '../../shared/config.ts';
+import { formatCacheHitPct } from '../../shared/context.ts';
 import {
   computeDelta,
   computeHeatLevel,
@@ -456,7 +457,7 @@ function renderMetricsStripHtml(
   const tile1SubTitle = `${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)} · ${s.lateNightPrefix}${latePct}%`;
 
   const cacheRateText =
-    sum.cacheHitRate !== null ? `${(sum.cacheHitRate * 100).toFixed(1)}%` : '—';
+    sum.cacheHitRate !== null ? formatCacheHitPct(sum.cacheHitRate * 100) : '—';
   const tile2Sub = `${s.cacheRatePrefix}${cacheRateText} · ${s.outputShortPrefix}${formatHomeTokens(sum.output, locale)}`;
 
   const okRate = formatSuccessRatePct(sum.calls, sum.errors);
@@ -875,7 +876,7 @@ function renderTrendsViewHtml(
       const colorVar = MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
       const displayName = m.id === 'Other' ? s.otherModel : m.id;
       const cacheStr =
-        m.cacheHitRate !== null ? ` · ${s.cacheShort} ${Math.round(m.cacheHitRate * 100)}%` : '';
+        m.cacheHitRate !== null ? ` · ${s.cacheShort} ${formatCacheHitPct(m.cacheHitRate * 100)}` : '';
       const okPct = formatSuccessRatePct(m.calls, m.errors).toFixed(1);
       const pips = buildHealthSlots(m.recentOutcomes)
         .map((st) => `<span class="agt-home-health-pip" data-st="${st}"></span>`)
