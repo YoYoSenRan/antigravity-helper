@@ -436,15 +436,8 @@ html[data-agt-theme='light'] .agt-op-bar-fill::after {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 3px 5px;
-  margin: 0 -5px;
-  border-radius: 6px;
+  padding: 3px 0;
   min-width: 0;
-  transition: background-color 220ms ease;
-}
-
-.agt-op-plan-step[data-state='in_progress'] {
-  background: var(--muted, var(--agt-surface));
 }
 
 .agt-op-plan-dot {
@@ -763,7 +756,6 @@ html[data-agt-theme='light'] .agt-op-bar-fill::after {
   .agt-op-layer,
   .agt-op-check-path,
   .agt-op-bar-fill,
-  .agt-op-plan-step,
   .agt-op-plan-dot,
   .agt-op-plan-label,
   .agt-op-chevron,

@@ -13,9 +13,11 @@ import {
   annotateConversationCacheDrops,
   buildSortedEventIndex,
   computeCacheHitRate,
+  computeSafeMonitorTps,
   detectCacheDrop,
   formatMonitorCost,
   formatMonitorTokens,
+  mergeMonitorActiveSec,
   MONITOR_HEATMAP_DAYS,
   MONITOR_MAX_PAGE_SIZE,
   queryMonitorRequests,
@@ -414,12 +416,31 @@ test('createMonitorDataReader parses SQLite DBs incrementally, persists disk cac
   }
 });
 
-test('config normalization, formatting helpers, and settings copy include monitor', () => {
+test('config normalization, rate/span guards, formatting helpers, and settings copy include monitor', () => {
   assert.equal(DEFAULT_CONFIG.monitor.enabled, true);
   assert.equal(normalizeConfig({ monitor: { enabled: false } }).monitor.enabled, false);
   assert.equal(normalizeConfig({}).monitor.enabled, true);
+
+  // Sub-1s bursts and >1000 tok/s buffered flushes must be rejected
+  assert.equal(computeSafeMonitorTps(90, 0.00065), null);
+  assert.equal(computeSafeMonitorTps(907, 0.18), null);
+  assert.equal(computeSafeMonitorTps(3457, 1.59), null);
+  assert.equal(computeSafeMonitorTps(1269, 7.51), 169);
+
+  // Overlapping active intervals merge without double-counting parallel calls
+  assert.equal(
+    mergeMonitorActiveSec([
+      [100, 120],
+      [110, 135],
+      [200, 210],
+    ]),
+    45
+  );
+
+  assert.equal(formatMonitorTokens(3_000), '3.0K');
   assert.equal(formatMonitorTokens(156_400), '156.4K');
   assert.equal(formatMonitorCost(1.24, false), '$1.24');
+  assert.equal(formatMonitorCost(2476.3, true), '~$2,476');
   assert.equal(formatMonitorCost(0.002, true), '~<$0.01');
   assert.ok(getSettingsStrings('zh').monitorEnabledLabel.length > 0);
   assert.ok(getSettingsStrings('en').monitorEnabledLabel.length > 0);

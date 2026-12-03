@@ -33,11 +33,11 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   opacity: 0.06 !important;
 }
 
-/* Localized 1.5px whisper beam on composer top border — hidden while idle */
+/* Full-width 1.5px whisper beam on composer top border — hidden while idle */
 #agt-pet-stage .agt-pet-beam {
   position: absolute;
-  left: 24%;
-  right: 6%;
+  left: 0;
+  right: 0;
   bottom: -1px;
   height: 1.5px;
   border-radius: 999px;
@@ -45,6 +45,8 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   pointer-events: none;
   transition: opacity 320ms ease;
   background-size: 200% 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
   z-index: 1;
 }
 
@@ -168,12 +170,12 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   }
 }
 
-/* Compact movable horizontal actor (184 x 86 CSS px) */
+/* Compact movable horizontal actor (228 x 86 CSS px for up to 3 companions) */
 #agt-pet-stage .agt-pet-actor {
   position: absolute;
   left: 0;
   bottom: -10px;
-  width: 184px;
+  width: 228px;
   height: 86px;
   pointer-events: none;
   will-change: transform;
@@ -187,7 +189,8 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
 
 #agt-pet-stage[data-obstructed='true'] .agt-pet-toast,
 #agt-pet-stage[data-obstructed='true'] .agt-pet-action-bubble,
-#agt-pet-stage[data-obstructed='true'] .agt-pet-capsule {
+#agt-pet-stage[data-obstructed='true'] .agt-pet-capsule,
+#agt-pet-stage[data-obstructed='true'] .agt-pet-bubble {
   opacity: 0 !important;
   pointer-events: none !important;
 }
@@ -213,7 +216,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
 #agt-pet-stage .agt-pet-canvas {
   position: absolute;
   inset: 0;
-  width: 184px;
+  width: 228px;
   height: 86px;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
@@ -221,16 +224,61 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   display: block;
 }
 
-/* Tight interactive hit-box around main companion only */
+/* Tight interactive hit-box around active companions only */
 #agt-pet-stage .agt-pet-hitbox {
   position: absolute;
-  right: 26px;
+  right: 24px;
   bottom: 8px;
-  width: 50px;
+  width: 158px;
   height: 40px;
   pointer-events: auto;
   cursor: grab;
   border-radius: 8px;
+}
+
+/* Per-actor tiny low-contrast dialogue bubble for memes & skits */
+#agt-pet-stage .agt-pet-bubble {
+  position: absolute;
+  bottom: 46px;
+  transform: translateX(-50%) translateY(4px);
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  background: color-mix(in srgb, var(--card, var(--agt-surface, #191d26)) 90%, transparent);
+  color: color-mix(in srgb, var(--foreground, var(--agt-text, #e8ecf4)) 88%, var(--muted-foreground, #8a93a6));
+  border: 1px solid var(--border, var(--agt-border, rgba(255, 255, 255, 0.1)));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 5;
+}
+
+#agt-pet-stage .agt-pet-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 5px;
+  height: 5px;
+  transform: translate(-50%, -2.5px) rotate(45deg);
+  background: inherit;
+  border-right: 1px solid var(--border, var(--agt-border, rgba(255, 255, 255, 0.1)));
+  border-bottom: 1px solid var(--border, var(--agt-border, rgba(255, 255, 255, 0.1)));
+}
+
+#agt-pet-stage .agt-pet-bubble[data-visible='true'] {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+#agt-pet-stage .agt-pet-bubble[data-actor='1'],
+#agt-pet-stage .agt-pet-bubble[data-actor='2'] {
+  bottom: 41px;
 }
 
 #agt-pet-stage[data-interact='false'] .agt-pet-hitbox {

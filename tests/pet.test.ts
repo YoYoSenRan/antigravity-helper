@@ -11,9 +11,13 @@ import {
   PET_CELEBRATE_WINDOW_MS,
   PET_ERROR_WINDOW_MS,
   PET_PRESETS,
+  PET_SKITS,
+  PET_SLANG_LINES,
   PET_SLEEP_IDLE_MS,
   PET_SPRITES,
   PET_TYPING_WINDOW_MS,
+  pickPetSlangLine,
+  pickRandomPetSkit,
   type PetSignalInput,
 } from '../src/shared/pet.ts';
 import { mergeConfigPatch } from '../src/shared/rpc.ts';
@@ -83,6 +87,11 @@ test('normalizePetConfig applies safe defaults and rejects unknown enum values',
     companions: 'stack5',
   });
   assert.deepEqual(invalid, DEFAULT_PET_CONFIG);
+
+  // Legacy 'side' value maps cleanly to 'trio'
+  const legacySide = normalizePetConfig({ companions: 'side' });
+  assert.equal(legacySide.companions, 'trio');
+  assert.equal(normalizePetConfig({ companions: 'duo' }).companions, 'duo');
 });
 
 test('normalizeConfig and mergeConfigPatch preserve and merge partial pet patches', () => {
@@ -95,7 +104,7 @@ test('normalizeConfig and mergeConfigPatch preserve and merge partial pet patche
   assert.equal(patched.pet.enabled, true);
   assert.equal(patched.pet.preset, 'oat');
   assert.equal(patched.pet.motion, 'walk');
-  assert.equal(patched.pet.companions, 'side');
+  assert.equal(patched.pet.companions, 'trio');
   assert.equal(patched.pet.glow, true);
 });
 
@@ -214,7 +223,7 @@ test('derivePetState enforces mood priority, sidekick clamping, and night/contex
   assert.equal(editing.parallelTaskCount, 4);
   assert.equal(editing.highCache, true);
 
-  // Solo mode hides sidekicks even when background tasks exist
+  // Solo & duo modes control constant visible squad size
   const solo = derivePetState(
     baseSignalInput({
       config: { ...DEFAULT_PET_CONFIG, enabled: true, companions: 'solo' },
@@ -222,6 +231,22 @@ test('derivePetState enforces mood priority, sidekick clamping, and night/contex
     })
   );
   assert.equal(solo.sidekickCount, 0);
+
+  const duo = derivePetState(
+    baseSignalInput({
+      config: { ...DEFAULT_PET_CONFIG, enabled: true, companions: 'duo' },
+      otherRunningSessions: 0,
+    })
+  );
+  assert.equal(duo.sidekickCount, 1);
+
+  const trio = derivePetState(
+    baseSignalInput({
+      config: { ...DEFAULT_PET_CONFIG, enabled: true, companions: 'trio' },
+      otherRunningSessions: 0,
+    })
+  );
+  assert.equal(trio.sidekickCount, 2);
 
   // Obstructed upper slot ducks sidekicks and suppresses compact reminder bubble
   const obstructed = derivePetState(
@@ -274,6 +299,32 @@ test('derivePetState enforces mood priority, sidekick clamping, and night/contex
   // Recent typing triggers typing mood
   const typing = derivePetState(baseSignalInput({ msSinceLastType: 300 }));
   assert.equal(typing.mood, 'typing');
+});
+
+test('slang pool and multi-pet skits include expected lines and valid cue schedules', () => {
+  assert.ok(PET_SLANG_LINES.idle.zh.includes('咕咕嘎嘎'));
+  assert.ok(PET_SLANG_LINES.streaming.zh.includes('我超威！'));
+
+  const first = pickPetSlangLine('pat', 'zh', 0);
+  const second = pickPetSlangLine('pat', 'zh', 0, first);
+  assert.ok(first.length > 0 && second.length > 0);
+  assert.notEqual(first, second);
+
+  assert.ok(PET_SKITS.length >= 6);
+  for (const skit of PET_SKITS) {
+    assert.ok(skit.durationMs >= 3_000, `${skit.id} duration too short`);
+    assert.ok(skit.cues.length >= 2, `${skit.id} needs multiple cues`);
+    for (const cue of skit.cues) {
+      assert.ok(cue.atMs >= 0 && cue.atMs < skit.durationMs, `${skit.id} cue out of bounds`);
+      assert.ok(cue.actor === 0 || cue.actor === 1 || cue.actor === 2);
+    }
+  }
+
+  assert.equal(pickRandomPetSkit(1), null);
+  const picked2 = pickRandomPetSkit(2, 0);
+  assert.ok(picked2 && picked2.minActors <= 2);
+  const picked3 = pickRandomPetSkit(3, 0, picked2.id);
+  assert.ok(picked3 && picked3.id !== picked2.id);
 });
 
 test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer when enabled, and tears down on dispose', () => {

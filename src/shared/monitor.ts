@@ -19,10 +19,64 @@ export const CACHE_DROP_MIN_DELTA = 0.4;
 export const CACHE_DROP_MIN_PREV_PROMPT = 4_000;
 export const CACHE_DROP_MIN_RECOMPUTE_INPUT = 8_000;
 
+/** Streaming rate sanity bounds matching telemetry.ts (rejects <1s buffered tool/thinking bursts). */
+export const MONITOR_MIN_RATE_STREAM_SEC = 1;
+export const MONITOR_MAX_SANE_TPS = 1_000;
+export const MONITOR_MAX_SANE_TTFT_SEC = 600;
+export const MONITOR_MAX_SANE_STREAM_SEC = 3_600;
+
 const EFFORT_SUFFIX_RE =
   /\s*\((?:Extra\s*High|XHigh|High|Medium|Low|Minimal|Standard)\)\s*$/i;
 const MAX_SINGLE_CALL_DUR_SEC = 600;
 const DAY_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * Computes streaming tok/s only for genuine streaming responses (>= 1s stream duration and <= 1000 tok/s).
+ * Single-chunk buffered tool calls or thinking flushes return null so they never distort averages or peaks.
+ */
+export function computeSafeMonitorTps(
+  outputTokens: number,
+  streamSec: number | null
+): number | null {
+  if (
+    !Number.isFinite(outputTokens) ||
+    outputTokens <= 0 ||
+    streamSec === null ||
+    !Number.isFinite(streamSec) ||
+    streamSec < MONITOR_MIN_RATE_STREAM_SEC ||
+    streamSec > MONITOR_MAX_SANE_STREAM_SEC
+  ) {
+    return null;
+  }
+  const tps = outputTokens / streamSec;
+  if (!Number.isFinite(tps) || tps <= 0 || tps > MONITOR_MAX_SANE_TPS) {
+    return null;
+  }
+  return Math.round(tps * 10) / 10;
+}
+
+/**
+ * Merges overlapping [startSec, endSec] intervals into total non-overlapping active seconds.
+ */
+export function mergeMonitorActiveSec(spans: Array<readonly [number, number]>): number {
+  if (spans.length === 0) return 0;
+  spans.sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let curStart = spans[0][0];
+  let curEnd = spans[0][1];
+  for (let i = 1; i < spans.length; i++) {
+    const [s, e] = spans[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      total += Math.max(0, curEnd - curStart);
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  total += Math.max(0, curEnd - curStart);
+  return total;
+}
 
 /**
  * Compact per-request record stored inside a cached conversation entry (cascadeId/title kept on parent).
@@ -457,7 +511,7 @@ export function queryMonitorRequests(
     totalTokens += prompt + event.output;
     sumPromptTotal += prompt;
     sumCacheRead += event.cacheRead;
-    if (event.streamSec !== null && event.streamSec > 0 && event.output > 0) {
+    if (event.tps !== null && event.streamSec !== null && event.streamSec >= MONITOR_MIN_RATE_STREAM_SEC) {
       sumRateOut += event.output;
       sumRateSec += event.streamSec;
     }
@@ -521,7 +575,7 @@ export function aggregateMonitorOverview(
   let costSum = 0;
   let costSamples = 0;
   let costEstimated = false;
-  let activeSec = 0;
+  const activeSpans: Array<[number, number]> = [];
   let prevTokens = 0;
 
   let maxRecomputedInput = 0;
@@ -602,15 +656,23 @@ export function aggregateMonitorOverview(
         }
       }
 
-      const ttft = ev.ttftSec !== null && ev.ttftSec > 0 ? ev.ttftSec : 0;
-      const stream = ev.streamSec !== null && ev.streamSec > 0 ? ev.streamSec : 0;
-      activeSec += Math.min(MAX_SINGLE_CALL_DUR_SEC, ttft + stream);
+      const ttft =
+        ev.ttftSec !== null && ev.ttftSec > 0 && ev.ttftSec <= MONITOR_MAX_SANE_TTFT_SEC
+          ? ev.ttftSec
+          : 0;
+      const stream =
+        ev.streamSec !== null && ev.streamSec > 0 && ev.streamSec <= MONITOR_MAX_SANE_STREAM_SEC
+          ? ev.streamSec
+          : 0;
+      const durSec = Math.min(MAX_SINGLE_CALL_DUR_SEC, ttft + stream);
+      if (durSec > 0 && ev.ts > 0) {
+        const startSec = ev.ts / 1000;
+        activeSpans.push([startSec, startSec + durSec]);
+      }
 
-      if (stream > 0 && ev.output > 0) {
+      if (ev.tps !== null && stream >= MONITOR_MIN_RATE_STREAM_SEC && ev.output > 0) {
         sumRateOut += ev.output;
         sumRateSec += stream;
-      }
-      if (ev.tps !== null && Number.isFinite(ev.tps) && ev.tps > 0) {
         if (peakTps === null || ev.tps > peakTps) peakTps = ev.tps;
       }
       if (ev.costUsd !== null && Number.isFinite(ev.costUsd)) {
@@ -640,7 +702,7 @@ export function aggregateMonitorOverview(
       mb.calls += 1;
       if (ev.hasError) mb.errors += 1;
       if (ev.cacheDrop) mb.dropCount += 1;
-      if (stream > 0 && ev.output > 0) {
+      if (ev.tps !== null && stream >= MONITOR_MIN_RATE_STREAM_SEC && ev.output > 0) {
         mb.sumOut += ev.output;
         mb.sumSec += stream;
       }
@@ -709,6 +771,7 @@ export function aggregateMonitorOverview(
     }))
     .sort((a, b) => b.tokens - a.tokens);
 
+  const activeSec = mergeMonitorActiveSec(activeSpans);
   const promptSum = inputTokens + cacheReadTokens + cacheWriteTokens;
   const tokenDeltaPct =
     prevTokens > 0 && range !== 'all'
@@ -751,8 +814,7 @@ export function formatMonitorTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 100_000_000 ? 1 : 2)}M`;
-  if (n >= 100_000) return `${(n / 1_000).toFixed(1)}K`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 1 : 2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}K`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(Math.round(n));
 }
 
@@ -761,6 +823,7 @@ export function formatMonitorCost(costUsd: number | null, estimated = false): st
   const prefix = estimated ? '~' : '';
   if (costUsd === 0) return `${prefix}$0.00`;
   if (costUsd < 0.01) return `${prefix}<$0.01`;
+  if (costUsd >= 1_000) return `${prefix}$${Math.round(costUsd).toLocaleString('en-US')}`;
   if (costUsd >= 100) return `${prefix}$${costUsd.toFixed(1)}`;
   return `${prefix}$${costUsd.toFixed(2)}`;
 }
@@ -795,6 +858,8 @@ export interface MonitorStrings {
   colModel: string;
   colSession: string;
   colSpeed: string;
+  colTtft: string;
+  burstSpeedHint: string;
   colInput: string;
   colCacheRead: string;
   colCacheHit: string;
@@ -873,7 +938,9 @@ const ZH_STRINGS: MonitorStrings = {
   colTime: '时间',
   colModel: '模型',
   colSession: '所属会话',
-  colSpeed: '速度 / TTFT',
+  colSpeed: '速度',
+  colTtft: '首字延迟',
+  burstSpeedHint: '流式耗时不足 1 秒（单包或短突发），不计入输出速率统计',
   colInput: '输入',
   colCacheRead: '缓存读取',
   colCacheHit: '缓存命中',
@@ -959,7 +1026,9 @@ const EN_STRINGS: MonitorStrings = {
   colTime: 'Time',
   colModel: 'Model',
   colSession: 'Session',
-  colSpeed: 'Speed / TTFT',
+  colSpeed: 'Speed',
+  colTtft: 'TTFT',
+  burstSpeedHint: 'Streaming duration under 1s (single-chunk burst); excluded from throughput stats',
   colInput: 'Input',
   colCacheRead: 'Cache Read',
   colCacheHit: 'Cache Hit',

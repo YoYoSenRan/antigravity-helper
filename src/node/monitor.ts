@@ -4,6 +4,9 @@ import {
   aggregateMonitorOverview,
   annotateConversationCacheDrops,
   buildSortedEventIndex,
+  computeSafeMonitorTps,
+  MONITOR_MAX_SANE_STREAM_SEC,
+  MONITOR_MAX_SANE_TTFT_SEC,
   normalizeMonitorModelName,
   queryMonitorRequests,
   type FlattenedEventRef,
@@ -25,7 +28,7 @@ import {
 } from '../shared/telemetry.ts';
 
 const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i;
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 const MAX_CACHE_FILE_BYTES = 32 * 1024 * 1024;
 const USER_INPUT_STEP_TYPE = 14;
 const MAX_FALLBACK_TITLE_LEN = 48;
@@ -253,10 +256,21 @@ function parseConversationForMonitor(
 
         const model = normalizeMonitorModelName(parsed.modelLabel, parsed.modelId);
         const costInfo = estimateRowCostUsd(parsed);
-        const tps =
-          parsed.streamSec !== null && parsed.streamSec > 0 && parsed.outputTokens > 0
-            ? Math.round((parsed.outputTokens / parsed.streamSec) * 10) / 10
+        const validTtftSec =
+          parsed.ttftSec !== null &&
+          Number.isFinite(parsed.ttftSec) &&
+          parsed.ttftSec >= 0 &&
+          parsed.ttftSec <= MONITOR_MAX_SANE_TTFT_SEC
+            ? Math.round(parsed.ttftSec * 100) / 100
             : null;
+        const validStreamSec =
+          parsed.streamSec !== null &&
+          Number.isFinite(parsed.streamSec) &&
+          parsed.streamSec > 0 &&
+          parsed.streamSec <= MONITOR_MAX_SANE_STREAM_SEC
+            ? Math.round(parsed.streamSec * 100) / 100
+            : null;
+        const tps = computeSafeMonitorTps(parsed.outputTokens, validStreamSec);
 
         events.push({
           genIdx: idx,
@@ -274,14 +288,8 @@ function parseConversationForMonitor(
           prevHitRate: null,
           cacheDrop: false,
           tps,
-          ttftSec:
-            parsed.ttftSec !== null && Number.isFinite(parsed.ttftSec) && parsed.ttftSec >= 0
-              ? Math.round(parsed.ttftSec * 100) / 100
-              : null,
-          streamSec:
-            parsed.streamSec !== null && Number.isFinite(parsed.streamSec) && parsed.streamSec > 0
-              ? Math.round(parsed.streamSec * 100) / 100
-              : null,
+          ttftSec: validTtftSec,
+          streamSec: validStreamSec,
           costUsd: costInfo ? Math.round(costInfo.costUsd * 10_000) / 10_000 : null,
           costEstimated: costInfo ? costInfo.estimated : false,
           longContext: costInfo ? costInfo.longContext : false,

@@ -96,6 +96,15 @@ function resolveLocale(config: ThemeConfig): MonitorLocale {
   return /^zh\b/i.test(lang) ? 'zh' : 'en';
 }
 
+function pickModelDotColor(model: string): string {
+  const k = model.toLowerCase();
+  if (k.includes('claude')) return 'var(--agt-mon-m2)';
+  if (k.includes('gpt') || k.includes('o3') || k.includes('o4')) return 'var(--agt-mon-m1)';
+  if (k.includes('hydrogen') || k.includes('flash')) return 'var(--agt-mon-m0)';
+  if (k.includes('carbon')) return 'var(--agt-mon-m4)';
+  return 'var(--agt-mon-accent)';
+}
+
 function readHostSessionTitles(store: HostReduxStore | null): Record<string, string> {
   const out: Record<string, string> = Object.create(null);
   if (!store) return out;
@@ -130,9 +139,9 @@ function resolveSessionLabel(
 
 function buildSparklineSvg(points: ReadonlyArray<{ tps: number }>): string {
   if (points.length < 2) return '';
-  const width = 360;
-  const height = 44;
-  const padY = 5;
+  const width = 420;
+  const height = 52;
+  const padY = 6;
   let minVal = Infinity;
   let maxVal = -Infinity;
   for (const p of points) {
@@ -155,7 +164,7 @@ function buildSparklineSvg(points: ReadonlyArray<{ tps: number }>): string {
   return (
     `<svg class="agt-mon-spark-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">` +
     `<defs><linearGradient id="agtMonSparkGrad" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="var(--agt-mon-accent)" stop-opacity="0.24" />` +
+    `<stop offset="0%" stop-color="var(--agt-mon-accent)" stop-opacity="0.22" />` +
     `<stop offset="100%" stop-color="var(--agt-mon-accent)" stop-opacity="0" />` +
     `</linearGradient></defs>` +
     `<path d="${areaPath}" fill="url(#agtMonSparkGrad)" />` +
@@ -167,7 +176,7 @@ function buildSparklineSvg(points: ReadonlyArray<{ tps: number }>): string {
 
 /**
  * Mounts a zero-idle-cost "Usage Monitor" entry below Customizations in the native sidebar,
- * opening a non-destructive full-pane Requests + Overview dashboard inside [data-main-content-body].
+ * opening a full-bleed non-destructive Requests + Overview dashboard inside [data-main-content-body].
  */
 export function mountUsageMonitor(
   config: ThemeConfig,
@@ -180,6 +189,7 @@ export function mountUsageMonitor(
   let disposed = false;
   let isOpen = false;
   let activeTab: MonitorTab = 'requests';
+  let requestsRange: MonitorRange = 'all';
   let overviewRange: MonitorRange = '7d';
   let searchQuery = '';
   let modelFilter = 'all';
@@ -274,7 +284,6 @@ export function mountUsageMonitor(
       return;
     }
 
-    // Remove any orphaned button from previous mount
     const staleBtn = document.getElementById(MONITOR_NAV_BTN_ID);
     if (staleBtn && staleBtn !== navBtn) {
       staleBtn.remove();
@@ -316,26 +325,38 @@ export function mountUsageMonitor(
     pane.setAttribute('aria-label', strings.pageTitle);
     pane.hidden = true;
 
+    const reqRangeButtons = MONITOR_RANGES.map(
+      (r) =>
+        `<button type="button" class="agt-mon-seg-btn" data-mon-req-range="${r}" data-active="${String(
+          r === requestsRange
+        )}">${escapeHtml(strings.rangeLabels[r])}</button>`
+    ).join('');
+
+    const ovRangeButtons = MONITOR_RANGES.map(
+      (r) =>
+        `<button type="button" class="agt-mon-seg-btn" data-mon-range="${r}" data-active="${String(
+          r === overviewRange
+        )}">${escapeHtml(strings.rangeLabels[r])}</button>`
+    ).join('');
+
     pane.innerHTML =
       `<div class="agt-mon-shell">` +
       `<header class="agt-mon-head">` +
       `<div class="agt-mon-head-left">` +
       `<h1 class="agt-mon-title">${escapeHtml(strings.pageTitle)}</h1>` +
-      `<span class="agt-mon-session-pill" data-mon-el="sessions-pill" hidden>` +
-      `<span class="agt-mon-session-dot"></span>` +
-      `<span data-mon-el="sessions-text"></span>` +
-      `</span>` +
+      `<span class="agt-mon-subtitle" data-mon-el="sessions-text"></span>` +
       `</div>` +
       `<div class="agt-mon-head-right">` +
       `<div class="agt-mon-seg" role="tablist" aria-label="${escapeHtml(strings.pageTitle)}">` +
       `<button type="button" role="tab" class="agt-mon-seg-btn" data-mon-tab="overview" data-active="false" aria-selected="false">${escapeHtml(strings.tabOverview)}</button>` +
       `<button type="button" role="tab" class="agt-mon-seg-btn" data-mon-tab="requests" data-active="true" aria-selected="true">${escapeHtml(strings.tabRequests)}</button>` +
       `</div>` +
-      `<button type="button" class="agt-mon-ctrl agt-mon-icon-btn" data-mon-action="refresh" title="${escapeHtml(strings.refreshTitle)}" aria-label="${escapeHtml(strings.refreshTitle)}">${ICON_REFRESH_SVG}</button>` +
-      `<button type="button" class="agt-mon-ctrl agt-mon-icon-btn" data-mon-action="close" title="${escapeHtml(strings.drawerClose)}" aria-label="${escapeHtml(strings.drawerClose)}">${ICON_CLOSE_SVG}</button>` +
+      `<button type="button" class="agt-mon-ghost-btn" data-mon-action="refresh" title="${escapeHtml(strings.refreshTitle)}" aria-label="${escapeHtml(strings.refreshTitle)}">${ICON_REFRESH_SVG}</button>` +
+      `<button type="button" class="agt-mon-ghost-btn" data-mon-action="close" title="${escapeHtml(strings.drawerClose)}" aria-label="${escapeHtml(strings.drawerClose)}">${ICON_CLOSE_SVG}</button>` +
       `</div>` +
       `</header>` +
       `<div class="agt-mon-card" data-mon-el="requests-card" data-busy="false">` +
+      `<div class="agt-mon-kpi-band agt-mon-kpi-compact" data-mon-el="req-kpi-band"></div>` +
       `<div class="agt-mon-toolbar">` +
       `<div class="agt-mon-filters">` +
       `<div class="agt-mon-ctrl agt-mon-search-wrap">` +
@@ -360,18 +381,31 @@ export function mountUsageMonitor(
       `<button type="button" class="agt-mon-ctrl agt-mon-drop-toggle" data-mon-action="toggle-drop" data-active="false">` +
       `<span class="agt-mon-dot-err"></span>` +
       `<span>${escapeHtml(strings.dropOnlyLabel)}</span>` +
-      `<span data-mon-el="drop-count">0</span>` +
+      `<span class="agt-mon-drop-num" data-mon-el="drop-count">0</span>` +
       `</button>` +
       `</div>` +
-      `<div class="agt-mon-inline-stats" data-mon-el="inline-stats"></div>` +
+      `<div class="agt-mon-seg agt-mon-seg-quiet" role="group">${reqRangeButtons}</div>` +
       `</div>` +
       `<div class="agt-mon-table-wrap" data-mon-el="table-wrap">` +
       `<table class="agt-mon-table">` +
+      `<colgroup>` +
+      `<col class="agt-col-time" />` +
+      `<col class="agt-col-model" />` +
+      `<col class="agt-col-session" />` +
+      `<col class="agt-col-speed" />` +
+      `<col class="agt-col-ttft" />` +
+      `<col class="agt-col-num" />` +
+      `<col class="agt-col-num-wide" />` +
+      `<col class="agt-col-hit" />` +
+      `<col class="agt-col-num" />` +
+      `<col class="agt-col-cost" />` +
+      `</colgroup>` +
       `<thead><tr>` +
       `<th>${escapeHtml(strings.colTime)}</th>` +
       `<th>${escapeHtml(strings.colModel)}</th>` +
       `<th>${escapeHtml(strings.colSession)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colSpeed)}</th>` +
+      `<th class="agt-mon-num">${escapeHtml(strings.colTtft)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colInput)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colCacheRead)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colCacheHit)}</th>` +
@@ -393,14 +427,7 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-card" data-mon-el="overview-card" data-busy="false" hidden>` +
       `<div class="agt-mon-ov-head">` +
-      `<div class="agt-mon-seg" role="group">` +
-      MONITOR_RANGES.map(
-        (r) =>
-          `<button type="button" class="agt-mon-seg-btn" data-mon-range="${r}" data-active="${String(
-            r === overviewRange
-          )}">${escapeHtml(strings.rangeLabels[r])}</button>`
-      ).join('') +
-      `</div>` +
+      `<div class="agt-mon-seg" role="group">${ovRangeButtons}</div>` +
       `<span class="agt-mon-ov-hint">${escapeHtml(strings.overviewHint)}</span>` +
       `</div>` +
       `<div class="agt-mon-ov-body" data-mon-el="overview-body"></div>` +
@@ -410,7 +437,7 @@ export function mountUsageMonitor(
       `<aside class="agt-mon-drawer" data-mon-el="drawer" data-open="false" aria-label="${escapeHtml(strings.drawerTitle)}">` +
       `<div class="agt-mon-drawer-head">` +
       `<div><div class="agt-mon-drawer-title" data-mon-el="drawer-title"></div><div class="agt-mon-drawer-sub" data-mon-el="drawer-sub"></div></div>` +
-      `<button type="button" class="agt-mon-ctrl agt-mon-icon-btn" data-mon-action="close-drawer" aria-label="${escapeHtml(strings.drawerClose)}">${ICON_CLOSE_SVG}</button>` +
+      `<button type="button" class="agt-mon-ghost-btn" data-mon-action="close-drawer" aria-label="${escapeHtml(strings.drawerClose)}">${ICON_CLOSE_SVG}</button>` +
       `</div>` +
       `<div class="agt-mon-drawer-body" data-mon-el="drawer-body"></div>` +
       `<div class="agt-mon-drawer-foot">` +
@@ -418,18 +445,15 @@ export function mountUsageMonitor(
       `</div>` +
       `</aside>`;
 
-    // Delegated click handler on pane
     pane.addEventListener('click', (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
 
-      // Backdrop click closes drawer
       if (target.getAttribute('data-mon-el') === 'drawer-mask') {
         closeDrawer();
         return;
       }
 
-      // Tab buttons
       const tabBtn = target.closest<HTMLElement>('[data-mon-tab]');
       if (tabBtn) {
         const nextTab = tabBtn.getAttribute('data-mon-tab') as MonitorTab;
@@ -439,7 +463,18 @@ export function mountUsageMonitor(
         return;
       }
 
-      // Range buttons
+      const reqRangeBtn = target.closest<HTMLElement>('[data-mon-req-range]');
+      if (reqRangeBtn) {
+        const nextRange = reqRangeBtn.getAttribute('data-mon-req-range') as MonitorRange;
+        if (nextRange !== requestsRange) {
+          requestsRange = nextRange;
+          currentPage = 1;
+          syncRangeButtons();
+          void loadRequests(false);
+        }
+        return;
+      }
+
       const rangeBtn = target.closest<HTMLElement>('[data-mon-range]');
       if (rangeBtn) {
         const nextRange = rangeBtn.getAttribute('data-mon-range') as MonitorRange;
@@ -451,7 +486,6 @@ export function mountUsageMonitor(
         return;
       }
 
-      // Dropdown option selection
       const ddOpt = target.closest<HTMLElement>('[data-dd-pick]');
       if (ddOpt) {
         ev.stopPropagation();
@@ -469,7 +503,6 @@ export function mountUsageMonitor(
         return;
       }
 
-      // Named actions
       const actEl = target.closest<HTMLElement>('[data-mon-action]');
       if (actEl) {
         const action = actEl.getAttribute('data-mon-action');
@@ -502,10 +535,12 @@ export function mountUsageMonitor(
           searchQuery = '';
           modelFilter = 'all';
           sessionFilter = 'all';
+          requestsRange = 'all';
           dropOnly = false;
           currentPage = 1;
           const inp = pane.querySelector<HTMLInputElement>('[data-mon-el="search-input"]');
           if (inp) inp.value = '';
+          syncRangeButtons();
           syncFilterControls();
           void loadRequests(false);
         } else if (action === 'retry') {
@@ -522,23 +557,23 @@ export function mountUsageMonitor(
           void loadRequests(false);
         } else if (action === 'jump-drops') {
           dropOnly = true;
+          requestsRange = overviewRange;
           modelFilter = 'all';
           sessionFilter = 'all';
           searchQuery = '';
           currentPage = 1;
           const inp = pane.querySelector<HTMLInputElement>('[data-mon-el="search-input"]');
           if (inp) inp.value = '';
+          syncRangeButtons();
           switchTab('requests');
         }
         return;
       }
 
-      // Clicking outside open dropdown closes it
       if (openDropdown && !target.closest('.agt-mon-dd')) {
         closeDropdowns();
       }
 
-      // Table row click opens detail drawer
       const rowTr = target.closest<HTMLElement>('tr[data-mon-row-id]');
       if (rowTr && requestsSnap) {
         const rowId = rowTr.getAttribute('data-mon-row-id');
@@ -549,7 +584,6 @@ export function mountUsageMonitor(
       }
     });
 
-    // Heatmap hover delegation
     pane.addEventListener('mouseover', (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
       const cell = target?.closest<HTMLElement>('[data-hm-tip]');
@@ -560,7 +594,6 @@ export function mountUsageMonitor(
       }
     });
 
-    // Debounced search input
     const searchInput = pane.querySelector<HTMLInputElement>('[data-mon-el="search-input"]');
     searchInput?.addEventListener('input', () => {
       searchQuery = searchInput.value;
@@ -596,6 +629,10 @@ export function mountUsageMonitor(
     if (!paneEl) return;
     paneEl.querySelectorAll<HTMLElement>('[data-mon-range]').forEach((btn) => {
       const active = btn.getAttribute('data-mon-range') === overviewRange;
+      btn.setAttribute('data-active', String(active));
+    });
+    paneEl.querySelectorAll<HTMLElement>('[data-mon-req-range]').forEach((btn) => {
+      const active = btn.getAttribute('data-mon-req-range') === requestsRange;
       btn.setAttribute('data-active', String(active));
     });
   };
@@ -636,16 +673,10 @@ export function mountUsageMonitor(
     }
   };
 
-  const updateSessionHeaderBadge = (count: number): void => {
-    const pill = getEl('sessions-pill');
+  const updateSessionHeaderText = (count: number): void => {
     const text = getEl('sessions-text');
-    if (!pill || !text) return;
-    if (count > 0) {
-      text.textContent = strings.sessionsBadge(count);
-      pill.hidden = false;
-    } else {
-      pill.hidden = true;
-    }
+    if (!text) return;
+    text.textContent = count > 0 ? strings.sessionsBadge(count) : '';
   };
 
   const renderDropdownMenus = (snap: MonitorRequestsSnapshot): void => {
@@ -695,7 +726,7 @@ export function mountUsageMonitor(
     const tbody = getEl('tbody');
     const stateBox = getEl('req-state');
     const tableEl = paneEl.querySelector<HTMLTableElement>('.agt-mon-table');
-    const inlineStats = getEl('inline-stats');
+    const kpiBand = getEl('req-kpi-band');
     const dropCountEl = getEl('drop-count');
     const pageCaption = getEl('page-caption');
     const pageNum = getEl('page-num');
@@ -725,29 +756,47 @@ export function mountUsageMonitor(
     }
 
     const snap = requestsSnap;
-    updateSessionHeaderBadge(snap.conversationCount);
+    updateSessionHeaderText(snap.conversationCount);
     updateNavVisualState();
     renderDropdownMenus(snap);
 
-    if (dropCountEl) dropCountEl.textContent = String(snap.totalDropCountAll);
+    if (dropCountEl) dropCountEl.textContent = String(snap.summary.dropCount);
 
     const sum = snap.summary;
-    if (inlineStats) {
-      if (sum.totalCount === 0) {
-        inlineStats.innerHTML = `<span>${escapeHtml(strings.inlineCount(0))}</span>`;
-      } else {
-        const tpsStr = sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—';
-        const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
-        const hitStr = hitPct !== null ? `${hitPct.toFixed(1)}%` : '—';
-        const hitCls =
-          hitPct === null ? '' : hitPct >= 85 ? 'agt-mon-tone-ok' : hitPct >= 50 ? 'agt-mon-tone-warn' : 'agt-mon-tone-err';
-        const costStr = formatMonitorCost(sum.totalCostUsd, sum.costEstimated);
-        inlineStats.innerHTML =
-          `<span><strong>${escapeHtml(strings.inlineCount(sum.totalCount))}</strong></span>` +
-          `<span>${escapeHtml(strings.inlineAvgSpeed)} <strong class="agt-mon-tone-ok">${escapeHtml(tpsStr)}</strong></span>` +
-          `<span>${escapeHtml(strings.inlineCache)} <strong class="${hitCls}">${escapeHtml(hitStr)}</strong></span>` +
-          `<span>${escapeHtml(strings.inlineCost)} <strong>${escapeHtml(costStr)}</strong></span>`;
-      }
+    if (kpiBand) {
+      const tpsStr = sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—';
+      const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
+      const hitStr = hitPct !== null ? `${hitPct.toFixed(1)}%` : '—';
+      const hitCls =
+        hitPct === null
+          ? ''
+          : hitPct >= 85
+            ? 'agt-mon-tone-ok'
+            : hitPct >= 50
+              ? 'agt-mon-tone-warn'
+              : 'agt-mon-tone-err';
+      const costStr = formatMonitorCost(sum.totalCostUsd, sum.costEstimated);
+      kpiBand.innerHTML =
+        `<div class="agt-mon-kpi">` +
+        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.tabRequests)}</div>` +
+        `<div class="agt-mon-kpi-val">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
+        `<div class="agt-mon-kpi-sub">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
+        `</div>` +
+        `<div class="agt-mon-kpi">` +
+        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</div>` +
+        `<div class="agt-mon-kpi-val">${escapeHtml(tpsStr)}</div>` +
+        `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
+        `</div>` +
+        `<div class="agt-mon-kpi">` +
+        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</div>` +
+        `<div class="agt-mon-kpi-val ${hitCls}">${escapeHtml(hitStr)}</div>` +
+        `<div class="agt-mon-kpi-sub">${escapeHtml(strings.dropOnlyLabel)} ${sum.dropCount}</div>` +
+        `</div>` +
+        `<div class="agt-mon-kpi">` +
+        `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</div>` +
+        `<div class="agt-mon-kpi-val">${escapeHtml(costStr)}</div>` +
+        `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCostSub)}</div>` +
+        `</div>`;
     }
 
     if (pageNum) pageNum.textContent = `${snap.page} / ${snap.totalPages}`;
@@ -764,6 +813,7 @@ export function mountUsageMonitor(
           Boolean(searchQuery.trim()) ||
           modelFilter !== 'all' ||
           sessionFilter !== 'all' ||
+          requestsRange !== 'all' ||
           dropOnly;
         stateBox.innerHTML =
           `<span>${escapeHtml(strings.emptyTitle)}</span>` +
@@ -787,8 +837,8 @@ export function mountUsageMonitor(
           const sessionName = resolveSessionLabel(r.cascadeId, r.fallbackTitle, sessionTitles, strings);
           const hitPct = r.cacheHitRate !== null ? r.cacheHitRate * 100 : null;
           const hitCls = r.cacheDrop
-            ? 'agt-mon-tone-err'
-            : hitPct !== null && hitPct >= 90
+            ? 'agt-mon-tone-err agt-mon-strong'
+            : hitPct !== null && hitPct >= 88
               ? 'agt-mon-tone-ok'
               : hitPct !== null && hitPct < 60
                 ? 'agt-mon-tone-warn'
@@ -796,32 +846,37 @@ export function mountUsageMonitor(
           const costCls =
             r.costUsd !== null && r.costUsd >= 0.5 ? 'agt-mon-tone-warn agt-mon-strong' : '';
           const speedText = r.tps !== null ? `${r.tps.toFixed(1)} tok/s` : '—';
-          const speedCls = r.tps !== null && r.tps >= 90 ? 'agt-mon-tone-ok' : '';
-          const ttftText = r.ttftSec !== null ? `${r.ttftSec.toFixed(1)}s` : '';
+          const speedTitle = r.tps === null ? strings.burstSpeedHint : '';
+          const ttftText = r.ttftSec !== null ? `${r.ttftSec.toFixed(1)}s` : '—';
+          const ttftCls =
+            r.ttftSec !== null && r.ttftSec >= 20 ? 'agt-mon-tone-warn' : 'agt-mon-td-muted';
           const isSelected = selectedRow?.id === r.id;
+          const dotColor = pickModelDotColor(r.model);
 
           return (
             `<tr class="agt-mon-tr" data-mon-row-id="${escapeHtml(r.id)}" data-drop="${String(
               r.cacheDrop
             )}" data-selected="${String(isSelected)}">` +
             `<td class="agt-mon-td-muted">${escapeHtml(formatMonitorTime(r.timestampMs))}</td>` +
-            `<td class="agt-mon-td-model" title="${escapeHtml(r.model)}">${escapeHtml(r.model)}</td>` +
+            `<td class="agt-mon-td-model" title="${escapeHtml(r.model)}"><span class="agt-mon-model-cell"><span class="agt-mon-model-dot" style="background:${dotColor}"></span><span class="agt-mon-trunc">${escapeHtml(r.model)}</span></span></td>` +
             `<td class="agt-mon-td-session" title="${escapeHtml(sessionName)}">${escapeHtml(sessionName)}</td>` +
-            `<td class="agt-mon-num">` +
-            `<span class="${speedCls}">${escapeHtml(speedText)}</span>` +
-            (ttftText ? `<span class="agt-mon-ttft">${escapeHtml(ttftText)}</span>` : '') +
-            `</td>` +
+            `<td class="agt-mon-num ${r.tps === null ? 'agt-mon-td-muted' : ''}"${
+              speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ''
+            }>${escapeHtml(speedText)}</td>` +
+            `<td class="agt-mon-num ${ttftCls}">${escapeHtml(ttftText)}</td>` +
             `<td class="agt-mon-num ${r.inputTokens >= 50_000 ? 'agt-mon-strong' : ''}">${escapeHtml(
               formatMonitorTokens(r.inputTokens)
             )}</td>` +
-            `<td class="agt-mon-num">${escapeHtml(formatMonitorTokens(r.cacheReadTokens))}</td>` +
+            `<td class="agt-mon-num agt-mon-td-secondary">${escapeHtml(
+              formatMonitorTokens(r.cacheReadTokens)
+            )}</td>` +
             `<td class="agt-mon-num"><span class="agt-mon-hit-wrap">` +
             (r.hasError
               ? `<span class="agt-mon-chip-err">${escapeHtml(strings.errorTag)}</span>`
               : r.cacheDrop
                 ? `<span class="agt-mon-chip-err">${escapeHtml(strings.dropTag)}</span>`
                 : '') +
-            `<span class="agt-mon-strong ${hitCls}">${hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'}</span>` +
+            `<span class="${hitCls}">${hitPct !== null ? `${hitPct.toFixed(1)}%` : '—'}</span>` +
             `</span></td>` +
             `<td class="agt-mon-num">${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
             `<td class="agt-mon-num ${costCls}">${escapeHtml(
@@ -854,7 +909,7 @@ export function mountUsageMonitor(
 
     const snap = overviewSnap;
     const sum = snap.summary;
-    updateSessionHeaderBadge(snap.conversationCount);
+    updateSessionHeaderText(snap.conversationCount);
     updateNavVisualState();
 
     const hitPct = sum.avgCacheHitRate !== null ? sum.avgCacheHitRate * 100 : null;
@@ -883,14 +938,14 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></div>` +
-      `<div class="agt-mon-kpi-val agt-mon-tone-ok">${
+      `<div class="agt-mon-kpi-val">${
         sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></div>` +
-      `<div class="agt-mon-kpi-val agt-mon-tone-warn">${escapeHtml(
+      `<div class="agt-mon-kpi-val">${escapeHtml(
         formatMonitorCost(sum.costUsd, sum.costEstimated)
       )}</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiCostSub)}</div>` +
@@ -917,7 +972,7 @@ export function mountUsageMonitor(
           snap.models
             .slice(0, 6)
             .map((m, idx) => {
-              const color = MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
+              const color = pickModelDotColor(m.model) || MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
               const mHit = m.avgCacheHitRate !== null ? `${(m.avgCacheHitRate * 100).toFixed(1)}%` : '—';
               const mTps = m.avgTps !== null ? `${m.avgTps.toFixed(0)} tok/s` : '—';
               return (
@@ -1039,7 +1094,7 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-tile">` +
       `<div class="agt-mon-kpi-lbl">${escapeHtml(strings.drawerSpeed)}</div>` +
-      `<div class="agt-mon-drawer-val agt-mon-tone-ok">${
+      `<div class="agt-mon-drawer-val">${
         row.tps !== null ? `${row.tps.toFixed(1)} tok/s` : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${
@@ -1073,7 +1128,7 @@ export function mountUsageMonitor(
       `</div>` +
       `<div class="agt-mon-bar-track">` +
       `<div class="agt-mon-bar-fill" style="width:${cacheBarPct}%;background:${
-        row.cacheDrop ? 'var(--agt-mon-err)' : 'var(--agt-ok)'
+        row.cacheDrop ? 'var(--agt-mon-err)' : 'var(--agt-mon-ok)'
       }"></div>` +
       `<div class="agt-mon-bar-fill" style="width:${100 - cacheBarPct}%;background:var(--agt-mon-accent)"></div>` +
       `</div>` +
@@ -1120,6 +1175,7 @@ export function mountUsageMonitor(
           search: trimmedSearch || undefined,
           model: modelFilter,
           cascadeId: sessionFilter,
+          range: requestsRange,
           dropOnly,
           page: currentPage,
           pageSize: MONITOR_DEFAULT_PAGE_SIZE,
@@ -1216,7 +1272,6 @@ export function mountUsageMonitor(
     closeDrawer();
     closeMonitor();
 
-    // Prefer native sidebar link/row click so host router preserves full state
     const escapedCid = cid.replace(/"/g, '\\"');
     const nativeLink =
       document.querySelector<HTMLElement>(
@@ -1228,7 +1283,6 @@ export function mountUsageMonitor(
       return;
     }
 
-    // Fallback for conversations currently outside virtualized sidebar window
     try {
       const targetPath = `/c/${encodeURIComponent(cid)}`;
       if (window.location.pathname !== targetPath) {
@@ -1305,7 +1359,6 @@ export function mountUsageMonitor(
     if (target.closest(`#${MONITOR_NAV_BTN_ID}`) || target.closest(`#${MONITOR_PANE_ID}`)) {
       return;
     }
-    // Any native sidebar navigation button or conversation row immediately yields back to host
     if (
       target.closest(`${SIDEBAR_NAV_SELECTOR} a, ${SIDEBAR_NAV_SELECTOR} button`) ||
       target.closest(CONVERSATION_ROW_SELECTOR) ||
@@ -1340,7 +1393,6 @@ export function mountUsageMonitor(
     }, OBSERVER_DEBOUNCE_MS);
   };
 
-  // Boot: mount sidebar button synchronously and watch only for sidebar remounts
   ensureNavButton();
 
   if (typeof MutationObserver === 'function' && document.body) {

@@ -5,14 +5,19 @@ import {
   getPetPresetMeta,
   normalizePetConfig,
   PET_CELEBRATE_WINDOW_MS,
+  PET_COMPANION_MODES,
   PET_ERROR_WINDOW_MS,
   PET_MOOD_META,
   PET_PRESET_IDS,
   PET_SLEEP_IDLE_MS,
   PET_TYPING_WINDOW_MS,
+  pickPetSlangLine,
+  pickRandomPetSkit,
   type PetConfig,
   type PetDerivedState,
   type PetMood,
+  type PetSkitId,
+  type PetSlangCategory,
 } from '../../shared/pet.ts';
 import { extractTurnProgressSnapshot } from '../../shared/progress.ts';
 import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
@@ -34,7 +39,7 @@ import {
 } from '../host/adapter.ts';
 import { executeQuickAction } from '../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
-import { createPetRenderer, type PetRenderer } from './pet-renderer.ts';
+import { createPetRenderer, PET_ACTOR_CX, type PetRenderer } from './pet-renderer.ts';
 
 export const PET_STAGE_ID = 'agt-pet-stage';
 export const PET_MENU_ID = 'agt-pet-ctx-menu';
@@ -43,6 +48,8 @@ const DISCOVER_DEBOUNCE_MS = 180;
 const STATE_DEBOUNCE_MS = 70;
 const HOVER_CAPSULE_DELAY_MS = 360;
 const TOAST_DEFAULT_MS = 1_750;
+const SKIT_MIN_INTERVAL_MS = 20_000;
+const SKIT_MAX_INTERVAL_MS = 36_000;
 
 export interface MountPetOptions {
   generation?: number;
@@ -106,6 +113,7 @@ function buildStageDom(isZh: boolean): {
   capsuleEl: HTMLDivElement;
   capsuleDotEl: HTMLSpanElement;
   capsuleTextEl: HTMLSpanElement;
+  bubbles: [HTMLDivElement, HTMLDivElement, HTMLDivElement];
 } {
   const stageEl = document.createElement('div');
   stageEl.id = PET_STAGE_ID;
@@ -147,7 +155,17 @@ function buildStageDom(isZh: boolean): {
   const capsuleTextEl = document.createElement('span');
   capsuleEl.append(capsuleDotEl, capsuleTextEl);
 
-  actorEl.append(glowEl, canvas, hitboxEl, toastEl, compactBtn, capsuleEl);
+  const bubbles: HTMLDivElement[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const b = document.createElement('div');
+    b.className = 'agt-pet-bubble';
+    b.setAttribute('data-actor', String(i));
+    b.setAttribute('data-visible', 'false');
+    b.style.left = `${PET_ACTOR_CX[i]}px`;
+    bubbles.push(b);
+  }
+
+  actorEl.append(glowEl, canvas, hitboxEl, toastEl, compactBtn, capsuleEl, ...bubbles);
   stageEl.append(beamEl, actorEl);
 
   return {
@@ -161,6 +179,7 @@ function buildStageDom(isZh: boolean): {
     capsuleEl,
     capsuleDotEl,
     capsuleTextEl,
+    bubbles: bubbles as [HTMLDivElement, HTMLDivElement, HTMLDivElement],
   };
 }
 
@@ -210,11 +229,14 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let windowBoundaryTimer: number | null = null;
   let toastTimer: number | null = null;
   let hoverTimer: number | null = null;
+  let idleSkitTimer: number | null = null;
+  const bubbleTimers: [number | null, number | null, number | null] = [null, null, null];
 
   let obstructed = false;
   let hovering = false;
   let dragging = false;
   let forceSleepUntil = 0;
+  let compactDismissedUntil = 0;
   let lastTypeAt = 0;
   let lastActivityAt = Date.now();
   let lastCompleteAt = 0;
@@ -224,6 +246,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let lastMood: PetMood = 'idle';
   let lastStateSig = '';
   let lastDerived: PetDerivedState | null = null;
+  let lastSkitId: PetSkitId | null = null;
+  let lastSlangLine = '';
 
   const clearTimer = (id: number | null): null => {
     if (id !== null) window.clearTimeout(id);
@@ -234,6 +258,94 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (menuEl) {
       menuEl.setAttribute('data-open', 'false');
     }
+  };
+
+  const hideAllBubbles = () => {
+    for (let i = 0; i < 3; i += 1) {
+      bubbleTimers[i] = clearTimer(bubbleTimers[i]);
+      stageRefs?.bubbles[i].setAttribute('data-visible', 'false');
+    }
+  };
+
+  const showActorBubble = (actor: 0 | 1 | 2, text: string, durationMs = 1_650) => {
+    if (!stageRefs || !petConfig.toast || !text || obstructed) return;
+    if (actor === 0 && stageRefs.compactBtn.getAttribute('data-visible') === 'true') return;
+    const el = stageRefs.bubbles[actor];
+    el.textContent = text;
+    // Slight vertical stagger if an adjacent actor bubble is currently visible so lines never overlap
+    const neighborVisible =
+      (actor === 1 &&
+        (stageRefs.bubbles[0].getAttribute('data-visible') === 'true' ||
+          stageRefs.bubbles[2].getAttribute('data-visible') === 'true')) ||
+      (actor === 0 && stageRefs.bubbles[1].getAttribute('data-visible') === 'true');
+    el.style.bottom = neighborVisible ? '65px' : actor === 0 ? '46px' : '41px';
+    el.setAttribute('data-visible', 'true');
+    bubbleTimers[actor] = clearTimer(bubbleTimers[actor]);
+    bubbleTimers[actor] = window.setTimeout(() => {
+      bubbleTimers[actor] = null;
+      stageRefs?.bubbles[actor].setAttribute('data-visible', 'false');
+    }, durationMs);
+  };
+
+  const showSlang = (
+    actor: 0 | 1 | 2,
+    category: PetSlangCategory,
+    durationMs = TOAST_DEFAULT_MS
+  ) => {
+    const line = pickPetSlangLine(category, locale, Math.random(), lastSlangLine);
+    if (!line) return;
+    lastSlangLine = line;
+    showActorBubble(actor, line, durationMs);
+  };
+
+  const stopActiveSkit = () => {
+    renderer?.stopSkit();
+    hideAllBubbles();
+  };
+
+  const triggerNextSkit = (manual = false): boolean => {
+    if (!activeRunning || !renderer || !stageRefs || obstructed || dragging || document.hidden) {
+      return false;
+    }
+    if (!manual && (!petConfig.toast || lastMood !== 'idle')) return false;
+    const actorCount = 1 + (lastDerived?.sidekickCount ?? 0);
+    if (actorCount < 2) {
+      if (manual) {
+        renderer.triggerPat(0);
+        showSlang(0, 'idle', 1_800);
+      }
+      return false;
+    }
+    const skit = pickRandomPetSkit(actorCount, Math.random(), lastSkitId);
+    if (!skit) return false;
+    lastSkitId = skit.id;
+    stageRefs.toastEl.setAttribute('data-visible', 'false');
+    stageRefs.capsuleEl.setAttribute('data-visible', 'false');
+    return renderer.playSkit(skit, locale, (actor, text, dur) => {
+      showActorBubble(actor, text, dur);
+    });
+  };
+
+  const scheduleIdleSkit = () => {
+    idleSkitTimer = clearTimer(idleSkitTimer);
+    if (!activeRunning || !petConfig.toast || obstructed || document.hidden || lastMood !== 'idle') {
+      return;
+    }
+    const delay =
+      SKIT_MIN_INTERVAL_MS + Math.random() * (SKIT_MAX_INTERVAL_MS - SKIT_MIN_INTERVAL_MS);
+    idleSkitTimer = window.setTimeout(() => {
+      idleSkitTimer = null;
+      if (isStale() || !activeRunning || document.hidden || obstructed || lastMood !== 'idle') {
+        return;
+      }
+      const actorCount = 1 + (lastDerived?.sidekickCount ?? 0);
+      if (actorCount >= 2) {
+        triggerNextSkit(false);
+      } else if (petConfig.toast) {
+        showSlang(0, 'idle', 1_850);
+      }
+      scheduleIdleSkit();
+    }, delay);
   };
 
   const showToast = (text: string, durationMs = TOAST_DEFAULT_MS) => {
@@ -252,6 +364,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     petConfig = normalizePetConfig({ ...petConfig, ...patch });
     renderer?.setConfig(petConfig);
     if (!petConfig.toast && stageRefs) {
+      stopActiveSkit();
       stageRefs.toastEl.setAttribute('data-visible', 'false');
       stageRefs.compactBtn.setAttribute('data-visible', 'false');
     }
@@ -284,6 +397,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     lastTypeAt = now;
     lastActivityAt = now;
     forceSleepUntil = 0;
+    stopActiveSkit();
     const txt = readEditorPlainText(currentEditorEl);
     if (txt.startsWith('/')) {
       renderer?.triggerSlashAlert();
@@ -298,8 +412,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     lastTypeAt = now;
     lastActivityAt = now;
     forceSleepUntil = 0;
+    stopActiveSkit();
     renderer?.triggerPasteHop();
-    showToast(isZh ? '收到粘贴内容' : 'Pasted content', 1_200);
+    showActorBubble(0, isZh ? '收到大段素材！' : 'Big paste!', 1_300);
     scheduleStateSync();
   };
 
@@ -323,7 +438,12 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   const onVisibilityChange = () => {
     if (!activeRunning) return;
     renderer?.setVisible(!document.hidden);
-    if (!document.hidden) scheduleStateSync();
+    if (document.hidden) {
+      stopActiveSkit();
+      idleSkitTimer = clearTimer(idleSkitTimer);
+    } else {
+      scheduleStateSync();
+    }
   };
 
   const onWindowResize = () => {
@@ -447,7 +567,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const otherRunning = readOtherRunningCount(cid);
     if (otherRunning < lastOtherRunning) {
       renderer.triggerBgDoneFlag();
-      showToast(isZh ? '后台会话已完成' : 'Background session done', 2_200);
+      showSlang(0, 'bg_done', 2_200);
     }
     lastOtherRunning = otherRunning;
 
@@ -505,20 +625,43 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       renderer.setDerivedState(derived, latestTps);
       stageRefs.capsuleDotEl.style.background = PET_MOOD_META[derived.mood].dot;
       stageRefs.capsuleTextEl.textContent = derived.capsuleText;
-      stageRefs.compactBtn.setAttribute('data-visible', derived.ctxNeedsCompact ? 'true' : 'false');
-      if (derived.ctxNeedsCompact) {
+      const showCompactBtn = derived.ctxNeedsCompact && nowMs >= compactDismissedUntil;
+      stageRefs.compactBtn.setAttribute('data-visible', showCompactBtn ? 'true' : 'false');
+      if (showCompactBtn) {
         stageRefs.toastEl.setAttribute('data-visible', 'false');
       }
 
       if (prevMood !== derived.mood) {
+        if (derived.mood !== 'idle') {
+          stopActiveSkit();
+        }
         const meta = PET_MOOD_META[derived.mood];
         const fallbackToast = isZh ? meta.toastZh : meta.toastEn;
-        if (derived.mood.startsWith('tool_') && derived.detailLabel) {
-          showToast(derived.detailLabel.slice(0, 26));
+        if (
+          derived.mood === 'streaming' ||
+          derived.mood === 'thinking' ||
+          derived.mood === 'celebrate' ||
+          derived.mood === 'error'
+        ) {
+          showSlang(0, derived.mood, 1_900);
+        } else if (derived.mood.startsWith('tool_')) {
+          if (derived.detailLabel && Math.random() < 0.45) {
+            showActorBubble(0, derived.detailLabel.slice(0, 22), 1_850);
+          } else {
+            showSlang(0, derived.mood as PetSlangCategory, 1_850);
+          }
         } else if (fallbackToast) {
           showToast(fallbackToast);
         }
       }
+    }
+
+    if (derived.mood === 'idle') {
+      if (idleSkitTimer === null && !renderer.isSkitPlaying()) {
+        scheduleIdleSkit();
+      }
+    } else {
+      idleSkitTimer = clearTimer(idleSkitTimer);
     }
 
     scheduleBoundaryCheck(nowMs, derived.mood);
@@ -618,8 +761,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const renderMenuItems = () => {
     if (!menuEl) return;
+    const squadLabel =
+      petConfig.companions === 'solo'
+        ? isZh
+          ? '小队人数：单只 → 两只'
+          : 'Squad: 1 → 2 pets'
+        : petConfig.companions === 'duo'
+          ? isZh
+            ? '小队人数：两只 → 三只'
+            : 'Squad: 2 → 3 pets'
+          : isZh
+            ? '小队人数：三只 → 单只'
+            : 'Squad: 3 → 1 pet';
     const items: Array<{ act: string; label: string; glyph: string } | 'sep'> = [
       { act: 'pet', label: isZh ? '摸摸头' : 'Pat head', glyph: '♥' },
+      { act: 'skit', label: isZh ? '来一段情景剧' : 'Play mini skit', glyph: '💬' },
       { act: 'cycle-preset', label: isZh ? '切换下一套配色' : 'Next style preset', glyph: '↻' },
       {
         act: 'toggle-motion',
@@ -634,16 +790,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         glyph: '⇄',
       },
       {
-        act: 'toggle-companions',
-        label:
-          petConfig.companions === 'side'
-            ? isZh
-              ? '仅显示单只主宠'
-              : 'Main companion only'
-            : isZh
-              ? '开启身旁并行小伴'
-              : 'Show side companions',
-        glyph: '•',
+        act: 'cycle-companions',
+        label: squadLabel,
+        glyph: '•••',
       },
       'sep',
       {
@@ -706,6 +855,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         stageEl: stageRefs.stageEl,
         actorEl: stageRefs.actorEl,
         glowEl: stageRefs.glowEl,
+        hitboxEl: stageRefs.hitboxEl,
         canvas: stageRefs.canvas,
       },
       petConfig,
@@ -726,7 +876,12 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       if (act === 'pet') {
         lastActivityAt = Date.now();
         forceSleepUntil = 0;
-        renderer?.triggerPat();
+        renderer?.triggerPat(0);
+        showSlang(0, 'pat', 1_650);
+      } else if (act === 'skit') {
+        lastActivityAt = Date.now();
+        forceSleepUntil = 0;
+        triggerNextSkit(true);
       } else if (act === 'cycle-preset') {
         const idx = PET_PRESET_IDS.indexOf(petConfig.preset);
         const nextPreset = PET_PRESET_IDS[(idx + 1) % PET_PRESET_IDS.length];
@@ -735,11 +890,14 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         showToast(isZh ? `风格：${meta.labelZh}` : `Style: ${meta.labelEn}`);
       } else if (act === 'toggle-motion') {
         persistPetPatch({ motion: petConfig.motion === 'dock' ? 'walk' : 'dock' });
-      } else if (act === 'toggle-companions') {
-        persistPetPatch({ companions: petConfig.companions === 'side' ? 'solo' : 'side' });
+      } else if (act === 'cycle-companions') {
+        const idx = PET_COMPANION_MODES.indexOf(petConfig.companions);
+        const nextComp = PET_COMPANION_MODES[(idx + 1) % PET_COMPANION_MODES.length];
+        persistPetPatch({ companions: nextComp });
       } else if (act === 'toggle-glow') {
         persistPetPatch({ glow: !petConfig.glow });
       } else if (act === 'sleep') {
+        stopActiveSkit();
         forceSleepUntil = Date.now() + 180_000;
         syncLiveState();
       }
@@ -783,8 +941,12 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       const res = renderer?.endDrag();
       lastActivityAt = Date.now();
       forceSleepUntil = 0;
-      if (res?.comboTriggered) {
-        showToast(isZh ? '摸头 5 连击达成' : '5x pat combo!', 1_800);
+      if (res && !res.dragged) {
+        if (res.comboTriggered) {
+          showSlang(0, 'combo', 2_000);
+        } else {
+          showSlang(res.actor, 'pat', 1_550);
+        }
       }
       scheduleStateSync();
     };
@@ -833,6 +995,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     compactBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      compactDismissedUntil = Date.now() + 30_000;
       compactBtn.setAttribute('data-visible', 'false');
       void executeQuickAction(
         {
@@ -840,7 +1003,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           icon: 'compact',
           placements: ['toolbar-context'],
           closeOnRun: false,
-          kind: { type: 'slash-command', command: '/compact', mode: 'prefill' },
+          kind: { type: 'slash-command', command: 'compact', mode: 'prefill' },
           isSupported: () => true,
           evaluate: () => ({
             visible: true,
@@ -854,6 +1017,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       ).then((res) => {
         if (res.ok) {
           showToast(isZh ? '已预填 /compact，按回车发送' : 'Filled /compact — press Enter', 2_000);
+        } else if (res.reason) {
+          showToast(res.reason, 2_200);
         }
       });
     });
@@ -906,6 +1071,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     windowBoundaryTimer = clearTimer(windowBoundaryTimer);
     toastTimer = clearTimer(toastTimer);
     hoverTimer = clearTimer(hoverTimer);
+    idleSkitTimer = clearTimer(idleSkitTimer);
+    hideAllBubbles();
 
     domObserver?.disconnect();
     domObserver = null;
@@ -970,6 +1137,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       }
       renderer?.setConfig(petConfig);
       if (!petConfig.toast && stageRefs) {
+        stopActiveSkit();
+        idleSkitTimer = clearTimer(idleSkitTimer);
         stageRefs.toastEl.setAttribute('data-visible', 'false');
         stageRefs.compactBtn.setAttribute('data-visible', 'false');
       }
