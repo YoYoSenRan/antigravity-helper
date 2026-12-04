@@ -276,11 +276,11 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
 }
 
-/* Optional airy translucent card behind AI replies and standalone loading status (matches host column width, symmetric 12px frame, concentric corners) */
+/* Optional airy translucent card behind AI replies and standalone loading status (matches host column width, symmetric 12px frame, concentric corners; omits per-message backdrop-filter so long chats do not stack O(N) GPU blur layers) */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']:has(
-    > [data-step-list='true'] > *,
-    > [data-testid='turn-cards-container'] > *
+    > [data-step-list='true']:not(:empty),
+    > [data-testid='turn-cards-container']:not(:empty)
   ),
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-loading']:not([data-testid='agent-response'] [data-testid='agent-loading']) {
@@ -290,8 +290,6 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
     var(--agt-host-bg) var(--agt-wp-surface-card, 59%),
     transparent
   );
-  backdrop-filter: var(--agt-wp-surface-blur, none);
-  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
   border-radius: 18px;
   padding: 12px;
   margin-bottom: 10px;
@@ -304,24 +302,20 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
   [data-testid='agent-loading']:not([data-testid='agent-response'] [data-testid='agent-loading']) {
   min-height: 56px;
   padding: 12px 20px;
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
 /* Align trailing status / action bar with padded reply text and balance gap below the card */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
-  [data-testid='agent-response']:has(
-    > [data-step-list='true'] > *,
-    > [data-testid='turn-cards-container'] > *
-  )
+  [data-testid='agent-response']
   + :is(fieldset, [data-testid='cascade-system-message-toolbar']) {
   box-sizing: border-box;
   padding-inline: 12px;
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
-  [data-testid='agent-response']:has(
-    > [data-step-list='true'] > *,
-    > [data-testid='turn-cards-container'] > *
-  )
+  [data-testid='agent-response']
   + fieldset
   [data-testid='cascade-system-message-toolbar']:first-child
   > :only-child {
@@ -329,10 +323,7 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
-  [data-testid='agent-response']:has(
-    > [data-step-list='true'] > *,
-    > [data-testid='turn-cards-container'] > *
-  )
+  [data-testid='agent-response']
   + fieldset
   [data-testid='cascade-system-message-toolbar']
   > :last-child:not(:first-child) {
@@ -385,11 +376,11 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   );
 }
 
-/* Adaptive code-block legibility lift when wallpaper is active (never double-stack <pre> wrapping or inside .md-code-surface) */
+/* Adaptive code-block legibility lift when wallpaper is active (direct-child :has(> .md-code-surface) avoids scanning inner syntax tokens) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   [data-markdown-root]
-  pre:not(:has(.md-code-surface)):not(.md-code-surface *) {
+  pre:not(:has(> .md-code-surface)):not(.md-code-surface *) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-panel, 69%),
@@ -400,7 +391,7 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
 /* Lighter single tint when code block already sits inside the translucent AI reply card */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']
-  :is(.md-code-surface, [data-markdown-root] pre:not(:has(.md-code-surface)):not(.md-code-surface *)) {
+  :is(.md-code-surface, [data-markdown-root] pre:not(:has(> .md-code-surface)):not(.md-code-surface *)) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-frame, 48%),

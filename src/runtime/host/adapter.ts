@@ -3,15 +3,15 @@ import {
   parseContextSnapshot,
   parseSessionPerfSnapshot,
   type ContextSnapshot,
-} from '../../shared/context.ts';
+} from '../../shared/features/context.ts';
 import {
   detectRendererPlatform,
   parseLocalFileUri,
   type HostPlatform,
   type ParsedLocalFile,
-} from '../../shared/file-menu.ts';
-import type { UiLocale } from '../../shared/i18n.ts';
-import { cleanModelLabel } from '../../shared/quota.ts';
+} from '../../shared/features/file-menu.ts';
+import type { UiLocale } from '../../shared/features/i18n.ts';
+import { cleanModelLabel } from '../../shared/features/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PATH_UUID_RE = /\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -94,6 +94,16 @@ export function findToolbarMount(): ToolbarMount | null {
       document.querySelectorAll<HTMLElement>(SELECTORS.permissionsTrigger)
     );
     if (triggers.length === 0) return null;
+    if (triggers.length === 1) {
+      const only = triggers[0]!;
+      const parent = only.parentElement;
+      if (!parent) return null;
+      const box =
+        only.closest<HTMLElement>(SELECTORS.composerBox) ??
+        only.closest<HTMLElement>(SELECTORS.composerSurface) ??
+        only.closest<HTMLElement>(SELECTORS.composerFooter);
+      return { anchor: only, parent, composerBox: box };
+    }
 
     const urlCid = window.location?.pathname?.match(PATH_UUID_RE)?.[1]?.toLowerCase() ?? '';
     const activeEl = document.activeElement;
@@ -1438,16 +1448,15 @@ export function getConversationWorkspaceUris(target?: Node | null): string[] {
 /**
  * Checks whether an element lies inside an overlaid split pane, inert/hidden subtree,
  * or the auxiliary-pane floating composer (where Antigravity disables seasonal/composer overlays).
+ * Exempts Base UI modal background isolation (`data-base-ui-inert`) so opening Settings keeps
+ * visible bottom composer overlays anchored for live preview.
  */
 export function isComposerSurfaceOccluded(el: Element | null | undefined): boolean {
+  let ariaOrInertOccluded = false;
   let cur: Element | null | undefined = el;
   while (cur) {
     if (typeof cur.getAttribute === 'function') {
-      if (
-        cur.getAttribute('data-split-overlaid') === 'true' ||
-        cur.getAttribute('aria-hidden') === 'true' ||
-        cur.getAttribute('inert') !== null
-      ) {
+      if (cur.getAttribute('data-split-overlaid') === 'true') {
         return true;
       }
       const testId = cur.getAttribute('data-testid');
@@ -1457,10 +1466,18 @@ export function isComposerSurfaceOccluded(el: Element | null | undefined): boole
       ) {
         return true;
       }
+      if (cur.getAttribute('data-base-ui-inert') !== null) {
+        ariaOrInertOccluded = false;
+      } else if (
+        cur.getAttribute('aria-hidden') === 'true' ||
+        cur.getAttribute('inert') !== null
+      ) {
+        ariaOrInertOccluded = true;
+      }
     }
     cur = cur.parentElement;
   }
-  return false;
+  return ariaOrInertOccluded;
 }
 
 /**

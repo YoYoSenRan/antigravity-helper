@@ -2,7 +2,7 @@
 /**
  * Zero-dependency GitHub Release bootstrap installer for antigravity-helper.
  * Keeps source strictly ASCII so Windows PowerShell 5.1 stdin piping never corrupts UTF-8 output.
- * Keeps APP_ID / GITHUB_OWNER / GITHUB_REPO aligned with src/shared/meta.ts.
+ * Keeps APP_ID / GITHUB_OWNER / GITHUB_REPO aligned with src/shared/core/meta.ts.
  *
  * Usage:
  *   curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/install.mjs | node

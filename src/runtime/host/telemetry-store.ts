@@ -2,7 +2,7 @@ import {
   buildTelemetryFromMemorySteps,
   extractLiveConversationStatus,
   type ConversationTelemetrySnapshot,
-} from '../../shared/telemetry.ts';
+} from '../../shared/features/telemetry.ts';
 import {
   findAgentStateManager,
   findHostReduxStore,

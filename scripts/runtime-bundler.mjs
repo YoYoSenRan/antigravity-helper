@@ -4,27 +4,24 @@ import esbuild from 'esbuild';
 import {
   packRuntimeBundle,
   RUNTIME_SLICE_NAMES,
-} from '../src/shared/runtime-slices.ts';
+} from '../src/shared/core/slices.ts';
 
-const HOST_MOD_BRIDGES = {
-  'adapter.ts': 'adapter',
-  'dom-bus.ts': 'domBus',
-  'executor.ts': 'executor',
-  'overlay-bus.ts': 'overlayBus',
-  'perf-accelerators.ts': 'perfAccelerators',
-  'rpc.ts': 'rpc',
-  'wallpaper-cache.ts': 'wallpaperCache',
-};
-
-const SHARED_MOD_BRIDGES = {
-  'ambient.ts': 'sharedAmbient',
-  'context.ts': 'sharedContext',
-  'currency.ts': 'sharedCurrency',
-  'digit-roll.ts': 'sharedDigitRoll',
-  'meta.ts': 'sharedMeta',
-  'progress.ts': 'sharedProgress',
-  'sidebar.ts': 'sharedSidebar',
-  'wallpaper.ts': 'sharedWallpaper',
+const CORE_MOD_BRIDGES = {
+  'src/runtime/host/adapter.ts': 'adapter',
+  'src/runtime/host/dom-bus.ts': 'domBus',
+  'src/runtime/host/executor.ts': 'executor',
+  'src/runtime/host/overlay-bus.ts': 'overlayBus',
+  'src/runtime/host/perf-accelerators.ts': 'perfAccelerators',
+  'src/runtime/host/rpc.ts': 'rpc',
+  'src/runtime/host/wallpaper-cache.ts': 'wallpaperCache',
+  'src/shared/features/ambient.ts': 'sharedAmbient',
+  'src/shared/features/context.ts': 'sharedContext',
+  'src/shared/features/currency.ts': 'sharedCurrency',
+  'src/shared/ui/digit-roll.ts': 'sharedDigitRoll',
+  'src/shared/core/meta.ts': 'sharedMeta',
+  'src/shared/features/progress.ts': 'sharedProgress',
+  'src/shared/features/sidebar.ts': 'sharedSidebar',
+  'src/shared/features/wallpaper.ts': 'sharedWallpaper',
 };
 
 /**
@@ -33,22 +30,16 @@ const SHARED_MOD_BRIDGES = {
  * registry, one DOM bus, and zero duplicate shared code.
  */
 function createSliceHostBridgePlugin(rootDir) {
-  const hostDir = path.resolve(rootDir, 'src', 'runtime', 'host');
-  const sharedDir = path.resolve(rootDir, 'src', 'shared');
+  const absRoot = path.resolve(rootDir);
   const namespace = 'agt-host-bridge';
   return {
     name: 'agt-slice-host-bridge',
     setup(build) {
-      build.onResolve({ filter: /\/(?:host|shared)\/[^/]+\.ts$/ }, (args) => {
+      build.onResolve({ filter: /\.ts$/ }, (args) => {
+        if (!args.path.startsWith('.')) return null;
         const resolved = path.resolve(args.resolveDir, args.path);
-        const dir = path.dirname(resolved);
-        const base = path.basename(resolved);
-        const key =
-          dir === hostDir
-            ? HOST_MOD_BRIDGES[base]
-            : dir === sharedDir
-              ? SHARED_MOD_BRIDGES[base]
-              : undefined;
+        const rel = path.relative(absRoot, resolved).split(path.sep).join('/');
+        const key = CORE_MOD_BRIDGES[rel];
         if (!key) return null;
         return { path: key, namespace };
       });
@@ -91,7 +82,7 @@ export async function buildIndexedRuntimeBundle({
     ...RUNTIME_SLICE_NAMES.map((name) =>
       esbuild.build({
         ...common,
-        entryPoints: [path.join(rootDir, 'src', 'runtime', 'slices', `${name}.ts`)],
+        entryPoints: [path.join(rootDir, 'src', 'runtime', 'features', name, 'slice.ts')],
         plugins: [bridgePlugin],
       })
     ),

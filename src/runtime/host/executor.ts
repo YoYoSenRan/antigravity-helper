@@ -1,5 +1,5 @@
-import { matchSlashOptionText, type QuickActionDef } from '../../shared/actions.ts';
-import type { UiLocale } from '../../shared/i18n.ts';
+import { matchSlashOptionText, type QuickActionDef } from '../../shared/features/actions.ts';
+import type { UiLocale } from '../../shared/features/i18n.ts';
 import {
   findCommandsService,
   findComposerDirectSlashSubmitter,

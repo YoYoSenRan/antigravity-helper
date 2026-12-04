@@ -12,7 +12,7 @@ Follow this guide when a user asks you to install, update, verify, rollback, con
 - Minimum Node.js version: `>= 22.13.0`
 - Real-device verified platform: macOS (`LaunchAgent`, single-icon cold-start CDP relay, optional `--with-launcher` `.app`)
 - Implemented cross-platform support (unit-tested, pending real-device verification): Linux (`systemd --user`, `.desktop`) and Windows (`schtasks`, `.lnk`)
-- Installed directory layout (single source of truth in `src/shared/meta.ts`):
+- Installed directory layout (single source of truth in `src/shared/core/meta.ts`):
   - Config: `~/.antigravity-helper/config.json` (controls `enabled`, `theme`, `wallpaper`, `pet`, `i18n`, `toolbar`, `menu`, `sidebar`, `overview`, `home`, `monitor`, `updates`, `cdp`)
   - Optional i18n overrides: `~/.antigravity-helper/i18n.override.json`
   - Active bundles: `~/.antigravity-helper/runtime/` (`cli.mjs`, `daemon.mjs`, `runtime.bundle.js`, `styles.bundle.css`, `manifest.json`)

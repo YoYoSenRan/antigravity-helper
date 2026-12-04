@@ -1,11 +1,11 @@
-import type { PerfReliefOptions } from '../../shared/config.ts';
+import type { PerfReliefOptions } from '../../shared/core/config.ts';
 import {
   PERF_AUTO_GC_COOLDOWN_MS,
   PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
   PERF_AUTO_GC_IDLE_MS,
   shouldTriggerIdleAutoGc,
-} from '../../shared/perf.ts';
-import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
+} from '../../shared/features/perf.ts';
+import { extractRunningFromStoreState } from '../../shared/features/sidebar.ts';
 import { findHostReduxStore, findToolbarMount, isComposerRunning, SELECTORS } from './adapter.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribePerfReliefOptions } from './rpc.ts';
 

@@ -23,7 +23,7 @@ Antigravity Helper 就是围绕这些日常痛点做的本地增强工具：
 
 - **不改动原客户端**：底层由本地 Node.js 守护进程通过 Chrome DevTools Protocol (CDP) 连接页面，不会修改 `Antigravity.app` 或 `Antigravity.exe`。
 - **只读本地数据**：统计和日志只读取前端内存状态与本地只读会话数据库，不代理、不拦截、也不改动任何模型请求。
-- **随时彻底还原**：在设置页关掉总开关，或执行一次 `uninstall`，所有注入节点、样式、后台自启和快捷方式参数都会恢复原样。
+- **随时彻底还原**：将 `config.json` 中的 `enabled` 设为 `false`，或执行一次 `uninstall`，所有注入节点、样式、后台自启和快捷方式参数都会恢复原样。
 
 ## 快速安装
 
@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/YoYoSenRan/antigravity-helper/main/
 ### 4. 中文界面、外观、小宠与快捷操作
 
 - **简体中文界面（默认开启）**：开箱即用，内置 2,400+ 词条与动态句式，会自动跳过代码块、终端、对话正文和文件路径；需要改译文可在 `~/.antigravity-helper/i18n.override.json` 覆写，保存即生效，设置页关闭即可切回英文。
-- **主题与背景壁纸**：支持 `auto` / `light` / `dark` 主题同步；支持上传 `JPG`、`PNG`、`WebP`、`GIF`、`AVIF` 本地图片作为会话区或全窗口背景，可实时调透明度、模糊度、遮罩和填充方式，并支持按住预览原图。
+- **背景壁纸**：自动跟随客户端浅色与深色外观，支持上传 `JPG`、`PNG`、`WebP`、`GIF`、`AVIF` 本地图片作为会话区或全窗口背景，可实时调透明度、模糊度、遮罩、面板浓度和填充方式，并支持按住预览原图。
 - **输入框像素小宠（默认开启）**：在输入框顶边陪伴，跟随思考、生成、调工具、等确认切换动作，提供 4 套配色、1–3 只小队、停靠或巡逻、点击摸头互动及深夜咖啡彩蛋，可在设置页随时关闭。
 - **右键常用命令**：在底栏胶囊或空白处右键，可直接触发 `/compact`、`/plan`、`/learn`、`/boost`、`/goal` 等 10 项常用斜杠命令；按住 `Shift + 右键` 保留系统原生菜单。
 
@@ -164,10 +164,6 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 ```json
 {
   "enabled": true,
-  "theme": {
-    "enabled": true,
-    "mode": "auto"
-  },
   "wallpaper": {
     "enabled": false,
     "scope": "chat",
@@ -239,19 +235,18 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 ```
 
 1. `enabled`：总开关，设为 `false` 时停止注入并清理页面。
-2. `theme`：明暗主题同步与模式（`auto` / `light` / `dark`）。
-3. `wallpaper`：背景壁纸范围（`chat` / `window`）、填充方式（`cover` / `contain` / `fill` / `tile` / `none`）、透明度、模糊、遮罩、AI 回复卡片开关（`replyCard`）与面板浓度（`surfaceOpacity`）。
-4. `pet`：电子宠物开关、配色（`clay` / `oat` / `mist` / `slate`）、移动方式（`dock` / `walk`）、小队人数（`solo` / `duo` / `trio`）及微光、播报、互动与深夜彩蛋开关。
-5. `i18n.enabled`：中文界面开关；自定义覆写文件为 `~/.antigravity-helper/i18n.override.json`（格式 `{ "English": "中文" }`）。
-6. `currency`：费用展示币种（`usd` / `cny`）、汇率值与同步模式（`auto` / `manual`）。
-7. `toolbar`：底栏胶囊与悬浮详情卡的上下文、额度、其他模型池与快捷操作开关。
-8. `menu.enabled`：右键斜杠命令菜单开关。
-9. `sidebar`：侧边栏计时、概览底部统计 `overviewStats`、悬浮窗统计 `hoverStats`、项目名打码 `maskProjectNames`、会话标题打码 `maskConversationTitles`。
-10. `overview.progress`：右侧概览「任务进度」开关。
-11. `home.enabled` / `monitor.enabled`：首页工作强度面板与「会话调用日志」视图开关。
-12. `perf`：「应用性能」诊断视图开关 `enabled` 与「轻量渲染减负」开关 `reduceVisualEffects`。
-13. `updates.mode`：检查更新方式（`auto` 自动 / `manual` 手动）。
-14. `cdp`：自定义 `DevToolsActivePort` 路径、备用端口与冷启动自动补参开关。
+2. `wallpaper`：背景壁纸范围（`chat` / `window`）、填充方式（`cover` / `contain` / `fill` / `tile` / `none`）、透明度、模糊、遮罩、AI 回复卡片开关（`replyCard`）与面板浓度（`surfaceOpacity`）。
+3. `pet`：电子宠物开关、配色（`clay` / `oat` / `mist` / `slate`）、移动方式（`dock` / `walk`）、小队人数（`solo` / `duo` / `trio`）及微光、播报、互动与深夜彩蛋开关。
+4. `i18n.enabled`：中文界面开关；自定义覆写文件为 `~/.antigravity-helper/i18n.override.json`（格式 `{ "English": "中文" }`）。
+5. `currency`：费用展示币种（`usd` / `cny`）、汇率值与同步模式（`auto` / `manual`）。
+6. `toolbar`：底栏胶囊与悬浮详情卡的上下文、额度、其他模型池与快捷操作开关。
+7. `menu.enabled`：右键斜杠命令菜单开关。
+8. `sidebar`：侧边栏计时、概览底部统计 `overviewStats`、悬浮窗统计 `hoverStats`、项目名打码 `maskProjectNames`、会话标题打码 `maskConversationTitles`。
+9. `overview.progress`：右侧概览「任务进度」开关。
+10. `home.enabled` / `monitor.enabled`：首页工作强度面板与「会话调用日志」视图开关。
+11. `perf`：「应用性能」诊断视图开关 `enabled` 与「轻量渲染减负」开关 `reduceVisualEffects`。
+12. `updates.mode`：检查更新方式（`auto` 自动 / `manual` 手动）。
+13. `cdp`：自定义 `DevToolsActivePort` 路径、备用端口与冷启动自动补参开关。
 
 </details>
 
@@ -295,16 +290,16 @@ pnpm release        # 自动计算版本号、跑检查并打 tag 触发 GitHub 
 ```text
 src/
   i18n/       内置简体中文词典 zh-CN.json
-  shared/     跨端纯逻辑与数据契约（config、rpc、i18n、context、quota、currency、telemetry、progress、home、monitor、perf、pet、wallpaper、settings 等）
-  runtime/    页面注入层（入口 index.ts、宿主适配 host/、功能模块 features/、底栏组件 toolbar/）
+  shared/     跨端纯逻辑与数据契约（core/ 核心协议、features/ 功能模型、ui/ 展示工具）
+  runtime/    页面注入层（入口 index.ts、切片注册 registry.ts、宿主桥接 host/、按功能分子目录的 features/）
   styles/     样式入口 index.css、明暗主题 themes/ 与组件样式 components/
-  node/       后台守护进程与系统集成（bridge、runner、telemetry、analytics、monitor、perf、currency、wallpaper、updater、relaunch、service、cli-ui、paths 等）
-  cli/        命令行入口（install / update / rollback / uninstall / relaunch / doctor / config / start / dev）
-scripts/      构建、开发监听、AST 抽词、打包与发版脚本
+  node/       后台守护进程与系统集成（core/ 守护骨架、usage/ SQLite 用量库、features/ 后端服务、system/ 服务与更新）
+  cli/        命令行入口 index.ts 与终端渲染 ui.ts
+scripts/      构建、分包桥接、开发监听、AST 抽词、打包与发版脚本
 install.mjs   零依赖 GitHub Release 一行引导安装脚本（纯 ASCII，兼容 Windows PowerShell 5.1）
-tests/        基于 node --test 的跨平台单元测试与 Windows 集成测试
+tests/        按层归类（guards / cli / node / runtime / shared）的 node --test 测试集
 ```
 
-如需变更默认标识或目录名，修改 [src/shared/meta.ts](src/shared/meta.ts) 中的 `APP_ID` 与 [package.json](package.json) 即可。
+如需变更默认标识或目录名，修改 [src/shared/core/meta.ts](src/shared/core/meta.ts) 中的 `APP_ID` 与 [package.json](package.json) 即可。
 
 </details>

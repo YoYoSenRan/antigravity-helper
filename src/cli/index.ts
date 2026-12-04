@@ -7,17 +7,17 @@ import {
   flattenChangelogItems,
   getChangelogCategoryLabel,
   type ChangelogRelease,
-} from '../shared/changelog.ts';
-import { APP_META } from '../shared/meta.ts';
-import { normalizeConfig } from '../shared/config.ts';
-import { discoverCdpPort, listEligibleTargets, resolveActivePortFile } from '../node/bridge.ts';
+} from '../shared/core/changelog.ts';
+import { APP_META } from '../shared/core/meta.ts';
+import { normalizeConfig } from '../shared/core/config.ts';
+import { discoverCdpPort, listEligibleTargets, resolveActivePortFile } from '../node/core/bridge.ts';
 import {
   createCliReporter,
   formatCliCommandPrefix,
   formatOnlineInstallCmd,
   resolveCliLocale,
   type CliReporter,
-} from '../node/cli-ui.ts';
+} from './ui.ts';
 import {
   ensureCdpLauncher,
   findAntigravityAppPath,
@@ -25,8 +25,8 @@ import {
   relaunchAntigravitySafely,
   removeCdpLauncher,
   sleepSync,
-} from '../node/relaunch.ts';
-import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from '../node/store.ts';
+} from '../node/system/relaunch.ts';
+import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from '../node/core/store.ts';
 import {
   inspectServiceStatus,
   installBackgroundService,
@@ -34,20 +34,21 @@ import {
   probeCdpVersion,
   restartBackgroundService,
   uninstallBackgroundService,
-} from '../node/service.ts';
+} from '../node/system/service.ts';
+import { isDevLeaseActive, isDevStandbyAcked } from '../node/system/dev-lease.ts';
 import {
   deployFromDirectory,
   readManifest,
   rollbackBundles,
   verifyDirectoryIntegrity,
-} from '../node/manifest.ts';
+} from '../node/system/manifest.ts';
 import {
   isNodeVersionSupported,
   resolvePaths,
   resolveStableNodeExecPath,
-} from '../node/paths.ts';
-import { runDaemonOneShot, startDaemon } from '../node/runner.ts';
-import { applyReleaseUpdate, checkForUpdate } from '../node/updater.ts';
+} from '../node/core/paths.ts';
+import { runDaemonOneShot, startDaemon } from '../node/core/runner.ts';
+import { applyReleaseUpdate, checkForUpdate } from '../node/system/updater.ts';
 
 function hasFlag(argv: string[], flag: string): boolean {
   return argv.some((a) => a === flag || a.startsWith(`${flag}=`));
@@ -145,6 +146,14 @@ async function runDoctor(sourceDistDir: string, ui: CliReporter): Promise<void> 
   const configExists = fs.existsSync(paths.configFile);
   const serviceStatus = inspectServiceStatus(paths);
   const daemonState = isDaemonRunning(paths.pidFile);
+  const activeDevLease = isDevLeaseActive(paths.devLeaseFile, {
+    verifyCommand: true,
+    cleanupStale: false,
+  });
+  const standbyAck =
+    activeDevLease && daemonState.running
+      ? isDevStandbyAcked(paths.devStandbyFile, activeDevLease, daemonState.pid)
+      : null;
   const hostAppPath = findAntigravityAppPath(paths.home);
   const hostProcs = probeAntigravityHostProcesses();
   const activePortFile = resolveActivePortFile(paths);
@@ -176,13 +185,21 @@ async function runDoctor(sourceDistDir: string, ui: CliReporter): Promise<void> 
 
   const serviceSummaryParts = [
     ...(serviceStatus.detail ? [serviceStatus.detail] : []),
-    daemonState.running
+    daemonState.running && standbyAck && activeDevLease
       ? isZh
-        ? `守护进程运行中，PID ${daemonState.pid}`
-        : `daemon running, pid=${daemonState.pid}`
-      : isZh
-        ? '守护进程未运行'
-        : 'daemon not running',
+        ? `待命中，PID ${daemonState.pid}，由本地 dev (PID ${activeDevLease.pid}) 接管`
+        : `daemon in standby, pid=${daemonState.pid}, yielded to dev pid=${activeDevLease.pid}`
+      : daemonState.running
+        ? isZh
+          ? `守护进程运行中，PID ${daemonState.pid}`
+          : `daemon running, pid=${daemonState.pid}`
+        : activeDevLease
+          ? isZh
+            ? `守护进程未运行（本地 dev 运行中，PID ${activeDevLease.pid}）`
+            : `daemon not running (local dev active, pid=${activeDevLease.pid})`
+          : isZh
+            ? '守护进程未运行'
+            : 'daemon not running',
   ];
 
   const runtimeVal = runtimeCheck

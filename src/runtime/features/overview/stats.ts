@@ -1,0 +1,1815 @@
+import { subscribeBodyChildList } from '../../host/dom-bus.ts';
+import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
+import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { formatCacheHitPct, formatDurationSec, formatTps } from '../../../shared/features/context.ts';
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  formatExchangeRate,
+  formatRatePerMCurrency,
+  type CurrencyDisplayLike,
+} from '../../../shared/features/currency.ts';
+import { formatElapsedClock } from '../../../shared/features/sidebar.ts';
+import { applyDigitRoll } from '../../../shared/ui/digit-roll.ts';
+import {
+  buildSpeedSparklineHtml,
+  handleSparklinePointer,
+  resetSparklinePointer,
+} from '../../../shared/ui/sparkline.ts';
+import {
+  extractLiveConversationStatus,
+  formatClockHms,
+  formatCompactDurationSec,
+  formatCostUsd,
+  formatElapsedVerbose,
+  formatTelemetryTokens,
+  resolveModelPricing,
+  type ConversationTelemetrySnapshot,
+  type LiveConversationStatus,
+} from '../../../shared/features/telemetry.ts';
+import {
+  findCascadeIdFromElement,
+  findHostReduxStore,
+  findOverviewScrollContainer,
+  findSidebarHoverCardCascadeId,
+  getActiveConversationId,
+  getOverviewConversationId,
+  OVERVIEW_SECTION_ATTR,
+  placeOverviewSection,
+  SELECTORS,
+  type HostReduxStore,
+} from '../../host/adapter.ts';
+import { classifyTelemetryRpcError, sharedTelemetryStore } from '../../host/telemetry-store.ts';
+import type { SidebarTiming } from '../sidebar/index.ts';
+
+export { buildSpeedSparklineHtml, classifyTelemetryRpcError };
+
+export const OVERVIEW_STATS_ATTR = 'data-agt-overview-stats';
+export const HOVER_STATS_ATTR = 'data-agt-hover-stats';
+export const HOVER_SCROLL_ATTR = 'data-agt-hc-scroll';
+export const HOVER_SUPPRESSED_ATTR = 'data-agt-hc-suppressed';
+const OVERVIEW_STATS_SELECTOR = `[${OVERVIEW_STATS_ATTR}="true"]`;
+const HOVER_STATS_SELECTOR = `[${HOVER_STATS_ATTR}="true"]`;
+
+const HOVER_VIEWPORT_MARGIN_PX = 12;
+
+export interface HoverPopupViewportFit {
+  shiftY: number;
+  scrollable: boolean;
+}
+
+/**
+ * Computes a minimal vertical viewport clamp for a native hover popup without assuming any
+ * fixed host alignOffset. Returns shiftY = 0 whenever the popup already fits inside the viewport.
+ */
+export function computeHoverPopupViewportFit(input: {
+  nativeTop: number;
+  height: number;
+  viewportHeight: number;
+  marginPx?: number;
+}): HoverPopupViewportFit {
+  const margin = input.marginPx ?? HOVER_VIEWPORT_MARGIN_PX;
+  const { nativeTop, height, viewportHeight } = input;
+  if (
+    !Number.isFinite(nativeTop) ||
+    !Number.isFinite(height) ||
+    !Number.isFinite(viewportHeight) ||
+    height <= 0 ||
+    viewportHeight <= margin * 2
+  ) {
+    return { shiftY: 0, scrollable: false };
+  }
+
+  const maxAvail = viewportHeight - margin * 2;
+  if (height > maxAvail) {
+    const shift = Math.round(margin - nativeTop);
+    return {
+      shiftY: Math.abs(shift) < 1 ? 0 : shift,
+      scrollable: true,
+    };
+  }
+
+  let shiftY = 0;
+  const nativeBottom = nativeTop + height;
+  if (nativeBottom > viewportHeight - margin) {
+    shiftY = viewportHeight - margin - nativeBottom;
+  }
+  if (nativeTop + shiftY < margin) {
+    shiftY = margin - nativeTop;
+  }
+
+  const rounded = Math.round(shiftY);
+  return {
+    shiftY: Math.abs(rounded) < 1 ? 0 : rounded,
+    scrollable: false,
+  };
+}
+const DISCOVER_INTERVAL_MS = 1_000;
+const TICK_INTERVAL_MS = 1_000;
+
+export interface MountSessionStatsOptions {
+  generation?: number;
+  getSidebarTiming?: (cascadeId: string) => SidebarTiming;
+}
+
+export interface SessionStatsHandle {
+  dispose: () => void;
+  setOverviewEnabled: (enabled: boolean) => void;
+  isOverviewEnabled: () => boolean;
+}
+
+interface LiveElapsedBinding {
+  prefix: string;
+  mode: 'clock' | 'verbose';
+  startMs: number;
+  textNode: Text;
+}
+
+interface OverviewPanelBinding {
+  panelEl: HTMLElement;
+  scrollContainer: HTMLElement;
+  scrollObserver: MutationObserver | null;
+  layoutObserver: MutationObserver | null;
+  sectionEl: HTMLElement;
+  headerBtn: HTMLButtonElement;
+  badgeSlotEl: HTMLSpanElement;
+  bodyEl: HTMLDivElement;
+  onHeaderClick: () => void;
+  onBodyPointerMove: (e: MouseEvent) => void;
+  onBodyMouseLeave: () => void;
+  cascadeId: string | null;
+  collapsed: boolean;
+  lastRenderKey: string;
+  liveElapsed: LiveElapsedBinding[];
+  isSyncingDom: boolean;
+}
+
+interface HoverPopupBinding {
+  popupEl: HTMLElement;
+  sectionEl: HTMLDivElement;
+  cascadeId: string;
+  lastRenderKey: string;
+  liveElapsed: LiveElapsedBinding[];
+  appliedShiftY: number;
+  appliedTranslate: string;
+  fitRafId: number | null;
+  fitTimerId: number | null;
+  resizeObserver: ResizeObserver | null;
+  positionerObserver: MutationObserver | null;
+  onAnimationEnd: () => void;
+  onPointerMove: (e: MouseEvent) => void;
+  onMouseLeave: () => void;
+}
+
+interface UiLabels {
+  cardTitle: string;
+  totalTokens: string;
+  inputShort: string;
+  outputShort: string;
+  cacheHit: string;
+  cacheReadShort: string;
+  cacheWriteShort: string;
+  estCost: string;
+  requestsSuffix: string;
+  recentOnlyShort: string;
+  avgSpeed: string;
+  latestSpeed: string;
+  avgShort: string;
+  peakShort: string;
+  modelTime: string;
+  toolTime: string;
+  ttftLabel: string;
+  thinkShort: string;
+  replyShort: string;
+  outputLabel: string;
+  statusRunning: string;
+  statusWaiting: (n: number) => string;
+  statusBackground: (n: number) => string;
+  statusCompleted: string;
+  statusIdle: string;
+  elapsedPrefix: string;
+  completedDurationPrefix: string;
+  startedAtPrefix: string;
+  stepsCount: (n: number) => string;
+  turnsStepsCount: (turns: number, steps: number) => string;
+  emptyHint: string;
+  loadingHint: string;
+  costEstimateTitle: string;
+  memorySliceHint: string;
+}
+
+const ZH_LABELS: UiLabels = {
+  cardTitle: '会话统计',
+  totalTokens: '总 Token',
+  inputShort: '输入',
+  outputShort: '输出',
+  cacheHit: '缓存命中',
+  cacheReadShort: '缓存',
+  cacheWriteShort: '写入',
+  estCost: '估算费用',
+  requestsSuffix: '次请求',
+  recentOnlyShort: '仅近期',
+  avgSpeed: '平均速度',
+  latestSpeed: '最近速度',
+  avgShort: '平均',
+  peakShort: '峰值',
+  modelTime: '模型用时',
+  toolTime: '工具用时',
+  ttftLabel: '首字延迟',
+  thinkShort: '思考',
+  replyShort: '回答',
+  outputLabel: '输出',
+  statusRunning: '运行中',
+  statusWaiting: (n) => (n > 0 ? `待确认 (${n})` : '待确认'),
+  statusBackground: (n) => (n > 0 ? `后台任务 (${n})` : '后台任务'),
+  statusCompleted: '已完成',
+  statusIdle: '空闲',
+  elapsedPrefix: '已执行 ',
+  completedDurationPrefix: '本次耗时 ',
+  startedAtPrefix: '开始于 ',
+  stepsCount: (n) => `共 ${n} 步`,
+  turnsStepsCount: (turns, steps) => `${turns} 轮 / ${steps} 步`,
+  emptyHint: '暂无模型生成记录',
+  loadingHint: '正在统计会话数据…',
+  costEstimateTitle: '按模型参考单价估算，非官方账单',
+  memorySliceHint: '仅统计当前内存切片（重启后台服务后可读取整场完整记录）',
+};
+
+const EN_LABELS: UiLabels = {
+  cardTitle: 'Session Stats',
+  totalTokens: 'Total Tokens',
+  inputShort: 'In',
+  outputShort: 'Out',
+  cacheHit: 'Cache Hit',
+  cacheReadShort: 'Cached',
+  cacheWriteShort: 'Write',
+  estCost: 'Est. Cost',
+  requestsSuffix: 'reqs',
+  recentOnlyShort: 'recent',
+  avgSpeed: 'Avg Speed',
+  latestSpeed: 'Latest Speed',
+  avgShort: 'Avg',
+  peakShort: 'Peak',
+  modelTime: 'Model',
+  toolTime: 'Tools',
+  ttftLabel: 'TTFT',
+  thinkShort: 'Think',
+  replyShort: 'Reply',
+  outputLabel: 'Output',
+  statusRunning: 'Running',
+  statusWaiting: (n) => (n > 0 ? `Waiting (${n})` : 'Waiting'),
+  statusBackground: (n) => (n > 0 ? `Background (${n})` : 'Background'),
+  statusCompleted: 'Done',
+  statusIdle: 'Idle',
+  elapsedPrefix: 'Elapsed ',
+  completedDurationPrefix: 'Last run ',
+  startedAtPrefix: 'Started ',
+  stepsCount: (n) => `${n} steps`,
+  turnsStepsCount: (turns, steps) => `${turns}t / ${steps} steps`,
+  emptyHint: 'No generation metrics yet',
+  loadingHint: 'Loading session stats…',
+  costEstimateTitle: 'Estimated from reference model rates, not an official bill',
+  memorySliceHint: 'Showing in-memory slice only (restart daemon for full session totals)',
+};
+
+function escHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatLiveText(mode: 'clock' | 'verbose', elapsedMs: number, isZh: boolean): string {
+  if (mode === 'verbose' && isZh) return formatElapsedVerbose(elapsedMs);
+  return formatElapsedClock(elapsedMs);
+}
+
+function findNearestPositionedAncestor(el: HTMLElement, maxDepth = 3): HTMLElement | null {
+  let cur: HTMLElement | null = el.parentElement;
+  for (let depth = 0; cur && depth < maxDepth; depth += 1, cur = cur.parentElement) {
+    if (cur === document.body || cur === document.documentElement) break;
+    const inlinePos = cur.style?.position;
+    if (inlinePos === 'fixed' || inlinePos === 'absolute') return cur;
+    try {
+      const pos = window.getComputedStyle(cur).position;
+      if (pos === 'fixed' || pos === 'absolute') return cur;
+    } catch {
+      break;
+    }
+  }
+  return null;
+}
+
+function removeOverviewInjected(): void {
+  const nodes = document.querySelectorAll(OVERVIEW_STATS_SELECTOR);
+  for (let i = 0; i < nodes.length; i += 1) {
+    nodes[i]?.remove();
+  }
+}
+
+function removeAllInjected(): void {
+  const nodes = document.querySelectorAll(`${OVERVIEW_STATS_SELECTOR}, ${HOVER_STATS_SELECTOR}`);
+  for (let i = 0; i < nodes.length; i += 1) {
+    nodes[i]?.remove();
+  }
+  const scrolledPopups = document.querySelectorAll<HTMLElement>(`[${HOVER_SCROLL_ATTR}="true"]`);
+  for (let i = 0; i < scrolledPopups.length; i += 1) {
+    scrolledPopups[i]?.removeAttribute(HOVER_SCROLL_ATTR);
+  }
+}
+
+function createOverviewSectionDom(title: string): {
+  sectionEl: HTMLElement;
+  headerBtn: HTMLButtonElement;
+  badgeSlotEl: HTMLSpanElement;
+  bodyEl: HTMLDivElement;
+} {
+  const sectionEl = document.createElement('section');
+  sectionEl.className = 'agt-ov-stats';
+  sectionEl.setAttribute(OVERVIEW_STATS_ATTR, 'true');
+  sectionEl.setAttribute(OVERVIEW_SECTION_ATTR, 'stats');
+  sectionEl.setAttribute('data-agt-i18n-ignore', 'true');
+  sectionEl.setAttribute('data-collapsed', 'false');
+  sectionEl.setAttribute('aria-label', title);
+
+  const headerBtn = document.createElement('button');
+  headerBtn.type = 'button';
+  headerBtn.className = 'agt-ov-stats-head';
+  headerBtn.setAttribute('aria-expanded', 'true');
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'agt-ov-stats-title text-sm font-medium select-none';
+  titleEl.textContent = title;
+
+  const chevronNs = 'http://www.w3.org/2000/svg';
+  const chevronEl = document.createElementNS(chevronNs, 'svg');
+  chevronEl.setAttribute('class', 'agt-ov-stats-chevron');
+  chevronEl.setAttribute('width', '16');
+  chevronEl.setAttribute('height', '16');
+  chevronEl.setAttribute('viewBox', '0 -960 960 960');
+  chevronEl.setAttribute('fill', 'currentColor');
+  chevronEl.setAttribute('aria-hidden', 'true');
+  const chevronPath = document.createElementNS(chevronNs, 'path');
+  chevronPath.setAttribute(
+    'd',
+    'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z'
+  );
+  chevronEl.appendChild(chevronPath);
+
+  const badgeSlotEl = document.createElement('span');
+  badgeSlotEl.className = 'agt-ov-stats-badge-slot';
+
+  headerBtn.append(titleEl, chevronEl, badgeSlotEl);
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'agt-ov-stats-body';
+
+  sectionEl.append(headerBtn, bodyEl);
+  return { sectionEl, headerBtn, badgeSlotEl, bodyEl };
+}
+
+function buildStatusBadge(
+  status: LiveConversationStatus,
+  labels: UiLabels,
+  nowMs: number
+): { kind: string; text: string; pulse: boolean; hasLiveClock: boolean } {
+  if (status.kind === 'waiting') {
+    return {
+      kind: 'waiting',
+      text: labels.statusWaiting(status.waitingCount),
+      pulse: true,
+      hasLiveClock: false,
+    };
+  }
+  if (status.kind === 'background') {
+    return {
+      kind: 'background',
+      text: labels.statusBackground(status.backgroundTaskCount),
+      pulse: true,
+      hasLiveClock: false,
+    };
+  }
+  if (status.kind === 'running') {
+    const clock =
+      status.runningStartMs !== null ? ` ${formatElapsedClock(nowMs - status.runningStartMs)}` : '';
+    return {
+      kind: 'running',
+      text: `${labels.statusRunning}${clock}`,
+      pulse: true,
+      hasLiveClock: status.runningStartMs !== null,
+    };
+  }
+  if (status.kind === 'completed') {
+    const clock =
+      status.completedDurationMs !== null ? ` ${formatElapsedClock(status.completedDurationMs)}` : '';
+    return {
+      kind: 'completed',
+      text: `${labels.statusCompleted}${clock}`,
+      pulse: false,
+      hasLiveClock: false,
+    };
+  }
+  return {
+    kind: 'idle',
+    text: labels.statusIdle,
+    pulse: false,
+    hasLiveClock: false,
+  };
+}
+
+export function buildCostTileTooltip(
+  snap: ConversationTelemetrySnapshot,
+  isZh: boolean,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+): string {
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const pricing = resolveModelPricing(snap.modelId, snap.modelLabel);
+  const parts: string[] = [];
+
+  if (pricing) {
+    const baseRates = isZh
+      ? `参考单价（每百万 Token）：输入 ${formatRatePerMCurrency(pricing.inputPerM, currency)} / 输出 ${formatRatePerMCurrency(pricing.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`
+      : `Ref rates (per 1M): In ${formatRatePerMCurrency(pricing.inputPerM, currency)} / Out ${formatRatePerMCurrency(pricing.outputPerM, currency)} / Cache ${formatRatePerMCurrency(pricing.cacheReadPerM, currency)}`;
+    parts.push(baseRates);
+
+    if (pricing.longContext) {
+      const lc = pricing.longContext;
+      const thK = Math.round(lc.thresholdTokens / 1000);
+      const lcRates = isZh
+        ? `输入 ${formatRatePerMCurrency(lc.inputPerM, currency)} / 输出 ${formatRatePerMCurrency(lc.outputPerM, currency)} / 缓存 ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`
+        : `In ${formatRatePerMCurrency(lc.inputPerM, currency)} / Out ${formatRatePerMCurrency(lc.outputPerM, currency)} / Cache ${formatRatePerMCurrency(lc.cacheReadPerM, currency)}`;
+      if (snap.longContextRequests > 0) {
+        parts.push(
+          isZh
+            ? `>${thK}K 阶梯价（${lcRates}）命中 ${snap.longContextRequests}/${snap.requestCount} 次`
+            : `>${thK}K tier (${lcRates}) hit ${snap.longContextRequests}/${snap.requestCount} reqs`
+        );
+      } else {
+        parts.push(
+          isZh
+            ? `单次输入 >${thK}K 自动按阶梯价（${lcRates}）计算`
+            : `>${thK}K tier (${lcRates}) applies above ${thK}K input`
+        );
+      }
+    }
+  }
+
+  if (currency.code === 'cny') {
+    const rateText = formatExchangeRate(currency.cnyRate);
+    parts.push(isZh ? `按 1 USD = ${rateText} CNY 换算` : `Converted at 1 USD = ${rateText} CNY`);
+  }
+
+  if (snap.source === 'memory') {
+    parts.push(labels.memorySliceHint);
+  }
+  parts.push(labels.costEstimateTitle);
+  return parts.join(isZh ? '；' : '; ');
+}
+
+function buildGridHtml(
+  snap: ConversationTelemetrySnapshot,
+  labels: UiLabels,
+  compact: boolean,
+  isZh: boolean,
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+): string {
+  const totalTok = formatTelemetryTokens(snap.totalTokens);
+  const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)} · ${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
+
+  const cacheVal = snap.cacheHitRate !== null ? formatCacheHitPct(snap.cacheHitRate * 100) : '--';
+  const cacheLevel = snap.cacheWarn
+    ? 'warn'
+    : snap.cacheHitRate !== null && snap.cacheHitRate >= 0.7
+      ? 'ok'
+      : 'neutral';
+  const cacheSubParts = [`${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`];
+  if (snap.cacheWriteTokens > 0) {
+    cacheSubParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+  }
+  const cacheSub = cacheSubParts.join(' · ');
+
+  const rawCost = formatCostUsd(snap.estimatedCostUsd, currency);
+  const costVal = rawCost !== '--' && snap.costEstimated ? `≈ ${rawCost}` : rawCost;
+  const reqBase = `${snap.requestCount} ${labels.requestsSuffix}`;
+  const costSub =
+    snap.source === 'memory' ? `${reqBase} · ${labels.recentOnlyShort}` : reqBase;
+
+  const hasLatestPeak =
+    snap.latestTps !== null &&
+    snap.latestTps !== undefined &&
+    snap.peakTps !== null &&
+    snap.peakTps !== undefined;
+  const primarySpeed = hasLatestPeak ? snap.latestTps! : snap.avgTps;
+  const speedLbl = hasLatestPeak ? labels.latestSpeed : labels.avgSpeed;
+  const speedVal = primarySpeed !== null ? `${formatTps(primarySpeed)} tok/s` : '--';
+  const speedLevel = primarySpeed !== null && primarySpeed >= 80 ? 'ok' : 'neutral';
+  let speedSub: string;
+  if (hasLatestPeak && snap.avgTps !== null) {
+    speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)} · ${labels.peakShort} ${formatTps(snap.peakTps!)}`;
+  } else if (snap.peakTps !== null && snap.peakTps !== undefined) {
+    speedSub = `${labels.peakShort} ${formatTps(snap.peakTps)} tok/s`;
+  } else {
+    speedSub = snap.avgTtftSec !== null ? `TTFT ${formatDurationSec(snap.avgTtftSec)}` : 'TTFT --';
+  }
+  const speedTipParts: string[] = [];
+  if (snap.latestTps !== null && snap.latestTps !== undefined) {
+    speedTipParts.push(`${labels.latestSpeed} ${snap.latestTps.toFixed(1)} tok/s`);
+  }
+  if (snap.avgTps !== null) {
+    speedTipParts.push(`${labels.avgSpeed} ${snap.avgTps.toFixed(1)} tok/s`);
+  }
+  if (snap.peakTps !== null && snap.peakTps !== undefined) {
+    speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
+  }
+  if (snap.avgTtftSec !== null) {
+    speedTipParts.push(`TTFT ${formatDurationSec(snap.avgTtftSec)}`);
+  }
+  const speedTitleAttr =
+    speedTipParts.length > 0 ? ` title="${escHtml(speedTipParts.join(' · '))}"` : '';
+
+  const gridClass = compact ? 'agt-stats-grid agt-stats-grid-compact' : 'agt-stats-grid';
+  const costTitleAttr =
+    rawCost !== '--' ? ` title="${escHtml(buildCostTileTooltip(snap, isZh, currency))}"` : '';
+
+  return (
+    `<div class="${gridClass}">` +
+    `<div class="agt-stats-tile">` +
+    `<div class="agt-stats-tile-lbl">${escHtml(labels.totalTokens)}</div>` +
+    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:tokens" data-agt-roll-val="${snap.totalTokens}">${escHtml(totalTok)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-tokens" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-tile">` +
+    `<div class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</div>` +
+    `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${snap.cacheHitRate !== null ? snap.cacheHitRate : ''}">${escHtml(cacheVal)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cache" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-tile"${costTitleAttr}>` +
+    `<div class="agt-stats-tile-lbl">${escHtml(labels.estCost)}</div>` +
+    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:cost" data-agt-roll-val="${snap.estimatedCostUsd !== null ? snap.estimatedCostUsd : ''}">${escHtml(costVal)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cost" data-agt-roll-val="${snap.requestCount}" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-tile"${speedTitleAttr}>` +
+    `<div class="agt-stats-tile-lbl">${escHtml(speedLbl)}</div>` +
+    `<div class="agt-stats-tile-val" data-level="${speedLevel}" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-speed" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
+    `</div>` +
+    `</div>`
+  );
+}
+
+/**
+ * Renders the 3-column model time / tool time / TTFT breakdown strip for Overview.
+ */
+export function buildDurationStripHtml(
+  snap: ConversationTelemetrySnapshot,
+  isZh: boolean
+): string {
+  const modelSec = snap.modelTimeSec ?? 0;
+  const toolSec = snap.toolTimeSec ?? 0;
+  const ttftSec = snap.avgTtftSec;
+  if (modelSec <= 0 && toolSec <= 0 && ttftSec === null) return '';
+
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const modelText = formatCompactDurationSec(modelSec, isZh);
+  const toolText = formatCompactDurationSec(toolSec, isZh);
+  const ttftText = formatCompactDurationSec(ttftSec, isZh);
+
+  return (
+    `<div class="agt-stats-durations">` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.modelTime)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-model" data-agt-roll-val="${modelSec}">${escHtml(modelText)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.toolTime)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-tool" data-agt-roll-val="${toolSec}">${escHtml(toolText)}</div>` +
+    `</div>` +
+    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-lbl">${escHtml(labels.ttftLabel)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-ttft" data-agt-roll-val="${ttftSec !== null ? ttftSec : ''}">${escHtml(ttftText)}</div>` +
+    `</div>` +
+    `</div>`
+  );
+}
+
+function buildOutputBreakdownText(snap: ConversationTelemetrySnapshot, labels: UiLabels): string {
+  if (snap.thinkingOutputTokens > 0) {
+    return `${labels.thinkShort} ${formatTelemetryTokens(snap.thinkingOutputTokens)} · ${labels.replyShort} ${formatTelemetryTokens(snap.responseOutputTokens)}`;
+  }
+  if (snap.outputTokens > 0) {
+    return `${labels.outputLabel} ${formatTelemetryTokens(snap.outputTokens)}`;
+  }
+  return '';
+}
+
+export function buildStatsMetaHtml(input: {
+  snap: ConversationTelemetrySnapshot;
+  live: LiveConversationStatus;
+  nowMs: number;
+  isZh: boolean;
+  mode: 'overview' | 'hover';
+}): string {
+  const { snap, live, nowMs, isZh, mode } = input;
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const startMs =
+    live.runningStartMs ??
+    snap.lastUserInputMs ??
+    live.lastUserInputMs ??
+    snap.startedAtMs ??
+    live.createdAtMs;
+  const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
+  const outputSplit = buildOutputBreakdownText(snap, labels);
+  const modelDisplay = snap.modelLabel || snap.modelId || '';
+  const outputSplitSpan = outputSplit
+    ? `<span class="agt-stats-meta-muted" data-agt-roll-key="stats:meta-output" title="${escHtml(outputSplit)}">${escHtml(outputSplit)}</span>`
+    : '';
+
+  const totalSteps = Math.max(live.stepCount || 0, snap.stepCount || 0);
+  const totalTurns = snap.turnCount ?? 0;
+  const stepsLabelText =
+    totalSteps > 0
+      ? totalTurns > 0
+        ? labels.turnsStepsCount(totalTurns, totalSteps)
+        : labels.stepsCount(totalSteps)
+      : '';
+  const stepsSpan = stepsLabelText
+    ? `<span class="agt-stats-meta-muted" data-agt-roll-key="stats:meta-steps" data-agt-roll-val="${totalSteps}">${escHtml(stepsLabelText)}</span>`
+    : '';
+
+  let row1RightHtml = '';
+  let row2RightHtml = '';
+
+  if (mode === 'overview') {
+    if (live.isRunning && live.runningStartMs !== null) {
+      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
+      row1RightHtml =
+        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
+        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
+      if (live.waitingCount > 0) {
+        row2RightHtml = `<span class="agt-stats-meta-warn">${escHtml(labels.statusWaiting(live.waitingCount))}</span>`;
+      } else if (live.backgroundTaskCount > 0) {
+        row2RightHtml = `<span class="agt-stats-meta-accent">${escHtml(labels.statusBackground(live.backgroundTaskCount))}</span>`;
+      } else {
+        row2RightHtml = outputSplitSpan || stepsSpan;
+      }
+    } else if (live.completedDurationMs !== null) {
+      row1RightHtml = `<span class="agt-stats-meta-strong">${escHtml(`${labels.completedDurationPrefix}${formatLiveText('verbose', live.completedDurationMs, isZh)}`)}</span>`;
+      row2RightHtml = outputSplitSpan;
+    } else {
+      row1RightHtml = outputSplitSpan || stepsSpan;
+      row2RightHtml = outputSplit ? stepsSpan : '';
+    }
+  } else {
+    if (live.isRunning && live.runningStartMs !== null) {
+      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
+      row1RightHtml =
+        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
+        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
+      row2RightHtml = outputSplitSpan;
+    } else {
+      row1RightHtml = outputSplitSpan;
+      row2RightHtml = stepsSpan;
+    }
+  }
+
+  const row1Html =
+    startClock || row1RightHtml
+      ? `<div class="agt-stats-meta-row">` +
+        `<div class="agt-stats-meta-left">${escHtml(startClock)}</div>` +
+        `<div class="agt-stats-meta-right">${row1RightHtml}</div>` +
+        `</div>`
+      : '';
+  const modelTitleAttr = modelDisplay ? ` title="${escHtml(modelDisplay)}"` : '';
+  const row2Html =
+    modelDisplay || row2RightHtml
+      ? `<div class="agt-stats-meta-row">` +
+        `<div class="agt-stats-meta-left agt-stats-model"${modelTitleAttr}>${escHtml(modelDisplay)}</div>` +
+        `<div class="agt-stats-meta-right">${row2RightHtml}</div>` +
+        `</div>`
+      : '';
+
+  return row1Html || row2Html ? `<div class="agt-stats-meta">${row1Html}${row2Html}</div>` : '';
+}
+
+function bindLiveElapsedNodes(
+  container: HTMLElement,
+  runningStartMs: number | null,
+  isZh: boolean
+): LiveElapsedBinding[] {
+  if (runningStartMs === null) return [];
+  const out: LiveElapsedBinding[] = [];
+  const targets = container.querySelectorAll<HTMLElement>('[data-agt-live-elapsed]');
+  for (let i = 0; i < targets.length; i += 1) {
+    const el = targets[i];
+    if (!el) continue;
+    const mode = el.getAttribute('data-agt-live-elapsed') === 'verbose' ? 'verbose' : 'clock';
+    const prefix = el.getAttribute('data-agt-live-prefix') ?? '';
+    const textNode =
+      el.firstChild && el.firstChild.nodeType === 3
+        ? (el.firstChild as Text)
+        : el.appendChild(document.createTextNode(''));
+    const nextText = `${prefix}${formatLiveText(mode, Date.now() - runningStartMs, isZh)}`;
+    if (textNode.nodeValue !== nextText) {
+      textNode.nodeValue = nextText;
+    }
+    out.push({ prefix, mode, startMs: runningStartMs, textNode });
+  }
+  return out;
+}
+
+/**
+ * Mounts both the right-side Overview bottom telemetry section and the
+ * left-side native Hover Card telemetry enhancement.
+ */
+export function mountSessionStats(
+  config: ThemeConfig,
+  opts: MountSessionStatsOptions = {}
+): SessionStatsHandle {
+  let overviewEnabled = config.sidebar.overviewStats;
+  const enableHover = config.sidebar.hoverStats;
+
+  const isZh = config.i18n.enabled;
+  const labels = isZh ? ZH_LABELS : EN_LABELS;
+
+  let disposed = false;
+  let visibilityBound = false;
+  let store: HostReduxStore | null = null;
+  let unsubscribeStore: (() => void) | null = null;
+  let discoverTimer: number | null = null;
+  let tickTimer: number | null = null;
+  let syncRafId: number | null = null;
+  let unsubBodyDom: (() => void) | null = null;
+  let unsubTelemetry: (() => void) | null = null;
+  let lastHoveredSidebarCid: string | null = null;
+
+  let lastTrajectoryRef: unknown = undefined;
+  let lastSidePanelRef: unknown = undefined;
+  let lastConversationRef: unknown = undefined;
+  let lastLayoutRef: unknown = undefined;
+
+  const overviewPanels = new Map<HTMLElement, OverviewPanelBinding>();
+  const hoverPopups = new Map<HTMLElement, HoverPopupBinding>();
+
+  const isStale = (): boolean =>
+    disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
+
+  const stopDiscoverTimer = () => {
+    if (discoverTimer !== null) {
+      window.clearInterval(discoverTimer);
+      discoverTimer = null;
+    }
+  };
+
+  const stopTickTimer = () => {
+    if (tickTimer !== null) {
+      window.clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  };
+
+  const cancelSyncRaf = () => {
+    if (syncRafId !== null) {
+      window.cancelAnimationFrame(syncRafId);
+      syncRafId = null;
+    }
+  };
+
+  const getStoreState = (): Record<string, unknown> | null => {
+    if (!store) return null;
+    try {
+      const st = store.getState();
+      return st && typeof st === 'object' ? st : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getLiveStatus = (cascadeId: string): LiveConversationStatus => {
+    const timing = opts.getSidebarTiming?.(cascadeId);
+    return extractLiveConversationStatus(getStoreState(), cascadeId, timing);
+  };
+
+  const requestTelemetry = (cascadeId: string, live: LiveConversationStatus): void => {
+    if (isStale() || !cascadeId || document.hidden) return;
+    sharedTelemetryStore.request(cascadeId, live);
+  };
+
+  const needsTelemetryRetry = (cascadeId: string): boolean => {
+    if (!cascadeId) return false;
+    return sharedTelemetryStore.needsRetry(cascadeId, getLiveStatus(cascadeId));
+  };
+
+  const hasActiveLiveTickers = (): boolean => {
+    for (const binding of overviewPanels.values()) {
+      if (!binding.sectionEl.isConnected) continue;
+      if (binding.liveElapsed.length > 0) return true;
+      if (binding.cascadeId && needsTelemetryRetry(binding.cascadeId)) return true;
+    }
+    for (const binding of hoverPopups.values()) {
+      if (!binding.popupEl.isConnected) continue;
+      if (binding.liveElapsed.length > 0) return true;
+      if (needsTelemetryRetry(binding.cascadeId)) return true;
+    }
+    return false;
+  };
+
+  const syncTickLifecycle = () => {
+    if (isStale() || document.hidden || !hasActiveLiveTickers()) {
+      stopTickTimer();
+      return;
+    }
+    if (tickTimer === null) {
+      tickTimer = window.setInterval(() => {
+        if (isStale()) {
+          dispose();
+          return;
+        }
+        if (document.hidden || !hasActiveLiveTickers()) {
+          stopTickTimer();
+          return;
+        }
+        const nowMs = Date.now();
+        for (const binding of overviewPanels.values()) {
+          if (!binding.sectionEl.isConnected) continue;
+          for (const item of binding.liveElapsed) {
+            const nextText = `${item.prefix}${formatLiveText(item.mode, nowMs - item.startMs, isZh)}`;
+            if (item.textNode.nodeValue !== nextText) {
+              item.textNode.nodeValue = nextText;
+            }
+          }
+          if (binding.cascadeId && needsTelemetryRetry(binding.cascadeId)) {
+            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
+          }
+        }
+        for (const binding of hoverPopups.values()) {
+          if (!binding.popupEl.isConnected) {
+            teardownHoverPopupBinding(binding, false);
+            hoverPopups.delete(binding.popupEl);
+            continue;
+          }
+          for (const item of binding.liveElapsed) {
+            const nextText = `${item.prefix}${formatLiveText(item.mode, nowMs - item.startMs, isZh)}`;
+            if (item.textNode.nodeValue !== nextText) {
+              item.textNode.nodeValue = nextText;
+            }
+          }
+          if (needsTelemetryRetry(binding.cascadeId)) {
+            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
+          }
+        }
+      }, TICK_INTERVAL_MS);
+    }
+  };
+
+  const renderOverviewSection = (binding: OverviewPanelBinding) => {
+    const { sectionEl, headerBtn, badgeSlotEl, bodyEl } = binding;
+    const cid = binding.cascadeId;
+    if (!sectionEl.isConnected || !cid) return;
+
+    const live = getLiveStatus(cid);
+    requestTelemetry(cid, live);
+
+    const entry = sharedTelemetryStore.getEntry(cid);
+    const snap = entry?.snapshot ?? null;
+    const loading = !snap && Boolean(entry?.inFlight);
+    const nowMs = Date.now();
+
+    const renderKey = [
+      cid,
+      binding.collapsed ? 1 : 0,
+      snap?.source ?? '',
+      snap?.updatedAtMs ?? 0,
+      snap?.requestCount ?? -1,
+      snap?.turnCount ?? 0,
+      snap?.stepCount ?? 0,
+      snap?.longContextRequests ?? 0,
+      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
+      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+      snap?.modelTimeSec ?? 0,
+      snap?.toolTimeSec ?? 0,
+      snap?.speedHistory?.length ?? 0,
+      loading ? 1 : 0,
+      live.kind,
+      live.waitingCount,
+      live.backgroundTaskCount,
+      live.runningStartMs ?? 0,
+      live.completedDurationMs ?? 0,
+      live.stepCount,
+    ].join('|');
+
+    if (renderKey === binding.lastRenderKey) {
+      syncTickLifecycle();
+      return;
+    }
+    binding.lastRenderKey = renderKey;
+
+    const collapsedStr = binding.collapsed ? 'true' : 'false';
+    if (sectionEl.getAttribute('data-collapsed') !== collapsedStr) {
+      sectionEl.setAttribute('data-collapsed', collapsedStr);
+    }
+    const expandedStr = binding.collapsed ? 'false' : 'true';
+    if (headerBtn.getAttribute('aria-expanded') !== expandedStr) {
+      headerBtn.setAttribute('aria-expanded', expandedStr);
+    }
+    if (bodyEl.hidden !== binding.collapsed) {
+      bodyEl.hidden = binding.collapsed;
+    }
+
+    const badge = buildStatusBadge(live, labels, nowMs);
+    const badgeTextHtml = badge.hasLiveClock
+      ? `<span data-agt-live-elapsed="clock" data-agt-live-prefix="${escHtml(`${labels.statusRunning} `)}">${escHtml(badge.text)}</span>`
+      : escHtml(badge.text);
+
+    badgeSlotEl.innerHTML =
+      `<span class="agt-stats-badge" data-kind="${badge.kind}">` +
+      (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
+      badgeTextHtml +
+      `</span>`;
+
+    if (!binding.collapsed) {
+      if (snap && snap.requestCount > 0) {
+        const nextTitle = snap.source === 'memory' ? labels.memorySliceHint : '';
+        if (bodyEl.title !== nextTitle) {
+          bodyEl.title = nextTitle;
+        }
+        const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+          rollKeyPrefix: 'stats:spark',
+        });
+        const durationHtml = buildDurationStripHtml(snap, isZh);
+        const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
+        bodyEl.innerHTML =
+          buildGridHtml(snap, labels, false, isZh, config.currency) + sparkHtml + durationHtml + metaHtml;
+        applyDigitRoll(bodyEl, { scopeKey: cid });
+      } else {
+        if (bodyEl.title !== '') {
+          bodyEl.title = '';
+        }
+        bodyEl.innerHTML =
+          `<div class="agt-ov-stats-empty">` +
+          escHtml(loading ? labels.loadingHint : labels.emptyHint) +
+          `</div>`;
+      }
+    }
+
+    binding.liveElapsed = bindLiveElapsedNodes(
+      sectionEl,
+      live.isRunning ? live.runningStartMs : null,
+      isZh
+    );
+    syncTickLifecycle();
+  };
+
+  const renderHoverSection = (binding: HoverPopupBinding) => {
+    const { popupEl, sectionEl, cascadeId } = binding;
+    if (!popupEl.isConnected || !sectionEl.isConnected) return;
+
+    const live = getLiveStatus(cascadeId);
+    requestTelemetry(cascadeId, live);
+
+    const entry = sharedTelemetryStore.getEntry(cascadeId);
+    const snap = entry?.snapshot ?? null;
+    const loading = !snap && Boolean(entry?.inFlight);
+    const nowMs = Date.now();
+
+    const renderKey = [
+      cascadeId,
+      snap?.source ?? '',
+      snap?.updatedAtMs ?? 0,
+      snap?.requestCount ?? -1,
+      snap?.turnCount ?? 0,
+      snap?.stepCount ?? 0,
+      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
+      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+      snap?.longContextRequests ?? 0,
+      snap?.speedHistory?.length ?? 0,
+      snap?.speedHistory?.[snap.speedHistory.length - 1]?.seq ?? 0,
+      loading ? 1 : 0,
+      live.kind,
+      live.waitingCount,
+      live.backgroundTaskCount,
+      live.runningStartMs ?? 0,
+      live.completedDurationMs ?? 0,
+      live.stepCount,
+      snap?.lastUserMessage ?? '',
+    ].join('|');
+
+    if (renderKey === binding.lastRenderKey) {
+      syncTickLifecycle();
+      return;
+    }
+    binding.lastRenderKey = renderKey;
+
+    const hasNonIdleStatus = live.kind !== 'idle';
+    if (!snap && !loading && !hasNonIdleStatus) {
+      sectionEl.setAttribute('data-agt-empty', 'true');
+      sectionEl.innerHTML = '';
+      binding.liveElapsed = [];
+      resetHoverPopupViewportFit(binding);
+      syncTickLifecycle();
+      return;
+    }
+    sectionEl.removeAttribute('data-agt-empty');
+
+    const parts: string[] = [];
+
+    if (hasNonIdleStatus) {
+      const badge = buildStatusBadge(live, labels, nowMs);
+      const startMs = live.runningStartMs ?? live.lastUserInputMs ?? snap?.startedAtMs ?? null;
+      const rightInfo =
+        live.isRunning && live.runningStartMs !== null
+          ? `<span class="agt-hc-status-time" data-agt-live-elapsed="clock" data-agt-live-prefix="">${escHtml(formatElapsedClock(nowMs - live.runningStartMs))}</span>`
+          : live.completedDurationMs !== null
+            ? `<span class="agt-hc-status-time">${escHtml(formatElapsedClock(live.completedDurationMs))}</span>`
+            : startMs
+              ? `<span class="agt-hc-status-time">${escHtml(formatClockHms(startMs))}</span>`
+              : '';
+      const statusLabel =
+        live.kind === 'running'
+          ? labels.statusRunning
+          : badge.text;
+
+      parts.push(
+        `<div class="agt-hc-status" data-kind="${badge.kind}">` +
+          `<span class="agt-hc-status-left">` +
+          (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
+          `<span>${escHtml(statusLabel)}</span>` +
+          `</span>` +
+          rightInfo +
+          `</div>`
+      );
+    }
+
+    if (snap && snap.requestCount > 0) {
+      parts.push(buildGridHtml(snap, labels, true, isZh, config.currency));
+
+      const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+        compact: true,
+        rollKeyPrefix: 'stats:spark',
+      });
+      if (sparkHtml) {
+        parts.push(sparkHtml);
+      }
+
+      const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'hover' });
+      if (metaHtml) {
+        parts.push(metaHtml);
+      }
+
+      if (snap.lastUserMessage) {
+        parts.push(
+          `<div class="agt-hc-quote" title="${escHtml(snap.lastUserMessage)}">${escHtml(snap.lastUserMessage)}</div>`
+        );
+      }
+    } else if (loading) {
+      parts.push(`<div class="agt-hc-loading">${escHtml(labels.loadingHint)}</div>`);
+    }
+
+    sectionEl.innerHTML = parts.join('');
+    applyDigitRoll(sectionEl, { scopeKey: cascadeId });
+    binding.liveElapsed = bindLiveElapsedNodes(
+      sectionEl,
+      live.isRunning ? live.runningStartMs : null,
+      isZh
+    );
+    scheduleHoverPopupViewportFit(binding);
+    syncTickLifecycle();
+  };
+
+  const scheduleRenderForCascade = (cascadeId: string) => {
+    if (isStale()) return;
+    const targetCid = cascadeId.trim().toLowerCase();
+    for (const binding of overviewPanels.values()) {
+      if (
+        binding.cascadeId &&
+        binding.cascadeId.trim().toLowerCase() === targetCid &&
+        binding.sectionEl.isConnected
+      ) {
+        renderOverviewSection(binding);
+      }
+    }
+    for (const binding of hoverPopups.values()) {
+      if (binding.cascadeId.trim().toLowerCase() === targetCid && binding.popupEl.isConnected) {
+        renderHoverSection(binding);
+      }
+    }
+  };
+
+  const syncOverviewLayoutAttr = (binding: OverviewPanelBinding) => {
+    const layout = binding.panelEl.getAttribute('data-layout') === 'cards' ? 'cards' : 'single';
+    if (binding.sectionEl.getAttribute('data-layout') !== layout) {
+      binding.sectionEl.setAttribute('data-layout', layout);
+    }
+  };
+
+  const attachSectionToContainer = (binding: OverviewPanelBinding) => {
+    syncOverviewLayoutAttr(binding);
+    binding.isSyncingDom = true;
+    try {
+      placeOverviewSection(binding.scrollContainer, binding.sectionEl, 'stats');
+    } finally {
+      binding.scrollObserver?.takeRecords();
+      binding.isSyncingDom = false;
+    }
+  };
+
+  const detachOverviewSectionDom = (binding: OverviewPanelBinding) => {
+    if (!binding.sectionEl.parentElement) return;
+    binding.isSyncingDom = true;
+    try {
+      binding.sectionEl.remove();
+    } finally {
+      binding.scrollObserver?.takeRecords();
+      binding.isSyncingDom = false;
+    }
+  };
+
+  const teardownOverviewPanelBinding = (binding: OverviewPanelBinding) => {
+    binding.scrollObserver?.disconnect();
+    binding.scrollObserver = null;
+    binding.layoutObserver?.disconnect();
+    binding.layoutObserver = null;
+    binding.headerBtn.removeEventListener('click', binding.onHeaderClick);
+    binding.bodyEl.removeEventListener('mousemove', binding.onBodyPointerMove);
+    binding.bodyEl.removeEventListener('click', binding.onBodyPointerMove);
+    binding.bodyEl.removeEventListener('mouseleave', binding.onBodyMouseLeave);
+    detachOverviewSectionDom(binding);
+    binding.cascadeId = null;
+    binding.lastRenderKey = '';
+    binding.liveElapsed = [];
+  };
+
+  const bindScrollObserver = (binding: OverviewPanelBinding) => {
+    binding.scrollObserver?.disconnect();
+    binding.scrollObserver = null;
+    if (typeof MutationObserver !== 'function') return;
+    const obs = new MutationObserver(() => {
+      if (isStale() || !overviewEnabled || binding.isSyncingDom) return;
+      if (!binding.panelEl.isConnected || !binding.scrollContainer.isConnected) {
+        scheduleFullSync();
+        return;
+      }
+      if (binding.cascadeId && binding.scrollContainer.lastElementChild !== binding.sectionEl) {
+        attachSectionToContainer(binding);
+      }
+    });
+    obs.observe(binding.scrollContainer, { childList: true });
+    binding.scrollObserver = obs;
+  };
+
+  const syncOverviewPanel = (binding: OverviewPanelBinding) => {
+    if (isStale() || !overviewEnabled || !binding.panelEl.isConnected) {
+      teardownOverviewPanelBinding(binding);
+      overviewPanels.delete(binding.panelEl);
+      syncTickLifecycle();
+      return;
+    }
+
+    const nextContainer = findOverviewScrollContainer(binding.panelEl);
+    if (nextContainer !== binding.scrollContainer) {
+      binding.scrollContainer = nextContainer;
+      bindScrollObserver(binding);
+    }
+
+    const cid =
+      getOverviewConversationId(binding.panelEl) ??
+      findCascadeIdFromElement(binding.panelEl) ??
+      getActiveConversationId();
+    if (!cid) {
+      binding.cascadeId = null;
+      binding.lastRenderKey = '';
+      binding.liveElapsed = [];
+      detachOverviewSectionDom(binding);
+      syncTickLifecycle();
+      return;
+    }
+
+    binding.cascadeId = cid;
+    attachSectionToContainer(binding);
+    renderOverviewSection(binding);
+  };
+
+  const scanOverviewPanels = () => {
+    if (!overviewEnabled || isStale()) return;
+    const found = document.querySelectorAll<HTMLElement>(SELECTORS.overviewPanel);
+    const activeSet = new Set<HTMLElement>();
+
+    for (let i = 0; i < found.length; i += 1) {
+      const panelEl = found[i];
+      if (!panelEl) continue;
+      activeSet.add(panelEl);
+      let binding = overviewPanels.get(panelEl);
+      if (!binding) {
+        const scrollContainer = findOverviewScrollContainer(panelEl);
+        const dom = createOverviewSectionDom(labels.cardTitle);
+        const onBodyPointerMove = (e: MouseEvent) => handleSparklinePointer(e);
+        const onBodyMouseLeave = () => resetSparklinePointer(dom.bodyEl);
+        const nextBinding: OverviewPanelBinding = {
+          panelEl,
+          scrollContainer,
+          scrollObserver: null,
+          layoutObserver: null,
+          sectionEl: dom.sectionEl,
+          headerBtn: dom.headerBtn,
+          badgeSlotEl: dom.badgeSlotEl,
+          bodyEl: dom.bodyEl,
+          onHeaderClick: () => {
+            nextBinding.collapsed = !nextBinding.collapsed;
+            renderOverviewSection(nextBinding);
+          },
+          onBodyPointerMove,
+          onBodyMouseLeave,
+          cascadeId: null,
+          collapsed: false,
+          lastRenderKey: '',
+          liveElapsed: [],
+          isSyncingDom: false,
+        };
+        dom.headerBtn.addEventListener('click', nextBinding.onHeaderClick);
+        dom.bodyEl.addEventListener('mousemove', nextBinding.onBodyPointerMove);
+        dom.bodyEl.addEventListener('click', nextBinding.onBodyPointerMove);
+        dom.bodyEl.addEventListener('mouseleave', nextBinding.onBodyMouseLeave);
+        bindScrollObserver(nextBinding);
+        if (typeof MutationObserver === 'function') {
+          const layoutObs = new MutationObserver(() => {
+            if (isStale() || !overviewEnabled) return;
+            syncOverviewLayoutAttr(nextBinding);
+          });
+          layoutObs.observe(panelEl, { attributes: true, attributeFilter: ['data-layout'] });
+          nextBinding.layoutObserver = layoutObs;
+        }
+        binding = nextBinding;
+        overviewPanels.set(panelEl, binding);
+      }
+      syncOverviewPanel(binding);
+    }
+
+    let removed = false;
+    for (const [panelEl, binding] of overviewPanels) {
+      if (!activeSet.has(panelEl) || !panelEl.isConnected) {
+        teardownOverviewPanelBinding(binding);
+        overviewPanels.delete(panelEl);
+        removed = true;
+      }
+    }
+    if (removed) syncTickLifecycle();
+  };
+
+  const cancelScheduledHoverFit = (binding: HoverPopupBinding) => {
+    if (binding.fitRafId !== null) {
+      window.cancelAnimationFrame(binding.fitRafId);
+      binding.fitRafId = null;
+    }
+    if (binding.fitTimerId !== null) {
+      window.clearTimeout(binding.fitTimerId);
+      binding.fitTimerId = null;
+    }
+  };
+
+  const resetHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    const { popupEl } = binding;
+    cancelScheduledHoverFit(binding);
+    try {
+      // Only clear inline translate if it still matches what we wrote (never clobber host styles).
+      if (binding.appliedTranslate && popupEl.style.translate === binding.appliedTranslate) {
+        popupEl.style.translate = '';
+      }
+      if (popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+        popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+      }
+    } catch {
+      // Ignore detached or restricted style errors.
+    }
+    binding.appliedShiftY = 0;
+    binding.appliedTranslate = '';
+  };
+
+  const syncHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    if (isStale()) return;
+    const { popupEl, sectionEl } = binding;
+    if (!popupEl.isConnected || !sectionEl.isConnected) return;
+    if (sectionEl.getAttribute('data-agt-empty') === 'true') {
+      resetHoverPopupViewportFit(binding);
+      return;
+    }
+
+    const viewportHeight = window.innerHeight;
+    if (!Number.isFinite(viewportHeight) || viewportHeight <= HOVER_VIEWPORT_MARGIN_PX * 2) return;
+
+    const currentTranslate = popupEl.style.translate || '';
+    // Back off immediately if a future host update owns inline `style.translate` on the popup.
+    if (currentTranslate !== '' && currentTranslate !== binding.appliedTranslate) {
+      binding.appliedShiftY = 0;
+      binding.appliedTranslate = '';
+      return;
+    }
+
+    const activeShiftY = currentTranslate === binding.appliedTranslate ? binding.appliedShiftY : 0;
+    const rect = popupEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const layoutHeight = popupEl.offsetHeight > 0 ? popupEl.offsetHeight : rect.height;
+    const nativeTop = rect.top - activeShiftY;
+    const fit = computeHoverPopupViewportFit({
+      nativeTop,
+      height: layoutHeight,
+      viewportHeight,
+      marginPx: HOVER_VIEWPORT_MARGIN_PX,
+    });
+
+    if (fit.shiftY === 0) {
+      if (currentTranslate !== '') {
+        popupEl.style.translate = '';
+      }
+      binding.appliedShiftY = 0;
+      binding.appliedTranslate = '';
+    } else if (fit.shiftY !== activeShiftY || currentTranslate === '') {
+      popupEl.style.translate = `0px ${fit.shiftY}px`;
+      binding.appliedShiftY = fit.shiftY;
+      binding.appliedTranslate = popupEl.style.translate;
+    }
+
+    if (fit.scrollable) {
+      if (!popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+        popupEl.setAttribute(HOVER_SCROLL_ATTR, 'true');
+      }
+    } else if (popupEl.hasAttribute(HOVER_SCROLL_ATTR)) {
+      popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+    }
+  };
+
+  const scheduleHoverPopupViewportFit = (binding: HoverPopupBinding) => {
+    if (isStale() || !binding.popupEl.isConnected) return;
+    if (binding.fitRafId !== null || binding.fitTimerId !== null) return;
+    // Defer measurement until right after the current frame finishes layout/paint so we never force
+    // synchronous style+layout on a dirty frame (ResizeObserver already handles size changes pre-paint).
+    binding.fitRafId = window.requestAnimationFrame(() => {
+      binding.fitRafId = null;
+      if (isStale() || !binding.popupEl.isConnected) return;
+      binding.fitTimerId = window.setTimeout(() => {
+        binding.fitTimerId = null;
+        if (isStale()) return;
+        syncHoverPopupViewportFit(binding);
+      }, 0);
+    });
+  };
+
+  const teardownHoverPopupBinding = (binding: HoverPopupBinding, removeSection: boolean) => {
+    resetHoverPopupViewportFit(binding);
+    binding.popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+    binding.resizeObserver?.disconnect();
+    binding.resizeObserver = null;
+    binding.positionerObserver?.disconnect();
+    binding.positionerObserver = null;
+    binding.popupEl.removeEventListener('animationend', binding.onAnimationEnd);
+    binding.sectionEl.removeEventListener('mousemove', binding.onPointerMove);
+    binding.sectionEl.removeEventListener('click', binding.onPointerMove);
+    binding.sectionEl.removeEventListener('mouseleave', binding.onMouseLeave);
+    if (removeSection) {
+      binding.sectionEl.remove();
+    }
+  };
+
+  const attachHoverPopup = (popupEl: HTMLElement) => {
+    if (!enableHover || isStale() || !popupEl.isConnected) return;
+    const cid = findSidebarHoverCardCascadeId(popupEl);
+    if (!cid) {
+      const existing = hoverPopups.get(popupEl);
+      if (existing) {
+        teardownHoverPopupBinding(existing, true);
+        hoverPopups.delete(popupEl);
+        syncTickLifecycle();
+      } else {
+        popupEl.querySelector<HTMLDivElement>(HOVER_STATS_SELECTOR)?.remove();
+        popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+        popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+      }
+      return;
+    }
+
+    popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+    notifyOverlayOpen('hover-card');
+
+    const existing = hoverPopups.get(popupEl);
+    if (existing && existing.sectionEl.isConnected) {
+      if (existing.cascadeId !== cid) {
+        existing.cascadeId = cid;
+        existing.lastRenderKey = '';
+      }
+      renderHoverSection(existing);
+      scheduleHoverPopupViewportFit(existing);
+      return;
+    }
+    if (existing) {
+      teardownHoverPopupBinding(existing, false);
+      hoverPopups.delete(popupEl);
+    }
+
+    // Probe positioner ancestor before mutating popupEl so any fallback getComputedStyle avoids self-inflicted style invalidation.
+    const positioner = findNearestPositionedAncestor(popupEl);
+
+    const staleSection = popupEl.querySelector<HTMLDivElement>(HOVER_STATS_SELECTOR);
+    const sectionEl = staleSection ?? document.createElement('div');
+    sectionEl.className = 'agt-hc-stats';
+    sectionEl.setAttribute(HOVER_STATS_ATTR, 'true');
+    sectionEl.setAttribute('data-agt-i18n-ignore', 'true');
+    if (sectionEl.parentElement !== popupEl) {
+      popupEl.appendChild(sectionEl);
+    }
+
+    const onPointerMove = (e: MouseEvent) => handleSparklinePointer(e);
+    const onMouseLeave = () => resetSparklinePointer(sectionEl);
+
+    const binding: HoverPopupBinding = {
+      popupEl,
+      sectionEl,
+      cascadeId: cid,
+      lastRenderKey: '',
+      liveElapsed: [],
+      appliedShiftY: 0,
+      appliedTranslate: '',
+      fitRafId: null,
+      fitTimerId: null,
+      resizeObserver: null,
+      positionerObserver: null,
+      onAnimationEnd: () => scheduleHoverPopupViewportFit(binding),
+      onPointerMove,
+      onMouseLeave,
+    };
+
+    // Re-measure cleanly after entrance animations (e.g. animate-slideIn) settle.
+    popupEl.addEventListener('animationend', binding.onAnimationEnd);
+    sectionEl.addEventListener('mousemove', onPointerMove);
+    sectionEl.addEventListener('click', onPointerMove);
+    sectionEl.addEventListener('mouseleave', onMouseLeave);
+
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (isStale()) return;
+        // ResizeObserver runs right after natural layout and before paint (zero forced reflow).
+        cancelScheduledHoverFit(binding);
+        syncHoverPopupViewportFit(binding);
+      });
+      ro.observe(popupEl);
+      binding.resizeObserver = ro;
+    }
+
+    // Track host repositioning when the same popup node is reused across sidebar rows.
+    if (positioner && typeof MutationObserver === 'function') {
+      const po = new MutationObserver(() => {
+        if (isStale()) return;
+        scheduleHoverPopupViewportFit(binding);
+      });
+      po.observe(positioner, { attributes: true, attributeFilter: ['style'] });
+      binding.positionerObserver = po;
+    }
+
+    hoverPopups.set(popupEl, binding);
+    renderHoverSection(binding);
+    if (!binding.resizeObserver) {
+      scheduleHoverPopupViewportFit(binding);
+    }
+  };
+
+  const scanHoverPopupsInNode = (node: Node) => {
+    if (!(node instanceof HTMLElement)) return;
+    if (node.hasAttribute(HOVER_STATS_ATTR) || node.hasAttribute(OVERVIEW_STATS_ATTR)) return;
+    if (node.matches(SELECTORS.hoverCardPopup)) {
+      attachHoverPopup(node);
+      return;
+    }
+    const nested = node.querySelectorAll<HTMLElement>(SELECTORS.hoverCardPopup);
+    for (let i = 0; i < nested.length; i += 1) {
+      const popup = nested[i];
+      if (popup) attachHoverPopup(popup);
+    }
+  };
+
+  const pruneDisconnectedHoverPopups = () => {
+    let removed = false;
+    for (const [popupEl, binding] of hoverPopups) {
+      if (!popupEl.isConnected) {
+        teardownHoverPopupBinding(binding, false);
+        hoverPopups.delete(popupEl);
+        removed = true;
+      }
+    }
+    if (removed) syncTickLifecycle();
+  };
+
+  const scheduleFullSync = () => {
+    if (isStale() || (!overviewEnabled && !enableHover) || syncRafId !== null) return;
+    syncRafId = window.requestAnimationFrame(() => {
+      syncRafId = null;
+      if (isStale()) return;
+      if (overviewEnabled) scanOverviewPanels();
+      if (enableHover) {
+        pruneDisconnectedHoverPopups();
+        const popups = document.querySelectorAll<HTMLElement>(SELECTORS.hoverCardPopup);
+        for (let i = 0; i < popups.length; i += 1) {
+          const p = popups[i];
+          if (p) attachHoverPopup(p);
+        }
+      }
+    });
+  };
+
+  const onStoreChange = () => {
+    if (isStale()) {
+      dispose();
+      return;
+    }
+    const state = getStoreState();
+    if (!state) return;
+    const trajRef = state.trajectorySummaries;
+    const spRef = state.sidePanelV2;
+    const convRef = state.conversation;
+    const layoutRef = state.multiConvoLayout;
+    if (
+      trajRef === lastTrajectoryRef &&
+      spRef === lastSidePanelRef &&
+      convRef === lastConversationRef &&
+      layoutRef === lastLayoutRef
+    ) {
+      return;
+    }
+    lastTrajectoryRef = trajRef;
+    lastSidePanelRef = spRef;
+    lastConversationRef = convRef;
+    lastLayoutRef = layoutRef;
+    scheduleFullSync();
+  };
+
+  const ensureStoreAttached = (): boolean => {
+    if (store) return true;
+    const found = findHostReduxStore();
+    if (!found) return false;
+    store = found;
+    unsubscribeStore = found.subscribe(onStoreChange);
+    onStoreChange();
+    return true;
+  };
+
+  let hoverWarmTimer: number | null = null;
+  const clearHoverWarmTimer = () => {
+    if (hoverWarmTimer !== null) {
+      window.clearTimeout(hoverWarmTimer);
+      hoverWarmTimer = null;
+    }
+  };
+
+  const onPointerOver = (ev: Event) => {
+    if (!enableHover || isStale() || document.hidden) return;
+    const target = ev.target;
+    if (!(target instanceof Element)) return;
+    const row = target.closest<HTMLElement>(SELECTORS.sidebarRow);
+    const cid = row?.getAttribute('data-cascade-id')?.trim().toLowerCase();
+    if (!cid) {
+      clearHoverWarmTimer();
+      lastHoveredSidebarCid = '';
+      return;
+    }
+    if (cid !== lastHoveredSidebarCid) {
+      lastHoveredSidebarCid = cid;
+      clearHoverWarmTimer();
+      // Debounce hover pre-warm (150ms) so fast pointer sweeps across sidebar rows never burst RPCs.
+      hoverWarmTimer = window.setTimeout(() => {
+        hoverWarmTimer = null;
+        if (!isStale() && !document.hidden && lastHoveredSidebarCid === cid) {
+          requestTelemetry(cid, getLiveStatus(cid));
+        }
+      }, 150);
+    }
+  };
+
+  const onWindowResize = () => {
+    if (isStale()) return;
+    for (const binding of hoverPopups.values()) {
+      if (binding.popupEl.isConnected) {
+        scheduleHoverPopupViewportFit(binding);
+      }
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (isStale()) {
+      dispose();
+      return;
+    }
+    if (document.hidden) {
+      stopTickTimer();
+      return;
+    }
+    scheduleFullSync();
+    syncTickLifecycle();
+  };
+
+  const startBodyObserver = () => {
+    if (!document.body || unsubBodyDom) return;
+    unsubBodyDom = subscribeBodyChildList((mutations) => {
+      if (isStale() || (!overviewEnabled && !enableHover)) return;
+      let sawOverviewPanel = false;
+      for (let i = 0; i < mutations.length; i += 1) {
+        const m = mutations[i];
+        if (!m) continue;
+        // Skip high-frequency virtualized mutations inside sidebar rows (streaming turns are already filtered by dom-bus).
+        if (
+          m.target instanceof Element &&
+          m.target.closest('[data-testid="conversation-list-sidebar"]')
+        ) {
+          continue;
+        }
+        for (let j = 0; j < m.addedNodes.length; j += 1) {
+          const added = m.addedNodes[j];
+          if (!(added instanceof HTMLElement)) continue;
+          if (
+            added.hasAttribute(OVERVIEW_STATS_ATTR) ||
+            added.hasAttribute(HOVER_STATS_ATTR) ||
+            added.hasAttribute(OVERVIEW_SECTION_ATTR)
+          ) {
+            continue;
+          }
+          if (enableHover && added.tagName === 'DIV') {
+            scanHoverPopupsInNode(added);
+          }
+          if (
+            overviewEnabled &&
+            !sawOverviewPanel &&
+            (added.matches(SELECTORS.overviewPanel) ||
+              added.matches(SELECTORS.overviewPanelHost) ||
+              (added.childElementCount > 0 && Boolean(added.querySelector(SELECTORS.overviewPanel))))
+          ) {
+            sawOverviewPanel = true;
+          }
+        }
+        if (enableHover && m.removedNodes.length > 0 && hoverPopups.size > 0) {
+          pruneDisconnectedHoverPopups();
+        }
+      }
+      if (sawOverviewPanel) {
+        scheduleFullSync();
+      }
+    });
+  };
+
+  const stopIdleWatchersIfInactive = () => {
+    if (overviewEnabled || enableHover) return;
+    stopDiscoverTimer();
+    stopTickTimer();
+    clearHoverWarmTimer();
+    cancelSyncRaf();
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
+    }
+    if (unsubscribeStore) {
+      try {
+        unsubscribeStore();
+      } catch {
+        // Ignore teardown errors.
+      }
+      unsubscribeStore = null;
+    }
+    store = null;
+  };
+
+  const ensureVisibilityBound = () => {
+    if (visibilityBound) return;
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    visibilityBound = true;
+  };
+
+  const tryBootstrap = () => {
+    if (isStale()) {
+      dispose();
+      return;
+    }
+    if (document.hidden) return;
+    if (!overviewEnabled && !enableHover) {
+      stopIdleWatchersIfInactive();
+      return;
+    }
+    ensureVisibilityBound();
+    const hasStore = ensureStoreAttached();
+    startBodyObserver();
+    if (overviewEnabled) {
+      scanOverviewPanels();
+    }
+    if (overviewPanels.size > 0 || hoverPopups.size > 0) {
+      scheduleFullSync();
+    }
+    if (
+      hasStore &&
+      (!overviewEnabled || overviewPanels.size > 0 || Boolean(unsubBodyDom))
+    ) {
+      stopDiscoverTimer();
+    }
+  };
+
+  const setOverviewEnabled = (next: boolean) => {
+    if (isStale() || overviewEnabled === next) return;
+    overviewEnabled = next;
+    if (!overviewEnabled) {
+      for (const binding of overviewPanels.values()) {
+        teardownOverviewPanelBinding(binding);
+      }
+      overviewPanels.clear();
+      removeOverviewInjected();
+      syncTickLifecycle();
+      stopIdleWatchersIfInactive();
+      return;
+    }
+    removeOverviewInjected();
+    tryBootstrap();
+    if (!store || (overviewPanels.size === 0 && !unsubBodyDom)) {
+      if (discoverTimer === null) {
+        discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
+      }
+    }
+  };
+
+  let unsubHoverOverlay: (() => void) | null = null;
+  if (enableHover) {
+    unsubHoverOverlay = registerOverlay('hover-card', () => {
+      for (const popupEl of hoverPopups.keys()) {
+        if (popupEl.isConnected) {
+          popupEl.setAttribute(HOVER_SUPPRESSED_ATTR, 'true');
+        }
+      }
+    });
+  }
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    overviewEnabled = false;
+    unsubHoverOverlay?.();
+    unsubHoverOverlay = null;
+    stopDiscoverTimer();
+    stopTickTimer();
+    clearHoverWarmTimer();
+    cancelSyncRaf();
+
+    if (unsubBodyDom) {
+      unsubBodyDom();
+      unsubBodyDom = null;
+    }
+    if (unsubTelemetry) {
+      unsubTelemetry();
+      unsubTelemetry = null;
+    }
+    for (const binding of overviewPanels.values()) {
+      teardownOverviewPanelBinding(binding);
+    }
+    overviewPanels.clear();
+
+    for (const binding of hoverPopups.values()) {
+      teardownHoverPopupBinding(binding, true);
+    }
+    hoverPopups.clear();
+
+    if (unsubscribeStore) {
+      try {
+        unsubscribeStore();
+      } catch {
+        // Ignore teardown errors.
+      }
+      unsubscribeStore = null;
+    }
+    store = null;
+
+    if (enableHover) {
+      document.removeEventListener('pointerover', onPointerOver, true);
+      window.removeEventListener('resize', onWindowResize);
+    }
+    if (visibilityBound) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      visibilityBound = false;
+    }
+    if (opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation) {
+      removeAllInjected();
+    }
+  };
+
+  removeAllInjected();
+  unsubTelemetry = sharedTelemetryStore.subscribe((cid) => {
+    if (!isStale()) {
+      scheduleRenderForCascade(cid);
+    }
+  });
+  if (enableHover) {
+    document.addEventListener('pointerover', onPointerOver, true);
+    window.addEventListener('resize', onWindowResize, { passive: true });
+  }
+  if (overviewEnabled || enableHover) {
+    tryBootstrap();
+    if (!store || (overviewEnabled && overviewPanels.size === 0)) {
+      discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
+    }
+  }
+
+  return {
+    dispose,
+    setOverviewEnabled,
+    isOverviewEnabled: () => overviewEnabled,
+  };
+}

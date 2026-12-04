@@ -7,13 +7,33 @@ import esbuild from 'esbuild';
 import {
   MAX_MANIFEST_CHANGELOG_RELEASES,
   parseChangelogMarkdown,
-} from '../src/shared/changelog.ts';
+} from '../src/shared/core/changelog.ts';
+import { resolvePaths } from '../src/node/core/paths.ts';
+import {
+  acquireDevLease,
+  isDevLeaseActive,
+  releaseDevLease,
+  waitForDevStandbyAck,
+} from '../src/node/system/dev-lease.ts';
+import { isRunningProductionDaemon } from '../src/node/system/service.ts';
 import { buildIndexedRuntimeBundle } from './runtime-bundler.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
 const daemonEntry = path.join(distDir, 'daemon.mjs');
 const devBundleFiles = ['cli.mjs', 'daemon.mjs', 'runtime.bundle.js', 'styles.bundle.css'];
+const paths = resolvePaths();
+
+const existingDevLease = isDevLeaseActive(paths.devLeaseFile, {
+  verifyCommand: true,
+  cleanupStale: true,
+});
+if (existingDevLease && existingDevLease.pid !== process.pid) {
+  console.error(
+    `[dev] Another pnpm dev session is already active (PID ${existingDevLease.pid}); stop it before starting a new one.`
+  );
+  process.exit(1);
+}
 
 fs.mkdirSync(distDir, { recursive: true });
 
@@ -68,6 +88,64 @@ let shuttingDown = false;
 let daemon = null;
 let lastDaemonHash = '';
 let restartChain = Promise.resolve();
+let activeLease = null;
+let daemonCtx = null;
+let stylesCtx = null;
+let runtimeWatchTimer = null;
+const runtimeWatchers = [];
+let changelogWatchTimer = null;
+let changelogWatcher = null;
+
+function releaseOwnLease() {
+  if (!activeLease) return false;
+  const token = activeLease.token;
+  activeLease = null;
+  return releaseDevLease(paths.devLeaseFile, token);
+}
+
+async function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (changelogWatchTimer) {
+    clearTimeout(changelogWatchTimer);
+    changelogWatchTimer = null;
+  }
+  if (runtimeWatchTimer) {
+    clearTimeout(runtimeWatchTimer);
+    runtimeWatchTimer = null;
+  }
+  for (const w of runtimeWatchers) {
+    try {
+      w.close();
+    } catch {}
+  }
+  runtimeWatchers.length = 0;
+  try {
+    changelogWatcher?.close();
+  } catch {}
+  changelogWatcher = null;
+  const activeDaemon = daemon;
+  daemon = null;
+  const prodRunningAtShutdown = isRunningProductionDaemon(paths.pidFile, process.pid).running;
+  // When no production daemon is waiting in standby, release the lease before stopping the dev
+  // child so it cleans up injected page UI instead of preserving DOM for a handoff.
+  if (!prodRunningAtShutdown) {
+    releaseOwnLease();
+  }
+  await Promise.all([
+    daemonCtx?.dispose().catch(() => {}),
+    stylesCtx?.dispose().catch(() => {}),
+    stopChildDaemon(activeDaemon),
+  ]);
+  if (prodRunningAtShutdown && releaseOwnLease()) {
+    console.log('[dev] Released dev lease; production daemon will resume automatically.');
+  }
+  process.exit(exitCode);
+}
+
+process.on('SIGINT', () => void shutdown(0));
+process.on('SIGTERM', () => void shutdown(0));
+process.on('SIGHUP', () => void shutdown(0));
 
 function stopChildDaemon(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) {
@@ -100,7 +178,7 @@ function stopChildDaemon(child) {
 }
 
 function spawnDaemonProcess() {
-  const child = spawn(process.execPath, [daemonEntry], {
+  const child = spawn(process.execPath, [daemonEntry, '--dev'], {
     stdio: 'inherit',
   });
   daemon = child;
@@ -144,7 +222,7 @@ await esbuild.build({
   banner: { js: '#!/usr/bin/env node' },
 });
 
-const daemonCtx = await esbuild.context({
+daemonCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
   outfile: daemonEntry,
   bundle: true,
@@ -186,7 +264,7 @@ const rebuildDevRuntime = async () => {
   });
 };
 
-const stylesCtx = await esbuild.context({
+stylesCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'styles', 'index.css')],
   outfile: path.join(distDir, 'styles.bundle.css'),
   bundle: true,
@@ -194,12 +272,55 @@ const stylesCtx = await esbuild.context({
 });
 
 await Promise.all([daemonCtx.rebuild(), rebuildDevRuntime(), stylesCtx.rebuild()]);
+if (shuttingDown) {
+  process.exit(0);
+}
 writeDevManifest();
 lastDaemonHash = hashFileSafe(daemonEntry);
-await Promise.all([daemonCtx.watch(), stylesCtx.watch()]);
 
-let runtimeWatchTimer = null;
-const runtimeWatchers = [];
+const leaseResult = acquireDevLease(paths.devLeaseFile, {
+  pid: process.pid,
+  cwd: rootDir,
+});
+if (!leaseResult.ok) {
+  console.error(
+    `[dev] Another pnpm dev session is already active (PID ${leaseResult.existing.pid}); stop it before starting a new one.`
+  );
+  await Promise.all([daemonCtx.dispose().catch(() => {}), stylesCtx.dispose().catch(() => {})]);
+  process.exit(1);
+}
+activeLease = leaseResult.lease;
+
+const runningProd = isRunningProductionDaemon(paths.pidFile, process.pid);
+if (runningProd.running && runningProd.pid !== null) {
+  const ack = await waitForDevStandbyAck({
+    standbyFile: paths.devStandbyFile,
+    lease: activeLease,
+    prodPid: runningProd.pid,
+    timeoutMs: 2500,
+  });
+  if (ack.status === 'acked') {
+    console.log(
+      `[dev] Production daemon (PID ${runningProd.pid}) entered standby; it will resume automatically when dev exits.`
+    );
+  } else if (
+    ack.status === 'timeout' &&
+    isRunningProductionDaemon(paths.pidFile, process.pid).running
+  ) {
+    releaseOwnLease();
+    console.error(
+      `[dev] Installed production daemon (PID ${runningProd.pid}) did not acknowledge standby lease. Run "pnpm install:service" once to update the installed daemon, then rerun "pnpm dev".`
+    );
+    await Promise.all([daemonCtx.dispose().catch(() => {}), stylesCtx.dispose().catch(() => {})]);
+    process.exit(1);
+  }
+}
+
+await Promise.all([daemonCtx.watch(), stylesCtx.watch()]);
+if (shuttingDown) {
+  process.exit(0);
+}
+
 const scheduleDevRuntimeRebuild = () => {
   if (shuttingDown) return;
   if (runtimeWatchTimer) clearTimeout(runtimeWatchTimer);
@@ -232,8 +353,6 @@ for (const dir of [
   }
 }
 
-let changelogWatchTimer = null;
-let changelogWatcher = null;
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 try {
   if (fs.existsSync(changelogPath)) {
@@ -252,38 +371,6 @@ try {
   // Ignore watcher limitations on unsupported filesystems.
 }
 
-spawnDaemonProcess();
-
-async function shutdown(exitCode = 0) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  if (changelogWatchTimer) {
-    clearTimeout(changelogWatchTimer);
-    changelogWatchTimer = null;
-  }
-  if (runtimeWatchTimer) {
-    clearTimeout(runtimeWatchTimer);
-    runtimeWatchTimer = null;
-  }
-  for (const w of runtimeWatchers) {
-    try {
-      w.close();
-    } catch {}
-  }
-  runtimeWatchers.length = 0;
-  try {
-    changelogWatcher?.close();
-  } catch {}
-  changelogWatcher = null;
-  const activeDaemon = daemon;
-  daemon = null;
-  await Promise.all([
-    daemonCtx.dispose().catch(() => {}),
-    stylesCtx.dispose().catch(() => {}),
-    stopChildDaemon(activeDaemon),
-  ]);
-  process.exit(exitCode);
+if (!shuttingDown) {
+  spawnDaemonProcess();
 }
-
-process.on('SIGINT', () => void shutdown(0));
-process.on('SIGTERM', () => void shutdown(0));

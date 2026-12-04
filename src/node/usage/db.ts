@@ -1,0 +1,385 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  closeLocalWritableDb,
+  loadDatabaseSync,
+  openLocalWritableDb,
+  type DatabaseSyncCtor,
+} from '../core/sqlite.ts';
+import {
+  initUsageStoreSchema,
+  LOCAL_USAGE_DB_PRAGMAS,
+  readAllCursorMeta,
+  resolveUsageCacheDbTarget,
+  UUID_DB_RE,
+  type CursorMetaRow,
+  type LocalSqliteDb,
+} from './schema.ts';
+import {
+  computeForeignForkCutoff,
+  getDbFileSignature,
+  readDirSignatureAsync,
+  recomputeResolvedProjectAndSessionKeys,
+  syncSingleConversationDb,
+} from './sync.ts';
+
+const FAILED_DB_RETRY_COOLDOWN_MS = 60_000;
+const AUTO_STAT_TTL_MS = 2_000;
+const DEFAULT_IDLE_EVICT_MS = 5 * 60_000;
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+export interface UsageDbEngineOptions {
+  idleEvictMs?: number;
+  legacyJsonFiles?: readonly string[];
+}
+
+export interface UsageDbRefreshResult {
+  ok: boolean;
+  db?: LocalSqliteDb;
+  error?: string;
+}
+
+export interface UsageDbEngine {
+  ensureRefreshed(
+    conversationsDir: string,
+    cacheFile: string | undefined,
+    force: boolean
+  ): Promise<UsageDbRefreshResult>;
+  clear(): void;
+  close(): void;
+}
+
+/**
+ * Manages the shared local SQLite incremental usage database lifecycle, idle eviction,
+ * legacy JSON cleanup, and single-flight host DB cursor synchronization.
+ */
+export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngine {
+  const idleEvictMs =
+    typeof options?.idleEvictMs === 'number' && options.idleEvictMs >= 0
+      ? options.idleEvictMs
+      : DEFAULT_IDLE_EVICT_MS;
+  const configuredLegacyFiles = options?.legacyJsonFiles ?? [];
+
+  let activeDb: LocalSqliteDb | null = null;
+  let activeDbPath = '';
+  let activeConvDir = '';
+  let lastStatAtMs = 0;
+  let lastDirSig: string | null = null;
+  let failedSignatures = new Map<string, { signature: string; failedAtMs: number }>();
+  let inflightRefresh: Promise<{ ok: boolean; error?: string }> | null = null;
+  let idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
+  const cleanedLegacyFiles = new Set<string>();
+
+  const clearIdleTimer = () => {
+    if (idleEvictTimer) {
+      clearTimeout(idleEvictTimer);
+      idleEvictTimer = null;
+    }
+  };
+
+  const closeActiveDb = () => {
+    if (!activeDb) return;
+    const db = activeDb;
+    activeDb = null;
+    closeLocalWritableDb(db);
+  };
+
+  const touchIdleEviction = () => {
+    clearIdleTimer();
+    if (idleEvictMs <= 0) return;
+    idleEvictTimer = setTimeout(() => {
+      idleEvictTimer = null;
+      if (inflightRefresh) {
+        touchIdleEviction();
+        return;
+      }
+      closeActiveDb();
+      failedSignatures.clear();
+      lastStatAtMs = 0;
+      lastDirSig = null;
+    }, idleEvictMs);
+    idleEvictTimer.unref?.();
+  };
+
+  const cleanupLegacyJsonFiles = async (files: readonly string[]): Promise<void> => {
+    for (const file of files) {
+      if (!file || cleanedLegacyFiles.has(file)) continue;
+      cleanedLegacyFiles.add(file);
+      try {
+        await fs.promises.unlink(file);
+      } catch {
+        // Ignore ENOENT or permission errors; legacy files are purely optional derived caches.
+      }
+    }
+  };
+
+  const ensureStoreOpen = async (
+    dbPath: string
+  ): Promise<{ db: LocalSqliteDb | null; DatabaseSync: DatabaseSyncCtor | null; error?: string }> => {
+    const DatabaseSync = await loadDatabaseSync();
+    if (!DatabaseSync) {
+      return { db: null, DatabaseSync: null, error: 'node:sqlite unavailable' };
+    }
+    if (activeDb && activeDbPath === dbPath) {
+      return { db: activeDb, DatabaseSync };
+    }
+    closeActiveDb();
+    try {
+      if (dbPath !== ':memory:') {
+        await fs.promises.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+      }
+      const db = openLocalWritableDb(DatabaseSync, dbPath, {
+        timeoutMs: 2_000,
+        pragmas: LOCAL_USAGE_DB_PRAGMAS,
+      });
+      try {
+        initUsageStoreSchema(db);
+      } catch (err) {
+        closeLocalWritableDb(db);
+        throw err;
+      }
+      activeDb = db;
+      activeDbPath = dbPath;
+      return { db, DatabaseSync };
+    } catch (err) {
+      return {
+        db: null,
+        DatabaseSync,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
+  const ensureRefreshed = async (
+    conversationsDir: string,
+    cacheFile: string | undefined,
+    force: boolean
+  ): Promise<UsageDbRefreshResult> => {
+    touchIdleEviction();
+    const { dbPath, legacyJsonFiles } = resolveUsageCacheDbTarget(cacheFile, configuredLegacyFiles);
+
+    if (activeConvDir !== conversationsDir || activeDbPath !== dbPath) {
+      activeConvDir = conversationsDir;
+      lastStatAtMs = 0;
+      lastDirSig = null;
+      failedSignatures.clear();
+      if (activeDbPath !== dbPath) {
+        closeActiveDb();
+      }
+    }
+
+    const opened = await ensureStoreOpen(dbPath);
+    if (!opened.db || !opened.DatabaseSync) {
+      return { ok: false, error: opened.error || 'node:sqlite unavailable' };
+    }
+
+    if (!force && lastStatAtMs > 0 && Date.now() - lastStatAtMs < AUTO_STAT_TTL_MS) {
+      const curDirSig = await readDirSignatureAsync(conversationsDir);
+      if (curDirSig !== null && curDirSig === lastDirSig) {
+        return { ok: true, db: opened.db };
+      }
+    }
+
+    if (inflightRefresh) {
+      const res = await inflightRefresh;
+      return res.ok && activeDb ? { ok: true, db: activeDb } : { ok: false, error: res.error };
+    }
+
+    const storeDb = opened.db;
+    const DatabaseSync = opened.DatabaseSync;
+
+    const run = (async (): Promise<{ ok: boolean; error?: string }> => {
+      let entries: string[] = [];
+      try {
+        entries = await fs.promises.readdir(conversationsDir);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          failedSignatures.clear();
+          storeDb.exec(
+            'BEGIN; DELETE FROM usage_events; DELETE FROM conv_active_spans; DELETE FROM file_cursors; COMMIT;'
+          );
+          try {
+            storeDb.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;');
+          } catch {}
+          lastStatAtMs = Date.now();
+          lastDirSig = null;
+          if (dbPath !== ':memory:' && legacyJsonFiles.length > 0) {
+            await cleanupLegacyJsonFiles(legacyJsonFiles);
+          }
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      const dbFiles: Array<{ cascadeId: string; dbPath: string }> = [];
+      const presentIds = new Set<string>();
+      for (const name of entries) {
+        const match = name.match(UUID_DB_RE);
+        if (!match) continue;
+        const cascadeId = match[1].toLowerCase();
+        presentIds.add(cascadeId);
+        dbFiles.push({ cascadeId, dbPath: path.join(conversationsDir, name) });
+      }
+
+      const cursors = readAllCursorMeta(storeDb);
+      let dirty = false;
+
+      // Prune deleted conversations from SQLite store.
+      const deletedIds: string[] = [];
+      for (const cachedId of cursors.keys()) {
+        if (!presentIds.has(cachedId)) {
+          deletedIds.push(cachedId);
+          cursors.delete(cachedId);
+        }
+      }
+      if (deletedIds.length > 0) {
+        const delEvents = storeDb.prepare('DELETE FROM usage_events WHERE cascade_id = ?');
+        const delSpans = storeDb.prepare('DELETE FROM conv_active_spans WHERE cascade_id = ?');
+        const delCursor = storeDb.prepare('DELETE FROM file_cursors WHERE cascade_id = ?');
+        storeDb.exec('BEGIN');
+        try {
+          for (const cid of deletedIds) {
+            delEvents.run(cid);
+            delSpans.run(cid);
+            delCursor.run(cid);
+          }
+          storeDb.exec('COMMIT');
+        } catch (err) {
+          try {
+            storeDb.exec('ROLLBACK');
+          } catch {}
+          throw err;
+        }
+        dirty = true;
+      }
+
+      for (const failedId of [...failedSignatures.keys()]) {
+        if (!presentIds.has(failedId)) {
+          failedSignatures.delete(failedId);
+        }
+      }
+
+      const scanNowMs = Date.now();
+      const toSync: Array<{
+        cascadeId: string;
+        dbPath: string;
+        signature: string;
+        mtimeMs: number;
+        cursor: CursorMetaRow | null;
+      }> = [];
+
+      for (const item of dbFiles) {
+        const sigInfo = getDbFileSignature(item.dbPath);
+        if (!sigInfo) continue;
+        if (!force) {
+          const failed = failedSignatures.get(item.cascadeId);
+          if (
+            failed &&
+            failed.signature === sigInfo.signature &&
+            scanNowMs - failed.failedAtMs < FAILED_DB_RETRY_COOLDOWN_MS
+          ) {
+            continue;
+          }
+        }
+        const cached = cursors.get(item.cascadeId) ?? null;
+        const expectedCutoff = cached
+          ? computeForeignForkCutoff(cached.parentRefs, item.cascadeId, presentIds)
+          : -1;
+        if (
+          !cached ||
+          cached.signature !== sigInfo.signature ||
+          cached.dedupCutoffStepIdx !== expectedCutoff
+        ) {
+          toSync.push({
+            cascadeId: item.cascadeId,
+            dbPath: item.dbPath,
+            signature: sigInfo.signature,
+            mtimeMs: sigInfo.mtimeMs,
+            cursor: cached,
+          });
+        }
+      }
+
+      if (toSync.length > 0) {
+        toSync.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const item of toSync) {
+          const ok = syncSingleConversationDb(
+            storeDb,
+            DatabaseSync,
+            item.dbPath,
+            item.cascadeId,
+            item.signature,
+            item.mtimeMs,
+            presentIds,
+            item.cursor
+          );
+          if (ok) {
+            failedSignatures.delete(item.cascadeId);
+            dirty = true;
+          } else {
+            failedSignatures.set(item.cascadeId, {
+              signature: item.signature,
+              failedAtMs: Date.now(),
+            });
+          }
+          await yieldEventLoop();
+        }
+      }
+
+      if (dirty) {
+        recomputeResolvedProjectAndSessionKeys(storeDb);
+        try {
+          storeDb.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;');
+        } catch {}
+      } else {
+        try {
+          storeDb.exec('PRAGMA shrink_memory;');
+        } catch {}
+      }
+
+      if (dbPath !== ':memory:' && legacyJsonFiles.length > 0) {
+        await cleanupLegacyJsonFiles(legacyJsonFiles);
+      }
+
+      lastDirSig = await readDirSignatureAsync(conversationsDir);
+      lastStatAtMs = Date.now();
+      return { ok: true };
+    })();
+
+    inflightRefresh = run;
+    try {
+      const res = await run;
+      return res.ok ? { ok: true, db: storeDb } : { ok: false, error: res.error };
+    } finally {
+      if (inflightRefresh === run) {
+        inflightRefresh = null;
+      }
+      touchIdleEviction();
+    }
+  };
+
+  const reset = () => {
+    clearIdleTimer();
+    closeActiveDb();
+    activeDbPath = '';
+    activeConvDir = '';
+    failedSignatures.clear();
+    lastStatAtMs = 0;
+    lastDirSig = null;
+  };
+
+  return {
+    ensureRefreshed,
+    clear: reset,
+    close: reset,
+  };
+}

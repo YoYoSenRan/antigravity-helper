@@ -23,7 +23,7 @@ Antigravity Helper addresses those day-to-day gaps without getting in the way:
 
 - **Leaves the app untouched**: A local Node.js daemon attaches over Chrome DevTools Protocol (CDP). It never modifies `Antigravity.app` or `Antigravity.exe`.
 - **Read-only local telemetry**: Analytics read only in-memory UI state and local read-only SQLite conversation databases. Model requests are never proxied or altered.
-- **Clean removal**: Flip off the master toggle in Settings or run `uninstall` to immediately strip injected DOM/CSS, stop the daemon, and restore any patched shortcuts.
+- **Clean removal**: Set `enabled` to `false` in `config.json` or run `uninstall` to immediately strip injected DOM/CSS, stop the daemon, and restore any patched shortcuts.
 
 ## Quick Install
 
@@ -125,7 +125,7 @@ Every module has its own live toggle inside Antigravity's native **Settings** di
 ### 4. Localization, Appearance, Companion & Shortcuts
 
 - **Simplified Chinese UI (on by default)**: Enabled out of the box with 2,400+ dictionary entries and dynamic templates while automatically skipping code blocks, terminals, chat prose, and file paths; toggle off in Settings to switch back to English, or override entries via `~/.antigravity-helper/i18n.override.json`.
-- **Theme sync & wallpapers**: Follows `auto` / `light` / `dark` appearance; supports local `JPG`, `PNG`, `WebP`, `GIF`, and `AVIF` wallpapers for the chat area or full window with opacity, blur, scrim, fit mode, and hold-to-peek preview.
+- **Custom wallpapers**: Automatically matches Antigravity's light and dark appearance; supports local `JPG`, `PNG`, `WebP`, `GIF`, and `AVIF` wallpapers for the chat area or full window with opacity, blur, scrim, panel opacity, fit mode, and hold-to-peek preview.
 - **Composer pixel companion (on by default)**: Low-chroma pixel companion along the composer top edge reacting to thinking, streaming, tool execution, and approval states, with 4 palettes, 1–3 squad members, dock/patrol movement, click/drag interactions, and a late-night coffee easter egg (can be turned off in Settings).
 - **Right-click slash menu**: Right-click the status pill or empty conversation areas to trigger 10 common slash commands (`/compact`, `/plan`, `/learn`, `/boost`, `/goal`, etc.). Hold `Shift + Right-click` for the native menu.
 
@@ -164,10 +164,6 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 ```json
 {
   "enabled": true,
-  "theme": {
-    "enabled": true,
-    "mode": "auto"
-  },
   "wallpaper": {
     "enabled": false,
     "scope": "chat",
@@ -239,19 +235,18 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 ```
 
 1. `enabled`: Master toggle. Setting to `false` stops injection and restores live pages.
-2. `theme`: Theme sync toggle and mode (`auto`, `light`, `dark`).
-3. `wallpaper`: Background image scope (`chat` / `window`), fit (`cover` / `contain` / `fill` / `tile` / `none`), opacity, blur, scrim, AI reply cards toggle (`replyCard`), and panel opacity (`surfaceOpacity`).
-4. `pet`: Companion toggle, palette (`clay` / `oat` / `mist` / `slate`), movement (`dock` / `walk`), squad size (`solo` / `duo` / `trio`), glow, toasts, interactions, and late-night easter egg.
-5. `i18n.enabled`: Simplified Chinese UI toggle; override entries in `~/.antigravity-helper/i18n.override.json` as `{ "English": "中文" }`.
-6. `currency`: Cost currency (`usd` / `cny`), exchange rate, and rate sync mode (`auto` / `manual`).
-7. `toolbar`: Composer status pill and hover card sub-toggles.
-8. `menu.enabled`: Right-click slash command menu toggle.
-9. `sidebar`: Sidebar working timer, Overview session stats (`overviewStats`), hover stats (`hoverStats`), project name blur (`maskProjectNames`), and conversation title blur (`maskConversationTitles`).
-10. `overview.progress`: Live Task Progress section inside Overview.
-11. `home.enabled` / `monitor.enabled`: Home intensity panel and Session Call Logs view toggles.
-12. `perf`: App Performance view (`enabled`) and lightweight rendering reduction (`reduceVisualEffects`).
-13. `updates.mode`: Release update check mode (`auto` / `manual`).
-14. `cdp`: Custom `DevToolsActivePort` path, fallback port, and cold-start auto-relaunch toggle.
+2. `wallpaper`: Background image scope (`chat` / `window`), fit (`cover` / `contain` / `fill` / `tile` / `none`), opacity, blur, scrim, AI reply cards toggle (`replyCard`), and panel opacity (`surfaceOpacity`).
+3. `pet`: Companion toggle, palette (`clay` / `oat` / `mist` / `slate`), movement (`dock` / `walk`), squad size (`solo` / `duo` / `trio`), glow, toasts, interactions, and late-night easter egg.
+4. `i18n.enabled`: Simplified Chinese UI toggle; override entries in `~/.antigravity-helper/i18n.override.json` as `{ "English": "中文" }`.
+5. `currency`: Cost currency (`usd` / `cny`), exchange rate, and rate sync mode (`auto` / `manual`).
+6. `toolbar`: Composer status pill and hover card sub-toggles.
+7. `menu.enabled`: Right-click slash command menu toggle.
+8. `sidebar`: Sidebar working timer, Overview session stats (`overviewStats`), hover stats (`hoverStats`), project name blur (`maskProjectNames`), and conversation title blur (`maskConversationTitles`).
+9. `overview.progress`: Live Task Progress section inside Overview.
+10. `home.enabled` / `monitor.enabled`: Home intensity panel and Session Call Logs view toggles.
+11. `perf`: App Performance view (`enabled`) and lightweight rendering reduction (`reduceVisualEffects`).
+12. `updates.mode`: Release update check mode (`auto` / `manual`).
+13. `cdp`: Custom `DevToolsActivePort` path, fallback port, and cold-start auto-relaunch toggle.
 
 </details>
 
@@ -295,16 +290,16 @@ pnpm release        # Infer semver bump from commits, run checks, and tag a GitH
 ```text
 src/
   i18n/       Built-in Simplified Chinese dictionary (zh-CN.json)
-  shared/     Cross-target pure logic & contracts (config, rpc, i18n, context, quota, currency, telemetry, progress, home, monitor, perf, pet, wallpaper, settings, etc.)
-  runtime/    Injected UI layer (index.ts, host/, features/, toolbar/)
+  shared/     Cross-target pure logic & contracts (core/, features/, ui/)
+  runtime/    Injected UI layer (index.ts, registry.ts, host/, feature subdirectories under features/)
   styles/     Stylesheet entry index.css, theme tokens themes/, and component styles components/
-  node/       Daemon services & OS integration (bridge, runner, telemetry, analytics, monitor, perf, currency, wallpaper, updater, relaunch, service, cli-ui, paths, etc.)
-  cli/        CLI commands (install / update / rollback / uninstall / relaunch / doctor / config / start / dev)
-scripts/      Build, dev watch, AST extraction, packaging, and release scripts
+  node/       Daemon services & OS integration (core/, usage/ SQLite store, features/, system/)
+  cli/        CLI commands (index.ts) and terminal renderer (ui.ts)
+scripts/      Build, slice bundler, dev watch, AST extraction, packaging, and release scripts
 install.mjs   Zero-dependency GitHub Release bootstrap installer (pure ASCII for PowerShell 5.1)
-tests/        Cross-platform unit tests and Windows integration tests via node --test
+tests/        Layered node --test suites (guards / cli / node / runtime / shared)
 ```
 
-To customize the app identifier or home directory name, update `APP_ID` in [src/shared/meta.ts](src/shared/meta.ts) and [package.json](package.json).
+To customize the app identifier or home directory name, update `APP_ID` in [src/shared/core/meta.ts](src/shared/core/meta.ts) and [package.json](package.json).
 
 </details>

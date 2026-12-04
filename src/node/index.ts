@@ -1,4 +1,4 @@
-import { startDaemon, startDaemonFromArgv } from './runner.ts';
+import { startDaemon, startDaemonFromArgv } from './core/runner.ts';
 
 export { startDaemon, startDaemonFromArgv };
 

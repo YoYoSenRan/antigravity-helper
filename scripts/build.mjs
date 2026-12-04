@@ -6,7 +6,7 @@ import esbuild from 'esbuild';
 import {
   MAX_MANIFEST_CHANGELOG_RELEASES,
   parseChangelogMarkdown,
-} from '../src/shared/changelog.ts';
+} from '../src/shared/core/changelog.ts';
 import { buildIndexedRuntimeBundle } from './runtime-bundler.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

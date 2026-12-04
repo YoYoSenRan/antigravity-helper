@@ -7,7 +7,7 @@ import {
   parseChangelogMarkdown,
   promoteUnreleasedInMarkdown,
   upsertUnreleasedDraftInMarkdown,
-} from '../src/shared/changelog.ts';
+} from '../src/shared/core/changelog.ts';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgPath = path.join(rootDir, 'package.json');

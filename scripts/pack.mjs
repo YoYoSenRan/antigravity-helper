@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatReleaseNotesBody } from '../src/shared/changelog.ts';
-import { APP_META } from '../src/shared/meta.ts';
+import { formatReleaseNotesBody } from '../src/shared/core/changelog.ts';
+import { APP_META } from '../src/shared/core/meta.ts';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');

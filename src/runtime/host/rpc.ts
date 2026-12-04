@@ -1,4 +1,4 @@
-import type { PerfReliefOptions } from '../../shared/config.ts';
+import type { PerfReliefOptions } from '../../shared/core/config.ts';
 import {
   RPC_DEFAULT_TIMEOUT_MS,
   RPC_LIVE_CONFIG_EVENT_CALLBACK,
@@ -16,8 +16,8 @@ import {
   type RpcResponseEnvelope,
   type UpdateProgressSnapshot,
   type UpdateStatusSnapshot,
-} from '../../shared/rpc.ts';
-import type { WallpaperStateSnapshot } from '../../shared/wallpaper.ts';
+} from '../../shared/core/rpc.ts';
+import type { WallpaperStateSnapshot } from '../../shared/features/wallpaper.ts';
 
 interface PendingRpc {
   resolve: (value: unknown) => void;

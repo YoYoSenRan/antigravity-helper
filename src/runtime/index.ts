@@ -1,29 +1,29 @@
-import * as sharedAmbient from '../shared/ambient.ts';
-import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
-import * as sharedContext from '../shared/context.ts';
-import * as sharedCurrency from '../shared/currency.ts';
-import * as sharedDigitRoll from '../shared/digit-roll.ts';
-import type { I18nDict, TextTranslator } from '../shared/i18n.ts';
-import * as sharedMeta from '../shared/meta.ts';
-import * as sharedProgress from '../shared/progress.ts';
-import { extractLiveConfigSnapshot, type UpdateStatusSnapshot } from '../shared/rpc.ts';
+import * as sharedAmbient from '../shared/features/ambient.ts';
+import { normalizeConfig, type ThemeConfig } from '../shared/core/config.ts';
+import * as sharedContext from '../shared/features/context.ts';
+import * as sharedCurrency from '../shared/features/currency.ts';
+import * as sharedDigitRoll from '../shared/ui/digit-roll.ts';
+import type { I18nDict, TextTranslator } from '../shared/features/i18n.ts';
+import * as sharedMeta from '../shared/core/meta.ts';
+import * as sharedProgress from '../shared/features/progress.ts';
+import { extractLiveConfigSnapshot, type UpdateStatusSnapshot } from '../shared/core/rpc.ts';
 import {
   getActiveRuntimeSlices,
   ON_DEMAND_RUNTIME_SLICE_NAMES,
   RUNTIME_SLICE_NAMES,
   type RuntimeSliceName,
-} from '../shared/runtime-slices.ts';
-import * as sharedSidebar from '../shared/sidebar.ts';
-import * as sharedWallpaper from '../shared/wallpaper.ts';
-import type { WallpaperMeta } from '../shared/wallpaper.ts';
-import { mountMenu } from './features/menu.ts';
-import { mountOverviewMenu } from './features/overview-menu.ts';
-import { mountOverviewProgress } from './features/progress.ts';
-import { mountSessionStats } from './features/session-stats.ts';
-import { mountSettingsLoader } from './features/settings-loader.ts';
-import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/sidebar.ts';
-import { mountOverviewSubagents } from './features/subagents.ts';
-import { mountTheme } from './features/theme.ts';
+} from '../shared/core/slices.ts';
+import * as sharedSidebar from '../shared/features/sidebar.ts';
+import * as sharedWallpaper from '../shared/features/wallpaper.ts';
+import type { WallpaperMeta } from '../shared/features/wallpaper.ts';
+import { mountMenu } from './features/menu/index.ts';
+import { mountOverviewMenu } from './features/overview/menu.ts';
+import { mountOverviewProgress } from './features/overview/progress.ts';
+import { mountSessionStats } from './features/overview/stats.ts';
+import { mountSettingsLoader } from './features/settings/loader.ts';
+import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/sidebar/index.ts';
+import { mountOverviewSubagents } from './features/overview/subagents.ts';
+import { mountTheme } from './features/theme/index.ts';
 import * as hostAdapter from './host/adapter.ts';
 import * as hostDomBus from './host/dom-bus.ts';
 import * as hostExecutor from './host/executor.ts';
@@ -37,8 +37,8 @@ import type {
   RuntimeSliceFactory,
   RuntimeSliceHandleMap,
   RuntimeSliceMountContext,
-} from './shell-registry.ts';
-import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
+} from './registry.ts';
+import { mountToolbar, type ToolbarHandle } from './features/toolbar/index.ts';
 
 export interface BootPayload {
   config: ThemeConfig;
@@ -285,7 +285,7 @@ function createRuntimeShell(): void {
     hostOverlayBus.resetOverlayBus();
     cleanups.push(hostOverlayBus.resetOverlayBus);
 
-    const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
+    const themeDispose = safeMount(() => mountTheme(boot.cssText || ''));
     if (themeDispose) cleanups.push(themeDispose);
 
     if (config.wallpaper.enabled) mountSlice('wallpaper');
