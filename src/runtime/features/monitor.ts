@@ -1,6 +1,7 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import { formatCacheHitPct } from '../../shared/context.ts';
 import { formatExchangeRate } from '../../shared/currency.ts';
+import { applyDigitRoll } from '../../shared/digit-roll.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
   formatMonitorCost,
@@ -889,14 +890,14 @@ export function mountUsageMonitor(
         `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_REQUESTS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.tabRequests)}</span></span>` +
         `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(rangeTag)}</span>` +
         `</div>` +
-        `<div class="agt-mon-kpi-val">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
+        `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-req:count" data-agt-roll-val="${sum.totalCount}">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
         `<div class="agt-mon-kpi-sub">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
         `</div>` +
         `<div class="agt-mon-kpi">` +
         `<div class="agt-mon-kpi-top">` +
         `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_SPEED_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></span>` +
         `</div>` +
-        `<div class="agt-mon-kpi-val">${escapeHtml(tpsStr)}</div>` +
+        `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-req:tps" data-agt-roll-val="${sum.avgTps !== null ? sum.avgTps : ''}">${escapeHtml(tpsStr)}</div>` +
         `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
         `</div>` +
         `<div class="agt-mon-kpi">` +
@@ -904,7 +905,7 @@ export function mountUsageMonitor(
         `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon"${hitState ? ` data-state="${hitState}"` : ''}>${ICON_KPI_CACHE_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></span>` +
         dropPill +
         `</div>` +
-        `<div class="agt-mon-kpi-val ${hitCls}">${escapeHtml(hitStr)}</div>` +
+        `<div class="agt-mon-kpi-val ${hitCls}" data-agt-roll-key="mon-req:cache" data-agt-roll-val="${hitPct !== null ? hitPct : ''}">${escapeHtml(hitStr)}</div>` +
         hitFootHtml +
         `</div>` +
         `<div class="agt-mon-kpi">` +
@@ -912,9 +913,10 @@ export function mountUsageMonitor(
         `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_COST_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></span>` +
         `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(currencyTag)}</span>` +
         `</div>` +
-        `<div class="agt-mon-kpi-val">${escapeHtml(costStr)}</div>` +
+        `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-req:cost" data-agt-roll-val="${sum.totalCostUsd !== null ? sum.totalCostUsd : ''}">${escapeHtml(costStr)}</div>` +
         `<div class="agt-mon-kpi-sub" title="${escapeHtml(kpiCostSubText)}">${escapeHtml(kpiCostSubText)}</div>` +
         `</div>`;
+      applyDigitRoll(kpiBand);
     }
 
     if (pageNum) pageNum.textContent = `${snap.page} / ${snap.totalPages}`;
@@ -1074,26 +1076,26 @@ export function mountUsageMonitor(
       `<div class="agt-mon-kpi-band">` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_TOKENS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiTokens)}</span></span>${deltaHtml}</div>` +
-      `<div class="agt-mon-kpi-val">${escapeHtml(formatMonitorTokens(sum.totalTokens))}</div>` +
+      `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-ov:tokens" data-agt-roll-val="${sum.totalTokens}">${escapeHtml(formatMonitorTokens(sum.totalTokens))}</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(
         strings.kpiCallsSub(sum.calls, formatMonitorDuration(sum.activeSec))
       )}</div>` +
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon"${hitState ? ` data-state="${hitState}"` : ''}>${ICON_KPI_CACHE_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCacheHit)}</span></span></div>` +
-      `<div class="agt-mon-kpi-val ${hitCls}">${hitPct !== null ? formatCacheHitPct(hitPct) : '—'}</div>` +
+      `<div class="agt-mon-kpi-val ${hitCls}" data-agt-roll-key="mon-ov:cache" data-agt-roll-val="${hitPct !== null ? hitPct : ''}">${hitPct !== null ? formatCacheHitPct(hitPct) : '—'}</div>` +
       ovHitFootHtml +
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_SPEED_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiSpeed)}</span></span>${peakPill}</div>` +
-      `<div class="agt-mon-kpi-val">${
+      `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-ov:tps" data-agt-roll-val="${sum.avgTps !== null ? sum.avgTps : ''}">${
         sum.avgTps !== null ? `${sum.avgTps.toFixed(1)} tok/s` : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${escapeHtml(strings.kpiSpeedSub)}</div>` +
       `</div>` +
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_COST_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiCost)}</span></span><span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(currencyTag)}</span></div>` +
-      `<div class="agt-mon-kpi-val">${escapeHtml(
+      `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-ov:cost" data-agt-roll-val="${sum.costUsd !== null ? sum.costUsd : ''}">${escapeHtml(
         formatMonitorCost(sum.costUsd, sum.costEstimated, currency)
       )}</div>` +
       `<div class="agt-mon-kpi-sub" title="${escapeHtml(kpiCostSubText)}">${escapeHtml(kpiCostSubText)}</div>` +
@@ -1199,6 +1201,7 @@ export function mountUsageMonitor(
       `</div>` +
       `</div>` +
       dropBannerHtml;
+    applyDigitRoll(body);
   };
 
   const openDrawer = (row: MonitorRequestRow): void => {

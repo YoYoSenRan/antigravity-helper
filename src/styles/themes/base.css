@@ -126,3 +126,96 @@ html[data-agt-theme]
   -webkit-background-clip: border-box;
   -webkit-text-fill-color: currentColor;
 }
+
+/* ===== Per-Digit Mechanical Slot Roll (KPI Cards Only, Pure Transform) ===== */
+@keyframes agt-roll-up {
+  0% {
+    transform: translateY(0);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateY(-50%);
+    opacity: 1;
+  }
+}
+
+@keyframes agt-roll-down {
+  0% {
+    transform: translateY(-50%);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.agt-roll-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.agt-roll-static {
+  display: inline-block;
+  line-height: 1.16em;
+  white-space: pre;
+}
+
+.agt-roll-cell {
+  display: inline-block;
+  position: relative;
+  overflow: hidden;
+  height: 1.16em;
+  line-height: 1.16em;
+}
+
+.agt-roll-track {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.agt-roll-char {
+  display: block;
+  height: 1.16em;
+  line-height: 1.16em;
+  text-align: center;
+}
+
+.agt-roll-old {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.agt-roll-up {
+  animation: agt-roll-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.agt-roll-down {
+  animation: agt-roll-down 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agt-roll-up,
+  .agt-roll-down {
+    animation: none;
+  }
+  .agt-roll-old {
+    display: none;
+  }
+}
+
+.no-animations .agt-roll-up,
+.no-animations .agt-roll-down,
+html[data-agt-perf-relief='true'] .agt-roll-up,
+html[data-agt-perf-relief='true'] .agt-roll-down {
+  animation: none;
+}
+
+.no-animations .agt-roll-old,
+html[data-agt-perf-relief='true'] .agt-roll-old {
+  display: none;
+}

@@ -17,6 +17,7 @@ import {
   SELECTORS,
   type HostReduxStore,
 } from '../host/adapter.ts';
+import { subscribeLiveConfig } from '../host/rpc.ts';
 
 export const SIDEBAR_TIMER_ATTR = 'data-agt-sidebar-timer';
 export const PROJECT_MASK_ATTR = 'data-agt-mask-projects';
@@ -576,7 +577,13 @@ export function mountPrivacyMask(options: PrivacyMaskOptions): () => void {
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   if (!root) return () => {};
   applyPrivacyMaskAttrs(options);
+  const unsubscribeLive = subscribeLiveConfig((snap) => {
+    if (snap?.privacyMask) {
+      applyPrivacyMaskAttrs(snap.privacyMask);
+    }
+  });
   return () => {
+    unsubscribeLive();
     root.removeAttribute(PROJECT_MASK_ATTR);
     root.removeAttribute(CONVERSATION_MASK_ATTR);
   };

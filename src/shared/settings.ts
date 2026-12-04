@@ -364,12 +364,14 @@ const EN_STRINGS: SettingsStrings = {
   },
 
   ambientEnabledLabel: 'Composer ambient effects',
-  ambientEnabledDesc:
-    'Add refined edge sculptures, corner micro-art, and calm particles anchored to the composer border.',
+  ambientEnabledDesc: 'Show subtle seasonal or ambient accents along the composer border.',
   ambientThemeLabel: 'Style',
-  ambientThemeDesc: 'Pick a seasonal, minimalist, cozy, or festival look that fits your workspace.',
+  ambientThemeDesc: 'Pick a fixed style, or turn on automatic switching above.',
   ambientAutoLabel: 'Auto by season & festival',
-  ambientAutoDesc: (resolvedName) => `Switches automatically · Now: ${resolvedName}`,
+  ambientAutoDesc: (resolvedName) =>
+    resolvedName
+      ? `Updates with the calendar · Current: ${resolvedName}`
+      : 'Switch automatically for seasons, Lunar New Year, and Mid-Autumn.',
   ambientGroupAll: 'All',
   ambientGroups: {
     season: 'Seasons',
@@ -377,15 +379,12 @@ const EN_STRINGS: SettingsStrings = {
     cozy: 'Cozy',
     festival: 'Festivals',
   },
-  ambientCornersLabel: 'Corner micro-art',
-  ambientCornersDesc:
-    'Render detailed frost ferns, glass droplets, ink branches, or PCB traces in the corners; melts smoothly while typing.',
-  ambientPetLinkLabel: 'Pixel companion linkage',
-  ambientPetLinkDesc:
-    'Give companions umbrellas, handheld lanterns, snow footprints, leaf kicks, head petals, and firefly gaze tracking.',
+  ambientCornersLabel: 'Corner details',
+  ambientCornersDesc: 'Add subtle corner accents that fade out while typing.',
+  ambientPetLinkLabel: 'Companion reactions',
+  ambientPetLinkDesc: 'Let companions react with umbrellas, lanterns, footprints, or gaze.',
   ambientHideNativeLabel: 'Hide native winter snow',
-  ambientHideNativeDesc:
-    'Automatically hide Antigravity’s built-in holiday snow and frost overlay while this effect is enabled.',
+  ambientHideNativeDesc: 'Hide Antigravity’s built-in snow and frost overlay while enabled.',
 
   petEnabledLabel: 'Enable companion',
   petEnabledDesc: 'Show a quiet pixel companion on the composer border reflecting live AI state.',
@@ -671,24 +670,25 @@ const ZH_STRINGS: SettingsStrings = {
   },
 
   ambientEnabledLabel: '输入框氛围点缀',
-  ambientEnabledDesc: '在输入框边缘与四角呈现贴边高精微景与缓动微粒，不影响正文阅读。',
+  ambientEnabledDesc: '在输入框边缘显示轻量季节与氛围装饰，不影响阅读与输入。',
   ambientThemeLabel: '点缀风格',
-  ambientThemeDesc: '支持四季、极客、治愈与东方节日共 12 套风格，亦可跟随节气自动切换。',
-  ambientAutoLabel: '跟随季节与节日自动切换',
-  ambientAutoDesc: (resolvedName) => `春节/中秋自动切换节日款 · 当前：${resolvedName}`,
+  ambientThemeDesc: '选择固定风格；点击任意项将关闭自动切换。',
+  ambientAutoLabel: '按季节与节日自动切换',
+  ambientAutoDesc: (resolvedName) =>
+    resolvedName ? `随季节与春节、中秋自动切换，当前：${resolvedName}` : '随季节与春节、中秋自动切换。',
   ambientGroupAll: '全部',
   ambientGroups: {
-    season: '四季微景',
-    minimal: '质感极客',
-    cozy: '治愈日常',
-    festival: '东方节日',
+    season: '四季',
+    minimal: '极简',
+    cozy: '日常',
+    festival: '节日',
   },
-  ambientCornersLabel: '四角微景画',
-  ambientCornersDesc: '在输入框四角绘制分形冰蕨、折射水珠、墨枝樱花或微距 PCB，打字时平滑退让。',
+  ambientCornersLabel: '边角装饰',
+  ambientCornersDesc: '在输入框四角叠加细部装饰，输入文字时自动淡出。',
   ambientPetLinkLabel: '像素伙伴联动',
-  ambientPetLinkDesc: '联动雨夜撑伞弹雨、新春提灯投光、踩雪留脚印、踢起银杏叶、花瓣落顶与追萤目光。',
+  ambientPetLinkDesc: '让像素伙伴响应当前氛围，如撑伞、提灯、踩雪或追光。',
   ambientHideNativeLabel: '隐藏原生冬日特效',
-  ambientHideNativeDesc: '开启本功能时自动隐藏客户端原生雪花与冰霜层，避免双层叠加。',
+  ambientHideNativeDesc: '开启时自动隐藏应用自带的雪花与冰霜层，避免重叠。',
 
   petEnabledLabel: '启用像素伙伴',
   petEnabledDesc: '在输入框顶边显示低饱和像素伙伴，实时反馈运行状态。',

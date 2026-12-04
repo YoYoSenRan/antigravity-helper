@@ -7,9 +7,15 @@ import {
   SETTINGS_PANE_ID,
 } from '../src/runtime/features/settings.ts';
 import { mountRpc } from '../src/runtime/host/rpc.ts';
+import type { WallpaperRuntimeSnapshot } from '../src/runtime/features/wallpaper.ts';
 import { renderCardHtml, renderTriggerHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
-import { RPC_SEND_BINDING, type UpdateStatusSnapshot } from '../src/shared/rpc.ts';
+import {
+  RPC_RECV_CALLBACK,
+  RPC_SEND_BINDING,
+  type RpcResponseEnvelope,
+  type UpdateStatusSnapshot,
+} from '../src/shared/rpc.ts';
 import {
   formatRelativeCheckTime,
   getSettingsStrings,
@@ -709,4 +715,367 @@ test('toolbar render helpers show update dot and banner only while undismissed',
   // mountRpc seeds cached status and cleans up cleanly
   const disposeRpc = mountRpc(dismissed);
   disposeRpc();
+});
+
+test('mountSettings updates ambient switches, theme cards, and group filter in place without dimming or pane rebuilds', async () => {
+  class FakeEl {
+    tagName: string;
+    id = '';
+    className = '';
+    textContent = '';
+    private _innerHTML = '';
+    innerHtmlWrites = 0;
+    scrollTop = 0;
+    hidden = false;
+    disabled = false;
+    parentElement: FakeEl | null = null;
+    children: FakeEl[] = [];
+    attrs = new Map<string, string>();
+    listeners = new Map<string, Array<(e: unknown) => void>>();
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+
+    get innerHTML(): string {
+      return this._innerHTML;
+    }
+
+    set innerHTML(val: string) {
+      this._innerHTML = val;
+      this.innerHtmlWrites += 1;
+    }
+
+    get isConnected(): boolean {
+      let cur: FakeEl | null = this;
+      while (cur) {
+        if (cur === body) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    get firstElementChild(): FakeEl | null {
+      return this.children[0] ?? null;
+    }
+
+    get nextElementSibling(): FakeEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+    }
+
+    appendChild(child: FakeEl): FakeEl {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+
+    insertBefore(child: FakeEl, ref: FakeEl | null): FakeEl {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      child.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
+      return child;
+    }
+
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+
+    hasAttribute(k: string): boolean {
+      return this.attrs.has(k);
+    }
+
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+    }
+
+    addEventListener(type: string, fn: (e: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+
+    removeEventListener(type: string, fn: (e: unknown) => void): void {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    querySelector(sel: string): FakeEl | null {
+      if (sel === '[data-testid="settings-sidebar"]') return sidebar;
+      if (sel === '.agt-s-save-pill') return savePill;
+      if (sel === '.agt-s-amb-grid') return ambGrid;
+      if (sel === '[data-agt-toggle="ambient.corners"]') return cornersSwitch;
+      if (sel === '[data-agt-toggle="ambient.auto"]') return autoSwitch;
+      return null;
+    }
+
+    querySelectorAll(sel: string): FakeEl[] {
+      if (sel === '[data-agt-amb-theme]') return [winterCard, cyberCard];
+      if (sel === '[data-agt-amb-group]') return [allTab, minimalTab];
+      return [];
+    }
+
+    closest(sel: string): FakeEl | null {
+      if (sel === '[data-agt-amb-theme]' && this.hasAttribute('data-agt-amb-theme')) return this;
+      if (sel === '[data-agt-amb-group]' && this.hasAttribute('data-agt-amb-group')) return this;
+      if (sel === '[data-agt-toggle]' && this.hasAttribute('data-agt-toggle')) return this;
+      return null;
+    }
+
+    click(): void {
+      const ev = { target: this, preventDefault() {}, stopPropagation() {} };
+      for (const fn of this.listeners.get('click') ?? []) fn(ev);
+    }
+  }
+
+  const body = new FakeEl('BODY');
+  const modalSplit = new FakeEl('DIV');
+  const leftCol = new FakeEl('DIV');
+  const rightCol = new FakeEl('DIV');
+  const sidebar = new FakeEl('DIV');
+  sidebar.setAttribute('data-testid', 'settings-sidebar');
+  const scrollArea = new FakeEl('DIV');
+  const spacer = new FakeEl('DIV');
+  spacer.className = 'flex-1';
+  body.appendChild(modalSplit);
+  modalSplit.appendChild(leftCol);
+  modalSplit.appendChild(rightCol);
+  leftCol.appendChild(sidebar);
+  sidebar.appendChild(scrollArea);
+  scrollArea.appendChild(spacer);
+
+  const savePill = new FakeEl('SPAN');
+  const ambGrid = new FakeEl('DIV');
+  const allTab = new FakeEl('BUTTON');
+  allTab.setAttribute('data-agt-amb-group', 'all');
+  allTab.setAttribute('data-active', 'true');
+  const minimalTab = new FakeEl('BUTTON');
+  minimalTab.setAttribute('data-agt-amb-group', 'minimal');
+  minimalTab.setAttribute('data-active', 'false');
+  const autoSwitch = new FakeEl('BUTTON');
+  autoSwitch.setAttribute('data-agt-toggle', 'ambient.auto');
+  autoSwitch.setAttribute('aria-checked', 'true');
+  const winterCard = new FakeEl('BUTTON');
+  winterCard.setAttribute('data-agt-amb-theme', 'winter');
+  winterCard.setAttribute('aria-checked', 'false');
+  winterCard.setAttribute('data-auto-active', 'true');
+  const cyberCard = new FakeEl('BUTTON');
+  cyberCard.setAttribute('data-agt-amb-theme', 'cyber');
+  cyberCard.setAttribute('aria-checked', 'false');
+  const cornersSwitch = new FakeEl('BUTTON');
+  cornersSwitch.setAttribute('data-agt-toggle', 'ambient.corners');
+  cornersSwitch.setAttribute('aria-checked', 'true');
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevObs = globalThis.MutationObserver;
+  const prevEl = globalThis.Element;
+  const prevState = globalThis.__AGT_SETTINGS_UI_STATE__;
+  const prevRpcSend = (globalThis as Record<string, unknown>)[RPC_SEND_BINDING];
+  const sentReqs: Array<{ id: number; method: string; params?: unknown }> = [];
+  const ambientConfigs: Array<ReturnType<typeof normalizeConfig>['ambient']> = [];
+  let wallpaperSubscriber: ((snap: WallpaperRuntimeSnapshot) => void) | null = null;
+  const emitWallpaperSnap = (snap: WallpaperRuntimeSnapshot) => {
+    wallpaperSubscriber?.(snap);
+  };
+
+  class NoopObs {
+    observe() {}
+    disconnect() {}
+  }
+
+  let cleanup: (() => void) | null = null;
+  let disposeRpc: (() => void) | null = null;
+  try {
+    globalThis.__AGT_SETTINGS_UI_STATE__ = undefined;
+    (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = (raw: string) => {
+      sentReqs.push(JSON.parse(raw));
+    };
+    (globalThis as Record<string, unknown>).Element = FakeEl;
+    (globalThis as Record<string, unknown>).MutationObserver = NoopObs;
+    (globalThis as Record<string, unknown>).window = {
+      requestAnimationFrame(fn: () => void) {
+        fn();
+        return 1;
+      },
+      cancelAnimationFrame() {},
+    };
+    (globalThis as Record<string, unknown>).document = {
+      body,
+      documentElement: new FakeEl('HTML'),
+      createElement: (tag: string) => new FakeEl(tag),
+      getElementById: (id: string) => {
+        const search = (el: FakeEl): FakeEl | null => {
+          if (el.id === id) return el;
+          for (const ch of el.children) {
+            const hit = search(ch);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return search(body);
+      },
+      querySelector: (sel: string) => body.querySelector(sel),
+    };
+
+    disposeRpc = mountRpc(null, null, true);
+    cleanup = mountSettings(DEFAULT_CONFIG, {
+      ambient: {
+        setConfig(next) {
+          ambientConfigs.push({ ...next });
+        },
+        dispose() {},
+      },
+      wallpaper: {
+        getSnapshot: () => ({
+          config: DEFAULT_CONFIG.wallpaper,
+          media: null,
+          previewUrl: '',
+          tone: 'dark',
+          holeActive: false,
+          effectiveScope: 'chat',
+          renderError: null,
+        }),
+        subscribe(fn) {
+          wallpaperSubscriber = fn;
+          return () => {
+            wallpaperSubscriber = null;
+          };
+        },
+        preview() {},
+        applySnapshot() {},
+        setModalPeek: () => false,
+        canPeekModal: () => false,
+        dispose() {},
+      },
+    });
+
+    const petNavBtn = scrollArea.children
+      .flatMap((c) => c.children)
+      .flatMap((c) => c.children)
+      .find((el) => el.id === getSettingsNavBtnId('pet'));
+    const pane = rightCol.children.find((el) => el.id === SETTINGS_PANE_ID);
+    assert.ok(petNavBtn && pane);
+
+    // Open Ambient & Companion tab -> single initial render
+    petNavBtn.click();
+    const writesAfterOpen = pane.innerHtmlWrites;
+    assert.equal(writesAfterOpen, 1);
+
+    // 1. Switching ambient category tab updates tab active state & grid only (0 full pane rebuilds)
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: minimalTab, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen);
+    assert.equal(minimalTab.getAttribute('data-active'), 'true');
+    assert.equal(allTab.getAttribute('data-active'), 'false');
+    assert.equal(ambGrid.innerHtmlWrites, 1);
+    const savedUiState = (globalThis as { __AGT_SETTINGS_UI_STATE__?: { ambientGroupFilter?: string } })
+      .__AGT_SETTINGS_UI_STATE__;
+    assert.equal(savedUiState?.ambientGroupFilter, 'minimal');
+
+    // 2. Rapid back-to-back ambient theme clicks stay non-blocking, update in place (0 pane rebuilds), and resolve cleanly
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: winterCard, preventDefault() {}, stopPropagation() {} });
+    }
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: cyberCard, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen, 'theme card clicks must not rebuild pane innerHTML');
+    assert.equal(cyberCard.getAttribute('aria-checked'), 'true');
+    assert.equal(winterCard.getAttribute('aria-checked'), 'false');
+    assert.equal(autoSwitch.getAttribute('aria-checked'), 'false');
+    assert.equal(winterCard.getAttribute('data-auto-active'), null);
+    assert.equal(savePill.getAttribute('data-state'), 'saving');
+    assert.deepEqual(
+      ambientConfigs.map((c) => c.theme),
+      ['winter', 'cyber']
+    );
+
+    const updateReqs = sentReqs.filter((r) => r.method === 'config.update');
+    assert.equal(updateReqs.length, 2, 'rapid clicks must both dispatch without saving lock');
+
+    // Resolve first (stale) and second (latest) config.update responses
+    const recv = (globalThis as Record<string, unknown>)[RPC_RECV_CALLBACK] as (
+      env: RpcResponseEnvelope
+    ) => void;
+    recv({
+      id: updateReqs[0].id,
+      ok: true,
+      data: { config: normalizeConfig({ ambient: { theme: 'winter' } }) },
+    });
+    recv({
+      id: updateReqs[1].id,
+      ok: true,
+      data: { config: normalizeConfig({ ambient: { theme: 'cyber' } }) },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen, 'matching server response must not rebuild pane');
+    assert.equal(savePill.getAttribute('data-state'), 'saved');
+    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'cyber');
+
+    // 2b. Toggling ambient.auto switch ON and back OFF restores last manual theme in place (0 pane rebuilds)
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: autoSwitch, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen);
+    assert.equal(autoSwitch.getAttribute('aria-checked'), 'true');
+    assert.equal(cyberCard.getAttribute('aria-checked'), 'false');
+    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'auto');
+
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: autoSwitch, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen);
+    assert.equal(autoSwitch.getAttribute('aria-checked'), 'false');
+    assert.equal(cyberCard.getAttribute('aria-checked'), 'true');
+    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'cyber');
+
+    // 3. Toggling ambient.corners updates switch aria-checked in place (0 pane rebuilds)
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: cornersSwitch, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen);
+    assert.equal(cornersSwitch.getAttribute('aria-checked'), 'false');
+
+    // 4. Unchanged wallpaper tone notification must NOT rebuild the pet/ambient pane
+    emitWallpaperSnap({
+      config: DEFAULT_CONFIG.wallpaper,
+      media: null,
+      previewUrl: '',
+      tone: 'dark',
+      holeActive: false,
+      effectiveScope: 'chat',
+      renderError: null,
+    });
+    assert.equal(pane.innerHtmlWrites, writesAfterOpen);
+  } finally {
+    cleanup?.();
+    disposeRpc?.();
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).window = prevWin;
+    (globalThis as Record<string, unknown>).MutationObserver = prevObs;
+    (globalThis as Record<string, unknown>).Element = prevEl;
+    (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = prevRpcSend;
+    globalThis.__AGT_SETTINGS_UI_STATE__ = prevState;
+  }
 });

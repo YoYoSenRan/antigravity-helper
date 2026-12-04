@@ -48,7 +48,7 @@ import {
 } from '../host/adapter.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { executeQuickAction } from '../host/executor.ts';
-import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
+import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../host/rpc.ts';
 import {
   createPetRenderer,
   type PetRenderer,
@@ -1864,28 +1864,49 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     startActive();
   }
 
+  const applyConfig = (next: PetConfig) => {
+    if (isStale()) return;
+    const normalized = normalizePetConfig(next);
+    if (
+      normalized.enabled === petConfig.enabled &&
+      normalized.preset === petConfig.preset &&
+      normalized.motion === petConfig.motion &&
+      normalized.companions === petConfig.companions &&
+      normalized.glow === petConfig.glow &&
+      normalized.toast === petConfig.toast &&
+      normalized.interact === petConfig.interact &&
+      normalized.nightEaster === petConfig.nightEaster
+    ) {
+      return;
+    }
+    petConfig = normalized;
+    if (!petConfig.enabled) {
+      teardownActive();
+      return;
+    }
+    if (!activeRunning) {
+      startActive();
+      return;
+    }
+    renderer?.setConfig(petConfig);
+    if (!petConfig.toast && stageRefs) {
+      stopActiveSkit();
+      idleSkitTimer = clearTimer(idleSkitTimer);
+      workBanterTimer = clearTimer(workBanterTimer);
+      stageRefs.toastEl.setAttribute('data-visible', 'false');
+      stageRefs.compactBtn.setAttribute('data-visible', 'false');
+    }
+    scheduleStateSync();
+  };
+
+  const unsubscribeLive = subscribeLiveConfig((snap) => {
+    if (snap?.pet) {
+      applyConfig(snap.pet);
+    }
+  });
+
   return {
-    setConfig(next: PetConfig) {
-      if (isStale()) return;
-      petConfig = normalizePetConfig(next);
-      if (!petConfig.enabled) {
-        teardownActive();
-        return;
-      }
-      if (!activeRunning) {
-        startActive();
-        return;
-      }
-      renderer?.setConfig(petConfig);
-      if (!petConfig.toast && stageRefs) {
-        stopActiveSkit();
-        idleSkitTimer = clearTimer(idleSkitTimer);
-        workBanterTimer = clearTimer(workBanterTimer);
-        stageRefs.toastEl.setAttribute('data-visible', 'false');
-        stageRefs.compactBtn.setAttribute('data-visible', 'false');
-      }
-      scheduleStateSync();
-    },
+    setConfig: applyConfig,
 
     getLiveSnapshot(): PetLiveSnapshot | null {
       if (isStale() || !activeRunning || !stageAnchored || !renderer) return null;
@@ -1921,6 +1942,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
     dispose() {
       disposed = true;
+      unsubscribeLive();
       teardownActive();
     },
   };

@@ -1044,7 +1044,8 @@ function renderFluidMeter(
   hasQuotaUsage: boolean,
   currency: CurrencyConfig,
   locale: UiLocale,
-  s: ToolbarStrings
+  s: ToolbarStrings,
+  rollKey?: string
 ): string {
   const level = classifyQuotaLevel(bucket.pct, bucket.disabled);
   const clampedPct = Math.max(0, Math.min(100, bucket.remainingFraction * 100));
@@ -1056,12 +1057,15 @@ function renderFluidMeter(
   const titleAttr = bucket.disabled
     ? ` title="${escHtml(bucket.disabledReason || s.quotaDisabledFallbackTitle)}"`
     : '';
+  const rollAttrs = rollKey
+    ? ` data-agt-roll-key="${escHtml(rollKey)}" data-agt-roll-val="${clampedPct.toFixed(2)}"`
+    : '';
 
   return (
     `<div class="agt-quota-meter" data-level="${level}"${bucket.disabled ? ' data-disabled="true"' : ''}${titleAttr}>` +
     `<div class="agt-quota-meter-head">` +
     `<span class="agt-quota-meter-lbl">${escHtml(title)}</span>` +
-    `<b class="agt-quota-meter-pct">${pctLabel}</b>` +
+    `<b class="agt-quota-meter-pct"${rollAttrs}>${pctLabel}</b>` +
     `<span class="agt-quota-meter-meta">${escHtml(meta)}</span>` +
     `</div>` +
     `<div class="agt-quota-bar">` +
@@ -1167,7 +1171,7 @@ function renderContextSection(
         `<span class="agt-ctx-leg-item" data-cat-row="${cat.key}" title="${escHtml(tip)}">` +
         `<span class="agt-ctx-leg-dot" data-cat="${cat.key}"></span>` +
         `<span class="agt-ctx-leg-lbl">${escHtml(cat.label)}</span>` +
-        `<b class="agt-ctx-leg-val">${escHtml(formatTokenCount(cat.tokens))}</b>` +
+        `<b class="agt-ctx-leg-val" data-agt-roll-key="tb:cat:${cat.key}" data-agt-roll-val="${cat.tokens}">${escHtml(formatTokenCount(cat.tokens))}</b>` +
         `<span class="agt-ctx-leg-pct">${catPct}%</span>` +
         `</span>`
       );
@@ -1230,7 +1234,7 @@ function renderContextSection(
     `<div class="agt-ctx-head">` +
     `<div class="agt-ctx-left">` +
     `<span class="agt-toolbar-title">${escHtml(s.ctxTitle)}</span>` +
-    `<b class="agt-ctx-pct" data-level="${context.level}">${pctLabel}</b>` +
+    `<b class="agt-ctx-pct" data-level="${context.level}" data-agt-roll-key="tb:ctx-pct" data-agt-roll-val="${(context.pctExact ?? context.pct).toFixed(2)}">${pctLabel}</b>` +
     statusChip +
     `<span class="agt-ctx-meta">${escHtml(summaryMeta)}</span>` +
     `</div>` +
@@ -1360,7 +1364,8 @@ function renderQuotaSection(
           hasQuotaUsage,
           config.currency,
           locale,
-          s
+          s,
+          `tb:quota:${group.shortLabel}:5h`
         )
       : '') +
     (group.weekly
@@ -1372,7 +1377,8 @@ function renderQuotaSection(
           hasQuotaUsage,
           config.currency,
           locale,
-          s
+          s,
+          `tb:quota:${group.shortLabel}:7d`
         )
       : '');
 

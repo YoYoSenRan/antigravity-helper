@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { computeCoreReloadSignature } from '../src/node/runner.ts';
 import { AMBIENT_STAGE_ID, mountAmbient } from '../src/runtime/features/ambient.ts';
+import { mountRpc } from '../src/runtime/host/rpc.ts';
 import {
   AMBIENT_GROUP_IDS,
   AMBIENT_THEMES,
@@ -13,7 +15,11 @@ import {
   type PetAmbientLinkState,
 } from '../src/shared/ambient.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
-import { mergeConfigPatch } from '../src/shared/rpc.ts';
+import {
+  extractLiveConfigSnapshot,
+  mergeConfigPatch,
+  RPC_LIVE_CONFIG_EVENT_CALLBACK,
+} from '../src/shared/rpc.ts';
 import { getSettingsStrings } from '../src/shared/settings.ts';
 
 test('AMBIENT_THEMES registry matches all 12 theme IDs and 4 groups', () => {
@@ -453,7 +459,32 @@ test('mountAmbient stays dormant when disabled, renders all 12 themes, syncs pet
     assert.equal(linkHistory[linkHistory.length - 1], null);
     assert.equal(docElem.getAttribute('data-agt-hide-native-holiday'), null);
 
-    // 4. Dispose -> removes DOM, disconnects all observers, clears attr & pet link
+    // 4. Live-config RPC broadcast hot-syncs ambient config without remounting and no-ops on identical echo
+    const disposeRpc = mountRpc();
+    try {
+      const liveRecv = (globalThis as Record<string, unknown>)[RPC_LIVE_CONFIG_EVENT_CALLBACK] as
+        | ((snap: ReturnType<typeof extractLiveConfigSnapshot>) => void)
+        | undefined;
+      assert.equal(typeof liveRecv, 'function');
+      const liveCfg = normalizeConfig({
+        ambient: { enabled: true, theme: 'cyber', corners: false, petLink: true, hideNativeHoliday: true },
+      });
+      const prevStage = findById(body, AMBIENT_STAGE_ID);
+      const linksBefore = linkHistory.length;
+      liveRecv?.(extractLiveConfigSnapshot(liveCfg));
+      assert.equal(findById(body, AMBIENT_STAGE_ID), prevStage, 'live broadcast should reuse stage node');
+      assert.equal(linkHistory[linkHistory.length - 1]?.theme, 'cyber');
+      assert.ok(linkHistory.length > linksBefore);
+
+      // Identical echo should short-circuit without emitting another pet link sync
+      const linksAfterFirst = linkHistory.length;
+      liveRecv?.(extractLiveConfigSnapshot(liveCfg));
+      assert.equal(linkHistory.length, linksAfterFirst);
+    } finally {
+      disposeRpc();
+    }
+
+    // 5. Dispose -> removes DOM, disconnects all observers, clears attr & pet link
     handle.dispose();
     assert.equal(findById(body, AMBIENT_STAGE_ID), null);
     assert.equal(docElem.getAttribute('data-agt-hide-native-holiday'), null);
@@ -467,4 +498,51 @@ test('mountAmbient stays dormant when disabled, renders all 12 themes, syncs pet
     (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
     (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
   }
+});
+
+test('computeCoreReloadSignature excludes hot-synced ambient, pet, theme, privacy, updates, and cdp tweaks', () => {
+  const baseSig = computeCoreReloadSignature({
+    config: DEFAULT_CONFIG,
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+
+  const hotChanged = normalizeConfig({
+    theme: { enabled: false, mode: 'light' },
+    ambient: { enabled: false, theme: 'cyber', corners: false, petLink: false, hideNativeHoliday: false },
+    pet: {
+      enabled: false,
+      preset: 'neko',
+      motion: 'calm',
+      companions: 'off',
+      glow: false,
+      toast: false,
+      interact: false,
+      nightEaster: false,
+    },
+    sidebar: {
+      ...DEFAULT_CONFIG.sidebar,
+      maskProjectNames: true,
+      maskConversationTitles: true,
+    },
+    updates: { mode: 'manual' },
+    cdp: { portFile: '/tmp/custom-port', fallbackPort: 9333, autoRelaunch: false },
+  });
+
+  const hotSig = computeCoreReloadSignature({
+    config: hotChanged,
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+  assert.equal(hotSig, baseSig, 'hot-synced settings must not force a full runtime reload');
+
+  const structuralSig = computeCoreReloadSignature({
+    config: normalizeConfig({ toolbar: { enabled: false } }),
+    i18nOverrides: {},
+    runtimeJs: 'r()',
+    cssText: 'body{}',
+  });
+  assert.notEqual(structuralSig, baseSig, 'structural feature toggles must still trigger reload');
 });

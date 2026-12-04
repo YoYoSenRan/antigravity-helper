@@ -817,6 +817,9 @@ test('compact speed sparkline renders inside toolbar card while preserving stack
   });
   assert.ok(compactSpark.includes('agt-stats-spark-compact'));
   assert.ok(compactSpark.includes('agt-toolbar-spark'));
+  assert.ok(compactSpark.includes('preserveAspectRatio="none"'));
+  assert.ok(compactSpark.includes('class="agt-stats-spark-dot"'));
+  assert.ok(compactSpark.includes('data-def-x="100.000%"'));
   assert.ok(compactSpark.includes('近期吞吐走势'));
   assert.ok(compactSpark.includes('#2 · 159.0 tok/s'));
   assert.equal(buildSpeedSparklineHtml(samples.slice(0, 1), { compact: true }), '');

@@ -6,7 +6,12 @@ import type { BootPayload } from '../runtime/index.ts';
 import { APP_META } from '../shared/meta.ts';
 import type { PerfReliefOptions, ThemeConfig } from '../shared/config.ts';
 import type { PerfGcResult } from '../shared/perf.ts';
-import { mergeConfigPatch, type RpcHandlerMap } from '../shared/rpc.ts';
+import {
+  extractLiveConfigSnapshot,
+  mergeConfigPatch,
+  type LiveConfigSnapshot,
+  type RpcHandlerMap,
+} from '../shared/rpc.ts';
 import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './bridge.ts';
 import {
@@ -89,8 +94,8 @@ export interface StartDaemonOptions {
 }
 
 /**
- * Computes a reload hash excluding hot-synced wallpaper and host performance relief toggles so
- * changing them broadcasts live without tearing down and re-evaluating the entire runtime bundle.
+ * Computes a reload hash excluding hot-synced visual, ambient, pet, privacy, perf-relief, and
+ * daemon-only config fields so changing them broadcasts live without tearing down the runtime.
  */
 export function computeCoreReloadSignature(input: {
   config: ThemeConfig;
@@ -98,9 +103,26 @@ export function computeCoreReloadSignature(input: {
   runtimeJs: string;
   cssText: string;
 }): string {
-  const { wallpaper: _ignoredWallpaper, currency, perf, ...restConfig } = input.config;
+  const {
+    wallpaper: _ignoredWallpaper,
+    theme: _ignoredTheme,
+    ambient: _ignoredAmbient,
+    pet: _ignoredPet,
+    updates: _ignoredUpdates,
+    cdp: _ignoredCdp,
+    sidebar,
+    currency,
+    perf,
+    ...restConfig
+  } = input.config;
   const coreConfig = {
     ...restConfig,
+    // Privacy blur masks hot-sync via root attributes; only sidebar/stats mount flags require reload.
+    sidebar: {
+      enabled: sidebar.enabled,
+      overviewStats: sidebar.overviewStats,
+      hoverStats: sidebar.hoverStats,
+    },
     // Ignore non-visual rate sync metadata so unchanged daily syncs never force a full reload.
     currency: { code: currency.code, cnyRate: currency.cnyRate },
     // Only perf.enabled requires mounting/unmounting the sidebar entry; acceleration toggles hot-sync.
@@ -639,6 +661,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let broadcastUpdate = (_status: ReturnType<UpdateCoordinator['getSnapshot']>) => {};
   let syncWallpaperLive = (_snapshot: WallpaperStateSnapshot) => {};
   let syncPerfReliefLive = (_options: PerfReliefOptions) => {};
+  let syncLiveConfigLive = (_snapshot: LiveConfigSnapshot) => {};
   let samplePerfTargetFn = async (_targetId?: string): Promise<CdpTargetPerfSample | null> => null;
   let disablePerfTargetFn = async (_targetId?: string): Promise<void> => {};
   let runPerfGcTargetFn = async (_targetId?: string): Promise<PerfGcResult> => ({
@@ -696,12 +719,15 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const computePerfReliefSignature = (opts: PerfReliefOptions) =>
     `${opts.reduceVisualEffects ? 1 : 0}:${opts.idleAutoGc ? 1 : 0}`;
 
+  const computeLiveConfigSignature = (snapshot: LiveConfigSnapshot) => JSON.stringify(snapshot);
+
   let lastReloadSig = computeReloadSignature();
   let lastWallpaperSig = computeWallpaperSignature({
     config: currentConfig.wallpaper,
     media: wallpaperStore.readMeta(currentPaths),
   });
   let lastPerfReliefSig = computePerfReliefSignature(extractPerfRelief(currentConfig));
+  let lastLiveConfigSig = computeLiveConfigSignature(extractLiveConfigSnapshot(currentConfig));
 
   const rpcHandlers = createDaemonRpcHandlers({
     distDir,
@@ -717,11 +743,28 @@ export function startDaemon(options?: StartDaemonOptions): void {
       updateCoordinator.reschedule();
       currencyCoordinator.reschedule();
       const nextSig = computeReloadSignature();
-      const nextPerfRelief = extractPerfRelief(currentConfig);
-      const nextPerfSig = computePerfReliefSignature(nextPerfRelief);
-      if (nextSig === lastReloadSig && nextPerfSig !== lastPerfReliefSig) {
-        lastPerfReliefSig = nextPerfSig;
-        syncPerfReliefLive(nextPerfRelief);
+      if (nextSig === lastReloadSig) {
+        const nextWallpaperSnapshot: WallpaperStateSnapshot = {
+          config: currentConfig.wallpaper,
+          media: wallpaperStore.readMeta(currentPaths),
+        };
+        const nextWallpaperSig = computeWallpaperSignature(nextWallpaperSnapshot);
+        if (nextWallpaperSig !== lastWallpaperSig) {
+          lastWallpaperSig = nextWallpaperSig;
+          syncWallpaperLive(nextWallpaperSnapshot);
+        }
+        const nextPerfRelief = extractPerfRelief(currentConfig);
+        const nextPerfSig = computePerfReliefSignature(nextPerfRelief);
+        if (nextPerfSig !== lastPerfReliefSig) {
+          lastPerfReliefSig = nextPerfSig;
+          syncPerfReliefLive(nextPerfRelief);
+        }
+        const nextLiveConfig = extractLiveConfigSnapshot(currentConfig);
+        const nextLiveSig = computeLiveConfigSignature(nextLiveConfig);
+        if (nextLiveSig !== lastLiveConfigSig) {
+          lastLiveConfigSig = nextLiveSig;
+          syncLiveConfigLive(nextLiveConfig);
+        }
         return;
       }
       scheduleReload('rpc:config.update');
@@ -807,6 +850,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
     void bridge.broadcastPerfRelief(options);
   };
 
+  syncLiveConfigLive = (snapshot) => {
+    void bridge.refreshNewDocumentScripts();
+    void bridge.broadcastLiveConfig(snapshot);
+  };
+
   samplePerfTargetFn = (targetId) => bridge.samplePerfTarget(targetId);
   disablePerfTargetFn = (targetId) => bridge.disablePerfTarget(targetId);
   runPerfGcTargetFn = (targetId) => bridge.runPerfGcTarget(targetId);
@@ -830,11 +878,14 @@ export function startDaemon(options?: StartDaemonOptions): void {
       const nextWallpaperSig = computeWallpaperSignature(nextWallpaperSnapshot);
       const nextPerfRelief = extractPerfRelief(currentConfig);
       const nextPerfReliefSig = computePerfReliefSignature(nextPerfRelief);
+      const nextLiveConfig = extractLiveConfigSnapshot(currentConfig);
+      const nextLiveConfigSig = computeLiveConfigSignature(nextLiveConfig);
 
       if (nextSig !== lastReloadSig) {
         lastReloadSig = nextSig;
         lastWallpaperSig = nextWallpaperSig;
         lastPerfReliefSig = nextPerfReliefSig;
+        lastLiveConfigSig = nextLiveConfigSig;
         log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
         void bridge.reloadAll();
         return;
@@ -850,6 +901,12 @@ export function startDaemon(options?: StartDaemonOptions): void {
         lastPerfReliefSig = nextPerfReliefSig;
         log(`Syncing perf accelerators (${reason}) across ${bridge.attachedCount()} target(s)`);
         syncPerfReliefLive(nextPerfRelief);
+      }
+
+      if (nextLiveConfigSig !== lastLiveConfigSig) {
+        lastLiveConfigSig = nextLiveConfigSig;
+        log(`Syncing live config (${reason}) across ${bridge.attachedCount()} target(s)`);
+        syncLiveConfigLive(nextLiveConfig);
       }
     }, 120);
   };

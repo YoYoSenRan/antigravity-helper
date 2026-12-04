@@ -18,6 +18,7 @@ import {
   SELECTORS,
 } from '../host/adapter.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import { subscribeLiveConfig } from '../host/rpc.ts';
 
 export const AMBIENT_STAGE_ID = 'agt-ambient-stage';
 const NATIVE_HOLIDAY_HIDE_ATTR = 'data-agt-hide-native-holiday';
@@ -1518,9 +1519,11 @@ export function mountAmbient(
       motes.push(spawnMote(true));
     }
     syncPetLink();
+    lastDrawMs = 0;
     drawCorners(0);
-    if (isReducedMotion()) {
-      drawTopLayer(0, 0, null);
+    if (topCtx) {
+      const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+      drawTopLayer(0, nowSec, petBridge?.getLiveSnapshot() ?? null);
     }
   };
 
@@ -2540,9 +2543,11 @@ export function mountAmbient(
       cornerCtx = setupCanvas(cornerCanvas, cw, ch);
       topCtx = setupCanvas(topCanvas, pw, ph);
       initSculptures();
+      lastDrawMs = 0;
       drawCorners(0);
-      if (isReducedMotion()) {
-        drawTopLayer(0, 0, petBridge?.getLiveSnapshot() ?? null);
+      if (topCtx) {
+        const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+        drawTopLayer(0, nowSec, petBridge?.getLiveSnapshot() ?? null);
       }
     }
 
@@ -2908,39 +2913,58 @@ export function mountAmbient(
     startActive();
   }
 
+  const applyConfig = (next: AmbientConfig) => {
+    if (isStale()) return;
+    const normalized = normalizeAmbientConfig(next);
+    if (
+      normalized.enabled === ambientConfig.enabled &&
+      normalized.theme === ambientConfig.theme &&
+      normalized.corners === ambientConfig.corners &&
+      normalized.petLink === ambientConfig.petLink &&
+      normalized.hideNativeHoliday === ambientConfig.hideNativeHoliday
+    ) {
+      return;
+    }
+    const prevThemeChoice = ambientConfig.theme;
+    const prevResolved = resolvedTheme;
+    ambientConfig = normalized;
+    syncNativeHolidayAttr();
+
+    if (!ambientConfig.enabled) {
+      teardownActive();
+      return;
+    }
+    if (!activeRunning) {
+      startActive();
+      return;
+    }
+
+    if (cornersWrapEl) {
+      cornersWrapEl.style.display = ambientConfig.corners ? '' : 'none';
+    }
+
+    const nextResolved = resolveAmbientTheme(ambientConfig.theme);
+    if (nextResolved !== prevResolved || ambientConfig.theme !== prevThemeChoice) {
+      resetThemeVisuals();
+    } else {
+      drawCorners(0);
+      syncPetLink();
+    }
+    ensureLoopRunning();
+  };
+
+  const unsubscribeLive = subscribeLiveConfig((snap) => {
+    if (snap?.ambient) {
+      applyConfig(snap.ambient);
+    }
+  });
+
   return {
-    setConfig(next: AmbientConfig) {
-      if (isStale()) return;
-      const prevThemeChoice = ambientConfig.theme;
-      const prevResolved = resolvedTheme;
-      ambientConfig = normalizeAmbientConfig(next);
-      syncNativeHolidayAttr();
-
-      if (!ambientConfig.enabled) {
-        teardownActive();
-        return;
-      }
-      if (!activeRunning) {
-        startActive();
-        return;
-      }
-
-      if (cornersWrapEl) {
-        cornersWrapEl.style.display = ambientConfig.corners ? '' : 'none';
-      }
-
-      const nextResolved = resolveAmbientTheme(ambientConfig.theme);
-      if (nextResolved !== prevResolved || ambientConfig.theme !== prevThemeChoice) {
-        resetThemeVisuals();
-      } else {
-        drawCorners(0);
-        syncPetLink();
-      }
-      ensureLoopRunning();
-    },
+    setConfig: applyConfig,
 
     dispose() {
       disposed = true;
+      unsubscribeLive();
       teardownActive();
       document.documentElement?.removeAttribute(NATIVE_HOLIDAY_HIDE_ATTR);
     },

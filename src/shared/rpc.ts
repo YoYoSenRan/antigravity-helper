@@ -1,6 +1,8 @@
+import { normalizeAmbientConfig, type AmbientConfig } from './ambient.ts';
 import type { ChangelogRelease } from './changelog.ts';
 import { normalizeConfig, type ThemeConfig } from './config.ts';
 import type { CurrencyConfig } from './currency.ts';
+import { normalizePetConfig, type PetConfig } from './pet.ts';
 import type {
   EditorDiscoveryResult,
   FileInspectResult,
@@ -32,6 +34,42 @@ export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
 export const RPC_UPDATE_EVENT_CALLBACK = '__AGT_UPDATE_RECV__';
 export const RPC_WALLPAPER_EVENT_CALLBACK = '__AGT_WALLPAPER_RECV__';
 export const RPC_PERF_EVENT_CALLBACK = '__AGT_PERF_RECV__';
+export const RPC_LIVE_CONFIG_EVENT_CALLBACK = '__AGT_LIVE_CONFIG_RECV__';
+
+export interface LiveConfigSnapshot {
+  theme: ThemeConfig['theme'];
+  ambient: AmbientConfig;
+  pet: PetConfig;
+  privacyMask: {
+    maskProjectNames: boolean;
+    maskConversationTitles: boolean;
+  };
+  updates: ThemeConfig['updates'];
+  cdp: ThemeConfig['cdp'];
+}
+
+export function extractLiveConfigSnapshot(config: ThemeConfig): LiveConfigSnapshot {
+  return {
+    theme: {
+      enabled: Boolean(config.theme.enabled),
+      mode: config.theme.mode,
+    },
+    ambient: normalizeAmbientConfig(config.ambient),
+    pet: normalizePetConfig(config.pet),
+    privacyMask: {
+      maskProjectNames: Boolean(config.sidebar.maskProjectNames),
+      maskConversationTitles: Boolean(config.sidebar.maskConversationTitles),
+    },
+    updates: {
+      mode: config.updates.mode,
+    },
+    cdp: {
+      portFile: config.cdp.portFile,
+      fallbackPort: config.cdp.fallbackPort,
+      autoRelaunch: Boolean(config.cdp.autoRelaunch),
+    },
+  };
+}
 
 /**
  * Chromium caps single CDP Runtime.bindingCalled frames at ~4 MB; chunk above 512 KB for headroom.

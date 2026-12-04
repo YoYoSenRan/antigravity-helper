@@ -9,6 +9,7 @@ import {
   type ContextSnapshot,
 } from '../../shared/context.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
+import { applyDigitRoll } from '../../shared/digit-roll.ts';
 import {
   buildQuotaUsageQueryWindows,
   matchActiveQuotaGroupIndex,
@@ -979,6 +980,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         const footerActions = actionEnv
           ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-footer')
           : [];
+        const wasVisible = els.cardEl.getAttribute('data-open') === 'true';
         els.cardEl.innerHTML = renderCardHtml(
           groups,
           activeIdx,
@@ -997,6 +999,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           lastQuotaUsage,
           lastTelemetry
         );
+        applyDigitRoll(els.cardEl, {
+          scopeKey: activeCid,
+          animate: wasVisible,
+        });
       }
     }
     if (isOpen) positionCard();

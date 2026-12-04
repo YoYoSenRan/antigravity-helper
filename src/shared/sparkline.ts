@@ -49,7 +49,6 @@ export function buildSpeedSparklineHtml(
   const compact = Boolean(opts.compact);
   const W = 240;
   const H = compact ? 40 : 52;
-  const padX = 6;
   const padTop = compact ? 6 : 8;
   const padBottom = compact ? 5 : 6;
 
@@ -64,9 +63,11 @@ export function buildSpeedSparklineHtml(
   const span = Math.max(1, high - low);
 
   const pts = samples.map((s, i) => {
-    const x = padX + (i / (samples.length - 1)) * (W - padX * 2);
+    const x = (i / (samples.length - 1)) * W;
     const y = padTop + (1 - (s.tps - low) / span) * (H - padTop - padBottom);
-    return { x, y, sample: s };
+    const xPct = `${((x / W) * 100).toFixed(3)}%`;
+    const yPct = `${((y / H) * 100).toFixed(3)}%`;
+    return { x, y, xPct, yPct, sample: s };
   });
 
   let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
@@ -87,15 +88,15 @@ export function buildSpeedSparklineHtml(
   const gradId = `agt-spark-grad-${opts.gradSuffix ?? ++sparkUidSeq}`;
   const defaultVal = formatSparkVal(lastPt.sample);
   const defaultMeta = opts.summaryMeta || formatSparkMeta(lastPt.sample);
-  const segW = (W - padX * 2) / (pts.length - 1);
 
   const hitRects = pts
     .map((p, idx) => {
-      const rx = Math.max(0, p.x - segW / 2);
-      const rw = Math.min(W - rx, segW);
+      const rx = idx === 0 ? 0 : (pts[idx - 1].x + p.x) / 2;
+      const right = idx === pts.length - 1 ? W : (p.x + pts[idx + 1].x) / 2;
+      const rw = Math.max(0.5, right - rx);
       return (
-        `<rect class="agt-stats-spark-hit" x="${rx.toFixed(1)}" y="0" width="${rw.toFixed(1)}" height="${H}" ` +
-        `data-agt-spark-idx="${idx}" data-x="${p.x.toFixed(1)}" data-y="${p.y.toFixed(1)}" ` +
+        `<rect class="agt-stats-spark-hit" x="${rx.toFixed(2)}" y="0" width="${rw.toFixed(2)}" height="${H}" ` +
+        `data-agt-spark-idx="${idx}" data-x="${p.xPct}" data-y="${p.yPct}" ` +
         `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(formatSparkMeta(p.sample))}" />`
       );
     })
@@ -113,13 +114,14 @@ export function buildSpeedSparklineHtml(
     : '';
 
   return (
-    `<div class="${cls}" data-def-x="${lastPt.x.toFixed(1)}" data-def-y="${lastPt.y.toFixed(1)}" ` +
+    `<div class="${cls}" data-def-x="${lastPt.xPct}" data-def-y="${lastPt.yPct}" ` +
     `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}">` +
     `<div class="agt-stats-spark-head">` +
     `<span class="agt-stats-spark-left">${titleHtml}<span class="agt-stats-spark-val">${escHtml(defaultVal)}</span></span>` +
     `<span class="agt-stats-spark-meta" title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
     `</div>` +
-    `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">` +
+    `<div class="agt-stats-spark-plot">` +
+    `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
     `<defs>` +
     `<linearGradient id="${escHtml(gradId)}" x1="0" y1="0" x2="0" y2="1">` +
     `<stop offset="0%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.18" />` +
@@ -128,10 +130,11 @@ export function buildSpeedSparklineHtml(
     `</defs>` +
     `<path class="agt-stats-spark-area" d="${areaD}" fill="url(#${escHtml(gradId)})" />` +
     `<path class="agt-stats-spark-line" d="${lineD}" />` +
-    `<line class="agt-stats-spark-guide" x1="${lastPt.x.toFixed(1)}" y1="${padTop - 2}" x2="${lastPt.x.toFixed(1)}" y2="${H - padBottom}" />` +
-    `<circle class="agt-stats-spark-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="2.3" />` +
     hitRects +
     `</svg>` +
+    `<span class="agt-stats-spark-guide" style="left:${lastPt.xPct};" aria-hidden="true"></span>` +
+    `<span class="agt-stats-spark-dot" style="left:${lastPt.xPct};top:${lastPt.yPct};" aria-hidden="true"></span>` +
+    `</div>` +
     `</div>`
   );
 }
@@ -145,20 +148,19 @@ function applySparklinePoint(
 ): void {
   const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
   const metaEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-meta');
-  const guideEl = sparkEl.querySelector<SVGLineElement>('.agt-stats-spark-guide');
-  const dotEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-dot');
+  const guideEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-guide');
+  const dotEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-dot');
   if (valEl && valEl.textContent !== val) valEl.textContent = val;
   if (metaEl && metaEl.textContent !== meta) {
     metaEl.textContent = meta;
     metaEl.title = meta;
   }
   if (guideEl) {
-    guideEl.setAttribute('x1', x);
-    guideEl.setAttribute('x2', x);
+    guideEl.style.left = x;
   }
   if (dotEl) {
-    dotEl.setAttribute('cx', x);
-    dotEl.setAttribute('cy', y);
+    dotEl.style.left = x;
+    dotEl.style.top = y;
   }
 }
 

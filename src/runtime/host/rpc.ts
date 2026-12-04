@@ -1,12 +1,14 @@
 import type { PerfReliefOptions } from '../../shared/config.ts';
 import {
   RPC_DEFAULT_TIMEOUT_MS,
+  RPC_LIVE_CONFIG_EVENT_CALLBACK,
   RPC_MAX_BINDING_CHUNK_CHARS,
   RPC_PERF_EVENT_CALLBACK,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
   RPC_WALLPAPER_EVENT_CALLBACK,
+  type LiveConfigSnapshot,
   type RpcChunkEnvelope,
   type RpcContract,
   type RpcMethod,
@@ -26,6 +28,7 @@ type BridgeRecvFn = (envelope: RpcResponseEnvelope) => void;
 type UpdateEventRecvFn = (status: UpdateStatusSnapshot | null) => void;
 type WallpaperEventRecvFn = (snapshot: WallpaperStateSnapshot) => void;
 type PerfEventRecvFn = (options: PerfReliefOptions) => void;
+type LiveConfigEventRecvFn = (snapshot: LiveConfigSnapshot) => void;
 
 type GlobalWithRpc = typeof globalThis & {
   [RPC_SEND_BINDING]?: BridgeSendFn;
@@ -33,20 +36,24 @@ type GlobalWithRpc = typeof globalThis & {
   [RPC_UPDATE_EVENT_CALLBACK]?: UpdateEventRecvFn;
   [RPC_WALLPAPER_EVENT_CALLBACK]?: WallpaperEventRecvFn;
   [RPC_PERF_EVENT_CALLBACK]?: PerfEventRecvFn;
+  [RPC_LIVE_CONFIG_EVENT_CALLBACK]?: LiveConfigEventRecvFn;
 };
 
 const pending = new Map<number, PendingRpc>();
 const updateListeners = new Set<(status: UpdateStatusSnapshot | null) => void>();
 const wallpaperListeners = new Set<(snapshot: WallpaperStateSnapshot) => void>();
 const perfReliefListeners = new Set<(options: PerfReliefOptions) => void>();
+const liveConfigListeners = new Set<(snapshot: LiveConfigSnapshot) => void>();
 let nextRequestId = 1;
 let activeReceiver: BridgeRecvFn | null = null;
 let activeUpdateReceiver: UpdateEventRecvFn | null = null;
 let activeWallpaperReceiver: WallpaperEventRecvFn | null = null;
 let activePerfReceiver: PerfEventRecvFn | null = null;
+let activeLiveConfigReceiver: LiveConfigEventRecvFn | null = null;
 let latestUpdateStatus: UpdateStatusSnapshot | null = null;
 let latestWallpaperState: WallpaperStateSnapshot | null = null;
 let latestPerfReliefOptions: PerfReliefOptions | null = null;
+let latestLiveConfig: LiveConfigSnapshot | null = null;
 let bootRpcAvailable: boolean | null = null;
 
 function notifyUpdateListeners(status: UpdateStatusSnapshot | null): void {
@@ -133,6 +140,34 @@ export function subscribePerfReliefOptions(
   };
 }
 
+function notifyLiveConfigListeners(snapshot: LiveConfigSnapshot): void {
+  latestLiveConfig = snapshot;
+  for (const listener of Array.from(liveConfigListeners)) {
+    try {
+      listener(snapshot);
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+export function getLatestLiveConfig(): LiveConfigSnapshot | null {
+  return latestLiveConfig;
+}
+
+export function emitLocalLiveConfig(snapshot: LiveConfigSnapshot): void {
+  notifyLiveConfigListeners(snapshot);
+}
+
+export function subscribeLiveConfig(
+  listener: (snapshot: LiveConfigSnapshot) => void
+): () => void {
+  liveConfigListeners.add(listener);
+  return () => {
+    liveConfigListeners.delete(listener);
+  };
+}
+
 function handleResponse(envelope: RpcResponseEnvelope): void {
   if (!envelope || typeof envelope.id !== 'number') return;
   const waiter = pending.get(envelope.id);
@@ -159,7 +194,8 @@ export function mountRpc(
   initialUpdateStatus: UpdateStatusSnapshot | null = null,
   initialWallpaperState: WallpaperStateSnapshot | null = null,
   rpcAvailable?: boolean,
-  initialPerfRelief: PerfReliefOptions | null = null
+  initialPerfRelief: PerfReliefOptions | null = null,
+  initialLiveConfig: LiveConfigSnapshot | null = null
 ): () => void {
   const g = globalThis as GlobalWithRpc;
   bootRpcAvailable = typeof rpcAvailable === 'boolean' ? rpcAvailable : null;
@@ -173,6 +209,7 @@ export function mountRpc(
   latestUpdateStatus = initialUpdateStatus;
   latestWallpaperState = initialWallpaperState;
   latestPerfReliefOptions = initialPerfRelief ? { ...initialPerfRelief } : null;
+  latestLiveConfig = initialLiveConfig;
   const receiver: BridgeRecvFn = (envelope) => {
     handleResponse(envelope);
   };
@@ -192,14 +229,21 @@ export function mountRpc(
       });
     }
   };
+  const liveConfigReceiver: LiveConfigEventRecvFn = (snapshot) => {
+    if (snapshot && typeof snapshot === 'object') {
+      notifyLiveConfigListeners(snapshot);
+    }
+  };
   activeReceiver = receiver;
   activeUpdateReceiver = updateReceiver;
   activeWallpaperReceiver = wallpaperReceiver;
   activePerfReceiver = perfReceiver;
+  activeLiveConfigReceiver = liveConfigReceiver;
   g[RPC_RECV_CALLBACK] = receiver;
   g[RPC_UPDATE_EVENT_CALLBACK] = updateReceiver;
   g[RPC_WALLPAPER_EVENT_CALLBACK] = wallpaperReceiver;
   g[RPC_PERF_EVENT_CALLBACK] = perfReceiver;
+  g[RPC_LIVE_CONFIG_EVENT_CALLBACK] = liveConfigReceiver;
 
   return () => {
     bootRpcAvailable = null;
@@ -211,6 +255,7 @@ export function mountRpc(
     updateListeners.clear();
     wallpaperListeners.clear();
     perfReliefListeners.clear();
+    liveConfigListeners.clear();
     if (activeReceiver === receiver) {
       activeReceiver = null;
       if (g[RPC_RECV_CALLBACK] === receiver) {
@@ -233,6 +278,12 @@ export function mountRpc(
       activePerfReceiver = null;
       if (g[RPC_PERF_EVENT_CALLBACK] === perfReceiver) {
         delete g[RPC_PERF_EVENT_CALLBACK];
+      }
+    }
+    if (activeLiveConfigReceiver === liveConfigReceiver) {
+      activeLiveConfigReceiver = null;
+      if (g[RPC_LIVE_CONFIG_EVENT_CALLBACK] === liveConfigReceiver) {
+        delete g[RPC_LIVE_CONFIG_EVENT_CALLBACK];
       }
     }
   };

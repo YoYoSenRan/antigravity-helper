@@ -1,5 +1,6 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import { formatCacheHitPct } from '../../shared/context.ts';
+import { applyDigitRoll } from '../../shared/digit-roll.ts';
 import {
   computeDelta,
   computeHeatLevel,
@@ -505,7 +506,7 @@ function renderMetricsStripHtml(
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileActiveTime)}</span>` +
     `<span class="agt-home-delta" data-dir="${dMin.dir}">${escapeHtml(fmtDelta(dMin))}</span>` +
     `</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</div>` +
+    `<div class="agt-home-metric-val" data-agt-roll-key="home:active-time" data-agt-roll-val="${sum.minutes}">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(tile1SubTitle)}">${tile1SubHtml}</div>` +
     `</div>` +
     renderSparklineSvg(snap.sparkline.minutes, 'var(--agt-home-accent)', 'agt-home-sp-min') +
@@ -516,7 +517,7 @@ function renderMetricsStripHtml(
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileTotalTokens)}</span>` +
     `<span class="agt-home-delta" data-dir="${dTok.dir}">${escapeHtml(fmtDelta(dTok))}</span>` +
     `</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</div>` +
+    `<div class="agt-home-metric-val" data-agt-roll-key="home:tokens" data-agt-roll-val="${sum.tokens}">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(tile2Sub)}">${escapeHtml(tile2Sub)}</div>` +
     `</div>` +
     renderSparklineSvg(snap.sparkline.tokens, 'var(--agt-home-m0)', 'agt-home-sp-tok') +
@@ -526,7 +527,7 @@ function renderMetricsStripHtml(
     `<div class="agt-home-metric-top">` +
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileRequestsHealth)}</span>` +
     `</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(formatHomeMetric('calls', sum, locale))}</div>` +
+    `<div class="agt-home-metric-val" data-agt-roll-key="home:calls" data-agt-roll-val="${sum.calls}">${escapeHtml(formatHomeMetric('calls', sum, locale))}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(tile3SubTitle)}">${tile3SubHtml}</div>` +
     `</div>` +
     renderSparklineSvg(snap.sparkline.calls, 'var(--agt-home-ok)', 'agt-home-sp-req') +
@@ -537,7 +538,7 @@ function renderMetricsStripHtml(
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileStreakFocus)}</span>` +
     `<span class="agt-home-metric-ratio">${escapeHtml(activeDaysRatio)}</span>` +
     `</div>` +
-    `<div class="agt-home-metric-val">${escapeHtml(streakVal)}</div>` +
+    `<div class="agt-home-metric-val" data-agt-roll-key="home:streak" data-agt-roll-val="${snap.streak.currentDays}">${escapeHtml(streakVal)}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(focusSub)}">${focusSubHtml}</div>` +
     `</div>` +
     `<div class="agt-home-streak-bars" aria-hidden="true">${streakBarsHtml}</div>` +
@@ -1390,6 +1391,9 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
 
     panelEl.setAttribute('data-busy', loading && Boolean(snapshot) ? 'true' : 'false');
     panelEl.innerHTML = headerHtml + `<div class="agt-home-body">${bodyHtml}</div>`;
+    if (readySnapshot) {
+      applyDigitRoll(panelEl, { animate: !loading });
+    }
     renderPopoverContents(projectNameMap);
   };
 

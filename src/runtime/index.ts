@@ -1,6 +1,6 @@
 import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import type { I18nDict } from '../shared/i18n.ts';
-import type { UpdateStatusSnapshot } from '../shared/rpc.ts';
+import { extractLiveConfigSnapshot, type UpdateStatusSnapshot } from '../shared/rpc.ts';
 import type { WallpaperMeta } from '../shared/wallpaper.ts';
 import { mountAmbient } from './features/ambient.ts';
 import { mountHomePanel } from './features/home.ts';
@@ -98,7 +98,8 @@ function main(): void {
       {
         reduceVisualEffects: config.perf.reduceVisualEffects,
         idleAutoGc: config.perf.idleAutoGc,
-      }
+      },
+      extractLiveConfigSnapshot(config)
     )
   );
   if (rpcDispose) cleanups.push(rpcDispose);

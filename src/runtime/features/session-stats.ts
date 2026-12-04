@@ -9,6 +9,7 @@ import {
   type CurrencyDisplayLike,
 } from '../../shared/currency.ts';
 import { formatElapsedClock } from '../../shared/sidebar.ts';
+import { applyDigitRoll } from '../../shared/digit-roll.ts';
 import {
   buildSpeedSparklineHtml,
   handleSparklinePointer,
@@ -531,22 +532,22 @@ function buildGridHtml(
     `<div class="${gridClass}">` +
     `<div class="agt-stats-tile">` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.totalTokens)}</div>` +
-    `<div class="agt-stats-tile-val">${escHtml(totalTok)}</div>` +
+    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:tokens" data-agt-roll-val="${snap.totalTokens}">${escHtml(totalTok)}</div>` +
     `<div class="agt-stats-tile-sub" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile">` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</div>` +
-    `<div class="agt-stats-tile-val" data-level="${cacheLevel}">${escHtml(cacheVal)}</div>` +
+    `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${snap.cacheHitRate !== null ? snap.cacheHitRate : ''}">${escHtml(cacheVal)}</div>` +
     `<div class="agt-stats-tile-sub" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${costTitleAttr}>` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.estCost)}</div>` +
-    `<div class="agt-stats-tile-val">${escHtml(costVal)}</div>` +
+    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:cost" data-agt-roll-val="${snap.estimatedCostUsd !== null ? snap.estimatedCostUsd : ''}">${escHtml(costVal)}</div>` +
     `<div class="agt-stats-tile-sub" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${speedTitleAttr}>` +
     `<div class="agt-stats-tile-lbl">${escHtml(speedLbl)}</div>` +
-    `<div class="agt-stats-tile-val" data-level="${speedLevel}">${escHtml(speedVal)}</div>` +
+    `<div class="agt-stats-tile-val" data-level="${speedLevel}" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
     `<div class="agt-stats-tile-sub" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
     `</div>` +
     `</div>`
@@ -933,6 +934,7 @@ export function mountSessionStats(
         const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
         bodyEl.innerHTML =
           buildGridHtml(snap, labels, false, isZh, config.currency) + sparkHtml + durationHtml + metaHtml;
+        applyDigitRoll(bodyEl, { scopeKey: cid });
       } else {
         if (bodyEl.title !== '') {
           bodyEl.title = '';
@@ -1055,6 +1057,7 @@ export function mountSessionStats(
     }
 
     sectionEl.innerHTML = parts.join('');
+    applyDigitRoll(sectionEl, { scopeKey: cascadeId });
     binding.liveElapsed = bindLiveElapsedNodes(
       sectionEl,
       live.isRunning ? live.runningStartMs : null,

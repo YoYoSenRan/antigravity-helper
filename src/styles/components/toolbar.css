@@ -1893,6 +1893,6 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   margin-top: 8px;
 }
 
-.agt-toolbar-card .agt-toolbar-spark .agt-stats-spark-svg {
-  max-height: 36px;
+.agt-toolbar-card .agt-toolbar-spark .agt-stats-spark-plot {
+  height: 36px;
 }

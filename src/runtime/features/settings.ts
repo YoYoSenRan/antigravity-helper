@@ -5,6 +5,8 @@ import {
   isAmbientThemeChoice,
   resolveAmbientTheme,
   type AmbientGroupId,
+  type AmbientThemeChoice,
+  type AmbientThemeId,
 } from '../../shared/ambient.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import {
@@ -40,6 +42,7 @@ import {
   type MenuEditorPreference,
 } from '../../shared/file-menu.ts';
 import {
+  extractLiveConfigSnapshot,
   hasPendingUpdate,
   type ConfigPatch,
   type UpdateStatusSnapshot,
@@ -85,12 +88,14 @@ import {
 } from '../../shared/wallpaper.ts';
 import {
   callDaemon,
+  emitLocalLiveConfig,
   emitLocalPerfReliefOptions,
   emitLocalUpdateStatus,
   emitLocalWallpaperState,
   getLatestUpdateStatus,
   getLatestWallpaperState,
   isDaemonRpcAvailable,
+  subscribeLiveConfig,
   subscribePerfReliefOptions,
   subscribeUpdateStatus,
   subscribeWallpaperState,
@@ -113,6 +118,7 @@ interface PersistedSettingsUiState {
   scrollTop: number;
   advancedOpen: boolean;
   changelogOpen: boolean;
+  ambientGroupFilter?: 'all' | AmbientGroupId;
 }
 
 declare global {
@@ -133,7 +139,6 @@ interface SettingsRuntimeState {
   version: string | null;
   backupVersion: string | null;
   metaLoadState: 'idle' | 'loading' | 'loaded' | 'failed';
-  saving: boolean;
   saveIndicator: 'idle' | 'preview' | 'saving' | 'saved';
   errorBanner: string;
   updatePhase: UpdateBusyPhase;
@@ -353,6 +358,58 @@ function isSettingsSearchActive(sidebar: HTMLElement): boolean {
   return Boolean(input && input.value.trim().length > 0);
 }
 
+const AMBIENT_ICON_PATHS: Readonly<Record<AmbientThemeId, string>> = {
+  winter:
+    '<path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11M6.4 3.4L8 5l1.6-1.6M6.4 12.6L8 11l1.6 1.6"/>',
+  sakura:
+    '<path d="M8 2.3c1.3 0 2 1.2 1.6 2.3 1.1-.4 2.4.2 2.7 1.4.4 1.2-.3 2.3-1.4 2.4.8.9.7 2.2-.3 3-1 .7-2.2.4-2.6-.7-.4 1.1-1.6 1.4-2.6.7-1-.8-1.1-2.1-.3-3-1.1-.1-1.8-1.2-1.4-2.4.3-1.2 1.6-1.8 2.7-1.4C6 3.5 6.7 2.3 8 2.3z"/>' +
+    '<circle cx="8" cy="7.8" r="1.1" fill="currentColor" stroke="none"/>',
+  fireflies:
+    '<path d="M7 3c.3 2.4 1.2 3.3 3.6 3.6-2.4.3-3.3 1.2-3.6 3.6-.3-2.4-1.2-3.3-3.6-3.6C5.8 6.3 6.7 5.4 7 3z"/>' +
+    '<circle cx="12.5" cy="4.2" r="0.9" fill="currentColor" stroke="none"/>' +
+    '<circle cx="11.6" cy="11.8" r="1.1"/>',
+  ginkgo:
+    '<path d="M8 13.6V9.6M8 9.8C5.2 9.4 3 7.3 2.8 4.4c1.6-.6 3.4-.4 4.6.8L8 6.3l.6-1.1c1.2-1.2 3-1.4 4.6-.8-.2 2.9-2.4 5-5.2 5.4z"/>',
+  rain:
+    '<path d="M4.5 9.2h7.2a2.3 2.3 0 0 0 .3-4.58A3.4 3.4 0 0 0 5.4 4a2.6 2.6 0 0 0-.9 5.2z"/>' +
+    '<path d="M5.6 11.4l-.8 2M8.4 11.4l-.8 2M11.2 11.4l-.8 2"/>',
+  cyber:
+    '<circle cx="3.6" cy="4.4" r="1.4"/>' +
+    '<path d="M5 4.4h2.5l2.3 2.3h1.3"/>' +
+    '<circle cx="12.5" cy="6.7" r="1.4"/>' +
+    '<circle cx="3.6" cy="11.6" r="1.4"/>' +
+    '<path d="M5 11.6h4.2l2.1-2.1"/>',
+  stardust:
+    '<path d="M8 2.4l.75 2.25L11 5.4l-2.25.75L8 8.4l-.75-2.25L5 5.4l2.25-.75L8 2.4z"/>' +
+    '<path d="M2.8 12.6a6.4 6.4 0 0 1 10.6-3.2"/>' +
+    '<circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>',
+  aurora:
+    '<path d="M2.6 10.8c1.7-4.8 4-6.2 6.2-3.6 1.5 1.7 2.8 1 4.2-2.6"/>' +
+    '<path d="M3.6 13c1.6-3.2 3.5-4 5.3-2 1.3 1.4 2.4 1 3.7-1.6"/>',
+  coffee:
+    '<path d="M3.2 7h7.6v3.6a2.8 2.8 0 0 1-2.8 2.8H6a2.8 2.8 0 0 1-2.8-2.8V7z"/>' +
+    '<path d="M10.8 7.8h1.3a1.5 1.5 0 0 1 0 3h-1.3"/>' +
+    '<path d="M5.6 4.8c0-.8.7-1.1.7-1.8M8.4 4.8c0-.8.7-1.1.7-1.8"/>',
+  bubbles:
+    '<path d="M2.4 11.8c1.4-1.2 2.8-1.2 4.2 0s2.8 1.2 4.2 0c.9-.8 1.8-1.1 2.8-.9"/>' +
+    '<circle cx="6.2" cy="6.4" r="2"/>' +
+    '<circle cx="11.2" cy="5" r="1.2"/>',
+  lantern:
+    '<path d="M8 1.8v1.6M5.2 3.4h5.6M5.2 10.2h5.6M6 3.4C3.2 4.6 3.2 9 6 10.2M10 3.4C12.8 4.6 12.8 9 10 10.2M8 3.4v6.8M8 10.2v3.6"/>',
+  osmanthus:
+    '<path d="M11.6 10.4A4.8 4.8 0 0 1 6.2 4.2a4.8 4.8 0 1 0 5.4 6.2z"/>' +
+    '<circle cx="11.8" cy="4.4" r="0.9" fill="currentColor" stroke="none"/>' +
+    '<circle cx="13" cy="6.2" r="0.65" fill="currentColor" stroke="none"/>',
+};
+
+function renderAmbientIconSvg(id: AmbientThemeId): string {
+  return (
+    `<svg class="agt-s-amb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" ` +
+    `stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+    `${AMBIENT_ICON_PATHS[id]}</svg>`
+  );
+}
+
 function renderSwitchHtml(id: string, labelId: string, checked: boolean, disabled: boolean): string {
   return (
     `<button type="button" role="switch" class="agt-s-switch" data-agt-toggle="${escHtml(id)}" ` +
@@ -398,12 +455,18 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   } else if (initialRpcWp?.config) {
     seededConfig.wallpaper = normalizeWallpaperConfig(initialRpcWp.config);
   }
+  const persistedAmbGroup = persisted?.ambientGroupFilter;
+  const initialAmbientGroupFilter: 'all' | AmbientGroupId =
+    persistedAmbGroup === 'all' ||
+    (typeof persistedAmbGroup === 'string' &&
+      (AMBIENT_GROUP_IDS as readonly string[]).includes(persistedAmbGroup))
+      ? (persistedAmbGroup as 'all' | AmbientGroupId)
+      : 'all';
   const state: SettingsRuntimeState = {
     config: seededConfig,
     version: initialUpdateStatus?.currentVersion ?? null,
     backupVersion: null,
     metaLoadState: 'idle',
-    saving: false,
     saveIndicator: 'idle',
     errorBanner: '',
     updatePhase: 'idle',
@@ -418,7 +481,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wallpaperHole: initialWpSnap?.holeActive ?? false,
     wallpaperUploading: false,
     wallpaperError: '',
-    ambientGroupFilter: 'all',
+    ambientGroupFilter: initialAmbientGroupFilter,
     advancedOpen: Boolean(persisted?.advancedOpen),
     cnyRateDraft: formatExchangeRate(seededConfig.currency.cnyRate),
     currencyRefreshing: false,
@@ -438,6 +501,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   let selectMenuDir: 'down' | 'up' = 'down';
   let isDraggingWallpaperSlider = false;
   let configOpSeq = 0;
+  let configPendingOps = 0;
+  let lastConfirmedConfig = structuredClone(seededConfig);
+  let lastManualAmbientTheme: AmbientThemeId | null =
+    seededConfig.ambient.theme !== 'auto' ? seededConfig.ambient.theme : null;
   let currencyRefreshSeq = 0;
   let editorScanSeq = 0;
   let wallpaperOpSeq = 0;
@@ -473,6 +540,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       scrollTop: paneEl ? paneEl.scrollTop : 0,
       advancedOpen: state.advancedOpen,
       changelogOpen: state.changelogOpen,
+      ambientGroupFilter: state.ambientGroupFilter,
     };
   };
 
@@ -520,6 +588,37 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
   };
 
+  const renderAmbientThemeCardsHtml = (
+    locale: SettingsLocale,
+    ambCfg: ThemeConfig['ambient'],
+    ambSubDisabled: boolean
+  ): string => {
+    const isAuto = ambCfg.theme === 'auto';
+    const autoResolvedId = isAuto ? resolveAmbientTheme('auto') : null;
+    const visibleThemes =
+      state.ambientGroupFilter === 'all'
+        ? AMBIENT_THEMES
+        : AMBIENT_THEMES.filter((t) => t.group === state.ambientGroupFilter);
+    return visibleThemes
+      .map((meta) => {
+        const selected = ambCfg.theme === meta.id;
+        const autoActive = isAuto && autoResolvedId === meta.id;
+        const name = locale === 'zh' ? meta.nameZh : meta.nameEn;
+        const tip = locale === 'zh' ? meta.tagZh : meta.tagEn;
+        return (
+          `<button type="button" role="radio" class="agt-s-amb-tile" data-agt-amb-theme="${meta.id}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"` +
+          `${autoActive ? ' data-auto-active="true"' : ''}` +
+          ` title="${escHtml(tip)}"${ambSubDisabled ? ' disabled' : ''}>` +
+          renderAmbientIconSvg(meta.id) +
+          `<span class="agt-s-amb-name">${escHtml(name)}</span>` +
+          `<span class="agt-s-amb-dot" style="--agt-amb-dot:${meta.swatch[0]}" aria-hidden="true"></span>` +
+          `</button>`
+        );
+      })
+      .join('');
+  };
+
   const renderPane = (options: { resetScroll?: boolean } = {}) => {
     if (!paneEl || !activeSection) return;
     const scrollBefore = paneEl.scrollTop;
@@ -527,7 +626,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const cfg = state.config;
     const locale = resolveSettingsLocale(cfg);
     const rpcOk = isDaemonRpcAvailable();
-    const controlsDisabled = !rpcOk || state.saving;
+    const controlsDisabled = !rpcOk;
     const sectionMeta = s.sections[activeSection];
 
     const savePillText =
@@ -925,58 +1024,26 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         })
         .join('');
 
-      const visibleThemes =
-        state.ambientGroupFilter === 'all'
-          ? AMBIENT_THEMES
-          : AMBIENT_THEMES.filter((t) => t.group === state.ambientGroupFilter);
-
-      const autoSelected = ambCfg.theme === 'auto';
-      const autoCardHtml =
-        `<button type="button" role="radio" class="agt-s-amb-auto-btn" data-agt-amb-theme="auto" ` +
-        `aria-checked="${autoSelected ? 'true' : 'false'}"${ambSubDisabled ? ' disabled' : ''}>` +
-        `<span class="agt-s-amb-swatch" style="background:linear-gradient(135deg,${autoResolvedMeta.swatch[0]},${autoResolvedMeta.swatch[1]})" aria-hidden="true">${escHtml(
-          autoResolvedMeta.icon
-        )}</span>` +
-        `<span class="agt-s-amb-meta">` +
-        `<span class="agt-s-amb-name">${escHtml(s.ambientAutoLabel)}</span>` +
-        `<span class="agt-s-amb-sub">${escHtml(s.ambientAutoDesc(autoResolvedName))}</span>` +
-        `</span>` +
-        `</button>`;
-
-      const themeCardsHtml = visibleThemes
-        .map((meta) => {
-          const selected = ambCfg.theme === meta.id;
-          const name = locale === 'zh' ? meta.nameZh : meta.nameEn;
-          const tag = locale === 'zh' ? meta.tagZh : meta.tagEn;
-          return (
-            `<button type="button" role="radio" class="agt-s-amb-card" data-agt-amb-theme="${meta.id}" ` +
-            `aria-checked="${selected ? 'true' : 'false'}"${ambSubDisabled ? ' disabled' : ''}>` +
-            `<span class="agt-s-amb-swatch" style="background:linear-gradient(135deg,${meta.swatch[0]},${meta.swatch[1]})" aria-hidden="true">${escHtml(
-              meta.icon
-            )}</span>` +
-            `<span class="agt-s-amb-meta">` +
-            `<span class="agt-s-amb-name">${escHtml(name)}</span>` +
-            `<span class="agt-s-amb-sub">${escHtml(tag)}</span>` +
-            `</span>` +
-            `</button>`
-          );
-        })
-        .join('');
+      const isAuto = ambCfg.theme === 'auto';
+      const themeCardsHtml = renderAmbientThemeCardsHtml(locale, ambCfg, ambSubDisabled);
 
       const ambInnerHtml = ambCfg.enabled
         ? `<div class="agt-s-amb-body">` +
+          renderSwitchRowHtml({
+            key: 'ambient.auto',
+            label: s.ambientAutoLabel,
+            desc: s.ambientAutoDesc(isAuto ? autoResolvedName : ''),
+            checked: isAuto,
+            disabled: ambSubDisabled,
+          }) +
           `<div class="agt-s-amb-picker"${ambSubDisabled ? ' data-disabled="true"' : ''}>` +
           `<div class="agt-s-amb-head">` +
-          `<div class="agt-s-row-info">` +
           `<span class="agt-s-row-label" id="agt-s-lbl-amb-theme">${escHtml(s.ambientThemeLabel)}</span>` +
-          `<span class="agt-s-row-desc">${escHtml(s.ambientThemeDesc)}</span>` +
+          `<div class="agt-s-amb-tabs" role="tablist">${groupTabsHtml}</div>` +
           `</div>` +
-          `<div class="agt-s-amb-tabs">${groupTabsHtml}</div>` +
-          `</div>` +
-          `<div class="agt-s-amb-radiogroup" role="radiogroup" aria-labelledby="agt-s-lbl-amb-theme">` +
-          autoCardHtml +
-          `<div class="agt-s-amb-grid">${themeCardsHtml}</div>` +
-          `</div>` +
+          `<div class="agt-s-amb-grid" role="radiogroup" aria-labelledby="agt-s-lbl-amb-theme" data-auto="${
+            isAuto ? 'true' : 'false'
+          }">${themeCardsHtml}</div>` +
           `</div>` +
           renderSwitchRowHtml({
             key: 'ambient.corners',
@@ -984,7 +1051,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             desc: s.ambientCornersDesc,
             checked: ambCfg.corners,
             disabled: ambSubDisabled,
-            indent: true,
           }) +
           renderSwitchRowHtml({
             key: 'ambient.petLink',
@@ -992,7 +1058,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             desc: s.ambientPetLinkDesc,
             checked: ambCfg.petLink,
             disabled: ambSubDisabled,
-            indent: true,
           }) +
           renderSwitchRowHtml({
             key: 'ambient.hideNativeHoliday',
@@ -1000,7 +1065,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             desc: s.ambientHideNativeDesc,
             checked: ambCfg.hideNativeHoliday,
             disabled: ambSubDisabled,
-            indent: true,
           }) +
           `</div>`
         : '';
@@ -1916,39 +1980,154 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (isStale()) return;
       state.metaLoadState = 'loaded';
       const remoteCfg = normalizeConfig(res.config);
-      const canSyncCore = configOpSeq === startConfigSeq && !state.saving;
+      const prevConfigJson = JSON.stringify(state.config);
+      const prevWpSig = `${JSON.stringify(state.config.wallpaper)}\0${state.wallpaperMedia?.hash ?? ''}`;
+      const prevMetaSig = `${state.version ?? ''}|${state.backupVersion ?? ''}|${updateStatusSignature(
+        state.updateStatus
+      )}|${state.changelog.length}`;
+      const canSyncCore = configOpSeq === startConfigSeq && configPendingOps === 0;
       const canSyncWp =
         wallpaperOpSeq === startWpSeq && wallpaperPendingOps === 0 && !state.wallpaperUploading;
       if (canSyncCore) {
         const preservedWp = canSyncWp ? remoteCfg.wallpaper : state.config.wallpaper;
         state.config = { ...remoteCfg, wallpaper: preservedWp };
+        lastConfirmedConfig = structuredClone(state.config);
         state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
         state.cdpPortDraft = String(state.config.cdp.fallbackPort);
         state.cdpPathDraft = state.config.cdp.portFile;
         state.customEditorDraft = state.config.menu.customEditorCommand;
       } else if (canSyncWp) {
         state.config.wallpaper = remoteCfg.wallpaper;
+        lastConfirmedConfig.wallpaper = structuredClone(remoteCfg.wallpaper);
       }
       state.version = res.version;
       state.backupVersion = res.backupVersion;
       state.updateStatus = res.updateStatus;
       state.changelog = Array.isArray(res.changelog) ? res.changelog : [];
-      emitLocalUpdateStatus(res.updateStatus);
+      const nextMetaSig = `${state.version ?? ''}|${state.backupVersion ?? ''}|${updateStatusSignature(
+        state.updateStatus
+      )}|${state.changelog.length}`;
+      const statusChanged =
+        updateStatusSignature(res.updateStatus) !== updateStatusSignature(getLatestUpdateStatus());
+      if (statusChanged) {
+        emitLocalUpdateStatus(res.updateStatus);
+      }
+      let wpChanged = false;
       if (canSyncWp) {
         state.wallpaperMedia = res.wallpaperMedia ?? null;
-        emitLocalWallpaperState({
-          config: state.config.wallpaper,
-          media: state.wallpaperMedia,
-        });
+        const nextWpSig = `${JSON.stringify(state.config.wallpaper)}\0${state.wallpaperMedia?.hash ?? ''}`;
+        wpChanged = nextWpSig !== prevWpSig;
+        if (wpChanged) {
+          emitLocalWallpaperState({
+            config: state.config.wallpaper,
+            media: state.wallpaperMedia,
+          });
+        }
       }
-      renderNav();
-      renderPane();
+      const configChanged = JSON.stringify(state.config) !== prevConfigJson;
+      const metaChanged = nextMetaSig !== prevMetaSig;
+      if (configChanged || metaChanged) {
+        renderNav();
+      }
+      if (
+        configChanged ||
+        (activeSection === 'updates' && metaChanged) ||
+        (activeSection === 'theme' && wpChanged)
+      ) {
+        renderPane();
+      }
     } catch {
       if (!isStale()) {
         // Stay in 'failed' state so we never auto-loop requests; only explicit user click retries.
         state.metaLoadState = 'failed';
       }
     }
+  };
+
+  const updateToggleInPlace = (key: string, checked: boolean): boolean => {
+    if (!paneEl || typeof paneEl.querySelector !== 'function') return false;
+    const btn = paneEl.querySelector<HTMLButtonElement>(`[data-agt-toggle="${key}"]`);
+    if (!btn) return false;
+    btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+    return true;
+  };
+
+  const updateRadioGroupInPlace = (
+    attr: string,
+    activeVal: string,
+    descUpdate?: { labelId: string; text: string }
+  ): boolean => {
+    if (!paneEl || typeof paneEl.querySelectorAll !== 'function') return false;
+    const btns = paneEl.querySelectorAll<HTMLButtonElement>(`[${attr}]`);
+    if (!btns || btns.length === 0) return false;
+    for (const btn of Array.from(btns)) {
+      btn.setAttribute('aria-checked', btn.getAttribute(attr) === activeVal ? 'true' : 'false');
+    }
+    if (descUpdate && typeof paneEl.querySelector === 'function') {
+      const labelEl = paneEl.querySelector<HTMLElement>(`#${descUpdate.labelId}`);
+      const descEl = labelEl?.parentElement?.querySelector<HTMLElement>('.agt-s-row-desc');
+      if (descEl) descEl.textContent = descUpdate.text;
+    }
+    return true;
+  };
+
+  const updateAmbientThemeSelectionInPlace = (choice: AmbientThemeChoice): boolean => {
+    if (!paneEl || typeof paneEl.querySelectorAll !== 'function') return false;
+    const btns = paneEl.querySelectorAll<HTMLButtonElement>('[data-agt-amb-theme]');
+    if (!btns || btns.length === 0) return false;
+    const isAuto = choice === 'auto';
+    const autoResolvedId = isAuto ? resolveAmbientTheme('auto') : null;
+    for (const btn of Array.from(btns)) {
+      const id = btn.getAttribute('data-agt-amb-theme');
+      btn.setAttribute('aria-checked', !isAuto && id === choice ? 'true' : 'false');
+      if (isAuto && id === autoResolvedId) {
+        btn.setAttribute('data-auto-active', 'true');
+      } else {
+        btn.removeAttribute('data-auto-active');
+      }
+    }
+    if (typeof paneEl.querySelector === 'function') {
+      const grid = paneEl.querySelector<HTMLElement>('.agt-s-amb-grid');
+      grid?.setAttribute('data-auto', isAuto ? 'true' : 'false');
+      const autoSwitch = paneEl.querySelector<HTMLButtonElement>('[data-agt-toggle="ambient.auto"]');
+      autoSwitch?.setAttribute('aria-checked', isAuto ? 'true' : 'false');
+      const autoLabel = paneEl.querySelector<HTMLElement>('#agt-s-lbl-ambient-auto');
+      const autoDesc = autoLabel?.parentElement?.querySelector<HTMLElement>('.agt-s-row-desc');
+      if (autoDesc) {
+        const locale = resolveSettingsLocale(state.config);
+        const resolvedMeta = autoResolvedId ? getAmbientThemeMeta(autoResolvedId) : null;
+        const resolvedName = resolvedMeta
+          ? locale === 'zh'
+            ? resolvedMeta.nameZh
+            : resolvedMeta.nameEn
+          : '';
+        autoDesc.textContent = getStrings().ambientAutoDesc(isAuto ? resolvedName : '');
+      }
+    }
+    return true;
+  };
+
+  const updateAmbientGroupInPlace = (): boolean => {
+    if (
+      !paneEl ||
+      typeof paneEl.querySelector !== 'function' ||
+      typeof paneEl.querySelectorAll !== 'function'
+    ) {
+      return false;
+    }
+    const grid = paneEl.querySelector<HTMLElement>('.agt-s-amb-grid');
+    const tabs = paneEl.querySelectorAll<HTMLButtonElement>('[data-agt-amb-group]');
+    if (!grid || !tabs || tabs.length === 0) return false;
+    for (const tab of Array.from(tabs)) {
+      tab.setAttribute(
+        'data-active',
+        tab.getAttribute('data-agt-amb-group') === state.ambientGroupFilter ? 'true' : 'false'
+      );
+    }
+    const locale = resolveSettingsLocale(state.config);
+    const disabled = !isDaemonRpcAvailable() || !state.config.ambient.enabled;
+    grid.innerHTML = renderAmbientThemeCardsHtml(locale, state.config.ambient, disabled);
+    return true;
   };
 
   const updateSavePillOnly = () => {
@@ -2015,7 +2194,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (resetBtn) {
       resetBtn.disabled =
         !isDaemonRpcAvailable() ||
-        state.saving ||
         state.wallpaperUploading ||
         !state.wallpaperMedia ||
         isDefaultWallpaperVisualParams(wp);
@@ -2031,12 +2209,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wallpaperPendingOps += 1;
     const prevWp = { ...state.config.wallpaper };
     state.config.wallpaper = normalizeWallpaperConfig({ ...state.config.wallpaper, ...patch });
+    const optimisticWpJson = JSON.stringify(state.config.wallpaper);
+    const hadError = Boolean(state.wallpaperError);
     state.wallpaperError = '';
     state.saveIndicator = 'saving';
     clearSavedPillTimer();
     opts.wallpaper?.preview(state.config.wallpaper);
 
-    if (options.silentRerender) {
+    if (options.silentRerender && !hadError) {
       updateSavePillOnly();
       updateWallpaperMiniPreviewInPlace();
     } else {
@@ -2046,15 +2226,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     try {
       const snapshot = await callDaemon('wallpaper.update', patch);
       if (isStale() || seq !== wallpaperOpSeq) return;
-      state.config.wallpaper = normalizeWallpaperConfig(snapshot.config);
+      const confirmedWp = normalizeWallpaperConfig(snapshot.config);
+      const prevMediaHash = state.wallpaperMedia?.hash ?? '';
+      const nextMediaHash = snapshot.media?.hash ?? '';
+      const changedFromOptimistic =
+        JSON.stringify(confirmedWp) !== optimisticWpJson || nextMediaHash !== prevMediaHash;
+      state.config.wallpaper = confirmedWp;
+      lastConfirmedConfig.wallpaper = structuredClone(confirmedWp);
       state.wallpaperMedia = snapshot.media;
       opts.wallpaper?.applySnapshot(snapshot);
       state.saveIndicator = 'saved';
-      if (options.silentRerender) {
+      if (changedFromOptimistic) {
+        renderPane();
+      } else {
         updateSavePillOnly();
         updateWallpaperMiniPreviewInPlace();
-      } else {
-        renderPane();
       }
       scheduleSavedPillClear();
     } catch (err) {
@@ -2241,40 +2427,52 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
   };
 
-  const submitConfigPatch = async (patch: ConfigPatch) => {
-    if (state.saving || !isDaemonRpcAvailable()) return;
-    configOpSeq += 1;
-    const prevConfig = structuredClone(state.config);
-    state.saving = true;
+  const submitConfigPatch = async (
+    patch: ConfigPatch,
+    options: { silentRerender?: boolean } = {}
+  ) => {
+    if (!isDaemonRpcAvailable()) return;
+    const seq = ++configOpSeq;
+    configPendingOps += 1;
+    const optimisticJson = JSON.stringify(state.config);
+    const hadErrorBanner = Boolean(state.errorBanner);
     state.saveIndicator = 'saving';
     state.errorBanner = '';
     clearSavedPillTimer();
     persistUiState();
-    renderPane();
+    if (options.silentRerender && !hadErrorBanner) {
+      updateSavePillOnly();
+    } else {
+      renderPane();
+    }
 
     try {
       const res = await callDaemon('config.update', patch);
       if (isStale()) return;
-      state.config = normalizeConfig(res.config);
+      const confirmed = normalizeConfig(res.config);
+      lastConfirmedConfig = structuredClone(confirmed);
+      if (seq !== configOpSeq) return;
+      const needsSyncRender = JSON.stringify(confirmed) !== optimisticJson;
+      state.config = confirmed;
       opts.ambient?.setConfig(state.config.ambient);
       opts.pet?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
       });
+      emitLocalLiveConfig(extractLiveConfigSnapshot(state.config));
       state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
       state.cdpPortDraft = String(state.config.cdp.fallbackPort);
       state.cdpPathDraft = state.config.cdp.portFile;
-      state.saving = false;
+      state.customEditorDraft = state.config.menu.customEditorCommand;
       state.saveIndicator = 'saved';
       renderNav();
-      renderPane();
-      savedPillTimer = setTimeout(() => {
-        savedPillTimer = null;
-        if (isStale()) return;
-        state.saveIndicator = 'idle';
+      if (needsSyncRender) {
+        renderPane();
+      } else {
         updateSavePillOnly();
-      }, 1500);
+      }
+      scheduleSavedPillClear();
       if (
         patch.currency?.code === 'cny' &&
         shouldAutoRefreshCurrencyRate(state.config.currency, Date.now())
@@ -2282,18 +2480,24 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         void handleCurrencyRateRefresh(false);
       }
     } catch (err) {
-      if (isStale()) return;
-      state.config = prevConfig;
+      if (isStale() || seq !== configOpSeq) return;
+      state.config = structuredClone(lastConfirmedConfig);
       opts.ambient?.setConfig(state.config.ambient);
       opts.pet?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
       });
-      state.saving = false;
+      emitLocalLiveConfig(extractLiveConfigSnapshot(state.config));
+      state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
+      state.cdpPortDraft = String(state.config.cdp.fallbackPort);
+      state.cdpPathDraft = state.config.cdp.portFile;
+      state.customEditorDraft = state.config.menu.customEditorCommand;
       state.saveIndicator = 'idle';
       state.errorBanner = err instanceof Error ? err.message : String(err);
       renderPane();
+    } finally {
+      configPendingOps = Math.max(0, configPendingOps - 1);
     }
   };
 
@@ -2302,79 +2506,123 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     switch (key) {
       case 'theme.enabled':
         cfg.theme.enabled = !cfg.theme.enabled;
+        emitLocalLiveConfig(extractLiveConfigSnapshot(cfg));
         void submitConfigPatch({ theme: { enabled: cfg.theme.enabled } });
         return;
       case 'wallpaper.enabled':
         void submitWallpaperPatch({ enabled: !cfg.wallpaper.enabled });
         return;
-      case 'wallpaper.replyCard':
-        void submitWallpaperPatch({ replyCard: !cfg.wallpaper.replyCard });
+      case 'wallpaper.replyCard': {
+        const nextVal = !cfg.wallpaper.replyCard;
+        const patched = updateToggleInPlace(key, nextVal);
+        void submitWallpaperPatch({ replyCard: nextVal }, { silentRerender: patched });
         return;
+      }
       case 'ambient.enabled':
         cfg.ambient.enabled = !cfg.ambient.enabled;
         opts.ambient?.setConfig(cfg.ambient);
         void submitConfigPatch({ ambient: { enabled: cfg.ambient.enabled } });
         return;
-      case 'ambient.corners':
+      case 'ambient.auto': {
+        const nextTheme: AmbientThemeChoice =
+          cfg.ambient.theme === 'auto'
+            ? (lastManualAmbientTheme ?? resolveAmbientTheme('auto'))
+            : 'auto';
+        if (cfg.ambient.theme !== 'auto') {
+          lastManualAmbientTheme = cfg.ambient.theme;
+        }
+        cfg.ambient.theme = nextTheme;
+        opts.ambient?.setConfig(cfg.ambient);
+        const patched = updateAmbientThemeSelectionInPlace(nextTheme);
+        void submitConfigPatch({ ambient: { theme: nextTheme } }, { silentRerender: patched });
+        return;
+      }
+      case 'ambient.corners': {
         cfg.ambient.corners = !cfg.ambient.corners;
         opts.ambient?.setConfig(cfg.ambient);
-        void submitConfigPatch({ ambient: { corners: cfg.ambient.corners } });
+        const patched = updateToggleInPlace(key, cfg.ambient.corners);
+        void submitConfigPatch({ ambient: { corners: cfg.ambient.corners } }, { silentRerender: patched });
         return;
-      case 'ambient.petLink':
+      }
+      case 'ambient.petLink': {
         cfg.ambient.petLink = !cfg.ambient.petLink;
         opts.ambient?.setConfig(cfg.ambient);
-        void submitConfigPatch({ ambient: { petLink: cfg.ambient.petLink } });
+        const patched = updateToggleInPlace(key, cfg.ambient.petLink);
+        void submitConfigPatch({ ambient: { petLink: cfg.ambient.petLink } }, { silentRerender: patched });
         return;
-      case 'ambient.hideNativeHoliday':
+      }
+      case 'ambient.hideNativeHoliday': {
         cfg.ambient.hideNativeHoliday = !cfg.ambient.hideNativeHoliday;
         opts.ambient?.setConfig(cfg.ambient);
-        void submitConfigPatch({ ambient: { hideNativeHoliday: cfg.ambient.hideNativeHoliday } });
+        const patched = updateToggleInPlace(key, cfg.ambient.hideNativeHoliday);
+        void submitConfigPatch(
+          { ambient: { hideNativeHoliday: cfg.ambient.hideNativeHoliday } },
+          { silentRerender: patched }
+        );
         return;
+      }
       case 'pet.enabled':
         cfg.pet.enabled = !cfg.pet.enabled;
         opts.pet?.setConfig(cfg.pet);
         void submitConfigPatch({ pet: { enabled: cfg.pet.enabled } });
         return;
-      case 'pet.glow':
+      case 'pet.glow': {
         cfg.pet.glow = !cfg.pet.glow;
         opts.pet?.setConfig(cfg.pet);
-        void submitConfigPatch({ pet: { glow: cfg.pet.glow } });
+        const patched = updateToggleInPlace(key, cfg.pet.glow);
+        void submitConfigPatch({ pet: { glow: cfg.pet.glow } }, { silentRerender: patched });
         return;
-      case 'pet.toast':
+      }
+      case 'pet.toast': {
         cfg.pet.toast = !cfg.pet.toast;
         opts.pet?.setConfig(cfg.pet);
-        void submitConfigPatch({ pet: { toast: cfg.pet.toast } });
+        const patched = updateToggleInPlace(key, cfg.pet.toast);
+        void submitConfigPatch({ pet: { toast: cfg.pet.toast } }, { silentRerender: patched });
         return;
-      case 'pet.interact':
+      }
+      case 'pet.interact': {
         cfg.pet.interact = !cfg.pet.interact;
         opts.pet?.setConfig(cfg.pet);
-        void submitConfigPatch({ pet: { interact: cfg.pet.interact } });
+        const patched = updateToggleInPlace(key, cfg.pet.interact);
+        void submitConfigPatch({ pet: { interact: cfg.pet.interact } }, { silentRerender: patched });
         return;
-      case 'pet.nightEaster':
+      }
+      case 'pet.nightEaster': {
         cfg.pet.nightEaster = !cfg.pet.nightEaster;
         opts.pet?.setConfig(cfg.pet);
-        void submitConfigPatch({ pet: { nightEaster: cfg.pet.nightEaster } });
+        const patched = updateToggleInPlace(key, cfg.pet.nightEaster);
+        void submitConfigPatch({ pet: { nightEaster: cfg.pet.nightEaster } }, { silentRerender: patched });
         return;
+      }
       case 'toolbar.enabled':
         cfg.toolbar.enabled = !cfg.toolbar.enabled;
         void submitConfigPatch({ toolbar: { enabled: cfg.toolbar.enabled } });
         return;
-      case 'toolbar.context':
+      case 'toolbar.context': {
         cfg.toolbar.context = !cfg.toolbar.context;
-        void submitConfigPatch({ toolbar: { context: cfg.toolbar.context } });
+        const patched = updateToggleInPlace(key, cfg.toolbar.context);
+        void submitConfigPatch({ toolbar: { context: cfg.toolbar.context } }, { silentRerender: patched });
         return;
+      }
       case 'toolbar.quota':
         cfg.toolbar.quota = !cfg.toolbar.quota;
         void submitConfigPatch({ toolbar: { quota: cfg.toolbar.quota } });
         return;
-      case 'toolbar.showOtherPools':
+      case 'toolbar.showOtherPools': {
         cfg.toolbar.showOtherPools = !cfg.toolbar.showOtherPools;
-        void submitConfigPatch({ toolbar: { showOtherPools: cfg.toolbar.showOtherPools } });
+        const patched = updateToggleInPlace(key, cfg.toolbar.showOtherPools);
+        void submitConfigPatch(
+          { toolbar: { showOtherPools: cfg.toolbar.showOtherPools } },
+          { silentRerender: patched }
+        );
         return;
-      case 'toolbar.actions':
+      }
+      case 'toolbar.actions': {
         cfg.toolbar.actions = !cfg.toolbar.actions;
-        void submitConfigPatch({ toolbar: { actions: cfg.toolbar.actions } });
+        const patched = updateToggleInPlace(key, cfg.toolbar.actions);
+        void submitConfigPatch({ toolbar: { actions: cfg.toolbar.actions } }, { silentRerender: patched });
         return;
+      }
       case 'menu.enabled':
         cfg.menu.enabled = !cfg.menu.enabled;
         void submitConfigPatch({ menu: { enabled: cfg.menu.enabled } });
@@ -2383,72 +2631,106 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.menu.fileMenu = !cfg.menu.fileMenu;
         void submitConfigPatch({ menu: { fileMenu: cfg.menu.fileMenu } });
         return;
-      case 'sidebar.enabled':
+      case 'sidebar.enabled': {
         cfg.sidebar.enabled = !cfg.sidebar.enabled;
-        void submitConfigPatch({ sidebar: { enabled: cfg.sidebar.enabled } });
+        const patched = updateToggleInPlace(key, cfg.sidebar.enabled);
+        void submitConfigPatch({ sidebar: { enabled: cfg.sidebar.enabled } }, { silentRerender: patched });
         return;
-      case 'overview.progress':
+      }
+      case 'overview.progress': {
         cfg.overview.progress = !cfg.overview.progress;
-        void submitConfigPatch({ overview: { progress: cfg.overview.progress } });
+        const patched = updateToggleInPlace(key, cfg.overview.progress);
+        void submitConfigPatch({ overview: { progress: cfg.overview.progress } }, { silentRerender: patched });
         return;
-      case 'home.enabled':
+      }
+      case 'home.enabled': {
         cfg.home.enabled = !cfg.home.enabled;
-        void submitConfigPatch({ home: { enabled: cfg.home.enabled } });
+        const patched = updateToggleInPlace(key, cfg.home.enabled);
+        void submitConfigPatch({ home: { enabled: cfg.home.enabled } }, { silentRerender: patched });
         return;
-      case 'monitor.enabled':
+      }
+      case 'monitor.enabled': {
         cfg.monitor.enabled = !cfg.monitor.enabled;
-        void submitConfigPatch({ monitor: { enabled: cfg.monitor.enabled } });
+        const patched = updateToggleInPlace(key, cfg.monitor.enabled);
+        void submitConfigPatch({ monitor: { enabled: cfg.monitor.enabled } }, { silentRerender: patched });
         return;
-      case 'perf.enabled':
+      }
+      case 'perf.enabled': {
         cfg.perf.enabled = !cfg.perf.enabled;
-        void submitConfigPatch({ perf: { enabled: cfg.perf.enabled } });
+        const patched = updateToggleInPlace(key, cfg.perf.enabled);
+        void submitConfigPatch({ perf: { enabled: cfg.perf.enabled } }, { silentRerender: patched });
         return;
-      case 'perf.reduceVisualEffects':
+      }
+      case 'perf.reduceVisualEffects': {
         cfg.perf.reduceVisualEffects = !cfg.perf.reduceVisualEffects;
         emitLocalPerfReliefOptions({
           reduceVisualEffects: cfg.perf.reduceVisualEffects,
           idleAutoGc: cfg.perf.idleAutoGc,
         });
-        void submitConfigPatch({ perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } });
+        const patched = updateToggleInPlace(key, cfg.perf.reduceVisualEffects);
+        void submitConfigPatch(
+          { perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } },
+          { silentRerender: patched }
+        );
         return;
-      case 'perf.idleAutoGc':
+      }
+      case 'perf.idleAutoGc': {
         cfg.perf.idleAutoGc = !cfg.perf.idleAutoGc;
         emitLocalPerfReliefOptions({
           reduceVisualEffects: cfg.perf.reduceVisualEffects,
           idleAutoGc: cfg.perf.idleAutoGc,
         });
-        void submitConfigPatch({ perf: { idleAutoGc: cfg.perf.idleAutoGc } });
+        const patched = updateToggleInPlace(key, cfg.perf.idleAutoGc);
+        void submitConfigPatch({ perf: { idleAutoGc: cfg.perf.idleAutoGc } }, { silentRerender: patched });
         return;
-      case 'sidebar.overviewStats':
+      }
+      case 'sidebar.overviewStats': {
         cfg.sidebar.overviewStats = !cfg.sidebar.overviewStats;
-        void submitConfigPatch({ sidebar: { overviewStats: cfg.sidebar.overviewStats } });
+        const patched = updateToggleInPlace(key, cfg.sidebar.overviewStats);
+        void submitConfigPatch(
+          { sidebar: { overviewStats: cfg.sidebar.overviewStats } },
+          { silentRerender: patched }
+        );
         return;
-      case 'sidebar.hoverStats':
+      }
+      case 'sidebar.hoverStats': {
         cfg.sidebar.hoverStats = !cfg.sidebar.hoverStats;
-        void submitConfigPatch({ sidebar: { hoverStats: cfg.sidebar.hoverStats } });
+        const patched = updateToggleInPlace(key, cfg.sidebar.hoverStats);
+        void submitConfigPatch({ sidebar: { hoverStats: cfg.sidebar.hoverStats } }, { silentRerender: patched });
         return;
-      case 'sidebar.maskProjectNames':
+      }
+      case 'sidebar.maskProjectNames': {
         cfg.sidebar.maskProjectNames = !cfg.sidebar.maskProjectNames;
         applyPrivacyMaskAttrs({
           maskProjectNames: cfg.sidebar.maskProjectNames,
           maskConversationTitles: cfg.sidebar.maskConversationTitles,
         });
-        void submitConfigPatch({ sidebar: { maskProjectNames: cfg.sidebar.maskProjectNames } });
+        const patched = updateToggleInPlace(key, cfg.sidebar.maskProjectNames);
+        void submitConfigPatch(
+          { sidebar: { maskProjectNames: cfg.sidebar.maskProjectNames } },
+          { silentRerender: patched }
+        );
         return;
-      case 'sidebar.maskConversationTitles':
+      }
+      case 'sidebar.maskConversationTitles': {
         cfg.sidebar.maskConversationTitles = !cfg.sidebar.maskConversationTitles;
         applyPrivacyMaskAttrs({
           maskProjectNames: cfg.sidebar.maskProjectNames,
           maskConversationTitles: cfg.sidebar.maskConversationTitles,
         });
-        void submitConfigPatch({
-          sidebar: { maskConversationTitles: cfg.sidebar.maskConversationTitles },
-        });
+        const patched = updateToggleInPlace(key, cfg.sidebar.maskConversationTitles);
+        void submitConfigPatch(
+          { sidebar: { maskConversationTitles: cfg.sidebar.maskConversationTitles } },
+          { silentRerender: patched }
+        );
         return;
-      case 'cdp.autoRelaunch':
+      }
+      case 'cdp.autoRelaunch': {
         cfg.cdp.autoRelaunch = !cfg.cdp.autoRelaunch;
-        void submitConfigPatch({ cdp: { autoRelaunch: cfg.cdp.autoRelaunch } });
+        const patched = updateToggleInPlace(key, cfg.cdp.autoRelaunch);
+        void submitConfigPatch({ cdp: { autoRelaunch: cfg.cdp.autoRelaunch } }, { silentRerender: patched });
         return;
+      }
       default:
         return;
     }
@@ -2676,7 +2958,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const mode = modeBtn.getAttribute('data-agt-theme-mode') as ThemeMode;
         if (mode !== state.config.theme.mode) {
           state.config.theme.mode = mode;
-          void submitConfigPatch({ theme: { mode } });
+          emitLocalLiveConfig(extractLiveConfigSnapshot(state.config));
+          const patched = updateRadioGroupInPlace('data-agt-theme-mode', mode);
+          void submitConfigPatch({ theme: { mode } }, { silentRerender: patched });
         }
         return;
       }
@@ -2689,7 +2973,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           mode !== state.config.updates.mode
         ) {
           state.config.updates.mode = mode;
-          void submitConfigPatch({ updates: { mode } });
+          const patched = updateRadioGroupInPlace('data-agt-update-mode', mode);
+          void submitConfigPatch({ updates: { mode } }, { silentRerender: patched });
         }
         return;
       }
@@ -2698,7 +2983,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (wpScopeBtn && !wpScopeBtn.disabled) {
         const scope = wpScopeBtn.getAttribute('data-agt-wp-scope') as WallpaperScope;
         if ((WALLPAPER_SCOPES as readonly string[]).includes(scope) && scope !== state.config.wallpaper.scope) {
-          void submitWallpaperPatch({ scope });
+          const patched = updateRadioGroupInPlace('data-agt-wp-scope', scope, {
+            labelId: 'agt-s-lbl-wp-scope',
+            text: getStrings().wallpaperScopeDescs[scope],
+          });
+          void submitWallpaperPatch({ scope }, { silentRerender: patched });
         }
         return;
       }
@@ -2707,7 +2996,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (wpFitBtn && !wpFitBtn.disabled) {
         const fit = wpFitBtn.getAttribute('data-agt-wp-fit') as WallpaperFit;
         if ((WALLPAPER_FITS as readonly string[]).includes(fit) && fit !== state.config.wallpaper.fit) {
-          void submitWallpaperPatch({ fit });
+          const patched = updateRadioGroupInPlace('data-agt-wp-fit', fit, {
+            labelId: 'agt-s-lbl-wp-fit',
+            text: getStrings().wallpaperFitDescs[fit],
+          });
+          void submitWallpaperPatch({ fit }, { silentRerender: patched });
         }
         return;
       }
@@ -2716,8 +3009,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (ambGroupBtn && !ambGroupBtn.disabled) {
         const gid = ambGroupBtn.getAttribute('data-agt-amb-group');
         if (gid === 'all' || (AMBIENT_GROUP_IDS as readonly string[]).includes(gid || '')) {
-          state.ambientGroupFilter = gid as 'all' | AmbientGroupId;
-          renderPane();
+          if (state.ambientGroupFilter !== gid) {
+            state.ambientGroupFilter = gid as 'all' | AmbientGroupId;
+            persistUiState();
+            if (!updateAmbientGroupInPlace()) {
+              renderPane();
+            }
+          }
         }
         return;
       }
@@ -2726,9 +3024,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (ambThemeBtn && !ambThemeBtn.disabled) {
         const nextTheme = ambThemeBtn.getAttribute('data-agt-amb-theme');
         if (isAmbientThemeChoice(nextTheme) && nextTheme !== state.config.ambient.theme) {
+          if (nextTheme !== 'auto') {
+            lastManualAmbientTheme = nextTheme;
+          }
           state.config.ambient.theme = nextTheme;
           opts.ambient?.setConfig(state.config.ambient);
-          void submitConfigPatch({ ambient: { theme: nextTheme } });
+          const patched = updateAmbientThemeSelectionInPlace(nextTheme);
+          void submitConfigPatch({ ambient: { theme: nextTheme } }, { silentRerender: patched });
         }
         return;
       }
@@ -2739,7 +3041,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if ((PET_PRESET_IDS as readonly string[]).includes(preset) && preset !== state.config.pet.preset) {
           state.config.pet.preset = preset;
           opts.pet?.setConfig(state.config.pet);
-          void submitConfigPatch({ pet: { preset } });
+          const patched = updateRadioGroupInPlace('data-agt-pet-preset', preset);
+          void submitConfigPatch({ pet: { preset } }, { silentRerender: patched });
         }
         return;
       }
@@ -2750,7 +3053,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if ((PET_MOTION_MODES as readonly string[]).includes(motion) && motion !== state.config.pet.motion) {
           state.config.pet.motion = motion;
           opts.pet?.setConfig(state.config.pet);
-          void submitConfigPatch({ pet: { motion } });
+          const patched = updateRadioGroupInPlace('data-agt-pet-motion', motion, {
+            labelId: 'agt-s-lbl-pet-motion',
+            text: getStrings().petMotionDescs[motion],
+          });
+          void submitConfigPatch({ pet: { motion } }, { silentRerender: patched });
         }
         return;
       }
@@ -2764,7 +3071,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         ) {
           state.config.pet.companions = companions;
           opts.pet?.setConfig(state.config.pet);
-          void submitConfigPatch({ pet: { companions } });
+          const patched = updateRadioGroupInPlace('data-agt-pet-companions', companions, {
+            labelId: 'agt-s-lbl-pet-comp',
+            text: getStrings().petCompanionDescs[companions],
+          });
+          void submitConfigPatch({ pet: { companions } }, { silentRerender: patched });
         }
         return;
       }
@@ -2869,7 +3180,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           check.ok &&
           check.dirty &&
           isDaemonRpcAvailable() &&
-          !state.saving &&
           !state.currencyRefreshing
         ) {
           state.config.currency.cnyRate = check.cnyRate;
@@ -2916,8 +3226,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           tokens &&
           !winCmdBlocked &&
           nextCmd !== state.config.menu.customEditorCommand &&
-          isDaemonRpcAvailable() &&
-          !state.saving
+          isDaemonRpcAvailable()
         ) {
           state.config.menu.customEditorCommand = nextCmd;
           state.customEditorDraft = nextCmd;
@@ -3002,7 +3311,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (saveBtn) {
           saveBtn.disabled =
             !isDaemonRpcAvailable() ||
-            state.saving ||
             state.currencyRefreshing ||
             !check.ok ||
             !check.dirty;
@@ -3035,7 +3343,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (saveBtn) {
           saveBtn.disabled =
             !isDaemonRpcAvailable() ||
-            state.saving ||
             !state.config.menu.enabled ||
             !state.config.menu.fileMenu ||
             !valid ||
@@ -3057,7 +3364,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const saveBtn = el.querySelector<HTMLButtonElement>('[data-agt-cmd="save-cdp"]');
       if (errEl) errEl.textContent = check.ok ? '' : s.invalidPortError;
       if (saveBtn) {
-        saveBtn.disabled = !isDaemonRpcAvailable() || state.saving || !check.ok || !check.dirty;
+        saveBtn.disabled = !isDaemonRpcAvailable() || !check.ok || !check.dirty;
       }
     });
 
@@ -3404,6 +3711,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const unsubscribeWallpaper = opts.wallpaper
     ? opts.wallpaper.subscribe((snap) => {
         if (isStale()) return;
+        const prevTone = state.wallpaperTone;
+        const prevHole = state.wallpaperHole;
+        const prevError = state.wallpaperError;
         state.wallpaperTone = snap.tone;
         state.wallpaperHole = snap.holeActive;
         if (snap.renderError) {
@@ -3411,11 +3721,26 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           state.wallpaperError = s.wallpaperErrors[snap.renderError] || s.wallpaperErrors['decode-failed'];
         }
         if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
+        const prevMediaHash = state.wallpaperMedia?.hash ?? '';
+        const prevPreviewUrl = state.wallpaperPreviewUrl;
+        const prevWpJson = JSON.stringify(state.config.wallpaper);
         state.wallpaperMedia = snap.media;
         state.wallpaperPreviewUrl = snap.previewUrl;
         if (!isDraggingWallpaperSlider) {
-          state.config.wallpaper = normalizeWallpaperConfig(snap.config);
-          if (activeSection === 'theme' || activeSection === 'pet') {
+          const nextWp = normalizeWallpaperConfig(snap.config);
+          const nextWpJson = JSON.stringify(nextWp);
+          state.config.wallpaper = nextWp;
+          const nextMediaHash = snap.media?.hash ?? '';
+          const themeVisualChanged =
+            nextWpJson !== prevWpJson ||
+            nextMediaHash !== prevMediaHash ||
+            snap.previewUrl !== prevPreviewUrl ||
+            snap.tone !== prevTone ||
+            snap.holeActive !== prevHole ||
+            state.wallpaperError !== prevError;
+          if (activeSection === 'theme' && themeVisualChanged) {
+            renderPane();
+          } else if (activeSection === 'pet' && snap.tone !== prevTone) {
             renderPane();
           }
         }
@@ -3423,23 +3748,90 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     : subscribeWallpaperState((snap) => {
         if (isStale()) return;
         if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
+        const prevMediaHash = state.wallpaperMedia?.hash ?? '';
+        const prevWpJson = JSON.stringify(state.config.wallpaper);
         state.wallpaperMedia = snap.media;
         if (!isDraggingWallpaperSlider) {
-          state.config.wallpaper = normalizeWallpaperConfig(snap.config);
-          if (activeSection === 'theme') {
+          const nextWp = normalizeWallpaperConfig(snap.config);
+          const nextWpJson = JSON.stringify(nextWp);
+          state.config.wallpaper = nextWp;
+          if (
+            activeSection === 'theme' &&
+            (nextWpJson !== prevWpJson || (snap.media?.hash ?? '') !== prevMediaHash)
+          ) {
             renderPane();
           }
         }
       });
 
   const unsubscribePerfRelief = subscribePerfReliefOptions((nextPerf) => {
-    if (isStale()) return;
+    if (isStale() || configPendingOps > 0) return;
+    const nextReduce = Boolean(nextPerf.reduceVisualEffects);
+    const nextIdleGc = Boolean(nextPerf.idleAutoGc);
+    if (
+      state.config.perf.reduceVisualEffects === nextReduce &&
+      state.config.perf.idleAutoGc === nextIdleGc
+    ) {
+      return;
+    }
     state.config.perf = {
       ...state.config.perf,
-      reduceVisualEffects: Boolean(nextPerf.reduceVisualEffects),
-      idleAutoGc: Boolean(nextPerf.idleAutoGc),
+      reduceVisualEffects: nextReduce,
+      idleAutoGc: nextIdleGc,
     };
-    if (activeSection === 'panels') {
+    lastConfirmedConfig.perf = { ...state.config.perf };
+    if (activeSection === 'privacy') {
+      renderPane();
+    }
+  });
+
+  const unsubscribeLiveConfig = subscribeLiveConfig((snap) => {
+    if (isStale() || configPendingOps > 0 || !snap) return;
+    const themeChanged = JSON.stringify(state.config.theme) !== JSON.stringify(snap.theme);
+    const ambientChanged = JSON.stringify(state.config.ambient) !== JSON.stringify(snap.ambient);
+    const petChanged = JSON.stringify(state.config.pet) !== JSON.stringify(snap.pet);
+    const privacyChanged =
+      state.config.sidebar.maskProjectNames !== snap.privacyMask.maskProjectNames ||
+      state.config.sidebar.maskConversationTitles !== snap.privacyMask.maskConversationTitles;
+    const updatesChanged = JSON.stringify(state.config.updates) !== JSON.stringify(snap.updates);
+    const cdpChanged = JSON.stringify(state.config.cdp) !== JSON.stringify(snap.cdp);
+    if (!themeChanged && !ambientChanged && !petChanged && !privacyChanged && !updatesChanged && !cdpChanged) {
+      return;
+    }
+    if (themeChanged) {
+      state.config.theme = { ...snap.theme };
+      lastConfirmedConfig.theme = { ...snap.theme };
+    }
+    if (ambientChanged) {
+      state.config.ambient = { ...snap.ambient };
+      lastConfirmedConfig.ambient = { ...snap.ambient };
+    }
+    if (petChanged) {
+      state.config.pet = { ...snap.pet };
+      lastConfirmedConfig.pet = { ...snap.pet };
+    }
+    if (privacyChanged) {
+      state.config.sidebar.maskProjectNames = snap.privacyMask.maskProjectNames;
+      state.config.sidebar.maskConversationTitles = snap.privacyMask.maskConversationTitles;
+      lastConfirmedConfig.sidebar.maskProjectNames = snap.privacyMask.maskProjectNames;
+      lastConfirmedConfig.sidebar.maskConversationTitles = snap.privacyMask.maskConversationTitles;
+    }
+    if (updatesChanged) {
+      state.config.updates = { ...snap.updates };
+      lastConfirmedConfig.updates = { ...snap.updates };
+    }
+    if (cdpChanged) {
+      state.config.cdp = { ...snap.cdp };
+      lastConfirmedConfig.cdp = { ...snap.cdp };
+      state.cdpPortDraft = String(snap.cdp.fallbackPort);
+      state.cdpPathDraft = snap.cdp.portFile;
+    }
+    if (
+      (activeSection === 'theme' && themeChanged) ||
+      (activeSection === 'pet' && (ambientChanged || petChanged)) ||
+      (activeSection === 'privacy' && privacyChanged) ||
+      (activeSection === 'updates' && (updatesChanged || cdpChanged))
+    ) {
       renderPane();
     }
   });
@@ -3511,6 +3903,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     unsubscribeUpdate();
     unsubscribeWallpaper();
     unsubscribePerfRelief();
+    unsubscribeLiveConfig();
     clearSavedPillTimer();
     if (wallpaperSliderTimer !== null) {
       clearTimeout(wallpaperSliderTimer);
