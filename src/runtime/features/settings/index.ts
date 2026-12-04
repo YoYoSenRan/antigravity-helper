@@ -154,6 +154,7 @@ interface SettingsRuntimeState {
   errorBanner: string;
   updatePhase: UpdateBusyPhase;
   updateProgress: UpdateProgressSnapshot | null;
+  updateReloadTimedOut: boolean;
   updateStatus: UpdateStatusSnapshot | null;
   updateStatusText: string;
   updateStatusTone: 'neutral' | 'ok' | 'warn' | 'error';
@@ -313,7 +314,8 @@ function buildSettingsUpdateProgressView(
   progress: UpdateProgressSnapshot,
   locale: SettingsLocale,
   s: SettingsStrings,
-  doneOverrideText: string
+  doneOverrideText: string,
+  reloadTimedOut = false
 ): SettingsUpdateProgressView {
   if (progress.stage === 'manifest') {
     return {
@@ -371,6 +373,17 @@ function buildSettingsUpdateProgressView(
     };
   }
   if (progress.stage === 'done') {
+    if (reloadTimedOut) {
+      return {
+        tone: 'error',
+        pulse: false,
+        title: s.statusReloadTimeout(progress.targetVersion || ''),
+        metric: s.updateMetricTimeout,
+        barPct: 100,
+        stepIndex: 3,
+        errorDetail: s.statusReloadTimeoutDetail,
+      };
+    }
     return {
       tone: 'done',
       pulse: false,
@@ -434,9 +447,16 @@ function renderSettingsUpdateProgressHtml(
   progress: UpdateProgressSnapshot,
   locale: SettingsLocale,
   s: SettingsStrings,
-  doneOverrideText: string
+  doneOverrideText: string,
+  reloadTimedOut = false
 ): string {
-  const v = buildSettingsUpdateProgressView(progress, locale, s, doneOverrideText);
+  const v = buildSettingsUpdateProgressView(
+    progress,
+    locale,
+    s,
+    doneOverrideText,
+    reloadTimedOut
+  );
   const indet = v.barPct === null;
   const widthStyle = indet ? '' : ` style="width:${Math.max(0, Math.min(100, v.barPct ?? 0))}%"`;
   const ariaNow = indet ? '' : ` aria-valuenow="${Math.round(v.barPct ?? 0)}"`;
@@ -661,6 +681,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     errorBanner: '',
     updatePhase: isActiveUpdateProgress(initialUpdateProgress) ? 'applying' : 'idle',
     updateProgress: initialUpdateProgress,
+    updateReloadTimedOut: false,
     updateStatus: initialUpdateStatus,
     updateStatusText: '',
     updateStatusTone: 'neutral',
@@ -719,11 +740,42 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   let syncTimer: ReturnType<typeof setTimeout> | null = null;
   let syncRafId: number | null = null;
   let savedPillTimer: ReturnType<typeof setTimeout> | null = null;
+  let updateReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  const UPDATE_RELOAD_TIMEOUT_MS = 15_000;
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
 
   const getStrings = (): SettingsStrings => getSettingsStrings(resolveSettingsLocale(state.config));
+
+  const clearUpdateReloadTimer = () => {
+    if (updateReloadTimer !== null) {
+      clearTimeout(updateReloadTimer);
+      updateReloadTimer = null;
+    }
+  };
+
+  const scheduleUpdateReloadTimeout = (versionHint?: string | null) => {
+    clearUpdateReloadTimer();
+    updateReloadTimer = setTimeout(() => {
+      updateReloadTimer = null;
+      if (isStale()) return;
+      if (state.updateProgress?.stage === 'done') {
+        state.updateReloadTimedOut = true;
+      } else if (state.updateStatusTone === 'ok') {
+        const curStrings = getStrings();
+        state.updateStatusText = `${curStrings.statusReloadTimeout(
+          versionHint || state.version || ''
+        )} ${curStrings.statusReloadTimeoutDetail}`;
+        state.updateStatusTone = 'error';
+      } else {
+        return;
+      }
+      if (activeSection === 'updates' && !isDraggingWallpaperSlider) {
+        renderPane();
+      }
+    }, UPDATE_RELOAD_TIMEOUT_MS);
+  };
 
   const persistUiState = () => {
     globalThis.__AGT_SETTINGS_UI_STATE__ = {
@@ -1739,7 +1791,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             state.updateProgress,
             locale,
             s,
-            state.updateStatusTone === 'ok' ? state.updateStatusText : ''
+            state.updateStatusTone === 'ok' ? state.updateStatusText : '',
+            state.updateReloadTimedOut
           )
         : '';
 
@@ -2921,6 +2974,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     state.errorBanner = '';
 
     if (cmd === 'update.check') {
+      clearUpdateReloadTimer();
+      state.updateReloadTimedOut = false;
       state.updatePhase = 'checking';
       state.updateProgress = null;
       emitLocalUpdateProgress(null);
@@ -2972,6 +3027,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
 
     if (cmd === 'update.apply') {
+      clearUpdateReloadTimer();
+      state.updateReloadTimedOut = false;
       state.updatePhase = 'applying';
       state.updateStatusText = '';
       state.updateStatusTone = 'neutral';
@@ -3045,8 +3102,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             updatedAt: Date.now(),
           };
           state.updateProgress = doneProg;
+          state.updateReloadTimedOut = false;
           emitLocalUpdateProgress(doneProg);
-          if (!res.restarting) {
+          if (res.restarting) {
+            scheduleUpdateReloadTimeout(res.version ?? state.version);
+          } else {
             state.metaLoadState = 'idle';
             void loadRemoteMetadata(true);
           }
@@ -3075,6 +3135,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       return;
     }
 
+    clearUpdateReloadTimer();
+    state.updateReloadTimedOut = false;
     state.updatePhase = 'rollingBack';
     state.updateProgress = null;
     emitLocalUpdateProgress(null);
@@ -3091,7 +3153,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         if (res.replacedVersion) state.backupVersion = res.replacedVersion;
         state.updateStatusText = s.statusRolledBack(res.restoredVersion || '', res.restarting);
         state.updateStatusTone = 'ok';
-        if (!res.restarting) {
+        if (res.restarting) {
+          scheduleUpdateReloadTimeout(res.restoredVersion || state.version);
+        } else {
           state.metaLoadState = 'idle';
           void loadRemoteMetadata(true);
         }
@@ -3940,7 +4004,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.updateProgress,
       locale,
       s,
-      state.updateStatusTone === 'ok' ? state.updateStatusText : ''
+      state.updateStatusTone === 'ok' ? state.updateStatusText : '',
+      state.updateReloadTimedOut
     );
     box.setAttribute('data-tone', v.tone);
     const dot = box.querySelector<HTMLElement>('.agt-s-up-prog-dot');
@@ -3988,6 +4053,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const prevActive = isActiveUpdateProgress(state.updateProgress);
     const nextActive = isActiveUpdateProgress(nextProgress);
     state.updateProgress = nextProgress;
+    if (nextProgress?.stage === 'done') {
+      state.updateReloadTimedOut = false;
+      scheduleUpdateReloadTimeout(nextProgress.targetVersion ?? state.version);
+    } else {
+      clearUpdateReloadTimer();
+      state.updateReloadTimedOut = false;
+    }
     if (nextActive) {
       state.updatePhase = 'applying';
     } else if (state.updatePhase === 'applying' && nextProgress && (nextProgress.stage === 'error' || nextProgress.stage === 'done')) {
@@ -4000,6 +4072,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       renderPane();
     }
   });
+  if (initialUpdateProgress?.stage === 'done') {
+    scheduleUpdateReloadTimeout(initialUpdateProgress.targetVersion ?? state.version);
+  }
 
   const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
     if (isStale()) return;
@@ -4228,6 +4303,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     unsubscribePerfRelief();
     unsubscribeLiveConfig();
     clearSavedPillTimer();
+    clearUpdateReloadTimer();
     if (wallpaperSliderTimer !== null) {
       clearTimeout(wallpaperSliderTimer);
       wallpaperSliderTimer = null;

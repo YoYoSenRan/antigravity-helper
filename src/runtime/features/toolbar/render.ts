@@ -68,6 +68,7 @@ export interface ToolbarUpdateUiState {
   error?: string;
   notesOpen?: boolean;
   progress?: UpdateProgressSnapshot | null;
+  reloadTimedOut?: boolean;
 }
 
 export interface ToolbarStrings {
@@ -181,6 +182,9 @@ export interface ToolbarStrings {
   updateStageVerify: string;
   updateStageDeploy: string;
   updateStageDone: (ver: string | null) => string;
+  updateStageReloadTimeout: (ver: string | null) => string;
+  updateReloadTimeoutMeta: string;
+  updateDismissDone: string;
   updateNotesShow: string;
   updateNotesHide: string;
   updateNotesMore: (n: number) => string;
@@ -302,6 +306,10 @@ const EN_STRINGS: ToolbarStrings = {
   updateStageVerify: 'Verifying SHA-256…',
   updateStageDeploy: 'Installing & restarting…',
   updateStageDone: (ver) => (ver ? `Updated to v${ver}, reloading…` : 'Updated, reloading…'),
+  updateStageReloadTimeout: (ver) =>
+    ver ? `Updated to v${ver}; reload timed out` : 'Updated; reload timed out',
+  updateReloadTimeoutMeta: 'Restart daemon or reopen app',
+  updateDismissDone: 'Dismiss',
   updateNotesShow: 'Notes',
   updateNotesHide: 'Hide',
   updateNotesMore: (n) => `+${n} more in Settings`,
@@ -423,6 +431,10 @@ const ZH_STRINGS: ToolbarStrings = {
   updateStageVerify: '正在解压并校验…',
   updateStageDeploy: '正在部署并重启…',
   updateStageDone: (ver) => (ver ? `已更新至 v${ver}，正在重载…` : '已完成更新，正在重载…'),
+  updateStageReloadTimeout: (ver) =>
+    ver ? `已更新至 v${ver}，自动重载超时` : '已完成更新，自动重载超时',
+  updateReloadTimeoutMeta: '请重启后台服务或重开应用',
+  updateDismissDone: '知道了',
   updateNotesShow: '更新内容',
   updateNotesHide: '收起',
   updateNotesMore: (n) => `其余 ${n} 项更新详见设置页`,
@@ -1624,6 +1636,16 @@ export function resolveToolbarUpdateProgressView(
       };
     }
     if (prog.stage === 'done') {
+      if (updateUi?.reloadTimedOut) {
+        return {
+          tone: 'error',
+          pulse: false,
+          titleText: s.updateStageReloadTimeout(targetVer),
+          metaText: s.updateReloadTimeoutMeta,
+          barPct: 100,
+          showBar: true,
+        };
+      }
       return {
         tone: 'done',
         pulse: false,
@@ -1686,13 +1708,16 @@ function renderUpdateBanner(
 
   const applying = updateUi?.phase === 'applying';
   const view = resolveToolbarUpdateProgressView(updateStatus, updateUi, locale, s);
-  const hasError = view.tone === 'error';
+  const isDone = prog?.stage === 'done' && !updateUi?.reloadTimedOut;
+  const isReloadTimedOut = prog?.stage === 'done' && Boolean(updateUi?.reloadTimedOut);
+  const hasError = view.tone === 'error' && !isReloadTimedOut;
   const curMeta = view.metaText
     ? `<span class="agt-update-cur">${escHtml(view.metaText)}</span>`
     : '';
   const disabledAttr = applying || !rpcAvailable ? ' disabled' : '';
 
-  const pendingReleases = !hasError ? (updateStatus.releaseNotes ?? []) : [];
+  const pendingReleases =
+    !hasError && !isDone && !isReloadTimedOut ? (updateStatus.releaseNotes ?? []) : [];
   const totalNotesCount = countChangelogItems(pendingReleases);
   const hasNotes = totalNotesCount > 0;
   const notesOpen = hasNotes && Boolean(updateUi?.notesOpen);
@@ -1753,6 +1778,22 @@ function renderUpdateBanner(
         ? ' data-tone="done"'
         : '';
 
+  const actionsHtml = isDone
+    ? ''
+    : isReloadTimedOut
+      ? `<div class="agt-update-actions">` +
+        `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-clear-done">${escHtml(
+          s.updateDismissDone
+        )}</button>` +
+        `</div>`
+      : `<div class="agt-update-actions">` +
+        notesBtnHtml +
+        `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
+        `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
+          primaryLabel
+        )}</button>` +
+        `</div>`;
+
   return (
     `<div class="agt-update-wrap">` +
     `<div class="agt-update-bar"${barToneAttr}>` +
@@ -1761,13 +1802,7 @@ function renderUpdateBanner(
     `<span class="agt-update-text" title="${escHtml(view.titleText)}">${escHtml(view.titleText)}</span>` +
     curMeta +
     `</div>` +
-    `<div class="agt-update-actions">` +
-    notesBtnHtml +
-    `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
-    `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
-      primaryLabel
-    )}</button>` +
-    `</div>` +
+    actionsHtml +
     `</div>` +
     progressTrackHtml +
     notesBodyHtml +

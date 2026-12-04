@@ -207,11 +207,14 @@ export interface SettingsStrings {
   updateMetricDownloadedOnly: (received: string) => string;
   updateMetricVerifying: string;
   updateMetricDone: string;
+  updateMetricTimeout: string;
   updateMetricFailed: string;
   statusUpToDate: (version: string) => string;
   statusUpdateAvailable: (latest: string) => string;
   statusAppliedRestarting: (version: string) => string;
   statusAppliedReloaded: (version: string) => string;
+  statusReloadTimeout: (version: string) => string;
+  statusReloadTimeoutDetail: string;
   statusRolledBack: (version: string, restarting: boolean) => string;
 
   changelogToggleLabel: string;
@@ -517,11 +520,18 @@ const EN_STRINGS: SettingsStrings = {
   updateMetricDownloadedOnly: (received) => `Downloaded ${received}`,
   updateMetricVerifying: 'SHA-256 verify',
   updateMetricDone: 'Done · 100%',
+  updateMetricTimeout: 'Timed out',
   updateMetricFailed: 'Interrupted',
   statusUpToDate: (version) => `Up to date (v${version}).`,
   statusUpdateAvailable: (latest) => `New version v${latest} is available.`,
   statusAppliedRestarting: (version) => `Updated to v${version}. Restarting daemon…`,
   statusAppliedReloaded: (version) => `Updated to v${version} and reloaded.`,
+  statusReloadTimeout: (version) =>
+    version
+      ? `Updated to v${version}, but daemon reload timed out.`
+      : 'Updated, but daemon reload timed out.',
+  statusReloadTimeoutDetail:
+    'Restart the background service (e.g. run "antigravity-helper install") or reopen Antigravity.',
   statusRolledBack: (version, restarting) =>
     restarting
       ? `Rolled back to v${version}. Restarting daemon…`
@@ -820,11 +830,18 @@ const ZH_STRINGS: SettingsStrings = {
   updateMetricDownloadedOnly: (received) => `已下载 ${received}`,
   updateMetricVerifying: 'SHA-256 校验',
   updateMetricDone: '已完成 · 100%',
+  updateMetricTimeout: '重启超时',
   updateMetricFailed: '已中断',
   statusUpToDate: (version) => `已是最新版本（v${version}）。`,
   statusUpdateAvailable: (latest) => `发现新版本 v${latest}。`,
   statusAppliedRestarting: (version) => `已更新至 v${version}，正在重启后台服务…`,
   statusAppliedReloaded: (version) => `已更新至 v${version} 并完成重载。`,
+  statusReloadTimeout: (version) =>
+    version
+      ? `已更新至 v${version}，但后台服务重启超时。`
+      : '已完成更新，但后台服务重启超时。',
+  statusReloadTimeoutDetail:
+    '请重新启动后台服务（如执行 antigravity-helper install）或重新打开 Antigravity。',
   statusRolledBack: (version, restarting) =>
     restarting ? `已回滚至 v${version}，正在重启后台服务…` : `已回滚至 v${version}。`,
 

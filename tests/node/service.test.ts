@@ -28,6 +28,7 @@ import {
   generateLaunchAgentPlist,
   generateSystemdUserUnit,
   generateWindowsVbsLauncher,
+  installLaunchAgent,
   isRunningProductionDaemon,
   LAUNCH_AGENT_LABEL,
   stopDaemonByPidFile,
@@ -495,6 +496,83 @@ test('waitForDevStandbyAck resolves on async ack, prod exit, and timeout', async
         fakeProc.kill('SIGKILL');
       } catch {}
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('installLaunchAgent restarts asynchronously without bootout when running inside its own LaunchAgent', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-launch-agent-'));
+  try {
+    const plistPath = path.join(tmpDir, 'LaunchAgents', `${LAUNCH_AGENT_LABEL}.plist`);
+    const logPath = path.join(tmpDir, 'Logs', 'antigravity-helper.log');
+    const params = {
+      label: LAUNCH_AGENT_LABEL,
+      nodePath: '/opt/homebrew/bin/node',
+      daemonPath: '/Users/demo/.antigravity-helper/runtime/daemon.mjs',
+      logPath,
+      cwd: '/Users/demo/.antigravity-helper/runtime',
+    };
+
+    const detachedCalls: Array<{ command: string; args: readonly string[] }> = [];
+    const execCalls: Array<{ file: string; args: readonly string[] }> = [];
+    const syncCalls: Array<{ command: string; args: readonly string[] }> = [];
+
+    const restartedInPlace = installLaunchAgent(plistPath, params, {
+      platform: 'darwin',
+      uid: 501,
+      xpcServiceName: LAUNCH_AGENT_LABEL,
+      spawnDetached: (command, args) => {
+        detachedCalls.push({ command, args });
+      },
+      execFileSyncImpl: (file, args) => {
+        execCalls.push({ file, args });
+      },
+      spawnSyncImpl: (command, args) => {
+        syncCalls.push({ command, args });
+        return { status: 0 };
+      },
+    });
+
+    assert.equal(restartedInPlace, true);
+    assert.equal(fs.existsSync(plistPath), true);
+    assert.deepEqual(detachedCalls, [
+      { command: 'launchctl', args: ['kickstart', '-k', `gui/501/${LAUNCH_AGENT_LABEL}`] },
+    ]);
+    // Never block synchronously or run bootout inside the LaunchAgent itself.
+    assert.equal(execCalls.length, 0);
+    assert.equal(syncCalls.length, 0);
+
+    // External caller (e.g. CLI install/update) runs bootout -> bootstrap -> kickstart.
+    const externalDetached: Array<{ command: string; args: readonly string[] }> = [];
+    const externalExec: Array<{ file: string; args: readonly string[] }> = [];
+    const externalSync: Array<{ command: string; args: readonly string[] }> = [];
+
+    const externalInPlace = installLaunchAgent(plistPath, params, {
+      platform: 'darwin',
+      uid: 501,
+      xpcServiceName: '0',
+      spawnDetached: (command, args) => {
+        externalDetached.push({ command, args });
+      },
+      execFileSyncImpl: (file, args) => {
+        externalExec.push({ file, args });
+      },
+      spawnSyncImpl: (command, args) => {
+        externalSync.push({ command, args });
+        return { status: 0 };
+      },
+    });
+
+    assert.equal(externalInPlace, false);
+    assert.equal(externalDetached.length, 0);
+    assert.deepEqual(externalExec, [
+      { file: 'launchctl', args: ['bootout', 'gui/501', plistPath] },
+      { file: 'launchctl', args: ['bootstrap', 'gui/501', plistPath] },
+    ]);
+    assert.deepEqual(externalSync, [
+      { command: 'launchctl', args: ['kickstart', '-k', `gui/501/${LAUNCH_AGENT_LABEL}`] },
+    ]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

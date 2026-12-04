@@ -225,38 +225,77 @@ export function stopDaemonByPidFile(pidFile: string, excludePid = process.pid): 
   return true;
 }
 
-function isMacLaunchAgentLoaded(uid: number, label: string): boolean {
-  const res = spawnSync('launchctl', ['print', `gui/${uid}/${label}`], { stdio: 'ignore' });
-  return res.status === 0;
+export interface InstallLaunchAgentDeps {
+  platform?: NodeJS.Platform;
+  uid?: number;
+  xpcServiceName?: string;
+  spawnDetached?: (command: string, args: readonly string[]) => void;
+  execFileSyncImpl?: (
+    file: string,
+    args: readonly string[],
+    options?: { stdio?: 'ignore' | 'inherit' }
+  ) => void;
+  spawnSyncImpl?: (
+    command: string,
+    args: readonly string[],
+    options?: { stdio?: 'ignore' | 'inherit'; timeout?: number }
+  ) => { status: number | null };
 }
 
-export function installLaunchAgent(plistPath: string, params: PlistParams): boolean {
-  if (process.platform !== 'darwin') {
+function spawnDetachedIgnore(command: string, args: readonly string[]): void {
+  const child = spawn(command, [...args], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.on('error', () => {
+    // Fallback exit in runner handles service respawn if launchctl fails to spawn.
+  });
+  child.unref();
+}
+
+export function installLaunchAgent(
+  plistPath: string,
+  params: PlistParams,
+  deps?: InstallLaunchAgentDeps
+): boolean {
+  const platform = deps?.platform ?? process.platform;
+  if (platform !== 'darwin') {
     throw new Error('launchd service installation is only supported on macOS');
   }
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   fs.mkdirSync(path.dirname(params.logPath), { recursive: true });
   fs.writeFileSync(plistPath, generateLaunchAgentPlist(params), 'utf8');
 
-  const uid = process.getuid?.();
+  const uid = deps?.uid ?? process.getuid?.();
   if (uid === undefined) return false;
 
-  const runningInsideSelf = String(process.env.XPC_SERVICE_NAME || '').trim() === params.label;
-  if (runningInsideSelf && isMacLaunchAgentLoaded(uid, params.label)) {
-    const kick = spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`], {
-      stdio: 'ignore',
-      timeout: 5000,
-    });
-    if (kick.status === 0) return true;
+  const xpcName = deps?.xpcServiceName ?? process.env.XPC_SERVICE_NAME;
+  const runningInsideSelf = String(xpcName || '').trim() === params.label;
+  if (runningInsideSelf) {
+    // Never run `launchctl kickstart -k` synchronously or fall through to `bootout`
+    // from inside the LaunchAgent itself: synchronous wait blocks SIGTERM delivery and
+    // `bootout` unloads the service before `bootstrap` can run.
+    const spawnDetachedFn = deps?.spawnDetached ?? spawnDetachedIgnore;
+    spawnDetachedFn('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`]);
+    return true;
   }
 
+  const execFileSyncFn =
+    deps?.execFileSyncImpl ??
+    ((file, args, options) => {
+      execFileSync(file, [...args], options);
+    });
+  const spawnSyncFn =
+    deps?.spawnSyncImpl ??
+    ((command, args, options) => spawnSync(command, [...args], options));
+
   try {
-    execFileSync('launchctl', ['bootout', `gui/${uid}`, plistPath], { stdio: 'ignore' });
+    execFileSyncFn('launchctl', ['bootout', `gui/${uid}`, plistPath], { stdio: 'ignore' });
   } catch {
     // Ignore if not previously loaded.
   }
-  execFileSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'inherit' });
-  spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`], {
+  execFileSyncFn('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'inherit' });
+  spawnSyncFn('launchctl', ['kickstart', '-k', `gui/${uid}/${params.label}`], {
     stdio: 'ignore',
     timeout: 5000,
   });

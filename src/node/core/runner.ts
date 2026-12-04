@@ -757,9 +757,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshNewDocTimer: ReturnType<typeof setTimeout> | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let standbyPollTimer: ReturnType<typeof setInterval> | null = null;
   let shuttingDown = false;
   let standbyMode = false;
+  let restartingForUpdate = false;
   let activeDevLease: DevLeaseRecord | null = null;
   let verifiedDevLeaseKey: string | null = null;
   let standbyTransitionChain: Promise<void> = Promise.resolve();
@@ -933,14 +935,35 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
     scheduleServiceRestart: () => {
       if (!isServiceInstalled(currentPaths)) return false;
+      restartingForUpdate = true;
       if (restartTimer) clearTimeout(restartTimer);
       restartTimer = setTimeout(() => {
         restartTimer = null;
         log('Restarting background service after RPC update/rollback...');
-        restartBackgroundService(currentPaths, {
-          daemonPath: path.join(currentPaths.runtimeDir, 'daemon.mjs'),
-          cwd: currentPaths.runtimeDir,
-        });
+        try {
+          const res = restartBackgroundService(currentPaths, {
+            daemonPath: path.join(currentPaths.runtimeDir, 'daemon.mjs'),
+            cwd: currentPaths.runtimeDir,
+          });
+          if (res?.restartedInPlace) {
+            if (restartFallbackTimer) clearTimeout(restartFallbackTimer);
+            restartFallbackTimer = setTimeout(() => {
+              restartFallbackTimer = null;
+              if (!shuttingDown) {
+                log(
+                  'In-place service restart did not terminate daemon in time; exiting for service manager respawn...'
+                );
+                void shutdown();
+              }
+            }, 1500);
+            restartFallbackTimer.unref?.();
+          }
+        } catch (err) {
+          restartingForUpdate = false;
+          log(
+            `Background service restart failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       }, 150);
       return true;
     },
@@ -1244,6 +1267,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
       clearTimeout(restartTimer);
       restartTimer = null;
     }
+    if (restartFallbackTimer) {
+      clearTimeout(restartFallbackTimer);
+      restartFallbackTimer = null;
+    }
     updateCoordinator.stop();
     currencyCoordinator.stop();
     stopDistWatcher();
@@ -1365,6 +1392,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
     if (reloadTimer) clearTimeout(reloadTimer);
     if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);
     if (restartTimer) clearTimeout(restartTimer);
+    if (restartFallbackTimer) {
+      clearTimeout(restartFallbackTimer);
+      restartFallbackTimer = null;
+    }
     stopDistWatcher();
     for (const w of configWatchers) {
       try {
@@ -1379,7 +1410,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
           isDevLeaseActive(currentPaths.devLeaseFile, { verifyCommand: false }) ||
             isRunningProductionDaemon(currentPaths.pidFile, process.pid).running
         )
-      : standbyMode;
+      : standbyMode || restartingForUpdate;
     log(
       preserveDom
         ? 'Stopping daemon and preserving UI for handoff...'

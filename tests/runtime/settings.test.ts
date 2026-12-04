@@ -79,6 +79,9 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.statusUpToDate('0.2.0').includes('0.2.0'));
   assert.ok(en.statusUpdateAvailable('0.3.0').includes('0.3.0'));
   assert.ok(en.statusAppliedRestarting('0.3.0').includes('0.3.0'));
+  assert.ok(en.statusReloadTimeout('0.3.0').includes('0.3.0'));
+  assert.ok(en.statusReloadTimeoutDetail.length > 0);
+  assert.ok(en.updateMetricTimeout.length > 0);
   assert.ok(en.statusRolledBack('0.1.0', true).includes('0.1.0'));
   assert.ok(en.sidebarMaskProjectNamesLabel.length > 0);
   assert.ok(en.sidebarMaskProjectNamesDesc.length > 0);
@@ -710,6 +713,72 @@ test('toolbar render helpers show update dot and banner only while undismissed',
     true
   );
   assert.doesNotMatch(cardDismissed, /agt-update-bar/);
+
+  // Reloading (stage === 'done') hides dismiss/apply action buttons.
+  const appliedStatus: UpdateStatusSnapshot = {
+    currentVersion: '0.12.0',
+    latestVersion: '0.12.0',
+    updateAvailable: false,
+    hashChanged: false,
+    releaseUrl: 'https://github.com/YoYoSenRan/antigravity-helper/releases/latest',
+    checkedAt: 1_700_000_000_000,
+    dismissedVersion: null,
+  };
+  const doneProgress = {
+    stage: 'done' as const,
+    stepIndex: 4 as const,
+    targetVersion: '0.12.0',
+    assetName: null,
+    barPct: 100,
+    downloadPct: 100,
+    receivedBytes: 0,
+    totalBytes: null,
+    updatedAt: 1_700_000_000_000,
+  };
+  const cardReloading = renderCardHtml(
+    null,
+    -1,
+    '',
+    ctx,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map(),
+    appliedStatus,
+    { phase: 'idle', progress: doneProgress },
+    true
+  );
+  assert.match(cardReloading, /agt-update-bar" data-tone="done"/);
+  assert.match(cardReloading, /已更新至 v0\.12\.0，正在重载/);
+  assert.doesNotMatch(cardReloading, /agt-update-actions/);
+  assert.doesNotMatch(cardReloading, /data-agt-toolbar-cmd="update-apply"/);
+  assert.doesNotMatch(cardReloading, /data-agt-toolbar-cmd="update-dismiss"/);
+
+  // Timed-out reload surfaces warning tone + recovery copy + single clear button.
+  const cardReloadTimeout = renderCardHtml(
+    null,
+    -1,
+    '',
+    ctx,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map(),
+    appliedStatus,
+    { phase: 'idle', progress: doneProgress, reloadTimedOut: true },
+    true
+  );
+  assert.match(cardReloadTimeout, /agt-update-bar" data-tone="error"/);
+  assert.match(cardReloadTimeout, /自动重载超时/);
+  assert.match(cardReloadTimeout, /data-agt-toolbar-cmd="update-clear-done"/);
+  assert.doesNotMatch(cardReloadTimeout, /data-agt-toolbar-cmd="update-apply"/);
+  assert.doesNotMatch(cardReloadTimeout, /data-agt-toolbar-cmd="update-dismiss"/);
 
   // mountRpc seeds cached status and cleans up cleanly
   const disposeRpc = mountRpc(dismissed);

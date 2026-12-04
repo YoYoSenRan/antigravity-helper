@@ -150,7 +150,24 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let updateUi: ToolbarUpdateUiState = isActiveProgress(initialUpdateProg)
     ? { phase: 'applying', progress: initialUpdateProg }
     : { phase: 'idle', progress: initialUpdateProg };
+  const UPDATE_RELOAD_TIMEOUT_MS = 15_000;
   let updateErrTimer: number | null = null;
+  let updateReloadTimer: number | null = null;
+  const clearUpdateReloadTimer = () => {
+    if (updateReloadTimer !== null) {
+      window.clearTimeout(updateReloadTimer);
+      updateReloadTimer = null;
+    }
+  };
+  const scheduleUpdateReloadTimeout = () => {
+    clearUpdateReloadTimer();
+    updateReloadTimer = window.setTimeout(() => {
+      updateReloadTimer = null;
+      if (isInactive() || updateUi.progress?.stage !== 'done' || updateUi.reloadTimedOut) return;
+      updateUi = { ...updateUi, reloadTimedOut: true };
+      render();
+    }, UPDATE_RELOAD_TIMEOUT_MS);
+  };
   let lastActionEnvSig = '';
   let lastContext: ContextSnapshot | null = null;
   let lastTelemetry: ConversationTelemetrySnapshot | null = null;
@@ -798,6 +815,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       window.clearTimeout(updateErrTimer);
       updateErrTimer = null;
     }
+    clearUpdateReloadTimer();
     const initialProg: UpdateProgressSnapshot = {
       stage: 'manifest',
       stepIndex: 0,
@@ -809,7 +827,13 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       totalBytes: null,
       updatedAt: Date.now(),
     };
-    updateUi = { ...updateUi, phase: 'applying', error: undefined, progress: initialProg };
+    updateUi = {
+      ...updateUi,
+      phase: 'applying',
+      error: undefined,
+      progress: initialProg,
+      reloadTimedOut: false,
+    };
     emitLocalUpdateProgress(initialProg);
     render();
     try {
@@ -828,7 +852,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
               updatedAt: Date.now(),
             }
           : null;
-        updateUi = { phase: 'idle', progress: doneProg };
+        updateUi = { phase: 'idle', progress: doneProg, reloadTimedOut: false };
+        if (doneProg) {
+          scheduleUpdateReloadTimeout();
+        } else {
+          clearUpdateReloadTimer();
+        }
         emitLocalUpdateProgress(doneProg);
         const cleared: UpdateStatusSnapshot = {
           currentVersion: res.version ?? updateStatus?.currentVersion ?? null,
@@ -989,6 +1018,13 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         }
         if (toolbarCmd === 'update-dismiss') {
           void handleToolbarUpdateDismiss();
+          return;
+        }
+        if (toolbarCmd === 'update-clear-done') {
+          clearUpdateReloadTimer();
+          updateUi = { phase: 'idle', progress: null, reloadTimedOut: false };
+          emitLocalUpdateProgress(null);
+          render();
           return;
         }
         if (toolbarCmd === 'update-apply') {
@@ -1373,18 +1409,41 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const prevActive = isActiveProgress(updateUi.progress);
     const nextActive = isActiveProgress(nextProgress);
     if (nextActive) {
-      updateUi = { ...updateUi, phase: 'applying', error: undefined, progress: nextProgress };
+      clearUpdateReloadTimer();
+      updateUi = {
+        ...updateUi,
+        phase: 'applying',
+        error: undefined,
+        progress: nextProgress,
+        reloadTimedOut: false,
+      };
     } else if (nextProgress?.stage === 'error') {
+      clearUpdateReloadTimer();
       updateUi = {
         ...updateUi,
         phase: 'error',
         error: formatUpdateErrorMessage(nextProgress.error, locale, 'apply'),
         progress: nextProgress,
+        reloadTimedOut: false,
       };
     } else if (nextProgress?.stage === 'done') {
-      updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: nextProgress };
+      updateUi = {
+        ...updateUi,
+        phase: 'idle',
+        error: undefined,
+        progress: nextProgress,
+        reloadTimedOut: false,
+      };
+      scheduleUpdateReloadTimeout();
     } else {
-      updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: null };
+      clearUpdateReloadTimer();
+      updateUi = {
+        ...updateUi,
+        phase: 'idle',
+        error: undefined,
+        progress: null,
+        reloadTimedOut: false,
+      };
     }
     if (prevActive && nextActive && patchToolbarUpdateProgressDom()) {
       return;
@@ -1447,6 +1506,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       window.clearTimeout(updateErrTimer);
       updateErrTimer = null;
     }
+    clearUpdateReloadTimer();
     if (tickTimer !== null) {
       window.clearInterval(tickTimer);
       tickTimer = null;
@@ -1508,6 +1568,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const initialMount = findToolbarMount();
     if (initialMount && syncContextFromHost(initialMount.composerBox)) {
       render();
+    }
+    if (initialUpdateProg?.stage === 'done') {
+      scheduleUpdateReloadTimeout();
     }
     poller?.start();
   } catch (err) {
