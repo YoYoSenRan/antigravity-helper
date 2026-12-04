@@ -132,7 +132,7 @@ test('config normalization and RPC patch merging preserve ambient settings', () 
 test('Settings strings include full zh and en ambient labels and group names', () => {
   for (const loc of ['zh', 'en'] as const) {
     const s = getSettingsStrings(loc);
-    assert.ok(s.secAmbient.length > 0);
+    assert.ok(s.sections.ambient.title.length > 0);
     assert.ok(s.ambientEnabledLabel.length > 0);
     assert.ok(s.ambientAutoDesc('Winter').includes('Winter'));
     for (const gid of AMBIENT_GROUP_IDS) {

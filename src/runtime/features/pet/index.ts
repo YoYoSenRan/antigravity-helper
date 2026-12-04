@@ -58,6 +58,7 @@ import {
 } from '../../host/dom-bus.ts';
 import { executeQuickAction } from '../../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../../host/rpc.ts';
+import { setComposerRimPetSignal } from '../composer-rim.ts';
 import {
   createPetRenderer,
   type PetRenderer,
@@ -138,13 +139,8 @@ function buildStageDom(isZh: boolean): {
   stageEl.setAttribute('data-agt-i18n-ignore', 'true');
   stageEl.setAttribute('data-anchored', 'false');
   stageEl.setAttribute('data-mood', 'idle');
-  stageEl.setAttribute('data-glow', 'true');
   stageEl.setAttribute('data-interact', 'true');
   stageEl.setAttribute('data-obstructed', 'false');
-
-  const beamEl = document.createElement('div');
-  beamEl.className = 'agt-pet-beam';
-  beamEl.setAttribute('aria-hidden', 'true');
 
   const trackEl = document.createElement('div');
   trackEl.className = 'agt-pet-track';
@@ -208,7 +204,7 @@ function buildStageDom(isZh: boolean): {
   }
 
   trackEl.append(canvas, ...hitboxes, toastEl, compactBtn, capsuleEl, ...bubbles);
-  stageEl.append(beamEl, trackEl);
+  stageEl.append(trackEl);
 
   return {
     stageEl,
@@ -1360,6 +1356,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       lastDerived = derived;
 
       renderer.setDerivedState(derived, latestTps);
+      setComposerRimPetSignal({ mood: derived.mood, tps: latestTps });
       stageRefs.capsuleDotEl.style.background = PET_MOOD_META[derived.mood].dot;
       stageRefs.capsuleTextEl.textContent = derived.capsuleText;
       const showCompactBtn = derived.ctxNeedsCompact && nowMs >= compactDismissedUntil;
@@ -1741,11 +1738,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         act: 'toggle-glow',
         label: petConfig.glow
           ? isZh
-            ? '关闭顶边活跃微光'
-            : 'Disable edge beam'
+            ? '关闭活跃态微光'
+            : 'Disable border glow'
           : isZh
-            ? '开启顶边活跃微光'
-            : 'Enable edge beam',
+            ? '开启活跃态微光'
+            : 'Enable border glow',
         glyph: '〰',
       },
       { act: 'sleep', label: isZh ? '让小队小憩一下' : 'Let squad rest', glyph: 'zZ' },
@@ -2207,6 +2204,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
     renderer?.dispose();
     renderer = null;
+    setComposerRimPetSignal(null);
     stageRefs?.stageEl.remove();
     stageRefs = null;
     menuEl?.remove();

@@ -532,7 +532,7 @@ test('host perf accelerators default off, hot-sync without full reload, and enfo
 
   for (const locale of ['en', 'zh'] as const) {
     const s = getSettingsStrings(locale);
-    assert.ok(s.secPanelsHostPerf.length > 0);
+    assert.ok(s.sections.perf.title.length > 0);
     assert.ok(s.perfReliefLabel.length > 0);
     assert.ok(s.perfIdleAutoGcLabel.length > 0);
   }

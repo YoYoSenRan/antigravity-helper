@@ -440,12 +440,16 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(progressCss, /\.agt-op\[data-collapsed='true'\]\s+\.agt-op-summary-dot/);
 
   const petCss = fs.readFileSync(path.resolve('src/styles/components/pet.css'), 'utf8');
-  const beamBlock = petCss.match(/#agt-pet-stage\s+\.agt-pet-beam\s*\{[^}]*\}/);
-  assert.ok(beamBlock);
-  assert.doesNotMatch(beamBlock[0], /mask-image\s*:/);
+  assert.doesNotMatch(petCss, /\.agt-pet-beam\b/);
   const hitboxBlock = petCss.match(/#agt-pet-stage\s+\.agt-pet-hitbox\s*\{[^}]*\}/);
   assert.ok(hitboxBlock);
   assert.doesNotMatch(hitboxBlock[0], /will-change\s*:/);
+
+  const ambientCss = fs.readFileSync(path.resolve('src/styles/components/ambient.css'), 'utf8');
+  const rimBlock = ambientCss.match(/#agt-composer-rim\s*\{[^}]*\}/);
+  assert.ok(rimBlock);
+  assert.doesNotMatch(ambientCss, /mask-image\s*:/);
+  assert.doesNotMatch(ambientCss, /filter\s*:\s*blur\(/);
 
   const toolbarCss = fs.readFileSync(path.resolve('src/styles/components/toolbar.css'), 'utf8');
   const closedToolbarBlock = toolbarCss.match(/\.agt-toolbar-card\[data-open='false'\]\s*\{[^}]*\}/);

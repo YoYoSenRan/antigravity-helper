@@ -37,25 +37,22 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   const zh = getSettingsStrings('zh');
 
   assert.equal(en.navGroupTitle, 'Helper');
-  assert.equal(en.sections.theme.navLabel, 'General & Appearance');
-  assert.equal(en.sections.pet.navLabel, 'Ambient & Companion');
-  assert.equal(en.sections.toolbar.navLabel, 'Toolbar & Menu');
-  assert.equal(en.sections.panels.navLabel, 'Panels & Analytics');
-  assert.equal(en.sections.privacy.navLabel, 'Performance & Privacy');
-  assert.equal(en.sections.updates.navLabel, 'About & Updates');
+  assert.equal(en.sections.general.navLabel, 'General');
+  assert.equal(en.sections.privacy.navLabel, 'Privacy');
+  assert.equal(en.sections.wallpaper.navLabel, 'Wallpaper');
+  assert.equal(en.sections.ambient.navLabel, 'Ambient');
+  assert.equal(en.sections.pet.navLabel, 'Desk Pet');
+  assert.equal(en.sections.toolbar.navLabel, 'Toolbar');
+  assert.equal(en.sections.menu.navLabel, 'Context Menu');
+  assert.equal(en.sections.panels.navLabel, 'Panels');
+  assert.equal(en.sections.perf.navLabel, 'Performance');
+  assert.equal(en.sections.connection.navLabel, 'Connection');
+  assert.equal(en.sections.updates.navLabel, 'Updates');
   assert.equal(en.languageLabel, 'Interface language');
   assert.equal(en.languages.zh, '简体中文');
   assert.equal(en.languages.en, 'English');
-  assert.ok(en.secThemeLanguage.length > 0);
-  assert.equal(en.secWallpaper, 'Wallpaper');
-  assert.ok(en.secAmbient.length > 0);
-  assert.ok(en.secPet.length > 0);
-  assert.ok(en.secToolbarBar.length > 0);
-  assert.ok(en.secToolbarMenu.length > 0);
   assert.ok(en.secPanelsWorkspace.length > 0);
   assert.ok(en.secPanelsAnalytics.length > 0);
-  assert.ok(en.secPanelsHostPerf.length > 0);
-  assert.ok(en.secPrivacyMasking.length > 0);
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(isSettingsSectionId(id), true);
     assert.equal(en.sections[id].title, en.sections[id].navLabel);
@@ -65,6 +62,7 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
       /[\u4e00-\u9fff]/
     );
   }
+  assert.equal(isSettingsSectionId('theme'), false);
   assert.equal(isSettingsSectionId('unknown'), false);
   assert.equal(en.wallpaperScopes.chat, 'Conversation');
   assert.equal(en.wallpaperFits.cover, 'Cover');
@@ -89,25 +87,22 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.sidebarMaskConversationTitlesDesc.length > 0);
 
   assert.equal(zh.navGroupTitle, '助手');
-  assert.equal(zh.sections.theme.navLabel, '通用与外观');
-  assert.equal(zh.sections.pet.navLabel, '氛围与伙伴');
-  assert.equal(zh.sections.toolbar.navLabel, '工具条与菜单');
-  assert.equal(zh.sections.panels.navLabel, '面板与统计');
-  assert.equal(zh.sections.privacy.navLabel, '性能与隐私');
-  assert.equal(zh.sections.updates.navLabel, '关于与更新');
+  assert.equal(zh.sections.general.navLabel, '通用');
+  assert.equal(zh.sections.privacy.navLabel, '隐私打码');
+  assert.equal(zh.sections.wallpaper.navLabel, '背景壁纸');
+  assert.equal(zh.sections.ambient.navLabel, '节日氛围');
+  assert.equal(zh.sections.pet.navLabel, '电子宠物');
+  assert.equal(zh.sections.toolbar.navLabel, '底部工具条');
+  assert.equal(zh.sections.menu.navLabel, '右键菜单');
+  assert.equal(zh.sections.panels.navLabel, '界面面板');
+  assert.equal(zh.sections.perf.navLabel, '性能优化');
+  assert.equal(zh.sections.connection.navLabel, '调试连接');
+  assert.equal(zh.sections.updates.navLabel, '版本更新');
   assert.equal(zh.languageLabel, '界面语言');
   assert.equal(zh.languages.zh, '简体中文');
   assert.equal(zh.languages.en, 'English');
-  assert.equal(zh.secThemeLanguage, '基础设置');
-  assert.equal(zh.secWallpaper, '背景壁纸');
-  assert.equal(zh.secAmbient, '氛围点缀');
-  assert.equal(zh.secPet, '像素伙伴');
-  assert.equal(zh.secToolbarBar, '输入框底栏');
-  assert.equal(zh.secToolbarMenu, '快捷菜单');
   assert.equal(zh.secPanelsWorkspace, '侧边栏与概览');
   assert.equal(zh.secPanelsAnalytics, '首页与日志');
-  assert.equal(zh.secPanelsHostPerf, '性能与诊断');
-  assert.equal(zh.secPrivacyMasking, '隐私打码');
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(zh.sections[id].title, zh.sections[id].navLabel);
     assert.ok(zh.sections[id].subtitle.length > 0);
@@ -458,26 +453,27 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
 
     const heading = findByPred(nav, (el) => el.className === 'agt-s-nav-heading');
     assert.equal(heading?.textContent, '助手');
+    assert.equal(nav.children.length, 2, 'nav should render a single heading and flat button list');
 
+    const navBtnMap = new Map<string, MiniEl>();
     const navBtns = SETTINGS_SECTIONS.map((section) => {
       const btn = findByPred(nav, (el) => el.id === getSettingsNavBtnId(section));
       assert.ok(btn, `nav button for ${section} should exist`);
       assert.equal(btn.getAttribute('data-agt-section'), section);
       const hasDot = Boolean(findByPred(btn, (el) => el.className === 'agt-s-nav-dot'));
       assert.equal(hasDot, section === 'updates', 'update dot should live only on updates nav item');
+      navBtnMap.set(section, btn);
       return { section, btn };
     });
 
-    // Click theme section -> renders language, theme, and wallpaper cards together
-    navBtns[0].btn.click();
+    // Click general section -> renders language and currency only (no wallpaper)
+    navBtnMap.get('general')!.click();
     assert.equal(rightCol.getAttribute('data-agt-settings-active'), 'true');
     assert.equal(pane.getAttribute('data-visible'), 'true');
-    assert.equal(pane.getAttribute('data-agt-section'), 'theme');
+    assert.equal(pane.getAttribute('data-agt-section'), 'general');
     assert.equal(navBtns[0].btn.getAttribute('data-active'), 'true');
     assert.equal(navBtns[1].btn.getAttribute('data-active'), 'false');
-    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="theme\.enabled"/);
-    assert.doesNotMatch(pane.innerHTML, /data-agt-theme-mode/);
-    assert.match(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
     assert.match(pane.innerHTML, /data-agt-lang-trigger="true"/);
     assert.match(pane.innerHTML, /data-agt-currency-trigger="true"/);
     assert.match(pane.innerHTML, /美元 \(\$\)/);
@@ -527,13 +523,18 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     // Relative to pane (left=200, top=100): left = 852 - 200 - 132 = 520, top = 350 - 100 + 6 = 256
     assert.match(pane.innerHTML, /style="left:520px;top:256px;min-width:132px;"/);
 
-    // Selecting English closes menu and dispatches config.update { i18n: { enabled: false } }
+    // Selecting English closes menu, updates nav heading & labels, and dispatches config.update { i18n: { enabled: false } }
     const fakeEnOption = new MiniEl('BUTTON');
     fakeEnOption.setAttribute('data-agt-lang-option', 'en');
     for (const fn of pane.listeners.get('click') ?? []) {
       fn({ target: fakeEnOption, preventDefault() {}, stopPropagation() {} });
     }
     assert.doesNotMatch(pane.innerHTML, /id="agt-s-lang-menu"/);
+    assert.equal(heading?.textContent, 'Helper');
+    assert.equal(
+      findByPred(navBtnMap.get('general')!, (c) => c.className === 'agt-s-nav-label')?.textContent,
+      'General'
+    );
     assert.ok(
       sentRpcPayloads.some(
         (p) =>
@@ -543,31 +544,56 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       'selecting English should dispatch i18n.enabled=false'
     );
 
-    // Scroll down then switch to pet (Ambient & Companion) -> scrollTop resets and renders ambient + companion cards together
+    // Switch to privacy -> renders privacy masking toggles only (no performance items)
     pane.scrollTop = 240;
-    navBtns[1].btn.click();
+    navBtnMap.get('privacy')!.click();
     assert.equal(pane.scrollTop, 0);
-    assert.equal(pane.getAttribute('data-agt-section'), 'pet');
-    assert.equal(navBtns[0].btn.getAttribute('data-active'), 'false');
-    assert.equal(navBtns[1].btn.getAttribute('data-active'), 'true');
-    assert.match(pane.innerHTML, /Ambient Effects/);
-    assert.match(pane.innerHTML, /Pixel Companion/);
+    assert.equal(pane.getAttribute('data-agt-section'), 'privacy');
+    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="perf\.enabled"/);
+
+    // Switch to wallpaper -> renders wallpaper settings only
+    navBtnMap.get('wallpaper')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'wallpaper');
+    assert.match(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-lang-trigger="true"/);
+
+    // Switch to ambient -> renders ambient accents + border glow (without pet main switch)
+    navBtnMap.get('ambient')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'ambient');
     assert.match(pane.innerHTML, /data-agt-toggle="ambient\.enabled"/);
-    assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="pet\.glow"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
 
-    // Switch to toolbar -> renders Composer Toolbar + Quick Menu cards in English
-    navBtns[2].btn.click();
-    assert.equal(pane.getAttribute('data-agt-section'), 'toolbar');
-    assert.match(pane.innerHTML, /Composer Toolbar/);
-    assert.match(pane.innerHTML, /Quick Menu/);
-    assert.match(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
-    assert.match(pane.innerHTML, /data-agt-toggle="menu\.enabled"/);
-    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
-    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="theme\.enabled"/);
+    // Switch to pet -> renders desk pet controls only
+    navBtnMap.get('pet')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'pet');
+    assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="ambient\.enabled"/);
 
-    // Switch to panels -> renders Sidebar & Overview + Home & Logs cards (without performance items)
-    navBtns[3].btn.click();
+    // Switch to toolbar -> renders Composer Toolbar only (without context menu)
+    navBtnMap.get('toolbar')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'toolbar');
+    assert.match(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="menu\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
+
+    // Switch to menu -> renders Context Menu + external editor selector and queries installed editors
+    navBtnMap.get('menu')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'menu');
+    assert.match(pane.innerHTML, /data-agt-toggle="menu\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="menu\.fileMenu"/);
+    assert.match(pane.innerHTML, /data-agt-editor-trigger="true"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
+    assert.ok(
+      sentRpcPayloads.some((p) => p.method === 'file.listEditors'),
+      'opening Context Menu section should probe installed editors'
+    );
+
+    // Switch to panels -> renders Sidebar & Overview + Home & Logs cards (without performance or privacy items)
+    navBtnMap.get('panels')!.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'panels');
     assert.match(pane.innerHTML, /Sidebar &amp; Overview/);
     assert.match(pane.innerHTML, /Home &amp; Logs/);
@@ -580,24 +606,30 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
 
-    // Switch to privacy (Performance & Privacy) -> renders performance diagnostics/accelerators + privacy masking cards
-    navBtns[4].btn.click();
-    assert.equal(pane.getAttribute('data-agt-section'), 'privacy');
-    assert.match(pane.innerHTML, /Performance &amp; Diagnostics/);
-    assert.match(pane.innerHTML, /Privacy Masking/);
+    // Switch to perf -> renders performance monitor and accelerators only (without privacy masking)
+    navBtnMap.get('perf')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'perf');
     assert.match(pane.innerHTML, /data-agt-toggle="perf\.enabled"/);
     assert.match(pane.innerHTML, /data-agt-toggle="perf\.reduceVisualEffects"/);
     assert.match(pane.innerHTML, /data-agt-toggle="perf\.idleAutoGc"/);
-    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
-    assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
 
-    // Switch to updates -> renders version, auto/manual mode, and advanced toggle
-    navBtns[5].btn.click();
+    // Switch to connection -> renders CDP controls directly without collapse toggle
+    navBtnMap.get('connection')!.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'connection');
+    assert.match(pane.innerHTML, /data-agt-toggle="cdp\.autoRelaunch"/);
+    assert.match(pane.innerHTML, /id="agt-s-cdp-port"/);
+    assert.match(pane.innerHTML, /id="agt-s-cdp-path"/);
+    assert.match(pane.innerHTML, /data-agt-cmd="save-cdp"/);
+
+    // Switch to updates -> renders version, auto/manual mode, and changelog toggle (no CDP advanced toggle)
+    navBtnMap.get('updates')!.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'updates');
     assert.match(pane.innerHTML, /data-agt-cmd="update\.check"/);
     assert.match(pane.innerHTML, /data-agt-update-mode="auto"/);
     assert.match(pane.innerHTML, /data-agt-update-mode="manual"/);
-    assert.match(pane.innerHTML, /data-agt-cmd="toggle-advanced"/);
+    assert.match(pane.innerHTML, /data-agt-cmd="toggle-changelog"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-cmd="toggle-advanced"/);
     assert.ok(
       sentRpcPayloads.some(
         (p) =>
@@ -615,7 +647,7 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     }
     assert.equal(rightCol.getAttribute('data-agt-settings-active'), null);
     assert.equal(pane.getAttribute('data-visible'), 'false');
-    assert.equal(navBtns[5].btn.getAttribute('data-active'), 'false');
+    assert.equal(navBtnMap.get('updates')!.getAttribute('data-active'), 'false');
 
     // Simulate search opening: searchResults becomes visible
     searchResults.hidden = false;
@@ -1037,15 +1069,15 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
       },
     });
 
-    const petNavBtn = scrollArea.children
+    const ambientNavBtn = scrollArea.children
       .flatMap((c) => c.children)
       .flatMap((c) => c.children)
-      .find((el) => el.id === getSettingsNavBtnId('pet'));
+      .find((el) => el.id === getSettingsNavBtnId('ambient'));
     const pane = rightCol.children.find((el) => el.id === SETTINGS_PANE_ID);
-    assert.ok(petNavBtn && pane);
+    assert.ok(ambientNavBtn && pane);
 
-    // Open Ambient & Companion tab -> single initial render
-    petNavBtn.click();
+    // Open Ambient tab -> single initial render
+    ambientNavBtn.click();
     const writesAfterOpen = pane.innerHtmlWrites;
     assert.equal(writesAfterOpen, 1);
 

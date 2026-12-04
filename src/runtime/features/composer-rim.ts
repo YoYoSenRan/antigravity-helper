@@ -1,0 +1,1193 @@
+import {
+  normalizeAmbientConfig,
+  resolveAmbientTheme,
+  type AmbientConfig,
+  type AmbientThemeId,
+} from '../../shared/features/ambient.ts';
+import type { ThemeConfig } from '../../shared/core/config.ts';
+import { normalizePetConfig, type PetMood } from '../../shared/features/pet.ts';
+import {
+  detectHostThemeMode,
+  findActiveComposerSurface,
+  findAgentStateManager,
+  findSplitOverlayTargets,
+  getActiveConversationId,
+  isComposerCompacting,
+  isComposerRunning,
+  isComposerSurfaceVisible,
+  type AgentStateManager,
+  type AgentStateProvider,
+} from '../host/adapter.ts';
+import {
+  createSharedSplitOverlayWatcher,
+  subscribeBodyChildList,
+  subscribeRootAttributes,
+  type SplitOverlayWatcher,
+} from '../host/dom-bus.ts';
+import { subscribeLiveConfig } from '../host/rpc.ts';
+
+export const COMPOSER_RIM_ID = 'agt-composer-rim';
+
+export type ComposerRimMood = PetMood;
+
+export type ComposerRimMode = 'flow' | 'sway' | 'sweep' | 'converge' | 'breathe' | 'alert';
+
+export type RgbTriplet = readonly [number, number, number];
+
+export interface ComposerRimPalette {
+  readonly c1: RgbTriplet;
+  readonly c2: RgbTriplet;
+  readonly mode: ComposerRimMode;
+}
+
+export interface ComposerRimPetSignal {
+  readonly mood: ComposerRimMood;
+  readonly tps: number | null;
+}
+
+export interface ComposerRimMotionSnapshot {
+  readonly active: boolean;
+  readonly env: number;
+  readonly cx: number;
+  readonly width: number;
+  readonly mode: ComposerRimMode;
+}
+
+export interface ComposerRimHandle {
+  setConfig: (next: ThemeConfig) => void;
+  dispose: () => void;
+}
+
+export interface MountComposerRimOptions {
+  generation?: number;
+}
+
+interface AmbientRimColors {
+  readonly dark1: RgbTriplet;
+  readonly dark2: RgbTriplet;
+  readonly light1: RgbTriplet;
+  readonly light2: RgbTriplet;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const FRAME_MIN_INTERVAL_MS = 24;
+const STATE_DEBOUNCE_MS = 85;
+const DISCOVER_DEBOUNCE_MS = 180;
+
+// Balanced ("温润") restraint multipliers tuned for both dark/wallpaper and light surfaces.
+const LINE_SCALE = 0.88;
+const HALO_SCALE = 0.78;
+const INNER_SCALE = 0.82;
+const RAIL_SCALE = 0.82;
+
+const AMBIENT_RIM_PALETTES: Readonly<Record<AmbientThemeId, AmbientRimColors>> = {
+  winter: {
+    dark1: [137, 180, 223],
+    dark2: [220, 235, 250],
+    light1: [77, 130, 184],
+    light2: [111, 160, 207],
+  },
+  sakura: {
+    dark1: [216, 146, 176],
+    dark2: [243, 216, 228],
+    light1: [184, 98, 136],
+    light2: [207, 132, 165],
+  },
+  fireflies: {
+    dark1: [135, 187, 130],
+    dark2: [223, 215, 136],
+    light1: [79, 140, 74],
+    light2: [138, 148, 60],
+  },
+  ginkgo: {
+    dark1: [204, 152, 77],
+    dark2: [235, 213, 148],
+    light1: [166, 116, 40],
+    light2: [191, 146, 68],
+  },
+  rain: {
+    dark1: [112, 164, 199],
+    dark2: [192, 217, 236],
+    light1: [66, 120, 158],
+    light2: [100, 149, 184],
+  },
+  cyber: {
+    dark1: [82, 170, 184],
+    dark2: [166, 220, 229],
+    light1: [46, 132, 148],
+    light2: [77, 159, 174],
+  },
+  stardust: {
+    dark1: [149, 134, 214],
+    dark2: [208, 200, 245],
+    light1: [104, 86, 184],
+    light2: [132, 116, 204],
+  },
+  aurora: {
+    dark1: [94, 176, 159],
+    dark2: [143, 153, 219],
+    light1: [53, 136, 120],
+    light2: [95, 107, 184],
+  },
+  coffee: {
+    dark1: [184, 132, 86],
+    dark2: [228, 199, 169],
+    light1: [145, 96, 54],
+    light2: [176, 128, 86],
+  },
+  bubbles: {
+    dark1: [100, 164, 201],
+    dark2: [189, 208, 237],
+    light1: [59, 123, 163],
+    light2: [101, 149, 189],
+  },
+  lantern: {
+    dark1: [204, 104, 95],
+    dark2: [231, 190, 119],
+    light1: [176, 72, 64],
+    light2: [194, 139, 56],
+  },
+  osmanthus: {
+    dark1: [206, 161, 84],
+    dark2: [238, 224, 173],
+    light1: [166, 122, 46],
+    light2: [191, 155, 77],
+  },
+};
+
+// Shared singleton bridge so pet and ambient slices communicate with the single mounted rim instance.
+let latestPetSignal: ComposerRimPetSignal | null = null;
+const petSignalListeners = new Set<(sig: ComposerRimPetSignal | null) => void>();
+let liveMotionReader: (() => ComposerRimMotionSnapshot | null) | null = null;
+
+/**
+ * Pushes live pet-derived working mood and TPS to the shared composer rim instance.
+ * Pass `null` when the pet slice unmounts so the rim seamlessly switches to standalone detection.
+ */
+export function setComposerRimPetSignal(signal: ComposerRimPetSignal | null): void {
+  latestPetSignal = signal;
+  for (const fn of Array.from(petSignalListeners)) {
+    try {
+      fn(signal);
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+/**
+ * Reads the current live motion crest of the composer rim (used by ambient particles for subtle harmony).
+ */
+export function getComposerRimMotion(): ComposerRimMotionSnapshot | null {
+  try {
+    return liveMotionReader ? liveMotionReader() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isComposerRimWorkMood(mood: ComposerRimMood): boolean {
+  return (
+    mood === 'thinking' ||
+    mood === 'streaming' ||
+    mood === 'tool_read' ||
+    mood === 'tool_edit' ||
+    mood === 'tool_cmd' ||
+    mood === 'tool_web' ||
+    mood === 'compacting' ||
+    mood === 'waiting' ||
+    mood === 'celebrate' ||
+    mood === 'error'
+  );
+}
+
+/**
+ * Resolves restrained colors and motion mode for the rounded-arch composer glow.
+ * Harmonizes with the active ambient theme when enabled, falls back to standalone moonlight glass
+ * when ambient is disabled, and preserves amber/coral semantics for waiting and error states.
+ */
+export function resolveComposerRimPalette(
+  ambientTheme: AmbientThemeId | null,
+  mood: ComposerRimMood,
+  lightMode: boolean
+): ComposerRimPalette {
+  if (mood === 'waiting') {
+    return {
+      c1: lightMode ? [201, 130, 24] : [220, 160, 70],
+      c2: lightMode ? [224, 160, 56] : [242, 202, 125],
+      mode: 'breathe',
+    };
+  }
+  if (mood === 'error') {
+    return {
+      c1: lightMode ? [196, 69, 69] : [217, 107, 107],
+      c2: lightMode ? [214, 96, 96] : [239, 154, 154],
+      mode: 'alert',
+    };
+  }
+
+  const mode: ComposerRimMode =
+    mood === 'thinking'
+      ? 'sway'
+      : mood === 'tool_read' || mood === 'tool_edit' || mood === 'tool_cmd' || mood === 'tool_web'
+        ? 'sweep'
+        : mood === 'compacting'
+          ? 'converge'
+          : 'flow';
+
+  if (ambientTheme !== null) {
+    const pal = AMBIENT_RIM_PALETTES[ambientTheme];
+    return {
+      c1: lightMode ? pal.light1 : pal.dark1,
+      c2: lightMode ? pal.light2 : pal.dark2,
+      mode,
+    };
+  }
+
+  // Standalone mode (ambient disabled): quiet moonlight glass with muted semantic shifts.
+  if (mood === 'thinking') {
+    return {
+      c1: lightMode ? [83, 108, 184] : [133, 152, 216],
+      c2: lightMode ? [110, 138, 209] : [184, 200, 242],
+      mode,
+    };
+  }
+  if (mode === 'sweep') {
+    return {
+      c1: lightMode ? [58, 140, 118] : [106, 181, 159],
+      c2: lightMode ? [91, 168, 149] : [168, 220, 208],
+      mode,
+    };
+  }
+  if (mood === 'compacting') {
+    return {
+      c1: lightMode ? [124, 98, 181] : [166, 146, 217],
+      c2: lightMode ? [158, 128, 207] : [210, 194, 240],
+      mode,
+    };
+  }
+  return {
+    c1: lightMode ? [79, 115, 184] : [134, 166, 220],
+    c2: lightMode ? [114, 148, 214] : [198, 216, 245],
+    mode,
+  };
+}
+
+/**
+ * Builds the top-arch SVG path tracing the composer's top-left corner, top edge, top-right corner,
+ * and a soft vertical shoulder drop so moving light bends naturally around rounded corners.
+ */
+export function buildComposerRimArchPath(
+  width: number,
+  height: number,
+  radius: number
+): { d: string; archDrop: number; r: number } {
+  const safeW = Math.max(80, Math.round(width));
+  const safeH = Math.max(24, Math.round(height));
+  const maxR = Math.min(28, Math.floor(safeW / 3), Math.floor(safeH / 2));
+  const r = Math.max(0, Math.min(maxR, Math.round(radius)));
+  const archDrop = Math.min(Math.max(r + 4, safeH - 2), r + 18);
+  const d =
+    r > 0
+      ? `M 0.5,${archDrop} L 0.5,${r} A ${r},${r} 0 0 1 ${r},0.5 L ${safeW - r},0.5 A ${r},${r} 0 0 1 ${safeW - 0.5},${r} L ${safeW - 0.5},${archDrop}`
+      : `M 0.5,${archDrop} L 0.5,0.5 L ${safeW - 0.5},0.5 L ${safeW - 0.5},${archDrop}`;
+  return { d, archDrop, r };
+}
+
+function mixRgb(a: RgbTriplet, b: RgbTriplet, t: number): RgbTriplet {
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+  ];
+}
+
+function rgba(rgb: RgbTriplet, a: number): string {
+  const clamped = Math.max(0, Math.min(1, a));
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${clamped.toFixed(3)})`;
+}
+
+function createSvgNode(tag: string): Element {
+  if (typeof document.createElementNS === 'function') {
+    return document.createElementNS(SVG_NS, tag);
+  }
+  return document.createElement(tag);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object';
+}
+
+function resolveHostThemeLight(): boolean {
+  const attr = document.documentElement?.getAttribute('data-agt-theme');
+  if (attr === 'light') return true;
+  if (attr === 'dark') return false;
+  return detectHostThemeMode() === 'light';
+}
+
+function isMotionReduced(): boolean {
+  try {
+    if (document.documentElement?.classList?.contains('no-animations')) return true;
+    if (document.body?.classList?.contains('no-animations')) return true;
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+  } catch {
+    // Ignore matchMedia failures in non-browser tests.
+  }
+  return false;
+}
+
+/**
+ * Lightweight standalone mood extractor used only when the pet slice is disabled.
+ */
+function deriveStandaloneMood(
+  composerBox: HTMLElement | null,
+  provider: AgentStateProvider | null
+): ComposerRimMood {
+  if (isComposerCompacting(composerBox, provider)) return 'compacting';
+
+  const rawState = provider?.getState?.();
+  if (isRecord(rawState)) {
+    const slice = isRecord(rawState.trajectorySlice) ? rawState.trajectorySlice : null;
+    const steps = Array.isArray(slice?.stepsInSlice) ? slice.stepsInSlice : [];
+    let hasWaiting = false;
+    let hasRunningTool = false;
+    let hasStreamingText = false;
+    let hasActiveStep = false;
+
+    for (let i = Math.max(0, steps.length - 16); i < steps.length; i += 1) {
+      const step = steps[i];
+      if (!isRecord(step)) continue;
+      const status = typeof step.status === 'string' ? step.status.toUpperCase() : '';
+      if (status.includes('WAITING') || status.includes('PENDING_USER')) {
+        hasWaiting = true;
+      }
+      if (status.includes('RUNNING') || status.includes('GENERATING') || status.includes('IN_PROGRESS')) {
+        hasActiveStep = true;
+        const type = typeof step.type === 'string' ? step.type.toUpperCase() : '';
+        if (type.includes('PLANNER_RESPONSE') || type.includes('RESPONSE')) {
+          hasStreamingText = true;
+        } else if (type && !type.includes('THINK')) {
+          hasRunningTool = true;
+        }
+      }
+    }
+
+    if (hasWaiting) return 'waiting';
+    if (hasRunningTool) return 'tool_cmd';
+    if (hasStreamingText) return 'streaming';
+    if (hasActiveStep) return 'thinking';
+  }
+
+  return isComposerRunning(composerBox) ? 'streaming' : 'idle';
+}
+
+interface RimDomRefs {
+  stageEl: HTMLDivElement;
+  svgEl: Element;
+  railGradEl: Element;
+  beamGradEl: Element;
+  beam2GradEl: Element;
+  railStops: Element[];
+  beamStops: Element[];
+  beam2Stops: Element[];
+  railPathEl: Element;
+  haloPathEl: Element;
+  corePathEl: Element;
+  core2PathEl: Element;
+  innerBaseEl: HTMLDivElement;
+  innerGlowEl: HTMLDivElement;
+}
+
+function buildRimDom(uid: string): RimDomRefs {
+  const stageEl = document.createElement('div');
+  stageEl.id = COMPOSER_RIM_ID;
+  stageEl.setAttribute('data-agt-i18n-ignore', 'true');
+  stageEl.setAttribute('data-anchored', 'false');
+  stageEl.setAttribute('data-active', 'false');
+
+  const innerEl = document.createElement('div');
+  innerEl.className = 'agt-rim-inner';
+  innerEl.setAttribute('aria-hidden', 'true');
+
+  const innerBaseEl = document.createElement('div');
+  innerBaseEl.className = 'agt-rim-inner-base';
+
+  const innerGlowEl = document.createElement('div');
+  innerGlowEl.className = 'agt-rim-inner-glow';
+
+  innerEl.append(innerBaseEl, innerGlowEl);
+
+  const svgEl = createSvgNode('svg');
+  svgEl.setAttribute('class', 'agt-rim-svg');
+  svgEl.setAttribute('aria-hidden', 'true');
+
+  const defs = createSvgNode('defs');
+
+  const makeGrad = (id: string, offsets: readonly string[]): { grad: Element; stops: Element[] } => {
+    const g = createSvgNode('linearGradient');
+    g.setAttribute('id', id);
+    g.setAttribute('gradientUnits', 'userSpaceOnUse');
+    g.setAttribute('x1', '0');
+    g.setAttribute('y1', '0');
+    g.setAttribute('x2', '200');
+    g.setAttribute('y2', '0');
+    const stops: Element[] = [];
+    for (const offset of offsets) {
+      const stop = createSvgNode('stop');
+      stop.setAttribute('offset', offset);
+      stop.setAttribute('stop-color', 'rgba(255,255,255,0)');
+      stop.setAttribute('stop-opacity', '1');
+      g.appendChild(stop);
+      stops.push(stop);
+    }
+    return { grad: g, stops };
+  };
+
+  const railG = makeGrad(`${uid}-rail`, ['0%', '10%', '50%', '90%', '100%']);
+  const beamG = makeGrad(`${uid}-beam`, ['0%', '24%', '50%', '76%', '100%']);
+  const beam2G = makeGrad(`${uid}-beam2`, ['0%', '24%', '50%', '76%', '100%']);
+  const railGradEl = railG.grad;
+  const beamGradEl = beamG.grad;
+  const beam2GradEl = beam2G.grad;
+  defs.appendChild(railGradEl);
+  defs.appendChild(beamGradEl);
+  defs.appendChild(beam2GradEl);
+  svgEl.appendChild(defs);
+
+  const makePath = (cls: string, gradId: string, strokeWidth: string): Element => {
+    const p = createSvgNode('path');
+    p.setAttribute('class', cls);
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', `url(#${gradId})`);
+    p.setAttribute('stroke-width', strokeWidth);
+    p.setAttribute('stroke-linecap', 'round');
+    return p;
+  };
+
+  const railPathEl = makePath('agt-rim-rail', `${uid}-rail`, '1.15');
+  const haloPathEl = makePath('agt-rim-halo', `${uid}-beam`, '4.5');
+  const corePathEl = makePath('agt-rim-core', `${uid}-beam`, '1.65');
+  const core2PathEl = makePath('agt-rim-core2', `${uid}-beam2`, '1.5');
+  svgEl.appendChild(railPathEl);
+  svgEl.appendChild(haloPathEl);
+  svgEl.appendChild(corePathEl);
+  svgEl.appendChild(core2PathEl);
+
+  stageEl.append(innerEl, svgEl);
+
+  return {
+    stageEl,
+    svgEl,
+    railGradEl,
+    beamGradEl,
+    beam2GradEl,
+    railStops: railG.stops,
+    beamStops: beamG.stops,
+    beam2Stops: beam2G.stops,
+    railPathEl,
+    haloPathEl,
+    corePathEl,
+    core2PathEl,
+    innerBaseEl,
+    innerGlowEl,
+  };
+}
+
+let rimUidSeq = 0;
+
+/**
+ * Mounts the unified rounded-arch active border glow along the composer's top contour.
+ * Dormant (zero DOM / zero observers / zero rAF) while `pet.glow` is false or while idle.
+ * Automatically harmonizes with the active ambient theme when `ambient.enabled` is true.
+ */
+export function mountComposerRim(
+  themeConfig: ThemeConfig,
+  opts: MountComposerRimOptions = {}
+): ComposerRimHandle {
+  let disposed = false;
+  let glowEnabled = normalizePetConfig(themeConfig.pet).glow;
+  let ambientConfig: AmbientConfig = normalizeAmbientConfig(themeConfig.ambient);
+
+  const isStale = (): boolean =>
+    disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
+
+  document.getElementById(COMPOSER_RIM_ID)?.remove();
+
+  let activeRunning = false;
+  let refs: RimDomRefs | null = null;
+  let currentComposerBox: HTMLElement | null = null;
+  let currentSurfaceEl: HTMLElement | null = null;
+  let stageAnchored = false;
+  let surfaceInViewport = true;
+  let lightMode = resolveHostThemeLight();
+
+  let lastLeft = -999;
+  let lastTop = -999;
+  let lastW = -999;
+  let lastH = -999;
+  let lastRadius = 18;
+  let currentW = 400;
+
+  let curMood: ComposerRimMood = latestPetSignal?.mood ?? 'idle';
+  let curTps: number | null = latestPetSignal?.tps ?? null;
+  let activeEnv = 0;
+  let phase = 0;
+  let curC1: RgbTriplet = [134, 166, 220];
+  let curC2: RgbTriplet = [198, 216, 245];
+  let lastCx = 200;
+  let lastMode: ComposerRimMode = 'flow';
+  let reducedStaticPainted = false;
+
+  let cachedAgentMgr: AgentStateManager | null = null;
+  let subscribedProvider: AgentStateProvider | null = null;
+  let unsubProvider: () => void = () => {};
+  let currentCid: string | null = null;
+
+  let unsubBodyDom: (() => void) | null = null;
+  let unsubRootAttrs: (() => void) | null = null;
+  let splitOverlayWatcher: SplitOverlayWatcher | null = null;
+  let surfaceResizeObserver: ResizeObserver | null = null;
+  let intersectionObserver: IntersectionObserver | null = null;
+
+  let discoverTimer: number | null = null;
+  let stateTimer: number | null = null;
+  let rectSyncRafId: number | null = null;
+  let loopRafId: number | null = null;
+  let lastLoopMs = 0;
+
+  const resolveActiveAmbientTheme = (): AmbientThemeId | null =>
+    ambientConfig.enabled ? resolveAmbientTheme(ambientConfig.theme) : null;
+
+  const stopLoop = () => {
+    if (loopRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(loopRafId);
+    }
+    loopRafId = null;
+    lastLoopMs = 0;
+  };
+
+  const setStopColors = (
+    stops: readonly Element[],
+    cEdge: RgbTriplet,
+    cPeak: RgbTriplet,
+    peakAlpha: number,
+    midRatio = 0.34
+  ) => {
+    if (stops.length < 5) return;
+    stops[0].setAttribute('stop-color', rgba(cEdge, 0));
+    stops[1].setAttribute('stop-color', rgba(cEdge, peakAlpha * midRatio));
+    stops[2].setAttribute('stop-color', rgba(cPeak, peakAlpha));
+    stops[3].setAttribute('stop-color', rgba(cEdge, peakAlpha * midRatio));
+    stops[4].setAttribute('stop-color', rgba(cEdge, 0));
+  };
+
+  const paintVisualFrame = (dt: number, staticReduced: boolean) => {
+    if (!refs) return;
+    const working = glowEnabled && isComposerRimWorkMood(curMood);
+    const targetEnv = working ? 1 : 0;
+
+    if (staticReduced) {
+      activeEnv = targetEnv;
+    } else {
+      const rate = working ? 3.8 : 2.7;
+      activeEnv += (targetEnv - activeEnv) * Math.min(1, dt * rate);
+      if (Math.abs(activeEnv - targetEnv) < 0.002) activeEnv = targetEnv;
+    }
+
+    const pal = resolveComposerRimPalette(resolveActiveAmbientTheme(), curMood, lightMode);
+    lastMode = pal.mode;
+
+    if (staticReduced || activeEnv < 0.02) {
+      curC1 = pal.c1;
+      curC2 = pal.c2;
+    } else {
+      const colorStep = Math.min(1, dt * 5.2);
+      curC1 = mixRgb(curC1, pal.c1, colorStep);
+      curC2 = mixRgb(curC2, pal.c2, colorStep);
+    }
+
+    if (activeEnv <= 0.001) {
+      refs.stageEl.setAttribute('data-active', 'false');
+      refs.innerGlowEl.style.opacity = '0';
+      refs.innerBaseEl.style.opacity = '0';
+      return;
+    }
+
+    refs.stageEl.setAttribute('data-active', 'true');
+
+    const env = activeEnv;
+    const sceneScale = lightMode ? 0.86 : 1;
+    const w = Math.max(80, currentW);
+
+    if (!staticReduced) {
+      const flowSpeed =
+        0.24 + (Math.min(240, Math.max(0, curTps ?? 90)) / 240) * 0.14;
+      const speed =
+        pal.mode === 'sway'
+          ? 0.24
+          : pal.mode === 'sweep'
+            ? 0.36
+            : pal.mode === 'converge'
+              ? 0.34
+              : pal.mode === 'breathe'
+                ? 0.3
+                : pal.mode === 'alert'
+                  ? 0.44
+                  : flowSpeed;
+      phase = (phase + dt * speed) % 1;
+    }
+
+    // 1. Curved base rail fading softly into left/right rounded corners.
+    const railAlpha = env * (lightMode ? 0.24 : 0.28) * RAIL_SCALE;
+    setStopColors(refs.railStops, curC1, curC2, railAlpha, 0.65);
+
+    // 2. Primary / secondary moving filaments with smooth bell-curve shoulder fade.
+    let cx = w * 0.5;
+    let halfSpan = w * 0.28;
+    let beamFade = 0.72;
+    let showSecond = false;
+    let cx2 = w * 0.5;
+    let beamFade2 = 0;
+
+    if (!staticReduced) {
+      if (pal.mode === 'flow' || pal.mode === 'sweep') {
+        const u = phase;
+        const easedU = u - 0.04 * Math.sin(u * Math.PI * 2);
+        cx = w * (0.04 + easedU * 0.92);
+        halfSpan = w * (pal.mode === 'sweep' ? 0.2 : 0.25);
+        beamFade = Math.pow(Math.sin(Math.PI * u), 1.15);
+
+        if (pal.mode === 'flow') {
+          showSecond = true;
+          const u2 = (phase + 0.5) % 1;
+          const easedU2 = u2 - 0.04 * Math.sin(u2 * Math.PI * 2);
+          cx2 = w * (0.04 + easedU2 * 0.92);
+          beamFade2 = Math.pow(Math.sin(Math.PI * u2), 1.15) * 0.72;
+        }
+      } else if (pal.mode === 'sway') {
+        const s = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+        cx = w * (0.14 + s * 0.72);
+        halfSpan = w * 0.24;
+        beamFade = 0.72 + 0.28 * Math.sin(s * Math.PI);
+      } else if (pal.mode === 'converge') {
+        const u = phase;
+        const ease = 1 - Math.pow(1 - u, 2.2);
+        cx = w * (0.08 + ease * 0.4);
+        cx2 = w * (0.92 - ease * 0.4);
+        halfSpan = w * (0.2 - ease * 0.06);
+        beamFade = Math.sin(Math.PI * u);
+        beamFade2 = beamFade;
+        showSecond = true;
+      } else {
+        const breath = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+        cx = w * 0.5;
+        halfSpan = w * (0.28 + breath * 0.14);
+        beamFade = 0.36 + breath * 0.64;
+      }
+    }
+
+    lastCx = cx;
+
+    refs.beamGradEl.setAttribute('x1', (cx - halfSpan).toFixed(1));
+    refs.beamGradEl.setAttribute('x2', (cx + halfSpan).toFixed(1));
+
+    const corePeak = Math.min(0.92, env * beamFade * 0.78 * LINE_SCALE * sceneScale);
+    const haloOpacity = Math.min(0.4, env * beamFade * 0.22 * HALO_SCALE * sceneScale);
+
+    setStopColors(refs.beamStops, curC1, curC2, corePeak, 0.34);
+    refs.haloPathEl.setAttribute('opacity', haloOpacity.toFixed(3));
+    refs.corePathEl.setAttribute('opacity', '1');
+
+    if (showSecond) {
+      refs.beam2GradEl.setAttribute('x1', (cx2 - halfSpan * 0.92).toFixed(1));
+      refs.beam2GradEl.setAttribute('x2', (cx2 + halfSpan * 0.92).toFixed(1));
+      const core2Peak = Math.min(0.84, env * beamFade2 * 0.72 * LINE_SCALE * sceneScale);
+      setStopColors(refs.beam2Stops, curC1, curC2, core2Peak, 0.34);
+      refs.core2PathEl.setAttribute('opacity', '1');
+    } else {
+      refs.core2PathEl.setAttribute('opacity', '0');
+    }
+
+    // 3. Inner glass rim refraction clipped strictly by composer's rounded corners.
+    const baseInnerOp = env * (lightMode ? 0.045 : 0.065) * INNER_SCALE;
+    refs.innerBaseEl.style.opacity = '1';
+    refs.innerBaseEl.style.background = `linear-gradient(180deg, ${rgba(curC1, baseInnerOp)} 0%, ${rgba(curC1, 0)} 100%)`;
+
+    const innerPeak = env * beamFade * (lightMode ? 0.11 : 0.15) * INNER_SCALE;
+    const innerW = Math.max(80, Math.round(halfSpan * 2.15));
+    refs.innerGlowEl.style.width = `${innerW}px`;
+    refs.innerGlowEl.style.transform = `translate3d(${Math.round(cx - innerW / 2)}px, 0, 0)`;
+    refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, innerPeak)} 0%, ${rgba(curC1, innerPeak * 0.42)} 48%, transparent 74%)`;
+    refs.innerGlowEl.style.opacity = '1';
+  };
+
+  const shouldAnimate = (): boolean =>
+    activeRunning &&
+    !isStale() &&
+    glowEnabled &&
+    stageAnchored &&
+    surfaceInViewport &&
+    !document.hidden &&
+    (isComposerRimWorkMood(curMood) || activeEnv > 0.002);
+
+  const ensureLoop = () => {
+    if (!shouldAnimate()) {
+      stopLoop();
+      if (refs && (!glowEnabled || !isComposerRimWorkMood(curMood)) && activeEnv <= 0.002) {
+        activeEnv = 0;
+        refs.stageEl.setAttribute('data-active', 'false');
+      }
+      return;
+    }
+
+    if (isMotionReduced()) {
+      stopLoop();
+      if (!reducedStaticPainted || activeEnv === 0) {
+        paintVisualFrame(0.016, true);
+        reducedStaticPainted = true;
+      }
+      return;
+    }
+    reducedStaticPainted = false;
+
+    if (loopRafId !== null || typeof window.requestAnimationFrame !== 'function') return;
+
+    const tick = (now: number) => {
+      loopRafId = null;
+      if (!shouldAnimate()) {
+        stopLoop();
+        return;
+      }
+      if (lastLoopMs > 0 && now - lastLoopMs < FRAME_MIN_INTERVAL_MS) {
+        loopRafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      const dt = lastLoopMs > 0 ? Math.min(0.06, (now - lastLoopMs) / 1000) : 0.025;
+      lastLoopMs = now;
+      paintVisualFrame(dt, false);
+
+      if (shouldAnimate()) {
+        loopRafId = window.requestAnimationFrame(tick);
+      } else {
+        stopLoop();
+      }
+    };
+    loopRafId = window.requestAnimationFrame(tick);
+  };
+
+  const setStageAnchored = (anchored: boolean) => {
+    stageAnchored = anchored;
+    refs?.stageEl.setAttribute('data-anchored', anchored ? 'true' : 'false');
+    if (!anchored) {
+      stopLoop();
+    } else {
+      ensureLoop();
+    }
+  };
+
+  const syncStandaloneProvider = () => {
+    if (!activeRunning || latestPetSignal !== null) {
+      if (subscribedProvider) {
+        unsubProvider();
+        unsubProvider = () => {};
+        subscribedProvider = null;
+        currentCid = null;
+      }
+      return;
+    }
+
+    const cid = getActiveConversationId(currentComposerBox);
+    if (!cachedAgentMgr) {
+      cachedAgentMgr = findAgentStateManager(currentComposerBox);
+    }
+    const provider = (cachedAgentMgr && cid ? cachedAgentMgr.peek(cid) : null) ?? null;
+    if (provider !== subscribedProvider || cid !== currentCid) {
+      unsubProvider();
+      unsubProvider = () => {};
+      subscribedProvider = provider;
+      currentCid = cid;
+      if (provider && typeof provider.onDidChange === 'function') {
+        try {
+          const sub = provider.onDidChange(() => {
+            scheduleStateSync();
+          });
+          if (typeof sub === 'function') {
+            unsubProvider = sub;
+          } else if (sub && typeof sub.dispose === 'function') {
+            unsubProvider = () => sub.dispose();
+          }
+        } catch {
+          unsubProvider = () => {};
+        }
+      }
+    }
+  };
+
+  const syncLiveMood = () => {
+    if (!activeRunning || isStale()) return;
+
+    if (latestPetSignal !== null) {
+      syncStandaloneProvider();
+      curMood = latestPetSignal.mood;
+      curTps = latestPetSignal.tps;
+    } else {
+      syncStandaloneProvider();
+      curMood = deriveStandaloneMood(currentComposerBox, subscribedProvider);
+      curTps = null;
+    }
+
+    reducedStaticPainted = false;
+    ensureLoop();
+  };
+
+  const scheduleStateSync = () => {
+    if (!activeRunning || stateTimer !== null) return;
+    stateTimer = window.setTimeout(() => {
+      stateTimer = null;
+      syncLiveMood();
+    }, STATE_DEBOUNCE_MS);
+  };
+
+  const syncStageRect = () => {
+    if (isStale() || !activeRunning || !refs) return;
+    const el = currentSurfaceEl;
+    if (!isComposerSurfaceVisible(el)) {
+      if (stageAnchored) setStageAnchored(false);
+      splitOverlayWatcher?.syncTargets(findSplitOverlayTargets(el));
+      scheduleDiscover();
+      return;
+    }
+
+    const r = el.getBoundingClientRect();
+    const viewH = window.innerHeight || 900;
+    const rightEdge = typeof r.right === 'number' ? r.right : r.left + r.width;
+    const valid =
+      r.width >= 120 &&
+      r.height >= 24 &&
+      r.top >= 32 &&
+      r.top <= viewH + 12 &&
+      rightEdge > 40;
+
+    if (!valid) {
+      if (stageAnchored) setStageAnchored(false);
+      return;
+    }
+
+    const nextLeft = Math.round(r.left);
+    const nextTop = Math.round(r.top);
+    const nextW = Math.round(r.width);
+    const nextH = Math.round(r.height);
+
+    let nextRadius = lastRadius;
+    try {
+      const parsed = parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '18');
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        nextRadius = Math.min(28, Math.round(parsed));
+      }
+    } catch {
+      // Keep previous radius in mocked environments.
+    }
+
+    const posChanged =
+      Math.abs(nextLeft - lastLeft) > 0.5 ||
+      Math.abs(nextTop - lastTop) > 0.5 ||
+      nextRadius !== lastRadius;
+    const sizeChanged = Math.abs(nextW - lastW) > 0.5 || Math.abs(nextH - lastH) > 0.5;
+
+    if (posChanged || sizeChanged) {
+      lastLeft = nextLeft;
+      lastTop = nextTop;
+      lastW = nextW;
+      lastH = nextH;
+      lastRadius = nextRadius;
+      currentW = Math.max(80, nextW);
+
+      refs.stageEl.style.left = `${nextLeft}px`;
+      refs.stageEl.style.top = `${nextTop}px`;
+      refs.stageEl.style.width = `${nextW}px`;
+      refs.stageEl.style.height = `${nextH}px`;
+      refs.stageEl.style.setProperty('--agt-rim-radius', `${nextRadius}px`);
+
+      const { d, archDrop } = buildComposerRimArchPath(nextW, nextH, nextRadius);
+      refs.svgEl.setAttribute('viewBox', `0 0 ${nextW} ${archDrop + 6}`);
+      if ('style' in refs.svgEl && refs.svgEl.style) {
+        (refs.svgEl as HTMLElement).style.height = `${archDrop + 6}px`;
+      } else {
+        refs.svgEl.setAttribute('height', String(archDrop + 6));
+      }
+      refs.railPathEl.setAttribute('d', d);
+      refs.haloPathEl.setAttribute('d', d);
+      refs.corePathEl.setAttribute('d', d);
+      refs.core2PathEl.setAttribute('d', d);
+      refs.railGradEl.setAttribute('x1', '0');
+      refs.railGradEl.setAttribute('x2', String(nextW));
+      reducedStaticPainted = false;
+    }
+
+    if (!stageAnchored) {
+      setStageAnchored(true);
+    }
+  };
+
+  const scheduleRectSync = () => {
+    if (!activeRunning || rectSyncRafId !== null) return;
+    if (typeof window.requestAnimationFrame !== 'function') {
+      syncStageRect();
+      return;
+    }
+    rectSyncRafId = window.requestAnimationFrame(() => {
+      rectSyncRafId = null;
+      syncStageRect();
+    });
+  };
+
+  const bindComposerSurface = (composerBox: HTMLElement | null, surfaceEl: HTMLElement) => {
+    if (!refs || !document.body) return;
+    if (!refs.stageEl.isConnected) {
+      document.body.appendChild(refs.stageEl);
+    }
+    currentComposerBox = composerBox;
+    currentSurfaceEl = surfaceEl;
+    cachedAgentMgr = null;
+
+    surfaceResizeObserver?.disconnect();
+    surfaceResizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+      surfaceResizeObserver = new ResizeObserver(() => {
+        scheduleRectSync();
+      });
+      surfaceResizeObserver.observe(surfaceEl);
+    }
+
+    intersectionObserver?.disconnect();
+    intersectionObserver = null;
+    surfaceInViewport = true;
+    if (typeof IntersectionObserver === 'function') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          surfaceInViewport = entry.isIntersecting;
+          ensureLoop();
+        },
+        { threshold: 0.01 }
+      );
+      intersectionObserver.observe(surfaceEl);
+    }
+
+    splitOverlayWatcher?.syncTargets(findSplitOverlayTargets(surfaceEl));
+    syncStageRect();
+    syncLiveMood();
+  };
+
+  const discoverAndBind = () => {
+    if (isStale() || !activeRunning) return;
+    if (currentSurfaceEl && isComposerSurfaceVisible(currentSurfaceEl)) {
+      syncStageRect();
+      syncLiveMood();
+      return;
+    }
+    const found = findActiveComposerSurface();
+    if (!found) {
+      if (stageAnchored) setStageAnchored(false);
+      return;
+    }
+    bindComposerSurface(found.composerBox, found.surfaceEl);
+  };
+
+  const scheduleDiscover = () => {
+    if (!activeRunning || discoverTimer !== null) return;
+    discoverTimer = window.setTimeout(() => {
+      discoverTimer = null;
+      discoverAndBind();
+    }, DISCOVER_DEBOUNCE_MS);
+  };
+
+  const onWindowResize = () => scheduleRectSync();
+  const onDocTransitionEnd = () => scheduleRectSync();
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      stopLoop();
+    } else {
+      scheduleRectSync();
+      ensureLoop();
+    }
+  };
+  const onDocClick = () => {
+    if (latestPetSignal === null) scheduleStateSync();
+  };
+
+  const onPetSignal = (sig: ComposerRimPetSignal | null) => {
+    if (!activeRunning) return;
+    if (sig !== null) {
+      curMood = sig.mood;
+      curTps = sig.tps;
+      syncStandaloneProvider();
+      reducedStaticPainted = false;
+      ensureLoop();
+    } else {
+      scheduleStateSync();
+    }
+  };
+
+  const startActive = () => {
+    if (activeRunning || isStale()) return;
+    activeRunning = true;
+
+    rimUidSeq += 1;
+    refs = buildRimDom(`agt-rim-${rimUidSeq}`);
+    lightMode = resolveHostThemeLight();
+    activeEnv = 0;
+    reducedStaticPainted = false;
+
+    petSignalListeners.add(onPetSignal);
+    liveMotionReader = () => {
+      if (!activeRunning || !stageAnchored || activeEnv <= 0.01) return null;
+      return {
+        active: true,
+        env: activeEnv,
+        cx: lastCx,
+        width: currentW,
+        mode: lastMode,
+      };
+    };
+
+    unsubBodyDom = subscribeBodyChildList(() => {
+      if (!currentSurfaceEl || !isComposerSurfaceVisible(currentSurfaceEl)) {
+        scheduleDiscover();
+      } else if (latestPetSignal === null) {
+        scheduleStateSync();
+      }
+    });
+
+    unsubRootAttrs = subscribeRootAttributes(
+      () => {
+        const nextLight = resolveHostThemeLight();
+        if (nextLight !== lightMode) {
+          lightMode = nextLight;
+          reducedStaticPainted = false;
+          ensureLoop();
+        }
+      },
+      { htmlAttributes: ['class', 'data-agt-theme'], bodyAttributes: ['class'] }
+    );
+
+    splitOverlayWatcher = createSharedSplitOverlayWatcher(() => {
+      scheduleDiscover();
+    });
+
+    window.addEventListener('resize', onWindowResize);
+    document.addEventListener('transitionend', onDocTransitionEnd);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('click', onDocClick);
+
+    discoverAndBind();
+  };
+
+  const teardownActive = () => {
+    if (!activeRunning) {
+      document.getElementById(COMPOSER_RIM_ID)?.remove();
+      return;
+    }
+    activeRunning = false;
+    stopLoop();
+    petSignalListeners.delete(onPetSignal);
+    liveMotionReader = null;
+
+    if (discoverTimer !== null) {
+      window.clearTimeout(discoverTimer);
+      discoverTimer = null;
+    }
+    if (stateTimer !== null) {
+      window.clearTimeout(stateTimer);
+      stateTimer = null;
+    }
+    if (rectSyncRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(rectSyncRafId);
+      rectSyncRafId = null;
+    }
+
+    unsubProvider();
+    unsubProvider = () => {};
+    subscribedProvider = null;
+    cachedAgentMgr = null;
+    currentCid = null;
+
+    unsubBodyDom?.();
+    unsubBodyDom = null;
+    unsubRootAttrs?.();
+    unsubRootAttrs = null;
+    splitOverlayWatcher?.dispose();
+    splitOverlayWatcher = null;
+    surfaceResizeObserver?.disconnect();
+    surfaceResizeObserver = null;
+    intersectionObserver?.disconnect();
+    intersectionObserver = null;
+
+    window.removeEventListener('resize', onWindowResize);
+    document.removeEventListener('transitionend', onDocTransitionEnd);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('click', onDocClick);
+
+    refs?.stageEl.remove();
+    refs = null;
+    currentComposerBox = null;
+    currentSurfaceEl = null;
+    stageAnchored = false;
+    lastLeft = -999;
+    lastTop = -999;
+    lastW = -999;
+    lastH = -999;
+    activeEnv = 0;
+  };
+
+  if (glowEnabled) {
+    startActive();
+  }
+
+  const applyConfig = (next: Partial<Pick<ThemeConfig, 'pet' | 'ambient'>>) => {
+    if (isStale()) return;
+    const nextGlow = next.pet ? normalizePetConfig(next.pet).glow : glowEnabled;
+    const nextAmbient = next.ambient ? normalizeAmbientConfig(next.ambient) : ambientConfig;
+    const glowChanged = nextGlow !== glowEnabled;
+    const ambientChanged =
+      nextAmbient.enabled !== ambientConfig.enabled || nextAmbient.theme !== ambientConfig.theme;
+
+    if (!glowChanged && !ambientChanged) return;
+
+    glowEnabled = nextGlow;
+    ambientConfig = nextAmbient;
+
+    if (!glowEnabled) {
+      teardownActive();
+      return;
+    }
+    if (!activeRunning) {
+      startActive();
+      return;
+    }
+    reducedStaticPainted = false;
+    ensureLoop();
+  };
+
+  const unsubscribeLive = subscribeLiveConfig((snap) => {
+    if (!snap) return;
+    applyConfig({
+      pet: snap.pet,
+      ambient: snap.ambient,
+    });
+  });
+
+  return {
+    setConfig(next: ThemeConfig) {
+      applyConfig(next);
+    },
+    dispose() {
+      disposed = true;
+      unsubscribeLive();
+      teardownActive();
+    },
+  };
+}

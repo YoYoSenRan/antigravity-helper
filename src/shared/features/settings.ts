@@ -9,11 +9,16 @@ export type SettingsLocale = UiLocale;
 export const SETTINGS_LOCALES: readonly SettingsLocale[] = ['zh', 'en'];
 
 export const SETTINGS_SECTIONS = [
-  'theme',
+  'general',
+  'privacy',
+  'wallpaper',
+  'ambient',
   'pet',
   'toolbar',
+  'menu',
   'panels',
-  'privacy',
+  'perf',
+  'connection',
   'updates',
 ] as const;
 
@@ -39,10 +44,6 @@ export interface SettingsStrings {
   savingHint: string;
   savedHint: string;
 
-  secThemeLanguage: string;
-  secWallpaper: string;
-  secAmbient: string;
-  secPet: string;
   languageLabel: string;
   languageDesc: string;
   languages: Record<SettingsLocale, string>;
@@ -121,12 +122,8 @@ export interface SettingsStrings {
   petNightLabel: string;
   petNightDesc: string;
 
-  secToolbarBar: string;
-  secToolbarMenu: string;
   secPanelsWorkspace: string;
   secPanelsAnalytics: string;
-  secPanelsHostPerf: string;
-  secPrivacyMasking: string;
   toolbarEnabledLabel: string;
   toolbarEnabledDesc: string;
   toolbarContextLabel: string;
@@ -177,7 +174,6 @@ export interface SettingsStrings {
   perfIdleAutoGcLabel: string;
   perfIdleAutoGcDesc: string;
 
-  secUpdates: string;
   versionLabel: string;
   versionUnknown: string;
   backupPrefix: string;
@@ -225,9 +221,7 @@ export interface SettingsStrings {
   changelogLoading: string;
   changelogEmpty: string;
   changelogViewGithub: string;
-  changelogVersionCount: (n: number) => string;
 
-  advancedToggleLabel: string;
   cdpAutoRelaunchLabel: string;
   cdpAutoRelaunchDesc: string;
   cdpFallbackPortLabel: string;
@@ -242,35 +236,60 @@ export interface SettingsStrings {
 const EN_STRINGS: SettingsStrings = {
   navGroupTitle: 'Helper',
   sections: {
-    theme: {
-      navLabel: 'General & Appearance',
-      title: 'General & Appearance',
-      subtitle: 'Configure interface language, display currency, and custom wallpaper.',
-    },
-    pet: {
-      navLabel: 'Ambient & Companion',
-      title: 'Ambient & Companion',
-      subtitle: 'Customize composer edge ambient effects, pixel companions, and their linkage.',
-    },
-    toolbar: {
-      navLabel: 'Toolbar & Menu',
-      title: 'Toolbar & Menu',
-      subtitle: 'Manage the composer status bar, hover details card, and right-click menu.',
-    },
-    panels: {
-      navLabel: 'Panels & Analytics',
-      title: 'Panels & Analytics',
-      subtitle: 'Toggle sidebar, overview, home screen heatmap, and session call log views.',
+    general: {
+      navLabel: 'General',
+      title: 'General',
+      subtitle: 'Configure interface language, display currency, and exchange rate.',
     },
     privacy: {
-      navLabel: 'Performance & Privacy',
-      title: 'Performance & Privacy',
-      subtitle: 'Manage host performance accelerators, diagnostics, and on-screen privacy masking.',
+      navLabel: 'Privacy',
+      title: 'Privacy',
+      subtitle: 'Blur project names, account details, and conversation titles on screen.',
+    },
+    wallpaper: {
+      navLabel: 'Wallpaper',
+      title: 'Wallpaper',
+      subtitle: 'Use a local image as the background and fine-tune fit, reply cards, and opacity.',
+    },
+    ambient: {
+      navLabel: 'Ambient',
+      title: 'Ambient',
+      subtitle: 'Customize seasonal and festival accents, corner details, and active border glow.',
+    },
+    pet: {
+      navLabel: 'Desk Pet',
+      title: 'Desk Pet',
+      subtitle: 'Keep pixel pets on the composer border reacting to live AI activity.',
+    },
+    toolbar: {
+      navLabel: 'Toolbar',
+      title: 'Toolbar',
+      subtitle: 'Manage the composer status capsule, context usage, quota, and quick actions.',
+    },
+    menu: {
+      navLabel: 'Context Menu',
+      title: 'Context Menu',
+      subtitle: 'Configure conversation and file right-click menus and external editor integration.',
+    },
+    panels: {
+      navLabel: 'Panels',
+      title: 'Panels',
+      subtitle: 'Toggle sidebar timers, hover cards, Overview metrics, Home activity, and call logs.',
+    },
+    perf: {
+      navLabel: 'Performance',
+      title: 'Performance',
+      subtitle: 'Manage the performance monitor, frosted blur reduction, and idle memory cleanup.',
+    },
+    connection: {
+      navLabel: 'Connection',
+      title: 'Connection',
+      subtitle: 'Configure automatic CDP debug port relaunch, fallback port, and port file path.',
     },
     updates: {
-      navLabel: 'About & Updates',
-      title: 'About & Updates',
-      subtitle: 'Check for updates, roll back versions, and configure CDP connection options.',
+      navLabel: 'Updates',
+      title: 'Updates',
+      subtitle: 'Check for updates, install or roll back versions, and read release notes.',
     },
   },
   rpcUnavailableBanner:
@@ -278,10 +297,6 @@ const EN_STRINGS: SettingsStrings = {
   savingHint: 'Saving…',
   savedHint: 'Saved',
 
-  secThemeLanguage: 'General',
-  secWallpaper: 'Wallpaper',
-  secAmbient: 'Ambient Effects',
-  secPet: 'Pixel Companion',
   languageLabel: 'Interface language',
   languageDesc: 'Choose display language. Chinese terms can be customized in i18n.override.json.',
   languages: {
@@ -363,8 +378,8 @@ const EN_STRINGS: SettingsStrings = {
     'symlink-blocked': 'Symbolic links are not allowed for wallpaper files.',
   },
 
-  ambientEnabledLabel: 'Composer ambient effects',
-  ambientEnabledDesc: 'Show subtle seasonal or ambient accents along the composer border.',
+  ambientEnabledLabel: 'Enable ambient accents',
+  ambientEnabledDesc: 'Show subtle seasonal or festival accents along the composer border.',
   ambientThemeLabel: 'Style',
   ambientAutoLabel: 'Auto by season & festival',
   ambientAutoDesc: (resolvedName) =>
@@ -380,13 +395,13 @@ const EN_STRINGS: SettingsStrings = {
   },
   ambientCornersLabel: 'Corner details',
   ambientCornersDesc: 'Add subtle corner accents that fade out while typing.',
-  ambientPetLinkLabel: 'Companion reactions',
-  ambientPetLinkDesc: 'Let companions react with umbrellas, lanterns, footprints, or gaze.',
+  ambientPetLinkLabel: 'Desk pet reactions',
+  ambientPetLinkDesc: 'Let desk pets react with umbrellas, lanterns, footprints, or gaze.',
   ambientHideNativeLabel: 'Hide native winter snow',
   ambientHideNativeDesc: 'Hide Antigravity’s built-in snow and frost overlay while enabled.',
 
-  petEnabledLabel: 'Enable companion',
-  petEnabledDesc: 'Show a quiet pixel companion on the composer border reflecting live AI state.',
+  petEnabledLabel: 'Enable desk pet',
+  petEnabledDesc: 'Show a quiet pixel pet on the composer border reflecting live AI state.',
   petPresetLabel: 'Style',
   petPresetDesc: 'Muted palettes tuned for both light and dark themes.',
   petMotionLabel: 'Movement',
@@ -405,12 +420,13 @@ const EN_STRINGS: SettingsStrings = {
     trio: '3',
   },
   petCompanionDescs: {
-    solo: 'Keep a single companion on the composer border.',
-    duo: 'Show 2 companions side by side with idle banter.',
-    trio: 'Show 3 companions side by side with idle mini skits.',
+    solo: 'Keep a single pet on the composer border.',
+    duo: 'Show 2 pets side by side with idle banter.',
+    trio: 'Show 3 pets side by side with idle mini skits.',
   },
   petGlowLabel: 'Active border glow',
-  petGlowDesc: 'Subtle glow along the top border while thinking, streaming, or running tools.',
+  petGlowDesc:
+    'Subtle glow curving along the composer top corners while active; harmonizes with ambient themes when enabled.',
   petToastLabel: 'Bubbles & compact reminder',
   petToastDesc: 'Show status bubbles and a clickable /compact reminder above 88% context.',
   petInteractLabel: 'Pointer tracking & interactions',
@@ -418,12 +434,8 @@ const EN_STRINGS: SettingsStrings = {
   petNightLabel: 'Late-night coffee',
   petNightDesc: 'Show a steaming pixel coffee mug while resting late at night.',
 
-  secToolbarBar: 'Composer Toolbar',
-  secToolbarMenu: 'Quick Menu',
   secPanelsWorkspace: 'Sidebar & Overview',
   secPanelsAnalytics: 'Home & Logs',
-  secPanelsHostPerf: 'Performance & Diagnostics',
-  secPrivacyMasking: 'Privacy Masking',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the status capsule and hover details card beside the composer.',
   toolbarContextLabel: 'Context usage',
@@ -482,7 +494,6 @@ const EN_STRINGS: SettingsStrings = {
   perfIdleAutoGcDesc:
     'Trigger low-frequency memory cleanup only when no AI turn is running, the user is idle, and JS heap exceeds 512 MB (15 min cooldown).',
 
-  secUpdates: 'Version & Updates',
   versionLabel: 'Installed version',
   versionUnknown: 'Development build',
   backupPrefix: 'Backup',
@@ -545,9 +556,7 @@ const EN_STRINGS: SettingsStrings = {
   changelogLoading: 'Loading release notes…',
   changelogEmpty: 'No release notes bundled in this build.',
   changelogViewGithub: 'All releases on GitHub',
-  changelogVersionCount: (n) => `${n} release${n === 1 ? '' : 's'}`,
 
-  advancedToggleLabel: 'Connection & CDP',
   cdpAutoRelaunchLabel: 'Auto-enable debug port on launch',
   cdpAutoRelaunchDesc:
     'Relaunch once on cold starts without a debug port when no chat is running.',
@@ -563,45 +572,66 @@ const EN_STRINGS: SettingsStrings = {
 const ZH_STRINGS: SettingsStrings = {
   navGroupTitle: '助手',
   sections: {
-    theme: {
-      navLabel: '通用与外观',
-      title: '通用与外观',
-      subtitle: '设置界面语言、费用币种与自定义背景图。',
-    },
-    pet: {
-      navLabel: '氛围与伙伴',
-      title: '氛围与伙伴',
-      subtitle: '自定义输入框边缘的氛围点缀、像素伙伴及双向互动效果。',
-    },
-    toolbar: {
-      navLabel: '工具条与菜单',
-      title: '工具条与菜单',
-      subtitle: '管理输入框底栏胶囊、悬浮详情卡与右键快捷菜单。',
-    },
-    panels: {
-      navLabel: '面板与统计',
-      title: '面板与统计',
-      subtitle: '控制侧边栏、概览面板、首页工作强度与会话调用日志入口。',
+    general: {
+      navLabel: '通用',
+      title: '通用',
+      subtitle: '设置界面语言、费用币种与参考汇率。',
     },
     privacy: {
-      navLabel: '性能与隐私',
-      title: '性能与隐私',
-      subtitle: '管理原应用性能加速、诊断工具与界面隐私打码选项。',
+      navLabel: '隐私打码',
+      title: '隐私打码',
+      subtitle: '模糊界面中的项目名称、账号信息与会话标题，方便截图与录屏。',
+    },
+    wallpaper: {
+      navLabel: '背景壁纸',
+      title: '背景壁纸',
+      subtitle: '使用本地图片作为背景，调节填充方式、回复卡片与视觉透明度。',
+    },
+    ambient: {
+      navLabel: '节日氛围',
+      title: '节日氛围',
+      subtitle: '自定义输入框边缘的季节与节日装饰、边角细节及活跃态微光。',
+    },
+    pet: {
+      navLabel: '电子宠物',
+      title: '电子宠物',
+      subtitle: '在输入框顶边养一只实时反馈状态的像素电子宠物。',
+    },
+    toolbar: {
+      navLabel: '底部工具条',
+      title: '底部工具条',
+      subtitle: '管理输入框底栏胶囊、上下文占用、模型额度与快捷操作。',
+    },
+    menu: {
+      navLabel: '右键菜单',
+      title: '右键菜单',
+      subtitle: '管理会话右键、文件右键菜单以及打开本地文件的外部编辑器。',
+    },
+    panels: {
+      navLabel: '界面面板',
+      title: '界面面板',
+      subtitle: '控制侧边栏计时、悬停详情卡片、右侧概览、首页工作强度与会话调用日志。',
+    },
+    perf: {
+      navLabel: '性能优化',
+      title: '性能优化',
+      subtitle: '管理应用性能诊断入口、大面积毛玻璃减负与空闲自动内存回收。',
+    },
+    connection: {
+      navLabel: '调试连接',
+      title: '调试连接',
+      subtitle: '配置客户端调试端口（CDP）自动启用、备用端口与端口文件路径。',
     },
     updates: {
-      navLabel: '关于与更新',
-      title: '关于与更新',
-      subtitle: '检查与回滚版本，或调整底层调试端口连接。',
+      navLabel: '版本更新',
+      title: '版本更新',
+      subtitle: '查看当前版本、检查与安装更新、回滚备份或浏览更新日志。',
     },
   },
   rpcUnavailableBanner: '与后台服务连接已断开，请重启助手进程后再保存修改。',
   savingHint: '正在保存…',
   savedHint: '已保存',
 
-  secThemeLanguage: '基础设置',
-  secWallpaper: '背景壁纸',
-  secAmbient: '氛围点缀',
-  secPet: '像素伙伴',
   languageLabel: '界面语言',
   languageDesc: '切换客户端显示语言，中文词条可在 i18n.override.json 中自定义。',
   languages: {
@@ -680,9 +710,9 @@ const ZH_STRINGS: SettingsStrings = {
     'symlink-blocked': '出于安全限制，不允许使用符号链接图片。',
   },
 
-  ambientEnabledLabel: '输入框氛围点缀',
-  ambientEnabledDesc: '在输入框边缘显示轻量季节与氛围装饰，不影响阅读与输入。',
-  ambientThemeLabel: '点缀风格',
+  ambientEnabledLabel: '启用节日氛围',
+  ambientEnabledDesc: '在输入框边缘显示轻量季节与节日装饰，不影响阅读与输入。',
+  ambientThemeLabel: '氛围风格',
   ambientAutoLabel: '按季节与节日自动切换',
   ambientAutoDesc: (resolvedName) =>
     resolvedName ? `随季节与春节、中秋自动切换，当前：${resolvedName}` : '随季节与春节、中秋自动切换。',
@@ -695,13 +725,13 @@ const ZH_STRINGS: SettingsStrings = {
   },
   ambientCornersLabel: '边角装饰',
   ambientCornersDesc: '在输入框四角叠加细部装饰，输入文字时自动淡出。',
-  ambientPetLinkLabel: '像素伙伴联动',
-  ambientPetLinkDesc: '让像素伙伴响应当前氛围，如撑伞、提灯、踩雪或追光。',
+  ambientPetLinkLabel: '电子宠物联动',
+  ambientPetLinkDesc: '让电子宠物响应当前氛围，如撑伞、提灯、踩雪或追光。',
   ambientHideNativeLabel: '隐藏原生冬日特效',
   ambientHideNativeDesc: '开启时自动隐藏应用自带的雪花与冰霜层，避免重叠。',
 
-  petEnabledLabel: '启用像素伙伴',
-  petEnabledDesc: '在输入框顶边显示低饱和像素伙伴，实时反馈运行状态。',
+  petEnabledLabel: '启用电子宠物',
+  petEnabledDesc: '在输入框顶边显示低饱和像素电子宠物，实时反馈运行状态。',
   petPresetLabel: '外观风格',
   petPresetDesc: '兼顾浅色与深色主题的哑光配色。',
   petMotionLabel: '活动方式',
@@ -713,32 +743,28 @@ const ZH_STRINGS: SettingsStrings = {
     dock: '安静停靠在输入框顶边右侧。',
     walk: '空闲时沿顶边慢速巡逻，开始工作时自动停下。',
   },
-  petCompanionsLabel: '伙伴数量',
+  petCompanionsLabel: '宠物数量',
   petCompanions: {
     solo: '1 只',
     duo: '2 只',
     trio: '3 只',
   },
   petCompanionDescs: {
-    solo: '仅保留一只主伙伴，简洁不打扰。',
-    duo: '两只伙伴并排，空闲时会轻度互动。',
-    trio: '三只伙伴并排，空闲时触发迷你情景互动。',
+    solo: '仅保留一只电子宠物，简洁不打扰。',
+    duo: '两只电子宠物并排，空闲时会轻度互动。',
+    trio: '三只电子宠物并排，空闲时触发迷你情景互动。',
   },
   petGlowLabel: '活跃态微光',
-  petGlowDesc: '思考、输出或调用工具时，在输入框顶边柔和提示。',
+  petGlowDesc: '工作时沿输入框圆角顶边柔和流动；开启节日氛围时自动融入当前风格，未开启则呈现独立微光。',
   petToastLabel: '气泡与压缩提醒',
   petToastDesc: '展示状态短句与互动气泡，上下文高于 88% 时提示压缩。',
   petInteractLabel: '指针追踪与互动',
   petInteractDesc: '支持目光跟随、点击互动、顶边拖动与右键菜单。',
   petNightLabel: '深夜咖啡彩蛋',
-  petNightDesc: '深夜打盹时在伙伴身旁放一杯冒热气的像素咖啡。',
+  petNightDesc: '深夜打盹时在电子宠物身旁放一杯冒热气的像素咖啡。',
 
-  secToolbarBar: '输入框底栏',
-  secToolbarMenu: '快捷菜单',
   secPanelsWorkspace: '侧边栏与概览',
   secPanelsAnalytics: '首页与日志',
-  secPanelsHostPerf: '性能与诊断',
-  secPrivacyMasking: '隐私打码',
   toolbarEnabledLabel: '底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡。',
   toolbarContextLabel: '上下文占用',
@@ -792,7 +818,6 @@ const ZH_STRINGS: SettingsStrings = {
   perfIdleAutoGcLabel: '空闲自动内存回收',
   perfIdleAutoGcDesc: '仅在无运行中对话、用户空闲且 JS 堆超过 512 MB 时后台低频回收内存（至少间隔 15 分钟）。',
 
-  secUpdates: '版本与更新',
   versionLabel: '当前版本',
   versionUnknown: '本地开发版',
   backupPrefix: '上一版备份',
@@ -853,9 +878,7 @@ const ZH_STRINGS: SettingsStrings = {
   changelogLoading: '正在加载更新日志…',
   changelogEmpty: '当前构建未附带更新日志。',
   changelogViewGithub: '查看 GitHub 全部发布',
-  changelogVersionCount: (n) => `最近 ${n} 个版本`,
 
-  advancedToggleLabel: '连接与调试（CDP）',
   cdpAutoRelaunchLabel: '启动时自动启用调试端口',
   cdpAutoRelaunchDesc: '客户端启动未带调试端口且无活跃会话时，自动重启一次建立连接。',
   cdpFallbackPortLabel: '备用调试端口',

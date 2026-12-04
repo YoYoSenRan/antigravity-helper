@@ -216,13 +216,6 @@
   margin-top: 8px;
 }
 
-.agt-s-section-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .agt-s-section-title {
   margin: 0;
   font-size: 1em;
@@ -1741,14 +1734,6 @@ html[data-agt-theme='light'] .agt-s-amb-tile[aria-checked='true'] {
 }
 
 /* Changelog / Release Notes */
-.agt-s-cl-toggle-meta {
-  font-size: 0.9167em;
-  font-weight: 400;
-  color: var(--muted-foreground, var(--agt-muted));
-  opacity: 0.85;
-  margin-left: 2px;
-}
-
 .agt-s-cl-pending {
   border-top: 1px solid var(--border, var(--agt-border));
   background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 55%, transparent);

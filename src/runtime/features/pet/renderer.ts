@@ -241,6 +241,10 @@ function getCachedSpriteFrameCanvas(
 }
 
 let cachedPetLanternGlow: HTMLCanvasElement | null | undefined;
+const cachedPetLanternGroundGlow: {
+  dark?: HTMLCanvasElement | null;
+  light?: HTMLCanvasElement | null;
+} = {};
 
 function getPetLanternGlowSprite(): HTMLCanvasElement | null {
   if (cachedPetLanternGlow !== undefined) return cachedPetLanternGlow;
@@ -271,6 +275,66 @@ function getPetLanternGlowSprite(): HTMLCanvasElement | null {
     cachedPetLanternGlow = null;
     return null;
   }
+}
+
+function getPetLanternGroundGlowSprite(lightMode: boolean): HTMLCanvasElement | null {
+  const key = lightMode ? 'light' : 'dark';
+  if (cachedPetLanternGroundGlow[key] !== undefined) return cachedPetLanternGroundGlow[key] ?? null;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  try {
+    const c = document.createElement('canvas');
+    c.width = 112;
+    c.height = 40;
+    const gctx = c.getContext?.('2d');
+    if (!gctx || typeof gctx.createRadialGradient !== 'function') {
+      cachedPetLanternGroundGlow[key] = null;
+      return null;
+    }
+    gctx.scale(2, 2);
+    const lp = gctx.createRadialGradient(28, 10, 1, 28, 10, 26);
+    lp.addColorStop(0, lightMode ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
+    lp.addColorStop(1, 'rgba(253,224,71,0)');
+    gctx.fillStyle = lp;
+    gctx.beginPath();
+    gctx.ellipse(28, 10, 26, 9, 0, 0, Math.PI * 2);
+    gctx.fill();
+    cachedPetLanternGroundGlow[key] = c;
+    return c;
+  } catch {
+    cachedPetLanternGroundGlow[key] = null;
+    return null;
+  }
+}
+
+function drawPetLanternGroundGlow(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  groundY: number,
+  dir: 1 | -1,
+  liftY: number,
+  lightMode: boolean
+): void {
+  const lx = cx + dir * 16;
+  const liftAlpha = Math.max(0.2, 1 - Math.max(0, liftY) / 65);
+  const sprite = typeof c.drawImage === 'function' ? getPetLanternGroundGlowSprite(lightMode) : null;
+  c.save();
+  if (liftAlpha < 0.999) {
+    c.globalAlpha = liftAlpha;
+  }
+  if (sprite) {
+    c.drawImage(sprite, lx - 28, groundY - 11, 56, 20);
+  } else if (typeof c.createRadialGradient === 'function' && typeof c.ellipse === 'function') {
+    const lp = c.createRadialGradient(lx, groundY - 1, 1, lx, groundY - 1, 26);
+    lp.addColorStop(0, lightMode ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
+    lp.addColorStop(1, 'rgba(253,224,71,0)');
+    c.fillStyle = lp;
+    c.beginPath();
+    c.ellipse(lx, groundY - 1, 26, 9, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+  c.restore();
 }
 
 function getHatlessMiniWispRows(rows: readonly string[]): readonly string[] {
@@ -1247,12 +1311,8 @@ export function createPetRenderer(
 
   const applyVisualVars = () => {
     stageEl.setAttribute('data-mood', derived.mood);
-    stageEl.setAttribute('data-glow', String(config.glow));
     stageEl.setAttribute('data-interact', String(config.interact));
     stageEl.setAttribute('data-obstructed', String(obstructed));
-    const tpsVal = latestTps ?? 80;
-    const beamSec = Math.max(1.2, 3.0 - (Math.min(240, tpsVal) / 240) * 1.5);
-    stageEl.style.setProperty('--agt-pet-beam-speed', `${beamSec.toFixed(2)}s`);
     syncHitboxes();
   };
 
@@ -1908,9 +1968,36 @@ export function createPetRenderer(
     const pixel = 2;
     const count = activeActorCount();
 
+    const resolveActorRenderPose = (a: ActorEntity) => {
+      const isDragged = a.behavior === 'dragged';
+      const isSpinning = nowMs < a.spinUntil;
+      const wiggleX = isDragged ? Math.sin(tSec * 22) * 1.8 : 0;
+      const drawX = a.x - a.slideIn + wiggleX;
+      const flip = isSpinning
+        ? Math.floor(tSec * 12) % 2 === 0
+        : a.faceOverride !== null
+          ? a.faceOverride < 0
+          : a.facing < 0;
+      return { isDragged, isSpinning, drawX, flip };
+    };
+
     // Draw paper planes behind actors
     if (planes.length > 0) {
       drawPaperPlanes(ctx, planes, lightMode);
+    }
+
+    // Ground light pool under main pet's festival lantern (drawn behind actors on same canvas/frame)
+    if (ambientLink?.theme === 'lantern') {
+      const lead = actors[0];
+      const leadPose = resolveActorRenderPose(lead);
+      drawPetLanternGroundGlow(
+        ctx,
+        leadPose.drawX,
+        contactShadowY,
+        leadPose.flip ? -1 : 1,
+        lead.y,
+        lightMode
+      );
     }
 
     // Draw order: sidekicks back-to-front, dragged actor always on top
@@ -1926,9 +2013,8 @@ export function createPetRenderer(
       const a = actors[id];
       const sp = sprites[id];
       const isGlobalSleep = derived.mood === 'sleep' && a.behavior !== 'dragged' && a.behavior !== 'tossed';
-      const isDragged = a.behavior === 'dragged';
+      const { isDragged, drawX, flip } = resolveActorRenderPose(a);
       const isKnocked = nowMs < a.knockedUntil;
-      const isSpinning = nowMs < a.spinUntil;
       const isBlinking = nowMs < a.blinkUntil;
 
       const resolvedExpr: PetActorExpr = isDragged
@@ -1996,14 +2082,7 @@ export function createPetRenderer(
             ? Math.round(Math.abs(Math.sin((tSec + a.animPhase) * (derived.overclock ? 8.5 : 5.5))) * -2)
             : Math.round(Math.sin((tSec + a.animPhase) * 2.3) * 0.55);
 
-      const wiggleX = isDragged ? Math.sin(tSec * 22) * 1.8 : 0;
-      const drawX = a.x - a.slideIn + wiggleX;
       const drawY = baseFloorY - a.y + breathe;
-      const flip = isSpinning
-        ? Math.floor(tSec * 12) % 2 === 0
-        : a.faceOverride !== null
-          ? a.faceOverride < 0
-          : a.facing < 0;
 
       const box = drawSprite(ctx, sp, lightMode, drawX, drawY, pixel, frameIdx, {
         flipX: flip,

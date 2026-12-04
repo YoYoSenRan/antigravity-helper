@@ -1469,3 +1469,223 @@ test('createPetRenderer supports grumpy wake-up, drag dizzy shake, toss revenge 
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;
   }
 });
+
+test('createPetRenderer draws lantern ground glow on the pet canvas following the lead pet even under perf-relief', () => {
+  const prevWin = (globalThis as unknown as Record<string, unknown>).window;
+  const prevDoc = (globalThis as unknown as Record<string, unknown>).document;
+
+  const frameEvents: Array<
+    | { kind: 'ground_glow'; x: number; y: number; rx: number; ry: number }
+    | { kind: 'fill_rect' }
+  > = [];
+
+  const makeMockEl = (width: number, recordCanvas = false) => ({
+    clientWidth: width,
+    width: 0,
+    height: 0,
+    attrs: new Map<string, string>(),
+    style: {
+      display: '',
+      transform: '',
+      width: '',
+      height: '',
+      setProperty() {},
+    },
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 600, width, height: 80 };
+    },
+    getContext() {
+      return {
+        setTransform() {},
+        clearRect() {
+          if (recordCanvas) frameEvents.length = 0;
+        },
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        fillRect() {
+          if (recordCanvas) frameEvents.push({ kind: 'fill_rect' });
+        },
+        strokeRect() {},
+        fillText() {},
+        beginPath() {},
+        arc() {},
+        ellipse(x: number, y: number, rx: number, ry: number) {
+          if (recordCanvas && rx === 26 && ry === 9) {
+            frameEvents.push({ kind: 'ground_glow', x, y, rx, ry });
+          }
+        },
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        closePath() {},
+        fill() {},
+        stroke() {},
+        rotate() {},
+        createRadialGradient() {
+          return { addColorStop() {} };
+        },
+        imageSmoothingEnabled: false,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+        font: '',
+      };
+    },
+  });
+
+  let simNow = performance.now();
+  let nextTimerId = 1;
+  const virtualTimers = new Map<number, { dueAt: number; fn: () => void }>();
+  let nextRafId = 1;
+  const rafQueue = new Map<number, (ts: number) => void>();
+
+  const fakeWin = {
+    devicePixelRatio: 1,
+    setTimeout(fn: () => void, ms: number) {
+      const id = nextTimerId;
+      nextTimerId += 1;
+      virtualTimers.set(id, { dueAt: simNow + Math.max(0, ms), fn });
+      return id;
+    },
+    clearTimeout(id: number) {
+      virtualTimers.delete(id);
+    },
+    requestAnimationFrame(cb: (ts: number) => void) {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  const stepFrames = (count: number, dtMs = 40) => {
+    for (let i = 0; i < count; i += 1) {
+      simNow += dtMs;
+      for (const [id, entry] of Array.from(virtualTimers.entries())) {
+        if (entry.dueAt <= simNow) {
+          virtualTimers.delete(id);
+          entry.fn();
+        }
+      }
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) {
+        cb(simNow);
+      }
+    }
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      hidden: false,
+      documentElement: {
+        getAttribute(name: string) {
+          return name === 'data-agt-perf-relief' ? 'true' : null;
+        },
+      },
+    };
+
+    const stageEl = makeMockEl(720);
+    const trackEl = makeMockEl(720);
+    const canvas = makeMockEl(720, true);
+    const hitboxes = [makeMockEl(42), makeMockEl(42), makeMockEl(42)] as const;
+
+    const walkCfg = {
+      ...DEFAULT_PET_CONFIG,
+      enabled: true,
+      motion: 'walk' as const,
+      companions: 'trio' as const,
+    };
+    const idleState = derivePetState(baseSignalInput({ config: walkCfg }));
+    const renderer = createPetRenderer(
+      {
+        stageEl: stageEl as unknown as HTMLElement,
+        trackEl: trackEl as unknown as HTMLElement,
+        hitboxes: hitboxes as unknown as readonly [HTMLElement, HTMLElement, HTMLElement],
+        canvas: canvas as unknown as HTMLCanvasElement,
+      },
+      walkCfg,
+      'dark',
+      idleState
+    );
+
+    renderer.setAmbientLink({
+      theme: 'lantern',
+      headPetalUntil: [0, 0, 0],
+      fireflyTarget: null,
+    });
+    stepFrames(15, 50);
+
+    const initialLead = renderer.getLiveActors()[0];
+    const initialGlowIdx = frameEvents.findIndex((e) => e.kind === 'ground_glow');
+    const firstFillIdx = frameEvents.findIndex((e) => e.kind === 'fill_rect');
+    assert.ok(initialGlowIdx >= 0, 'lantern ground glow should be drawn on the pet canvas');
+    assert.ok(
+      firstFillIdx > initialGlowIdx,
+      'lantern ground glow should render behind pet pixel sprites'
+    );
+    const initialGlow = frameEvents[initialGlowIdx];
+    assert.equal(initialGlow.kind, 'ground_glow');
+    assert.ok(
+      Math.abs(initialGlow.x - (initialLead.x + initialLead.facing * 16)) < 2,
+      `initial glow x (${initialGlow.x}) should match lead pet lantern offset (${initialLead.x + initialLead.facing * 16})`
+    );
+    assert.ok(
+      initialGlow.y - initialGlow.ry >= 0 && initialGlow.y + initialGlow.ry <= 104,
+      `ground glow y (${initialGlow.y} ± ${initialGlow.ry}) must stay inside PET_CANVAS_H (104)`
+    );
+
+    // Drag lead pet far to the left under perf-relief: ground glow must follow instead of freezing on the right
+    renderer.startDrag(0, initialLead.x, 580);
+    renderer.moveDrag(150, 580);
+    renderer.endDrag();
+    stepFrames(60, 50);
+
+    const movedLead = renderer.getLiveActors()[0];
+    assert.ok(movedLead.x < 320, `expected lead pet on the left side, got x=${movedLead.x}`);
+    const movedGlow = frameEvents.find((e) => e.kind === 'ground_glow');
+    assert.ok(movedGlow && movedGlow.kind === 'ground_glow', 'glow should still render after moving');
+    assert.ok(
+      Math.abs(movedGlow.x - (movedLead.x + movedLead.facing * 16)) < 2,
+      `moved glow x (${movedGlow.x}) must follow lead pet (${movedLead.x + movedLead.facing * 16})`
+    );
+
+    // Clearing or switching theme removes the lantern ground glow immediately
+    renderer.setAmbientLink({
+      theme: 'winter',
+      headPetalUntil: [0, 0, 0],
+      fireflyTarget: null,
+    });
+    assert.equal(
+      frameEvents.some((e) => e.kind === 'ground_glow'),
+      false,
+      'switching away from lantern theme must stop drawing lantern ground glow'
+    );
+
+    renderer.setAmbientLink(null);
+    assert.equal(
+      frameEvents.some((e) => e.kind === 'ground_glow'),
+      false,
+      'clearing ambient link must stop drawing lantern ground glow'
+    );
+
+    renderer.dispose();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+  }
+});

@@ -123,7 +123,6 @@ export function getSettingsNavBtnId(section: SettingsSectionId): string {
 interface PersistedSettingsUiState {
   activeSection: SettingsSectionId | null;
   scrollTop: number;
-  advancedOpen: boolean;
   changelogOpen: boolean;
   ambientGroupFilter?: 'all' | AmbientGroupId;
 }
@@ -167,7 +166,6 @@ interface SettingsRuntimeState {
   wallpaperUploading: boolean;
   wallpaperError: string;
   ambientGroupFilter: 'all' | AmbientGroupId;
-  advancedOpen: boolean;
   cnyRateDraft: string;
   currencyRefreshing: boolean;
   currencyRefreshError: string;
@@ -694,7 +692,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wallpaperUploading: false,
     wallpaperError: '',
     ambientGroupFilter: initialAmbientGroupFilter,
-    advancedOpen: Boolean(persisted?.advancedOpen),
     cnyRateDraft: formatExchangeRate(seededConfig.currency.cnyRate),
     currencyRefreshing: false,
     currencyRefreshError: '',
@@ -781,7 +778,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     globalThis.__AGT_SETTINGS_UI_STATE__ = {
       activeSection: activeSection && currentSidebar?.isConnected ? activeSection : null,
       scrollTop: paneEl ? paneEl.scrollTop : 0,
-      advancedOpen: state.advancedOpen,
       changelogOpen: state.changelogOpen,
       ambientGroupFilter: state.ambientGroupFilter,
     };
@@ -881,7 +877,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             ? s.savedHint
             : '';
 
-    const renderAppearanceBody = (): { body: string; overlay: string } => {
+    const renderGeneralBody = (): { body: string; overlay: string } => {
       const checkSvg =
         `<svg class="agt-s-select-check" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
         `<path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
@@ -972,7 +968,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       const body =
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secThemeLanguage)}</h3>` +
         `<div class="agt-s-card">` +
         `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-s-row-info">` +
@@ -1198,10 +1193,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       const body =
         `<section class="agt-s-section">` +
-        `<div class="agt-s-section-head">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secWallpaper)}</h3>` +
-        headerBadge +
-        `</div>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'wallpaper.enabled',
@@ -1217,7 +1208,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>` +
         `</section>`;
 
-      return { headerBadge: '', body };
+      return { headerBadge, body };
     };
 
     const renderAmbientBody = (): string => {
@@ -1289,7 +1280,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       return (
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secAmbient)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'ambient.enabled',
@@ -1299,6 +1289,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         ambInnerHtml +
+        renderSwitchRowHtml({
+          key: 'pet.glow',
+          label: s.petGlowLabel,
+          desc: s.petGlowDesc,
+          checked: cfg.pet.glow,
+          disabled: controlsDisabled,
+        }) +
         `</div>` +
         `</section>`
       );
@@ -1365,14 +1362,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-pet-comp">${petCompanionButtons}</div></div>` +
           `</div>` +
           renderSwitchRowHtml({
-            key: 'pet.glow',
-            label: s.petGlowLabel,
-            desc: s.petGlowDesc,
-            checked: petCfg.glow,
-            disabled: petSubDisabled,
-            indent: true,
-          }) +
-          renderSwitchRowHtml({
             key: 'pet.toast',
             label: s.petToastLabel,
             desc: s.petToastDesc,
@@ -1401,7 +1390,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       return (
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secPet)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'pet.enabled',
@@ -1416,9 +1404,58 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       );
     };
 
-    const renderToolbarBody = (): { body: string; overlay: string } => {
+    const renderToolbarBody = (): string => {
       const toolbarSubDisabled = controlsDisabled || !cfg.toolbar.enabled;
       const otherPoolsDisabled = toolbarSubDisabled || !cfg.toolbar.quota;
+
+      return (
+        `<section class="agt-s-section">` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'toolbar.enabled',
+          label: s.toolbarEnabledLabel,
+          desc: s.toolbarEnabledDesc,
+          checked: cfg.toolbar.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.context',
+          label: s.toolbarContextLabel,
+          desc: s.toolbarContextDesc,
+          checked: cfg.toolbar.context,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.quota',
+          label: s.toolbarQuotaLabel,
+          desc: s.toolbarQuotaDesc,
+          checked: cfg.toolbar.quota,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.showOtherPools',
+          label: s.toolbarOtherPoolsLabel,
+          desc: s.toolbarOtherPoolsDesc,
+          checked: cfg.toolbar.showOtherPools,
+          disabled: otherPoolsDisabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'toolbar.actions',
+          label: s.toolbarActionsLabel,
+          desc: s.toolbarActionsDesc,
+          checked: cfg.toolbar.actions,
+          disabled: toolbarSubDisabled,
+          indent: true,
+        }) +
+        `</div>` +
+        `</section>`
+      );
+    };
+
+    const renderMenuBody = (): { body: string; overlay: string } => {
       const fileMenuDisabled = controlsDisabled || !cfg.menu.enabled;
       const editorRowDisabled = fileMenuDisabled || !cfg.menu.fileMenu;
       const editorMenuOpen = openSelectMenu === 'editor' && !editorRowDisabled;
@@ -1550,51 +1587,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       const body =
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secToolbarBar)}</h3>` +
-        `<div class="agt-s-card">` +
-        renderSwitchRowHtml({
-          key: 'toolbar.enabled',
-          label: s.toolbarEnabledLabel,
-          desc: s.toolbarEnabledDesc,
-          checked: cfg.toolbar.enabled,
-          disabled: controlsDisabled,
-        }) +
-        renderSwitchRowHtml({
-          key: 'toolbar.context',
-          label: s.toolbarContextLabel,
-          desc: s.toolbarContextDesc,
-          checked: cfg.toolbar.context,
-          disabled: toolbarSubDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'toolbar.quota',
-          label: s.toolbarQuotaLabel,
-          desc: s.toolbarQuotaDesc,
-          checked: cfg.toolbar.quota,
-          disabled: toolbarSubDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'toolbar.showOtherPools',
-          label: s.toolbarOtherPoolsLabel,
-          desc: s.toolbarOtherPoolsDesc,
-          checked: cfg.toolbar.showOtherPools,
-          disabled: otherPoolsDisabled,
-          indent: true,
-        }) +
-        renderSwitchRowHtml({
-          key: 'toolbar.actions',
-          label: s.toolbarActionsLabel,
-          desc: s.toolbarActionsDesc,
-          checked: cfg.toolbar.actions,
-          disabled: toolbarSubDisabled,
-          indent: true,
-        }) +
-        `</div>` +
-        `</section>` +
-        `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secToolbarMenu)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'menu.enabled',
@@ -1678,7 +1670,29 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const renderPrivacyBody = (): string => {
       return (
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsHostPerf)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'sidebar.maskProjectNames',
+          label: s.sidebarMaskProjectNamesLabel,
+          desc: s.sidebarMaskProjectNamesDesc,
+          checked: cfg.sidebar.maskProjectNames,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'sidebar.maskConversationTitles',
+          label: s.sidebarMaskConversationTitlesLabel,
+          desc: s.sidebarMaskConversationTitlesDesc,
+          checked: cfg.sidebar.maskConversationTitles,
+          disabled: controlsDisabled,
+        }) +
+        `</div>` +
+        `</section>`
+      );
+    };
+
+    const renderPerfBody = (): string => {
+      return (
+        `<section class="agt-s-section">` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'perf.enabled',
@@ -1702,33 +1716,61 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         `</div>` +
-        `</section>` +
+        `</section>`
+      );
+    };
+
+    const renderConnectionBody = (): string => {
+      const cdpValidation = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, cfg.cdp);
+      const cdpCanSave = !controlsDisabled && cdpValidation.ok && cdpValidation.dirty;
+
+      return (
         `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secPrivacyMasking)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
-          key: 'sidebar.maskProjectNames',
-          label: s.sidebarMaskProjectNamesLabel,
-          desc: s.sidebarMaskProjectNamesDesc,
-          checked: cfg.sidebar.maskProjectNames,
+          key: 'cdp.autoRelaunch',
+          label: s.cdpAutoRelaunchLabel,
+          desc: s.cdpAutoRelaunchDesc,
+          checked: cfg.cdp.autoRelaunch,
           disabled: controlsDisabled,
         }) +
-        renderSwitchRowHtml({
-          key: 'sidebar.maskConversationTitles',
-          label: s.sidebarMaskConversationTitlesLabel,
-          desc: s.sidebarMaskConversationTitlesDesc,
-          checked: cfg.sidebar.maskConversationTitles,
-          disabled: controlsDisabled,
-        }) +
+        `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<label class="agt-s-row-label" for="agt-s-cdp-port">${escHtml(s.cdpFallbackPortLabel)}</label>` +
+        `<span class="agt-s-row-desc">${escHtml(s.cdpFallbackPortDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control">` +
+        `<input id="agt-s-cdp-port" class="agt-s-input agt-s-input-port" type="text" inputmode="numeric" value="${escHtml(
+          state.cdpPortDraft
+        )}"${controlsDisabled ? ' disabled' : ''} />` +
+        `</div>` +
+        `</div>` +
+        `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<label class="agt-s-row-label" for="agt-s-cdp-path">${escHtml(s.cdpPortFileLabel)}</label>` +
+        `<span class="agt-s-row-desc">${escHtml(s.cdpPortFileDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control">` +
+        `<input id="agt-s-cdp-path" class="agt-s-input agt-s-input-path" type="text" placeholder="${escHtml(
+          s.cdpPortFilePlaceholder
+        )}" value="${escHtml(state.cdpPathDraft)}"${controlsDisabled ? ' disabled' : ''} />` +
+        `</div>` +
+        `</div>` +
+        `<div class="agt-s-cdp-footer">` +
+        `<span class="agt-s-field-err">${
+          !cdpValidation.ok ? escHtml(s.invalidPortError) : ''
+        }</span>` +
+        `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-cdp"${
+          cdpCanSave ? '' : ' disabled'
+        }>${escHtml(s.saveCdpBtn)}</button>` +
+        `</div>` +
         `</div>` +
         `</section>`
       );
     };
 
-    const renderUpdatesBody = (): string => {
+    const renderUpdatesBody = (): { headerBadge: string; body: string } => {
       const updateBusy = state.updatePhase !== 'idle';
-      const cdpValidation = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, cfg.cdp);
-      const cdpCanSave = !controlsDisabled && cdpValidation.ok && cdpValidation.dirty;
 
       const versionDisplay = state.version ? `v${state.version}` : s.versionUnknown;
       const backupDisplay = state.backupVersion
@@ -1829,12 +1871,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const mergedHistory = mergeChangelogLists(pendingNotes, state.changelog);
       const pendingVersionSet = new Set(pendingNotes.map((r) => cleanVersionString(r.version)));
       const installedClean = state.version ? cleanVersionString(state.version) : null;
-      const changelogCountMeta =
-        mergedHistory.length > 0
-          ? `<span class="agt-s-cl-toggle-meta">${escHtml(
-              s.changelogVersionCount(mergedHistory.length)
-            )}</span>`
-          : '';
 
       const changelogHistoryBodyHtml = state.changelogOpen
         ? `<div class="agt-s-card agt-s-cl-card">` +
@@ -1865,12 +1901,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           `</div>`
         : '';
 
-      return (
+      const body =
         `<section class="agt-s-section">` +
-        `<div class="agt-s-section-head">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secUpdates)}</h3>` +
-        sectionUpdatePillHtml +
-        `</div>` +
         `<div class="agt-s-card">` +
         `<div class="agt-s-row">` +
         `<div class="agt-s-row-info">` +
@@ -1928,97 +1960,65 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           state.changelogOpen ? 'true' : 'false'
         }">` +
         `<span>${escHtml(s.changelogToggleLabel)}</span>` +
-        changelogCountMeta +
         `<svg class="agt-s-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
         `<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
         `</svg>` +
         `</button>` +
         changelogHistoryBodyHtml +
-        `</div>` +
-        `<div class="agt-s-advanced-wrap">` +
-        `<button type="button" class="agt-s-advanced-btn" data-agt-cmd="toggle-advanced" aria-expanded="${
-          state.advancedOpen ? 'true' : 'false'
-        }">` +
-        `<span>${escHtml(s.advancedToggleLabel)}</span>` +
-        `<svg class="agt-s-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
-        `<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
-        `</svg>` +
-        `</button>` +
-        (state.advancedOpen
-          ? `<div class="agt-s-card">` +
-            renderSwitchRowHtml({
-              key: 'cdp.autoRelaunch',
-              label: s.cdpAutoRelaunchLabel,
-              desc: s.cdpAutoRelaunchDesc,
-              checked: cfg.cdp.autoRelaunch,
-              disabled: controlsDisabled,
-            }) +
-            `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
-            `<div class="agt-s-row-info">` +
-            `<label class="agt-s-row-label" for="agt-s-cdp-port">${escHtml(s.cdpFallbackPortLabel)}</label>` +
-            `<span class="agt-s-row-desc">${escHtml(s.cdpFallbackPortDesc)}</span>` +
-            `</div>` +
-            `<div class="agt-s-row-control">` +
-            `<input id="agt-s-cdp-port" class="agt-s-input agt-s-input-port" type="text" inputmode="numeric" value="${escHtml(
-              state.cdpPortDraft
-            )}"${controlsDisabled ? ' disabled' : ''} />` +
-            `</div>` +
-            `</div>` +
-            `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
-            `<div class="agt-s-row-info">` +
-            `<label class="agt-s-row-label" for="agt-s-cdp-path">${escHtml(s.cdpPortFileLabel)}</label>` +
-            `<span class="agt-s-row-desc">${escHtml(s.cdpPortFileDesc)}</span>` +
-            `</div>` +
-            `<div class="agt-s-row-control">` +
-            `<input id="agt-s-cdp-path" class="agt-s-input agt-s-input-path" type="text" placeholder="${escHtml(
-              s.cdpPortFilePlaceholder
-            )}" value="${escHtml(state.cdpPathDraft)}"${controlsDisabled ? ' disabled' : ''} />` +
-            `</div>` +
-            `</div>` +
-            `<div class="agt-s-cdp-footer">` +
-            `<span class="agt-s-field-err">${
-              !cdpValidation.ok ? escHtml(s.invalidPortError) : ''
-            }</span>` +
-            `<button type="button" class="agt-s-btn" data-variant="primary" data-agt-cmd="save-cdp"${
-              cdpCanSave ? '' : ' disabled'
-            }>${escHtml(s.saveCdpBtn)}</button>` +
-            `</div>` +
-            `</div>`
-          : '') +
-        `</div>`
-      );
+        `</div>`;
+
+      return { headerBadge: sectionUpdatePillHtml, body };
     };
 
     let headerBadgeHtml = '';
     let bodyHtml = '';
     let overlayHtml = '';
     switch (activeSection) {
-      case 'theme': {
-        const appearance = renderAppearanceBody();
-        const wallpaper = renderWallpaperBody();
-        headerBadgeHtml = wallpaper.headerBadge;
-        bodyHtml = appearance.body + wallpaper.body;
-        overlayHtml = appearance.overlay;
+      case 'general': {
+        const general = renderGeneralBody();
+        bodyHtml = general.body;
+        overlayHtml = general.overlay;
         break;
       }
-      case 'pet':
-        bodyHtml = renderAmbientBody() + renderPetBody();
+      case 'privacy':
+        bodyHtml = renderPrivacyBody();
         break;
-      case 'toolbar': {
-        const toolbar = renderToolbarBody();
-        bodyHtml = toolbar.body;
-        overlayHtml = toolbar.overlay;
+      case 'wallpaper': {
+        const wallpaper = renderWallpaperBody();
+        headerBadgeHtml = wallpaper.headerBadge;
+        bodyHtml = wallpaper.body;
+        break;
+      }
+      case 'ambient':
+        bodyHtml = renderAmbientBody();
+        break;
+      case 'pet':
+        bodyHtml = renderPetBody();
+        break;
+      case 'toolbar':
+        bodyHtml = renderToolbarBody();
+        break;
+      case 'menu': {
+        const menu = renderMenuBody();
+        bodyHtml = menu.body;
+        overlayHtml = menu.overlay;
         break;
       }
       case 'panels':
         bodyHtml = renderPanelsBody();
         break;
-      case 'privacy':
-        bodyHtml = renderPrivacyBody();
+      case 'perf':
+        bodyHtml = renderPerfBody();
         break;
-      case 'updates':
-        bodyHtml = renderUpdatesBody();
+      case 'connection':
+        bodyHtml = renderConnectionBody();
         break;
+      case 'updates': {
+        const updates = renderUpdatesBody();
+        headerBadgeHtml = updates.headerBadge;
+        bodyHtml = updates.body;
+        break;
+      }
     }
 
     paneEl.innerHTML =
@@ -2091,7 +2091,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const prevMenu = openSelectMenu;
     if (!prevMenu) return;
     openSelectMenu = null;
-    if (options.rerender !== false && (activeSection === 'theme' || activeSection === 'toolbar')) {
+    if (options.rerender !== false && (activeSection === 'general' || activeSection === 'menu')) {
       renderPane();
       if (options.focusTrigger) {
         const triggerSel =
@@ -2110,7 +2110,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (!force && (state.editorsLoaded || state.editorsRefreshing)) return;
     const seq = ++editorScanSeq;
     state.editorsRefreshing = true;
-    if (activeSection === 'toolbar') renderPane();
+    if (activeSection === 'menu') renderPane();
     try {
       const res = await callDaemon('file.listEditors', force ? { force: true } : undefined);
       if (isStale() || seq !== editorScanSeq) return;
@@ -2121,7 +2121,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } finally {
       if (!isStale() && seq === editorScanSeq) {
         state.editorsRefreshing = false;
-        if (activeSection === 'toolbar') renderPane();
+        if (activeSection === 'menu') renderPane();
       }
     }
   };
@@ -2134,7 +2134,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (prev !== next) {
       openSelectMenu = null;
     }
-    if (prev !== next && (prev === 'theme' || next === null)) {
+    if (prev !== next && (prev === 'wallpaper' || next === null)) {
       getWallpaper()?.setModalPeek(false);
       isDraggingWallpaperSlider = false;
     }
@@ -2155,7 +2155,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
     if (isOpen) {
       renderPane({ resetScroll: options.resetScroll });
-      if (next === 'toolbar' && !state.editorsLoaded && !state.editorsRefreshing) {
+      if (next === 'menu' && !state.editorsLoaded && !state.editorsRefreshing) {
         void loadDetectedEditors(false);
       }
     }
@@ -2268,7 +2268,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (
         configChanged ||
         (activeSection === 'updates' && metaChanged) ||
-        (activeSection === 'theme' && wpChanged)
+        (activeSection === 'wallpaper' && wpChanged)
       ) {
         renderPane();
       }
@@ -2679,6 +2679,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (options.silentRerender && !hadErrorBanner) {
       updateSavePillOnly();
     } else {
+      if (patch.i18n !== undefined) {
+        renderNav();
+      }
       renderPane();
     }
 
@@ -2731,6 +2734,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.customEditorDraft = state.config.menu.customEditorCommand;
       state.saveIndicator = 'idle';
       state.errorBanner = err instanceof Error ? err.message : String(err);
+      renderNav();
       renderPane();
     } finally {
       configPendingOps = Math.max(0, configPendingOps - 1);
@@ -3406,10 +3410,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         }
         if (cmd === 'toggle-changelog') {
           state.changelogOpen = !state.changelogOpen;
-          persistUiState();
-          renderPane();
-        } else if (cmd === 'toggle-advanced') {
-          state.advancedOpen = !state.advancedOpen;
           persistUiState();
           renderPane();
         } else if (cmd === 'refresh-cny-rate') {
@@ -4121,7 +4121,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         snap.tone !== prevTone ||
         snap.holeActive !== prevHole ||
         state.wallpaperError !== prevError;
-      if (activeSection === 'theme' && themeVisualChanged) {
+      if (activeSection === 'wallpaper' && themeVisualChanged) {
         renderPane();
       } else if (activeSection === 'pet' && snap.tone !== prevTone) {
         renderPane();
@@ -4148,7 +4148,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           const nextWpJson = JSON.stringify(nextWp);
           state.config.wallpaper = nextWp;
           if (
-            activeSection === 'theme' &&
+            activeSection === 'wallpaper' &&
             (nextWpJson !== prevWpJson || (snap.media?.hash ?? '') !== prevMediaHash)
           ) {
             renderPane();
@@ -4182,7 +4182,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       idleAutoGc: nextIdleGc,
     };
     lastConfirmedConfig.perf = { ...state.config.perf };
-    if (activeSection === 'privacy') {
+    if (activeSection === 'perf') {
       renderPane();
     }
   });
@@ -4224,9 +4224,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.cdpPathDraft = snap.cdp.portFile;
     }
     if (
-      (activeSection === 'pet' && (ambientChanged || petChanged)) ||
+      (activeSection === 'ambient' && (ambientChanged || petChanged)) ||
+      (activeSection === 'pet' && petChanged) ||
       (activeSection === 'privacy' && privacyChanged) ||
-      (activeSection === 'updates' && (updatesChanged || cdpChanged))
+      (activeSection === 'connection' && cdpChanged) ||
+      (activeSection === 'updates' && updatesChanged)
     ) {
       renderPane();
     }

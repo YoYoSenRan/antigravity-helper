@@ -14,6 +14,7 @@ const CORE_MOD_BRIDGES = {
   'src/runtime/host/perf-accelerators.ts': 'perfAccelerators',
   'src/runtime/host/rpc.ts': 'rpc',
   'src/runtime/host/wallpaper-cache.ts': 'wallpaperCache',
+  'src/runtime/features/composer-rim.ts': 'composerRim',
   'src/shared/features/ambient.ts': 'sharedAmbient',
   'src/shared/features/context.ts': 'sharedContext',
   'src/shared/features/currency.ts': 'sharedCurrency',

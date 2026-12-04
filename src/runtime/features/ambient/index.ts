@@ -26,6 +26,7 @@ import {
   type SplitOverlayWatcher,
 } from '../../host/dom-bus.ts';
 import { subscribeLiveConfig } from '../../host/rpc.ts';
+import { getComposerRimMotion } from '../composer-rim.ts';
 
 export const AMBIENT_STAGE_ID = 'agt-ambient-stage';
 const NATIVE_HOLIDAY_HIDE_ATTR = 'data-agt-hide-native-holiday';
@@ -181,7 +182,6 @@ interface SpriteBank {
   lanternGoldGlow: HTMLCanvasElement | null;
   lanternRedGlow: HTMLCanvasElement | null;
   microLantern: HTMLCanvasElement | null;
-  lanternGroundGlow: HTMLCanvasElement | null;
 }
 
 function mulberry32(seed: number): () => number {
@@ -454,6 +454,8 @@ export function mountAmbient(
 ): AmbientHandle {
   let disposed = false;
   let ambientConfig: AmbientConfig = normalizeAmbientConfig(themeConfig.ambient);
+  let rimGlowEnabled = Boolean(themeConfig.pet?.glow ?? true);
+  let lastRimSparkleMs = 0;
   const getPetBridge = (): AmbientPetBridge | null => opts.getPet?.() ?? opts.pet ?? null;
 
   const isStale = (): boolean =>
@@ -551,7 +553,6 @@ export function mountAmbient(
     lanternGoldGlow: null,
     lanternRedGlow: null,
     microLantern: null,
-    lanternGroundGlow: null,
   };
 
   const syncNativeHolidayAttr = () => {
@@ -875,26 +876,6 @@ export function mountAmbient(
         return null;
       }
     })();
-    const lanternGroundGlow = (() => {
-      try {
-        const c = document.createElement('canvas');
-        c.width = 112;
-        c.height = 40;
-        const gctx = c.getContext?.('2d');
-        if (!gctx || typeof gctx.createRadialGradient !== 'function') return null;
-        gctx.scale(2, 2);
-        const lp = gctx.createRadialGradient(28, 10, 1, 28, 10, 26);
-        lp.addColorStop(0, light ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
-        lp.addColorStop(1, 'rgba(253,224,71,0)');
-        gctx.fillStyle = lp;
-        gctx.beginPath();
-        gctx.ellipse(28, 10, 26, 9, 0, 0, Math.PI * 2);
-        gctx.fill();
-        return c;
-      } catch {
-        return null;
-      }
-    })();
 
     ginkgoBedCacheKey = '';
     sprites = {
@@ -910,7 +891,6 @@ export function mountAmbient(
       lanternGoldGlow,
       lanternRedGlow,
       microLantern,
-      lanternGroundGlow,
     };
 
     if (frostSpecksCache.length === 0) {
@@ -2203,7 +2183,7 @@ export function mountAmbient(
       ctx.fill();
     }
 
-    // K. LANTERN: Two swaying outer-shoulder micro-lanterns + warm ground light pool under main pet
+    // K. LANTERN: Two swaying outer-shoulder micro-lanterns (main pet ground light pool lives on pet canvas)
     if (resolvedTheme === 'lantern') {
       drawMicroLantern(ctx, 18, RIDGE_Y + 1, Math.sin(t * 1.4) * 0.065, light, sprites.microLantern);
       drawMicroLantern(
@@ -2214,25 +2194,10 @@ export function mountAmbient(
         light,
         sprites.microLantern
       );
-      if (linkedActors.length > 0) {
-        const lead = linkedActors[0];
-        const lx = lead.x + trackOffset + lead.facing * 16;
-        if (sprites.lanternGroundGlow && typeof ctx.drawImage === 'function') {
-          ctx.drawImage(sprites.lanternGroundGlow, lx - 28, RIDGE_Y - 11, 56, 20);
-        } else {
-          const lp = ctx.createRadialGradient(lx, RIDGE_Y - 1, 1, lx, RIDGE_Y - 1, 26);
-          lp.addColorStop(0, light ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
-          lp.addColorStop(1, 'rgba(253,224,71,0)');
-          ctx.fillStyle = lp;
-          ctx.beginPath();
-          ctx.ellipse(lx, RIDGE_Y - 1, 26, 9, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
     }
 
-    // L. STARDUST / WAITING: Delicate luminous horizon line
-    if (resolvedTheme === 'stardust' || activity === 'waiting') {
+    // L. STARDUST / WAITING: Delicate luminous horizon line (waiting defers to rounded composer rim when enabled)
+    if (resolvedTheme === 'stardust' || (activity === 'waiting' && !rimGlowEnabled)) {
       const lc = activity === 'waiting' ? (light ? '217,119,6' : '251,191,36') : accentRgb;
       const pa =
         activity === 'waiting' ? 0.24 + 0.14 * Math.sin(t * 3.2) : 0.22 + 0.06 * Math.sin(t * 1.8);
@@ -2249,6 +2214,19 @@ export function mountAmbient(
 
     if (isAmbientMotionPaused()) {
       return;
+    }
+
+    // Gentle crest-aligned micro-particles synced with the active rounded rim glow
+    if (rimGlowEnabled && dt > 0 && puffs.length < 18 && nowPerf - lastRimSparkleMs >= 520) {
+      const rim = getComposerRimMotion();
+      if (rim && rim.active && rim.env > 0.14) {
+        lastRimSparkleMs = nowPerf;
+        const crestX = Math.max(
+          TOP_BLEED_X + 26,
+          Math.min(pw - TOP_BLEED_X - 26, TOP_BLEED_X + rim.cx)
+        );
+        triggerPuff(1, 0.34, crestX, RIDGE_Y - 2);
+      }
     }
 
     // --- LIVING PARTICLES ---
@@ -3349,6 +3327,9 @@ export function mountAmbient(
   };
 
   const unsubscribeLive = subscribeLiveConfig((snap) => {
+    if (snap?.pet && typeof snap.pet.glow === 'boolean') {
+      rimGlowEnabled = snap.pet.glow;
+    }
     if (snap?.ambient) {
       applyConfig(snap.ambient);
     }

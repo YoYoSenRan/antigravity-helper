@@ -16,6 +16,7 @@ import {
 import * as sharedSidebar from '../shared/features/sidebar.ts';
 import * as sharedWallpaper from '../shared/features/wallpaper.ts';
 import type { WallpaperMeta } from '../shared/features/wallpaper.ts';
+import * as featureComposerRim from './features/composer-rim.ts';
 import { mountMenu } from './features/menu/index.ts';
 import { mountOverviewMenu } from './features/overview/menu.ts';
 import { mountOverviewProgress } from './features/overview/progress.ts';
@@ -62,6 +63,7 @@ declare global {
         perfAccelerators: typeof hostPerfAccelerators;
         rpc: typeof hostRpc;
         wallpaperCache: typeof hostWallpaperCache;
+        composerRim: typeof featureComposerRim;
         sharedAmbient: typeof sharedAmbient;
         sharedContext: typeof sharedContext;
         sharedCurrency: typeof sharedCurrency;
@@ -118,6 +120,7 @@ function createRuntimeShell(): void {
     perfAccelerators: hostPerfAccelerators,
     rpc: hostRpc,
     wallpaperCache: hostWallpaperCache,
+    composerRim: featureComposerRim,
     sharedAmbient,
     sharedContext,
     sharedCurrency,
@@ -134,6 +137,7 @@ function createRuntimeShell(): void {
   let disposed = false;
 
   const cleanups: Array<() => void> = [];
+  let composerRimHandle: featureComposerRim.ComposerRimHandle | null = null;
   const factories = new Map<RuntimeSliceName, RuntimeSliceFactory<RuntimeSliceName>>();
   const handles: Partial<RuntimeSliceHandleMap> = {};
   const sliceChangeListeners = new Set<(name: RuntimeSliceName, mounted: boolean) => void>();
@@ -220,6 +224,7 @@ function createRuntimeShell(): void {
     if (wallpaperMedia !== undefined) {
       activeWallpaperMedia = wallpaperMedia;
     }
+    composerRimHandle?.setConfig(activeConfig);
     const desired = new Set<RuntimeSliceName>(getActiveRuntimeSlices(activeConfig));
     for (const name of SLICE_UNMOUNT_ORDER) {
       if (!ON_DEMAND_RUNTIME_SLICE_NAMES.has(name) && !desired.has(name) && handles[name]) {
@@ -287,6 +292,11 @@ function createRuntimeShell(): void {
 
     const themeDispose = safeMount(() => mountTheme(boot.cssText || ''));
     if (themeDispose) cleanups.push(themeDispose);
+
+    composerRimHandle = safeMount(() =>
+      featureComposerRim.mountComposerRim(config, { generation: gen })
+    );
+    if (composerRimHandle) cleanups.push(composerRimHandle.dispose);
 
     if (config.wallpaper.enabled) mountSlice('wallpaper');
     if (config.pet.enabled) mountSlice('pet');
