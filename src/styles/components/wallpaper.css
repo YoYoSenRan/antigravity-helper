@@ -166,18 +166,23 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
 
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
   > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
-  :is(.agy-shell, .agy-inset-shell) {
+  .agy-shell,
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  .agy-inset-shell {
   --shell-canvas: transparent !important;
 }
 
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  :is(
-    .agy-shell,
-    .agy-inset-shell,
-    .agy-sheet:not([data-sheet-inset]),
-    [data-main-content-body='true'],
-    [data-agt-wp-shell='1']
-  ):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  .agy-shell:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']),
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  .agy-inset-shell:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']),
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  .agy-sheet:not([data-sheet-inset]):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']),
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  [data-main-content-body='true']:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']),
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-shell='1']:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
   background: transparent !important;
   background-color: transparent !important;
 }
@@ -190,7 +195,9 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
 
 /* Left navigation sidebar: restore translucent --sidebar token (host wrapper rebinds --sidebar to --shell-canvas) */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1']):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  [role='navigation'].bg-sidebar:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']),
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-sidebar='1']:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
   --sidebar: color-mix(
     in srgb,
     var(--agt-host-sidebar) var(--agt-wp-surface-chrome, 62%),
@@ -204,7 +211,10 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
 
 /* Prevent nested .bg-sidebar headers inside translucent sidebar from double-stacking opacity */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1'])
+  [role='navigation'].bg-sidebar
+  .bg-sidebar,
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-sidebar='1']
   .bg-sidebar {
   background-color: transparent !important;
 }
@@ -222,18 +232,15 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
-/* Helper's own floating surfaces (mounted as body portals outside #root) */
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
-  :is(
-    .agt-menu,
-    .agt-menu-toast,
-    .agt-toolbar-card,
-    .agt-op-popover,
-    .agt-sub-tooltip,
-    .agt-home-popover,
-    .agt-home-tip,
-    #agt-pet-ctx-menu.agt-pet-ctx-menu
-  ) {
+/* Helper's own floating surfaces (mounted as body portals outside #root; expanded so Blink keys by class/id) */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu-toast,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-op-popover,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-sub-tooltip,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-popover,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-tip,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) #agt-pet-ctx-menu.agt-pet-ctx-menu {
   background-color: color-mix(
     in srgb,
     var(--agt-host-card, var(--agt-surface, #1b1e23)) var(--agt-wp-surface-elevated, 77%),
@@ -260,19 +267,16 @@ html[data-agt-wallpaper='on'][data-agt-theme='light']:not([data-agt-wallpaper-ho
 }
 
 /* Clean legibility shadow on floating message action bars (no heavy pill boxes) */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-testid='user-message-actions'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
-  :is(
-    [data-testid='user-message-actions'],
-    [data-testid='cascade-system-message-toolbar']
-  ) {
+  [data-testid='cascade-system-message-toolbar'] {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
-  :is(
-    [data-testid='user-message-actions'],
-    [data-testid='cascade-system-message-toolbar']
-  ) {
+  [data-testid='user-message-actions'],
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='cascade-system-message-toolbar'] {
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
 }
 
@@ -309,7 +313,10 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
 /* Align trailing status / action bar with padded reply text and balance gap below the card */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']
-  + :is(fieldset, [data-testid='cascade-system-message-toolbar']) {
+  + fieldset,
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  + [data-testid='cascade-system-message-toolbar'] {
   box-sizing: border-box;
   padding-inline: 12px;
 }
@@ -391,7 +398,11 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
 /* Lighter single tint when code block already sits inside the translucent AI reply card */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']
-  :is(.md-code-surface, [data-markdown-root] pre:not(:has(> .md-code-surface)):not(.md-code-surface *)) {
+  .md-code-surface,
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  [data-markdown-root]
+  pre:not(:has(> .md-code-surface)):not(.md-code-surface *) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-frame, 48%),

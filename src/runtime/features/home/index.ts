@@ -38,6 +38,7 @@ import {
   type HomeViewTab,
 } from '../../../shared/features/home.ts';
 import { findHostReduxStore, SELECTORS, type HostReduxStore } from '../../host/adapter.ts';
+import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 
 export const HOME_SEAT_ID = 'agt-home-seat';
@@ -1675,11 +1676,74 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }
   };
 
+  const HOME_VISIBILITY_ATTRS = ['class', 'hidden', 'inert', 'aria-hidden', 'style'];
+  let homeAttrObserver: MutationObserver | null = null;
+  let observedHomeAttrTargets = new Set<Element>();
+
+  const collectHomeAttrTargets = (): Set<Element> => {
+    const targets = new Set<Element>();
+    if (typeof document === 'undefined' || !document.body) return targets;
+    const homes = document.querySelectorAll('.agy-home');
+    for (let i = 0; i < homes.length; i += 1) {
+      const homeEl = homes[i];
+      if (!homeEl || !homeEl.isConnected) continue;
+      let cur: Element | null = homeEl;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        targets.add(cur);
+        cur = cur.parentElement;
+      }
+      const conv = homeEl.querySelector(SELECTORS.conversationView);
+      if (conv && conv.isConnected) {
+        let c: Element | null = conv;
+        while (c && c !== homeEl && c !== document.body && c !== document.documentElement) {
+          targets.add(c);
+          c = c.parentElement;
+        }
+      }
+    }
+    return targets;
+  };
+
+  const syncHomeAttrObserver = (): void => {
+    if (typeof MutationObserver !== 'function') return;
+    const nextTargets = collectHomeAttrTargets();
+    if (
+      nextTargets.size === observedHomeAttrTargets.size &&
+      Array.from(nextTargets).every((el) => observedHomeAttrTargets.has(el))
+    ) {
+      return;
+    }
+    homeAttrObserver?.disconnect();
+    observedHomeAttrTargets = nextTargets;
+    if (nextTargets.size === 0) return;
+    if (!homeAttrObserver) {
+      homeAttrObserver = new MutationObserver((mutations) => {
+        if (isStale() || document.hidden) return;
+        for (let i = 0; i < mutations.length; i += 1) {
+          if (mutations[i]?.attributeName === HOME_ACTIVE_ATTR) continue;
+          scheduleSync();
+          return;
+        }
+      });
+    }
+    for (const target of nextTargets) {
+      try {
+        homeAttrObserver.observe(target, {
+          attributes: true,
+          attributeFilter: HOME_VISIBILITY_ATTRS,
+        });
+      } catch {
+        // Ignore transient observer attach errors.
+      }
+    }
+  };
+
   const syncMount = (): void => {
     if (isStale()) return;
     const target = findVisibleHomeMount();
     if (!target) {
       parkSeat();
+      syncHomeAttrObserver();
       return;
     }
 
@@ -1720,6 +1784,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     } else {
       ensureLiveWatchers();
     }
+    syncHomeAttrObserver();
   };
 
   const scheduleSync = (): void => {
@@ -1730,61 +1795,25 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }, 80);
   };
 
-  const HOME_OBS_IGNORE_SELECTOR =
-    '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-pet-stage, #agt-ambient-stage, #agt-toolbar-card, #agt-toolbar-btn, #agt-wallpaper-root';
-
-  const observer = new MutationObserver((mutations) => {
-    if (isStale() || document.hidden) return;
-    let cachedHomeProbe: Element | null | undefined = undefined;
-    for (const m of mutations) {
-      const t = m.target;
-      if (t instanceof Element) {
-        if (
-          seatEl?.contains(t) ||
-          tipEl?.contains(t) ||
-          popoverEl?.contains(t) ||
-          t.closest(HOME_OBS_IGNORE_SELECTOR)
-        ) {
-          continue;
-        }
-        if (m.type === 'attributes') {
-          if (m.attributeName === HOME_ACTIVE_ATTR) continue;
-          // While mounted, ignore unrelated attribute churn outside our active home ancestor chain.
-          if (
-            activeHomeEl?.isConnected &&
-            seatEl?.isConnected &&
-            t !== activeHomeEl &&
-            !t.contains(activeHomeEl) &&
-            !activeHomeEl.contains(t)
-          ) {
-            continue;
-          }
-          // When not mounted on Home, probe `.agy-home` at most once per batch instead of scanning every mutated subtree.
-          if (!activeHomeEl?.isConnected) {
-            if (cachedHomeProbe === undefined) {
-              cachedHomeProbe = document.querySelector('.agy-home');
-            }
-            if (
-              !cachedHomeProbe ||
-              (t !== cachedHomeProbe && !t.contains(cachedHomeProbe) && !cachedHomeProbe.contains(t))
-            ) {
+  let unsubBodyDom: (() => void) | null = null;
+  if (document.body) {
+    unsubBodyDom = subscribeBodyChildList(
+      (mutations) => {
+        if (isStale() || document.hidden) return;
+        for (let i = 0; i < mutations.length; i += 1) {
+          const t = mutations[i]?.target;
+          if (t && t.nodeType === 1) {
+            const el = t as Element;
+            if (seatEl?.contains(el) || tipEl?.contains(el) || popoverEl?.contains(el)) {
               continue;
             }
           }
+          scheduleSync();
+          return;
         }
-      }
-      scheduleSync();
-      return;
-    }
-  });
-
-  if (document.body) {
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class', 'hidden', 'inert', 'aria-hidden', 'style'],
-    });
+      },
+      { ignoreFloatingAndSidebar: true }
+    );
   }
 
   const onWindowScroll = (ev: Event): void => {
@@ -1819,7 +1848,11 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       syncTimer = null;
     }
     stopLiveWatchers();
-    observer.disconnect();
+    unsubBodyDom?.();
+    unsubBodyDom = null;
+    homeAttrObserver?.disconnect();
+    homeAttrObserver = null;
+    observedHomeAttrTargets.clear();
     window.removeEventListener('scroll', onWindowScroll, { capture: true });
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('popstate', scheduleSync);

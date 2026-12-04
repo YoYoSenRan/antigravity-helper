@@ -1,17 +1,39 @@
 const STREAMING_CONTENT_SELECTOR =
   '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-op-popover, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root';
+const FLOATING_PORTAL_SELECTOR =
+  '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="tooltip"], [role="listbox"], #a11y-live-announcer';
+const SIDEBAR_LIST_SELECTOR = '[data-testid="conversation-list-sidebar"]';
+const FLOATING_OR_SIDEBAR_SELECTOR = `${FLOATING_PORTAL_SELECTOR}, ${SIDEBAR_LIST_SELECTOR}`;
 const STREAMING_CACHE_MAX_DEPTH = 20;
+
+const LAYOUT_TRANSITION_PROPS = new Set([
+  'width',
+  'height',
+  'transform',
+  'left',
+  'right',
+  'top',
+  'bottom',
+  'margin-left',
+  'margin-right',
+  'padding-left',
+  'padding-right',
+  'flex-basis',
+]);
 
 export type BodyChildListListener = (mutations: readonly MutationRecord[]) => void;
 
 export interface SubscribeBodyChildListOptions {
   /** Skip mutations whose target lies inside streaming chat turns (default: true). */
   ignoreStreamingContent?: boolean;
+  /** Skip mutations inside the sidebar conversation list or floating body portals (default: false). */
+  ignoreFloatingAndSidebar?: boolean;
 }
 
 interface SubscriberEntry {
   listener: BodyChildListListener;
   ignoreStreamingContent: boolean;
+  ignoreFloatingAndSidebar: boolean;
 }
 
 let activeBody: Node | null = null;
@@ -19,29 +41,119 @@ let activeObserverCtor: typeof MutationObserver | null = null;
 let activeObserver: MutationObserver | null = null;
 const subscribers = new Set<SubscriberEntry>();
 const streamingSubtreeCache = new WeakSet<Element>();
+const floatingOrSidebarSubtreeCache = new WeakSet<Element>();
 
-function isInsideStreamingContent(node: Node | null | undefined): boolean {
+function isInsideCachedSelector(
+  node: Node | null | undefined,
+  selector: string,
+  cache: WeakSet<Element>
+): boolean {
   if (!node || node.nodeType !== 1) return false;
   const el = node as Element;
 
   let cur: Element | null = el;
   for (let depth = 0; cur && depth < STREAMING_CACHE_MAX_DEPTH; depth += 1) {
-    if (streamingSubtreeCache.has(cur)) {
-      if (el.isConnected) streamingSubtreeCache.add(el);
+    if (cache.has(cur)) {
+      if (el.isConnected) cache.add(el);
       return true;
     }
     cur = cur.parentElement;
   }
 
   if (typeof el.closest !== 'function') return false;
-  const hit = el.closest(STREAMING_CONTENT_SELECTOR);
+  const hit = el.closest(selector);
   if (!hit) return false;
 
-  if (hit.isConnected) streamingSubtreeCache.add(hit);
+  if (hit.isConnected) cache.add(hit);
+  const docBody = typeof document !== 'undefined' ? document.body : null;
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
   cur = el;
   for (let depth = 0; cur && cur !== hit && depth < STREAMING_CACHE_MAX_DEPTH; depth += 1) {
-    if (cur.isConnected) streamingSubtreeCache.add(cur);
+    if (cur === docBody || cur === docEl) break;
+    if (cur.isConnected) cache.add(cur);
     cur = cur.parentElement;
+  }
+  return true;
+}
+
+function isInsideStreamingContent(node: Node | null | undefined): boolean {
+  return isInsideCachedSelector(node, STREAMING_CONTENT_SELECTOR, streamingSubtreeCache);
+}
+
+function isInsideFloatingOrSidebar(node: Node | null | undefined): boolean {
+  return isInsideCachedSelector(node, FLOATING_OR_SIDEBAR_SELECTOR, floatingOrSidebarSubtreeCache);
+}
+
+function isFloatingOrPluginOverlayNode(node: Node | null | undefined): boolean {
+  if (!node) return false;
+  if (node.nodeType === 3 || node.nodeType === 8) return true;
+  if (node.nodeType !== 1) return false;
+  const el = node as Element;
+  if (typeof el.matches === 'function') {
+    if (el.matches(FLOATING_OR_SIDEBAR_SELECTOR) || el.matches(STREAMING_CONTENT_SELECTOR)) {
+      return true;
+    }
+  }
+  if (typeof el.getAttribute === 'function') {
+    if (
+      el.getAttribute('data-base-ui-portal') !== null ||
+      el.getAttribute('data-floating-ui-portal') !== null ||
+      el.getAttribute('data-radix-popper-content-wrapper') !== null ||
+      el.getAttribute('data-base-ui-focus-guard') !== null ||
+      el.getAttribute('data-agt-i18n-ignore') === 'true'
+    ) {
+      return true;
+    }
+    const role = el.getAttribute('role');
+    if (role === 'tooltip' || role === 'listbox') return true;
+    const id = el.getAttribute('id') || (el as HTMLElement).id || '';
+    if (id === 'a11y-live-announcer' || id.startsWith('agt-')) return true;
+  }
+  return false;
+}
+
+function isFloatingOrSidebarMutation(rec: MutationRecord, body: Node | null): boolean {
+  const target = rec.target;
+  if (body && target === body) {
+    const added = rec.addedNodes;
+    const removed = rec.removedNodes;
+    const addedLen = added?.length ?? 0;
+    const removedLen = removed?.length ?? 0;
+    if (addedLen + removedLen === 0) return false;
+    for (let i = 0; i < addedLen; i += 1) {
+      if (!isFloatingOrPluginOverlayNode(added[i])) return false;
+    }
+    for (let i = 0; i < removedLen; i += 1) {
+      if (!isFloatingOrPluginOverlayNode(removed[i])) return false;
+    }
+    return true;
+  }
+  return isInsideFloatingOrSidebar(target);
+}
+
+/**
+ * Returns false for non-layout CSS transitions and transitions originating inside floating portals,
+ * plugin overlays, or sidebar-row transforms so composer overlays skip unrelated hover reflows.
+ */
+export function isRelevantLayoutTransition(e: TransitionEvent | null | undefined): boolean {
+  const prop = e?.propertyName ?? '';
+  if (prop && !LAYOUT_TRANSITION_PROPS.has(prop)) {
+    return false;
+  }
+  const target = e?.target as Node | null | undefined;
+  if (target && target.nodeType === 1) {
+    const el = target as Element;
+    if (isInsideStreamingContent(el)) {
+      return false;
+    }
+    if (typeof el.closest === 'function') {
+      if (el.closest(FLOATING_PORTAL_SELECTOR)) {
+        return false;
+      }
+      if (prop === 'transform' && el.closest(SIDEBAR_LIST_SELECTOR)) {
+        return false;
+      }
+    }
   }
   return true;
 }
@@ -63,6 +175,8 @@ function dispatchMutations(mutations: MutationRecord[]): void {
   if (subscribers.size === 0 || mutations.length === 0) return;
 
   let nonStreaming: MutationRecord[] | null = null;
+  let nonFloatingAll: MutationRecord[] | null = null;
+  let nonStreamingAndLayout: MutationRecord[] | null = null;
   const entries = Array.from(subscribers);
 
   for (let i = 0; i < entries.length; i += 1) {
@@ -81,7 +195,33 @@ function dispatchMutations(mutations: MutationRecord[]): void {
         }
       }
       if (nonStreaming.length === 0) continue;
-      payload = nonStreaming;
+      if (entry.ignoreFloatingAndSidebar) {
+        if (nonStreamingAndLayout === null) {
+          nonStreamingAndLayout = [];
+          for (let m = 0; m < nonStreaming.length; m += 1) {
+            const rec = nonStreaming[m];
+            if (rec && !isFloatingOrSidebarMutation(rec, activeBody)) {
+              nonStreamingAndLayout.push(rec);
+            }
+          }
+        }
+        if (nonStreamingAndLayout.length === 0) continue;
+        payload = nonStreamingAndLayout;
+      } else {
+        payload = nonStreaming;
+      }
+    } else if (entry.ignoreFloatingAndSidebar) {
+      if (nonFloatingAll === null) {
+        nonFloatingAll = [];
+        for (let m = 0; m < mutations.length; m += 1) {
+          const rec = mutations[m];
+          if (rec && !isFloatingOrSidebarMutation(rec, activeBody)) {
+            nonFloatingAll.push(rec);
+          }
+        }
+      }
+      if (nonFloatingAll.length === 0) continue;
+      payload = nonFloatingAll;
     }
 
     try {
@@ -130,6 +270,7 @@ export function subscribeBodyChildList(
   const entry: SubscriberEntry = {
     listener,
     ignoreStreamingContent: options?.ignoreStreamingContent !== false,
+    ignoreFloatingAndSidebar: options?.ignoreFloatingAndSidebar === true,
   };
   subscribers.add(entry);
   ensureObserverAttached();

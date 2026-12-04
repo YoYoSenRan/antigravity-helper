@@ -15,11 +15,14 @@ import {
   isComposerCompacting,
   isComposerRunning,
   isComposerSurfaceVisible,
+  measureVisibleComposerSurface,
+  SELECTORS,
   type AgentStateManager,
   type AgentStateProvider,
 } from '../host/adapter.ts';
 import {
   createSharedSplitOverlayWatcher,
+  isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
   type SplitOverlayWatcher,
@@ -853,14 +856,15 @@ export function mountComposerRim(
   const syncStageRect = () => {
     if (isStale() || !activeRunning || !refs) return;
     const el = currentSurfaceEl;
-    if (!isComposerSurfaceVisible(el)) {
+    const measured = measureVisibleComposerSurface(el);
+    if (!measured) {
       if (stageAnchored) setStageAnchored(false);
       splitOverlayWatcher?.syncTargets(findSplitOverlayTargets(el));
       scheduleDiscover();
       return;
     }
 
-    const r = el.getBoundingClientRect();
+    const r = measured.rect;
     const viewH = window.innerHeight || 900;
     const rightEdge = typeof r.right === 'number' ? r.right : r.left + r.width;
     const valid =
@@ -881,13 +885,9 @@ export function mountComposerRim(
     const nextH = Math.round(r.height);
 
     let nextRadius = lastRadius;
-    try {
-      const parsed = parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '18');
-      if (Number.isFinite(parsed) && parsed >= 0) {
-        nextRadius = Math.min(28, Math.round(parsed));
-      }
-    } catch {
-      // Keep previous radius in mocked environments.
+    const parsed = parseFloat(measured.computedStyle?.borderTopLeftRadius || '18');
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      nextRadius = Math.min(28, Math.round(parsed));
     }
 
     const posChanged =
@@ -959,6 +959,12 @@ export function mountComposerRim(
         scheduleRectSync();
       });
       surfaceResizeObserver.observe(surfaceEl);
+      const convView =
+        typeof surfaceEl.closest === 'function'
+          ? surfaceEl.closest<HTMLElement>(SELECTORS.conversationView)
+          : null;
+      if (convView && convView !== surfaceEl) surfaceResizeObserver.observe(convView);
+      if (document.body) surfaceResizeObserver.observe(document.body);
     }
 
     intersectionObserver?.disconnect();
@@ -1006,7 +1012,10 @@ export function mountComposerRim(
   };
 
   const onWindowResize = () => scheduleRectSync();
-  const onDocTransitionEnd = () => scheduleRectSync();
+  const onDocTransitionEnd = (e: TransitionEvent) => {
+    if (!activeRunning || !isRelevantLayoutTransition(e)) return;
+    scheduleRectSync();
+  };
   const onVisibilityChange = () => {
     if (document.hidden) {
       stopLoop();
@@ -1054,13 +1063,25 @@ export function mountComposerRim(
       };
     };
 
-    unsubBodyDom = subscribeBodyChildList(() => {
-      if (!currentSurfaceEl || !isComposerSurfaceVisible(currentSurfaceEl)) {
-        scheduleDiscover();
-      } else if (latestPetSignal === null) {
-        scheduleStateSync();
-      }
-    });
+    unsubBodyDom = subscribeBodyChildList(
+      () => {
+        if (isStale() || !activeRunning) return;
+        if (
+          !currentSurfaceEl ||
+          !currentSurfaceEl.isConnected ||
+          !refs?.stageEl.isConnected ||
+          !stageAnchored
+        ) {
+          scheduleDiscover();
+        } else {
+          scheduleRectSync();
+          if (latestPetSignal === null) {
+            scheduleStateSync();
+          }
+        }
+      },
+      { ignoreFloatingAndSidebar: true }
+    );
 
     unsubRootAttrs = subscribeRootAttributes(
       () => {
@@ -1079,7 +1100,7 @@ export function mountComposerRim(
     });
 
     window.addEventListener('resize', onWindowResize);
-    document.addEventListener('transitionend', onDocTransitionEnd);
+    document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('click', onDocClick);
 

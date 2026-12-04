@@ -466,14 +466,26 @@ export function mountWallpaper(
     }
   };
 
+  const setAttrIfChanged = (el: Element | null | undefined, name: string, value: string): void => {
+    if (el && el.getAttribute(name) !== value) {
+      el.setAttribute(name, value);
+    }
+  };
+
+  const removeAttrIfPresent = (el: Element | null | undefined, name: string): void => {
+    if (el && el.hasAttribute(name)) {
+      el.removeAttribute(name);
+    }
+  };
+
   const syncTone = (): boolean => {
     const nextTone: 'light' | 'dark' = detectHostThemeMode();
     const changed = nextTone !== tone;
     tone = nextTone;
     if (config.enabled && media) {
-      document.documentElement?.setAttribute(WALLPAPER_TONE_ATTR, tone);
+      setAttrIfChanged(document.documentElement, WALLPAPER_TONE_ATTR, tone);
     } else {
-      document.documentElement?.removeAttribute(WALLPAPER_TONE_ATTR);
+      removeAttrIfPresent(document.documentElement, WALLPAPER_TONE_ATTR);
     }
     return changed;
   };
@@ -618,11 +630,11 @@ export function mountWallpaper(
     if (existing) existing.remove();
     const html = document.documentElement;
     if (html) {
-      html.removeAttribute(WALLPAPER_HTML_ATTR);
-      html.removeAttribute(WALLPAPER_SCOPE_ATTR);
-      html.removeAttribute(WALLPAPER_CARD_ATTR);
-      html.removeAttribute(WALLPAPER_HOLE_ATTR);
-      html.removeAttribute(WALLPAPER_TONE_ATTR);
+      removeAttrIfPresent(html, WALLPAPER_HTML_ATTR);
+      removeAttrIfPresent(html, WALLPAPER_SCOPE_ATTR);
+      removeAttrIfPresent(html, WALLPAPER_CARD_ATTR);
+      removeAttrIfPresent(html, WALLPAPER_HOLE_ATTR);
+      removeAttrIfPresent(html, WALLPAPER_TONE_ATTR);
     }
     clearCssVars();
   };
@@ -805,17 +817,15 @@ export function mountWallpaper(
       return;
     }
 
-    syncTone();
-    applyCssVars();
-
-    if (holeActive) {
-      html.setAttribute(WALLPAPER_HOLE_ATTR, '1');
-    } else {
-      html.removeAttribute(WALLPAPER_HOLE_ATTR);
-    }
-
     const previewUrl = getCurrentPreviewUrl();
     if (!previewUrl) {
+      syncTone();
+      applyCssVars();
+      if (holeActive) {
+        setAttrIfChanged(html, WALLPAPER_HOLE_ATTR, '1');
+      } else {
+        removeAttrIfPresent(html, WALLPAPER_HOLE_ATTR);
+      }
       if (
         fetchedHash !== media!.hash &&
         !(failedHash === media!.hash && Date.now() < failedRetryAfterMs)
@@ -827,37 +837,46 @@ export function mountWallpaper(
       return;
     }
 
+    // Resolve chat host container before writing html attributes/CSS vars to avoid read-after-write style recalc.
+    const chatHost = config.scope === 'chat' ? findChatHostElement() : null;
+
+    syncTone();
+    applyCssVars();
+
+    if (holeActive) {
+      setAttrIfChanged(html, WALLPAPER_HOLE_ATTR, '1');
+    } else {
+      removeAttrIfPresent(html, WALLPAPER_HOLE_ATTR);
+    }
+
     let targetParent: HTMLElement = document.body;
     if (config.scope === 'chat') {
-      const chatHost = findChatHostElement();
       if (chatHost) {
         effectiveScope = 'chat';
         targetParent = chatHost;
         if (currentHostEl && currentHostEl !== chatHost) {
-          currentHostEl.removeAttribute(WALLPAPER_HOST_ATTR);
+          removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
         }
         currentHostEl = chatHost;
-        if (chatHost.getAttribute(WALLPAPER_HOST_ATTR) !== '1') {
-          chatHost.setAttribute(WALLPAPER_HOST_ATTR, '1');
-        }
+        setAttrIfChanged(chatHost, WALLPAPER_HOST_ATTR, '1');
       } else {
         // Graceful fallback when host changed its content-body container structure.
         effectiveScope = 'window';
         if (currentHostEl) {
-          currentHostEl.removeAttribute(WALLPAPER_HOST_ATTR);
+          removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
           currentHostEl = null;
         }
       }
     } else {
       effectiveScope = 'window';
       if (currentHostEl) {
-        currentHostEl.removeAttribute(WALLPAPER_HOST_ATTR);
+        removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
         currentHostEl = null;
       }
     }
 
-    html.setAttribute(WALLPAPER_HTML_ATTR, 'on');
-    html.setAttribute(WALLPAPER_SCOPE_ATTR, effectiveScope);
+    setAttrIfChanged(html, WALLPAPER_HTML_ATTR, 'on');
+    setAttrIfChanged(html, WALLPAPER_SCOPE_ATTR, effectiveScope);
 
     ensureLayerMounted(targetParent);
     if (imgEl && activeImgSrc !== previewUrl) {
@@ -953,41 +972,44 @@ export function mountWallpaper(
       });
     }
 
-    // Share the single document.body childList observer (already filters streaming & plugin DOM churn).
+    // Share the single document.body childList observer (already filters streaming, floating portals & sidebar churn).
     if (!unsubRouteDom && document.body && typeof MutationObserver === 'function') {
-      unsubRouteDom = subscribeBodyChildList(() => {
-        if (isStale() || !config.enabled || !media) return;
-        if (config.scope === 'chat') {
-          if (effectiveScope === 'chat') {
-            if (rootEl?.isConnected && currentHostEl?.isConnected) return;
-            scheduleStructureSync();
+      unsubRouteDom = subscribeBodyChildList(
+        () => {
+          if (isStale() || !config.enabled || !media) return;
+          if (config.scope === 'chat') {
+            if (effectiveScope === 'chat') {
+              if (rootEl?.isConnected && currentHostEl?.isConnected) return;
+              scheduleStructureSync();
+              return;
+            }
+            if (!rootEl?.isConnected) {
+              scheduleStructureSync();
+              return;
+            }
+            const nowMs = Date.now();
+            if (nowMs - lastChatHostProbeAtMs >= 250) {
+              lastChatHostProbeAtMs = nowMs;
+              if (findChatHostElement()) {
+                scheduleStructureSync();
+              }
+            }
             return;
           }
           if (!rootEl?.isConnected) {
             scheduleStructureSync();
             return;
           }
-          const nowMs = Date.now();
-          if (nowMs - lastChatHostProbeAtMs >= 250) {
-            lastChatHostProbeAtMs = nowMs;
-            if (findChatHostElement()) {
-              scheduleStructureSync();
-            }
+          const currentPath = window.location?.pathname ?? '';
+          const hasDetachedProbe =
+            markedShellEls.some((el) => !el.isConnected) ||
+            markedSidebarEls.some((el) => !el.isConnected);
+          if (hasDetachedProbe || currentPath !== lastProbedPath) {
+            scheduleStructureSync();
           }
-          return;
-        }
-        if (!rootEl?.isConnected) {
-          scheduleStructureSync();
-          return;
-        }
-        const currentPath = window.location?.pathname ?? '';
-        const hasDetachedProbe =
-          markedShellEls.some((el) => !el.isConnected) ||
-          markedSidebarEls.some((el) => !el.isConnected);
-        if (hasDetachedProbe || currentPath !== lastProbedPath) {
-          scheduleStructureSync();
-        }
-      });
+        },
+        { ignoreFloatingAndSidebar: true }
+      );
     }
   };
 

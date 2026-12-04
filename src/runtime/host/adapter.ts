@@ -1480,15 +1480,23 @@ export function isComposerSurfaceOccluded(el: Element | null | undefined): boole
   return ariaOrInertOccluded;
 }
 
+export interface ComposerSurfaceMeasure {
+  rect: DOMRect;
+  computedStyle: CSSStyleDeclaration | null;
+}
+
 /**
- * Checks whether a composer surface element is connected, unoccluded, visually shown,
- * and has a non-empty layout box.
+ * Single-pass visibility check + geometry/style measurement for a composer surface.
+ * Prevents duplicate getBoundingClientRect / getComputedStyle reads in overlay syncStageRect paths.
  */
-export function isComposerSurfaceVisible(el: HTMLElement | null | undefined): el is HTMLElement {
-  if (!el || !el.isConnected) return false;
-  if (isComposerSurfaceOccluded(el)) return false;
-  const r = el.getBoundingClientRect();
-  if (r.width <= 0 || r.height <= 0) return false;
+export function measureVisibleComposerSurface(
+  el: HTMLElement | null | undefined
+): ComposerSurfaceMeasure | null {
+  if (!el || !el.isConnected) return null;
+  if (isComposerSurfaceOccluded(el)) return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  let computedStyle: CSSStyleDeclaration | null = null;
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     try {
       const cs = window.getComputedStyle(el);
@@ -1499,13 +1507,22 @@ export function isComposerSurfaceVisible(el: HTMLElement | null | undefined): el
           cs.visibility === 'collapse' ||
           cs.opacity === '0')
       ) {
-        return false;
+        return null;
       }
+      computedStyle = cs ?? null;
     } catch {
       // Ignore transient style errors.
     }
   }
-  return true;
+  return { rect, computedStyle };
+}
+
+/**
+ * Checks whether a composer surface element is connected, unoccluded, visually shown,
+ * and has a non-empty layout box.
+ */
+export function isComposerSurfaceVisible(el: HTMLElement | null | undefined): el is HTMLElement {
+  return measureVisibleComposerSurface(el) !== null;
 }
 
 /**

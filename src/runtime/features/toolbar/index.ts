@@ -1541,7 +1541,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   try {
     if (document.body) {
-      unsubBodyDom = subscribeBodyChildList(onBodyDomMutate);
+      unsubBodyDom = subscribeBodyChildList(onBodyDomMutate, {
+        ignoreFloatingAndSidebar: true,
+      });
     }
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);

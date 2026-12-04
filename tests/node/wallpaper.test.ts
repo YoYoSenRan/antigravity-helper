@@ -435,7 +435,16 @@ test('wallpaper.css uses scoped host token indirection without destructive shell
   );
   assert.match(css, /min-height:\s*56px;\s*padding:\s*12px 20px;/);
   assert.match(css, /\.animate-shimmer-text\s*\{\s*--agt-shimmer-base:/);
-  assert.match(css, /\+ :is\(fieldset, \[data-testid='cascade-system-message-toolbar'\]\)/);
+  assert.match(css, /\[data-testid='agent-response'\]\s+\+\s+fieldset,/);
+  assert.match(
+    css,
+    /\[data-testid='agent-response'\]\s+\+\s+\[data-testid='cascade-system-message-toolbar'\]/
+  );
+  assert.doesNotMatch(
+    css,
+    /:is\(/,
+    'wallpaper.css should expand :is() selectors so Blink buckets rules by class/attribute/tag'
+  );
   assert.match(css, /\[data-testid='turn-cards-container'\]:empty/);
   assert.match(css, /\[data-testid='turn-cards-container'\]:not\(:empty\)/);
   // Code blocks must not double-stack background on <pre> wrapping .md-code-surface and must use direct-child :has()

@@ -1517,18 +1517,69 @@ export function mountSessionStats(
     }
   };
 
-  const scanHoverPopupsInNode = (node: Node) => {
+  const scanHoverPopupsInNode = (node: Node, seenPopups?: Set<HTMLElement>) => {
     if (!(node instanceof HTMLElement)) return;
     if (node.hasAttribute(HOVER_STATS_ATTR) || node.hasAttribute(OVERVIEW_STATS_ATTR)) return;
     if (node.matches(SELECTORS.hoverCardPopup)) {
+      if (seenPopups) {
+        if (seenPopups.has(node)) return;
+        seenPopups.add(node);
+      }
       attachHoverPopup(node);
       return;
     }
     const nested = node.querySelectorAll<HTMLElement>(SELECTORS.hoverCardPopup);
     for (let i = 0; i < nested.length; i += 1) {
       const popup = nested[i];
-      if (popup) attachHoverPopup(popup);
+      if (!popup) continue;
+      if (seenPopups) {
+        if (seenPopups.has(popup)) continue;
+        seenPopups.add(popup);
+      }
+      attachHoverPopup(popup);
     }
+  };
+
+  const pendingHoverScanNodes = new Set<HTMLElement>();
+  let hoverScanRafId: number | null = null;
+
+  const cancelHoverScanRaf = () => {
+    if (hoverScanRafId !== null) {
+      window.cancelAnimationFrame(hoverScanRafId);
+      hoverScanRafId = null;
+    }
+    pendingHoverScanNodes.clear();
+  };
+
+  const flushPendingHoverScans = () => {
+    hoverScanRafId = null;
+    if (isStale() || !enableHover) {
+      pendingHoverScanNodes.clear();
+      return;
+    }
+    if (hoverPopups.size > 0) {
+      pruneDisconnectedHoverPopups();
+    }
+    if (pendingHoverScanNodes.size === 0) return;
+    const nodes = Array.from(pendingHoverScanNodes);
+    pendingHoverScanNodes.clear();
+    const seenPopups = new Set<HTMLElement>();
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node || !node.isConnected) continue;
+      scanHoverPopupsInNode(node, seenPopups);
+    }
+  };
+
+  const scheduleHoverScan = (node: HTMLElement) => {
+    if (!enableHover || isStale()) return;
+    pendingHoverScanNodes.add(node);
+    if (hoverScanRafId !== null) return;
+    if (typeof window.requestAnimationFrame !== 'function') {
+      flushPendingHoverScans();
+      return;
+    }
+    hoverScanRafId = window.requestAnimationFrame(flushPendingHoverScans);
   };
 
   const pruneDisconnectedHoverPopups = () => {
@@ -1676,7 +1727,7 @@ export function mountSessionStats(
             continue;
           }
           if (enableHover && added.tagName === 'DIV') {
-            scanHoverPopupsInNode(added);
+            scheduleHoverScan(added);
           }
           if (
             overviewEnabled &&
@@ -1704,6 +1755,7 @@ export function mountSessionStats(
     stopTickTimer();
     clearHoverWarmTimer();
     cancelSyncRaf();
+    cancelHoverScanRaf();
     if (unsubBodyDom) {
       unsubBodyDom();
       unsubBodyDom = null;
@@ -1795,6 +1847,7 @@ export function mountSessionStats(
     stopTickTimer();
     clearHoverWarmTimer();
     cancelSyncRaf();
+    cancelHoverScanRaf();
 
     if (unsubBodyDom) {
       unsubBodyDom();

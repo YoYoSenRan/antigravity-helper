@@ -14,13 +14,14 @@ import {
   findComposerEditor,
   findSplitOverlayTargets,
   isComposerRunning,
-  isComposerSurfaceVisible,
   isDynamicUpperSlotObstructing,
+  measureVisibleComposerSurface,
   readEditorPlainText,
   SELECTORS,
 } from '../../host/adapter.ts';
 import {
   createSharedSplitOverlayWatcher,
+  isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
   type SplitOverlayWatcher,
@@ -2812,14 +2813,15 @@ export function mountAmbient(
   const syncStageRect = () => {
     if (isStale() || !activeRunning || !stageEl || !cornerCanvas || !topCanvas) return;
     const el = currentSurfaceEl;
-    if (!isComposerSurfaceVisible(el)) {
+    const measured = measureVisibleComposerSurface(el);
+    if (!measured) {
       if (stageAnchored) setStageAnchored(false);
       syncSplitOverlayWatch(el);
       scheduleDiscover();
       return;
     }
 
-    const r = el.getBoundingClientRect();
+    const r = measured.rect;
     const viewH = window.innerHeight || 900;
     const rightEdge = typeof r.right === 'number' ? r.right : r.left + r.width;
     const valid =
@@ -2839,13 +2841,9 @@ export function mountAmbient(
     const nextW = Math.round(r.width);
     const nextH = Math.round(r.height);
     let nextRadius = lastRadius;
-    try {
-      const parsed = parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '18');
-      if (Number.isFinite(parsed) && parsed >= 0) {
-        nextRadius = Math.min(28, Math.round(parsed));
-      }
-    } catch {
-      // Keep previous radius.
+    const parsed = parseFloat(measured.computedStyle?.borderTopLeftRadius || '18');
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      nextRadius = Math.min(28, Math.round(parsed));
     }
 
     const posChanged =
@@ -2991,24 +2989,8 @@ export function mountAmbient(
     if (activeRunning) scheduleRectSync();
   };
 
-  const LAYOUT_TRANSITION_PROPS = new Set([
-    'width',
-    'height',
-    'transform',
-    'left',
-    'right',
-    'top',
-    'bottom',
-    'margin-left',
-    'margin-right',
-    'padding-left',
-    'padding-right',
-    'flex-basis',
-  ]);
-
   const onDocTransitionEnd = (e: TransitionEvent) => {
-    if (!activeRunning) return;
-    if (e.propertyName && !LAYOUT_TRANSITION_PROPS.has(e.propertyName)) return;
+    if (!activeRunning || !isRelevantLayoutTransition(e)) return;
     scheduleRectSync();
   };
 
@@ -3157,19 +3139,22 @@ export function mountAmbient(
 
     if (typeof MutationObserver === 'function') {
       if (document.body) {
-        unsubBodyDom = subscribeBodyChildList(() => {
-          if (isStale() || !activeRunning) return;
-          if (
-            !currentSurfaceEl ||
-            !currentSurfaceEl.isConnected ||
-            !stageEl?.isConnected ||
-            !stageAnchored
-          ) {
-            scheduleDiscover();
-          } else {
-            scheduleRectSync();
-          }
-        });
+        unsubBodyDom = subscribeBodyChildList(
+          () => {
+            if (isStale() || !activeRunning) return;
+            if (
+              !currentSurfaceEl ||
+              !currentSurfaceEl.isConnected ||
+              !stageEl?.isConnected ||
+              !stageAnchored
+            ) {
+              scheduleDiscover();
+            } else {
+              scheduleRectSync();
+            }
+          },
+          { ignoreFloatingAndSidebar: true }
+        );
       }
 
       unsubRootAttrs = subscribeRootAttributes(

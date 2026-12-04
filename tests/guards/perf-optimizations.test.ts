@@ -30,10 +30,19 @@ import { createWallpaperStore, readWallpaperMetaSync } from '../../src/node/feat
 import {
   createSharedSplitOverlayWatcher,
   getRootAttributeSubscriberCount,
+  isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
 } from '../../src/runtime/host/dom-bus.ts';
-import { findToolbarMount, readContextFromProvider } from '../../src/runtime/host/adapter.ts';
+import {
+  findToolbarMount,
+  measureVisibleComposerSurface,
+  readContextFromProvider,
+} from '../../src/runtime/host/adapter.ts';
+import { mountComposerRim } from '../../src/runtime/features/composer-rim.ts';
+import { mountHomePanel } from '../../src/runtime/features/home/index.ts';
+import { mountSessionStats } from '../../src/runtime/features/overview/stats.ts';
+import { mountWallpaper } from '../../src/runtime/features/wallpaper/index.ts';
 import { mountI18n } from '../../src/runtime/features/i18n/index.ts';
 import { mountSettingsLoader } from '../../src/runtime/features/settings/loader.ts';
 import { mountRpc } from '../../src/runtime/host/rpc.ts';
@@ -1631,5 +1640,848 @@ test('findToolbarMount single-trigger fast path avoids getBoundingClientRect for
     assert.equal(rectCalls, 0, 'single-trigger fast path must skip layout reads');
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('dom-bus ignoreFloatingAndSidebar filters sidebar/portal hover churn while preserving unknown body and #root layout changes', () => {
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+
+  let moCallback: ((mutations: MutationRecord[]) => void) | null = null;
+  class FakeObserver {
+    constructor(cb: (mutations: MutationRecord[]) => void) {
+      moCallback = cb;
+    }
+    observe() {}
+    disconnect() {
+      moCallback = null;
+    }
+  }
+
+  const body = { nodeType: 1, isConnected: true, parentElement: null };
+  const makeNode = (opts: {
+    id?: string;
+    attrs?: Record<string, string>;
+    closestMatches?: string[];
+  }) => {
+    const attrs = opts.attrs ?? {};
+    const closestMatches = opts.closestMatches ?? [];
+    const self: Record<string, unknown> = {
+      nodeType: 1,
+      id: opts.id ?? '',
+      isConnected: true,
+      parentElement: body,
+      getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+      matches: (sel: string) => closestMatches.some((token) => sel.includes(token)),
+      closest: (sel: string) =>
+        closestMatches.some((token) => sel.includes(token)) ? (self as unknown as Element) : null,
+    };
+    return self as unknown as Element;
+  };
+
+  try {
+    (globalThis as Record<string, unknown>).document = { body };
+    (globalThis as Record<string, unknown>).MutationObserver = FakeObserver;
+
+    let allCalls = 0;
+    let layoutCalls = 0;
+    const unsubAll = subscribeBodyChildList(() => {
+      allCalls += 1;
+    });
+    const unsubLayout = subscribeBodyChildList(
+      () => {
+        layoutCalls += 1;
+      },
+      { ignoreFloatingAndSidebar: true }
+    );
+
+    assert.ok(moCallback);
+    const emit = moCallback as (mutations: MutationRecord[]) => void;
+
+    // 1. Base UI hover card portal mounted directly on document.body -> skipped by layout watcher, delivered to hover-card watchers.
+    const hoverPortal = makeNode({
+      id: ':rct2:',
+      attrs: { 'data-base-ui-portal': '' },
+      closestMatches: ['[data-base-ui-portal]'],
+    });
+    emit([{ target: body, addedNodes: [hoverPortal], removedNodes: [] } as unknown as MutationRecord]);
+    assert.equal(allCalls, 1);
+    assert.equal(layoutCalls, 0);
+
+    // 2. Hover portal unmounted from document.body -> skipped by layout watcher.
+    emit([{ target: body, addedNodes: [], removedNodes: [hoverPortal] } as unknown as MutationRecord]);
+    assert.equal(allCalls, 2);
+    assert.equal(layoutCalls, 0);
+
+    // 3. Mutation inside sidebar conversation list or inside portal -> skipped by layout watcher.
+    const sidebarRow = makeNode({ closestMatches: ['conversation-list-sidebar'] });
+    const portalChild = makeNode({ closestMatches: ['[data-base-ui-portal]'] });
+    emit([
+      { target: sidebarRow, addedNodes: [], removedNodes: [] } as unknown as MutationRecord,
+      { target: portalChild, addedNodes: [], removedNodes: [] } as unknown as MutationRecord,
+    ]);
+    assert.equal(allCalls, 3);
+    assert.equal(layoutCalls, 0);
+
+    // 4. Unknown direct child on document.body (e.g. #root or future host container) -> MUST NOT be filtered.
+    const unknownHostWrapper = makeNode({ id: 'root' });
+    emit([
+      {
+        target: body,
+        addedNodes: [hoverPortal, unknownHostWrapper],
+        removedNodes: [],
+      } as unknown as MutationRecord,
+    ]);
+    assert.equal(allCalls, 4);
+    assert.equal(layoutCalls, 1);
+
+    // 5. Real layout mutation inside #root -> delivered to both.
+    const mainPane = makeNode({});
+    emit([{ target: mainPane, addedNodes: [], removedNodes: [] } as unknown as MutationRecord]);
+    assert.equal(allCalls, 5);
+    assert.equal(layoutCalls, 2);
+
+    // 6. Transition filter skips non-layout transitions, portal transitions, and sidebar-row transforms,
+    // while keeping container width/layout transitions.
+    assert.equal(
+      isRelevantLayoutTransition({ propertyName: 'background-color', target: mainPane } as unknown as TransitionEvent),
+      false
+    );
+    assert.equal(
+      isRelevantLayoutTransition({ propertyName: 'transform', target: portalChild } as unknown as TransitionEvent),
+      false
+    );
+    assert.equal(
+      isRelevantLayoutTransition({ propertyName: 'transform', target: sidebarRow } as unknown as TransitionEvent),
+      false
+    );
+    assert.equal(
+      isRelevantLayoutTransition({ propertyName: 'width', target: sidebarRow } as unknown as TransitionEvent),
+      true
+    );
+    assert.equal(
+      isRelevantLayoutTransition({ propertyName: 'transform', target: mainPane } as unknown as TransitionEvent),
+      true
+    );
+
+    unsubAll();
+    unsubLayout();
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+  }
+});
+
+test('measureVisibleComposerSurface reads rect and computedStyle at most once and respects occlusion rules', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  let rectCalls = 0;
+  let styleCalls = 0;
+
+  const makeEl = (opts: { connected?: boolean; attrs?: Record<string, string>; width?: number }) => {
+    const attrs = opts.attrs ?? {};
+    return {
+      isConnected: opts.connected ?? true,
+      parentElement: null,
+      getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+      getBoundingClientRect: () => {
+        rectCalls += 1;
+        return {
+          left: 40,
+          top: 500,
+          width: opts.width ?? 600,
+          height: 88,
+          right: 640,
+          bottom: 588,
+        };
+      },
+    } as unknown as HTMLElement;
+  };
+
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      getComputedStyle: () => {
+        styleCalls += 1;
+        return {
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          borderTopLeftRadius: '18px',
+        };
+      },
+    };
+
+    const visible = measureVisibleComposerSurface(makeEl({}));
+    assert.ok(visible);
+    assert.equal(visible.rect.width, 600);
+    assert.equal(visible.computedStyle?.borderTopLeftRadius, '18px');
+    assert.equal(rectCalls, 1);
+    assert.equal(styleCalls, 1);
+
+    // Occluded element short-circuits before layout/style reads.
+    const occluded = measureVisibleComposerSurface(
+      makeEl({ attrs: { 'data-split-overlaid': 'true' } })
+    );
+    assert.equal(occluded, null);
+    assert.equal(rectCalls, 1);
+    assert.equal(styleCalls, 1);
+
+    // Base UI modal background inertness remains exempt for live preview.
+    const modalBackdropExempt = measureVisibleComposerSurface(
+      makeEl({ attrs: { inert: '', 'data-base-ui-inert': '' } })
+    );
+    assert.ok(modalBackdropExempt);
+    assert.equal(rectCalls, 2);
+    assert.equal(styleCalls, 2);
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+  }
+});
+
+test('mountComposerRim skips synchronous layout reads on body hover-portal mutations and non-layout transitions', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+  const prevRO = (globalThis as Record<string, unknown>).ResizeObserver;
+  const prevIO = (globalThis as Record<string, unknown>).IntersectionObserver;
+  const prevEl = (globalThis as Record<string, unknown>).Element;
+  const prevHtmlEl = (globalThis as Record<string, unknown>).HTMLElement;
+
+  let moCallback: ((mutations: MutationRecord[]) => void) | null = null;
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  let rectReads = 0;
+
+  class FakeMO {
+    constructor(cb: (mutations: MutationRecord[]) => void) {
+      moCallback = cb;
+    }
+    observe() {}
+    disconnect() {
+      moCallback = null;
+    }
+  }
+
+  class FakeEl {
+    nodeType = 1;
+    tagName: string;
+    id = '';
+    className = '';
+    children: FakeEl[] = [];
+    parentElement: FakeEl | null = null;
+    attrs = new Map<string, string>();
+    classList = { contains: () => false };
+    style: Record<string, unknown> & { setProperty: (k: string, v: string) => void };
+    rect = { left: 100, top: 600, width: 560, height: 92, right: 660, bottom: 692 };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+      this.style = {
+        setProperty: (k: string, v: string) => {
+          (this.style as Record<string, unknown>)[k] = v;
+        },
+      };
+    }
+    get isConnected(): boolean {
+      let cur: FakeEl | null = this;
+      while (cur) {
+        if (cur === body || cur === docEl) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    appendChild(child: FakeEl) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes: FakeEl[]) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+      if (k === 'id') this.id = v;
+      if (k === 'class') this.className = v;
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    matches(sel: string) {
+      if (sel.includes('data-base-ui-portal') && this.attrs.has('data-base-ui-portal')) return true;
+      return false;
+    }
+    closest(sel: string): FakeEl | null {
+      let cur: FakeEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): FakeEl | null {
+      for (const ch of this.children) {
+        if (sel === '[contenteditable="true"]' && ch.getAttribute('contenteditable') === 'true') {
+          return ch;
+        }
+        const nested = ch.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    querySelectorAll(sel: string): FakeEl[] {
+      const out: FakeEl[] = [];
+      const walk = (n: FakeEl) => {
+        for (const ch of n.children) {
+          if (sel === '[contenteditable="true"]' && ch.getAttribute('contenteditable') === 'true') {
+            out.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      rectReads += 1;
+      return this.rect;
+    }
+  }
+
+  const docEl = new FakeEl('html');
+  docEl.setAttribute('data-agt-theme', 'dark');
+  const body = new FakeEl('body');
+  docEl.appendChild(body);
+  const composerSurface = new FakeEl('div');
+  composerSurface.className = 'rounded-2xl border bg-card';
+  const editor = new FakeEl('div');
+  editor.setAttribute('contenteditable', 'true');
+  editor.setAttribute('role', 'textbox');
+  editor.rect = { left: 116, top: 620, width: 480, height: 28, right: 596, bottom: 648 };
+  composerSurface.appendChild(editor);
+  body.appendChild(composerSurface);
+
+  const rafQueue: Array<() => void> = [];
+  try {
+    (globalThis as Record<string, unknown>).Element = FakeEl;
+    (globalThis as Record<string, unknown>).HTMLElement = FakeEl;
+    (globalThis as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as Record<string, unknown>).ResizeObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    (globalThis as Record<string, unknown>).IntersectionObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: docEl,
+      body,
+      hidden: false,
+      createElement: (tag: string) => new FakeEl(tag),
+      createElementNS: (_ns: string, tag: string) => new FakeEl(tag),
+      getElementById: (id: string) => body.children.find((c) => c.id === id) ?? null,
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      getComputedStyle: (el: FakeEl) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        borderTopLeftRadius: el === composerSurface ? '18px' : '0px',
+        borderWidth: el === composerSurface ? '1px' : '0px',
+        borderTopWidth: el === composerSurface ? '1px' : '0px',
+        backgroundColor: el === composerSurface ? 'rgb(28, 31, 40)' : 'rgba(0, 0, 0, 0)',
+        overflow: 'visible',
+        overflowY: 'visible',
+      }),
+    };
+
+    const handle = mountComposerRim({
+      ...DEFAULT_CONFIG,
+      ambient: { ...DEFAULT_CONFIG.ambient, enabled: true },
+    });
+
+    const readsAfterMount = rectReads;
+    assert.ok(readsAfterMount > 0);
+    assert.ok(moCallback);
+
+    // Hover portal mount/unmount on document.body must cause 0 synchronous layout reads and 0 rAF syncs.
+    const hoverPortal = new FakeEl('div');
+    hoverPortal.setAttribute('data-base-ui-portal', '');
+    (moCallback as (mutations: MutationRecord[]) => void)([
+      { target: body, addedNodes: [hoverPortal], removedNodes: [] } as unknown as MutationRecord,
+      { target: body, addedNodes: [], removedNodes: [hoverPortal] } as unknown as MutationRecord,
+    ]);
+    assert.equal(rectReads, readsAfterMount);
+    assert.equal(rafQueue.length, 0);
+
+    // Non-layout hover transitions (background-color / opacity / portal transform) must not schedule rect sync.
+    for (const fn of docListeners.get('transitionend') ?? []) {
+      fn({ propertyName: 'background-color', target: composerSurface });
+      fn({ propertyName: 'opacity', target: composerSurface });
+      fn({ propertyName: 'transform', target: hoverPortal });
+    }
+    assert.equal(rafQueue.length, 0);
+    assert.equal(rectReads, readsAfterMount);
+
+    handle.dispose();
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+    if (prevRO === undefined) delete (globalThis as Record<string, unknown>).ResizeObserver;
+    else (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
+    if (prevIO === undefined) delete (globalThis as Record<string, unknown>).IntersectionObserver;
+    else (globalThis as Record<string, unknown>).IntersectionObserver = prevIO;
+    if (prevEl === undefined) delete (globalThis as Record<string, unknown>).Element;
+    else (globalThis as Record<string, unknown>).Element = prevEl;
+    if (prevHtmlEl === undefined) delete (globalThis as Record<string, unknown>).HTMLElement;
+    else (globalThis as Record<string, unknown>).HTMLElement = prevHtmlEl;
+  }
+});
+
+test('mountHome uses zero body-subtree attribute observers off-Home and scopes visibility attributes to .agy-home ancestors', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+
+  const observedCalls: Array<{ target: unknown; options: MutationObserverInit }> = [];
+  class TrackingMO {
+    constructor(_cb: MutationCallback) {}
+    observe(target: Node, options?: MutationObserverInit) {
+      observedCalls.push({ target, options: options ?? {} });
+    }
+    disconnect() {}
+  }
+
+  const body = { nodeType: 1, isConnected: true, parentElement: null };
+  const docEl = { nodeType: 1, isConnected: true, parentElement: null };
+
+  try {
+    (globalThis as Record<string, unknown>).MutationObserver = TrackingMO;
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: docEl,
+      body,
+      hidden: false,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+
+    const dispose = mountHomePanel(DEFAULT_CONFIG);
+    // Only the shared dom-bus childList observer may observe document.body with subtree:true — never attributes.
+    const bodyAttrSubtreeObs = observedCalls.filter(
+      (c) => c.target === body && Boolean(c.options.attributes)
+    );
+    assert.equal(
+      bodyAttrSubtreeObs.length,
+      0,
+      'mountHome must not attach an attributes MutationObserver on document.body'
+    );
+    dispose();
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+  }
+});
+
+test('mountWallpaper avoids redundant html attribute writes on repeated unchanged updates', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+  const prevBlobCache = (globalThis as Record<string, unknown>).__AGT_WALLPAPER_BLOB_CACHE__;
+
+  const attrWrites = new Map<string, number>();
+  const htmlAttrs = new Map<string, string>();
+  const html = {
+    nodeType: 1,
+    classList: { contains: () => false },
+    style: {
+      setProperty: () => {},
+      removeProperty: () => {},
+    },
+    getAttribute: (k: string) => htmlAttrs.get(k) ?? null,
+    hasAttribute: (k: string) => htmlAttrs.has(k),
+    setAttribute: (k: string, v: string) => {
+      attrWrites.set(k, (attrWrites.get(k) ?? 0) + 1);
+      htmlAttrs.set(k, v);
+    },
+    removeAttribute: (k: string) => {
+      htmlAttrs.delete(k);
+    },
+  };
+  const bodyChildren: Array<Record<string, unknown>> = [];
+  const body = {
+    nodeType: 1,
+    attributes: [],
+    classList: { contains: () => false },
+    getAttribute: () => null,
+    isConnected: true,
+    appendChild: (el: Record<string, unknown>) => {
+      el.parentElement = body;
+      el.isConnected = true;
+      bodyChildren.push(el);
+      return el;
+    },
+    insertBefore: (el: Record<string, unknown>) => {
+      el.parentElement = body;
+      el.isConnected = true;
+      bodyChildren.unshift(el);
+      return el;
+    },
+  };
+  const makeFakeEl = (tag: string) => {
+    const el: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      style: {} as Record<string, string>,
+      parentElement: null,
+      isConnected: false,
+      attrs: new Map<string, string>(),
+      setAttribute(k: string, v: string) {
+        (this.attrs as Map<string, string>).set(k, v);
+        if (k === 'id') this.id = v;
+      },
+      getAttribute(k: string) {
+        return (this.attrs as Map<string, string>).get(k) ?? null;
+      },
+      hasAttribute(k: string) {
+        return (this.attrs as Map<string, string>).has(k);
+      },
+      removeAttribute(k: string) {
+        (this.attrs as Map<string, string>).delete(k);
+      },
+      appendChild(child: Record<string, unknown>) {
+        child.parentElement = this;
+        return child;
+      },
+      addEventListener() {},
+      remove() {
+        this.parentElement = null;
+        this.isConnected = false;
+      },
+    };
+    return el;
+  };
+
+  try {
+    (globalThis as Record<string, unknown>).MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    (globalThis as Record<string, unknown>).__AGT_WALLPAPER_BLOB_CACHE__ = {
+      hash: 'abc123',
+      blobUrl: 'blob:test-wallpaper',
+      mimeType: 'image/png',
+    };
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: html,
+      body,
+      hidden: false,
+      createElement: (tag: string) => makeFakeEl(tag),
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      location: { pathname: '/c/test' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ backgroundColor: 'rgb(20, 22, 25)', backgroundImage: 'none' }),
+    };
+
+    const wpCfg = {
+      ...DEFAULT_CONFIG,
+      wallpaper: { ...DEFAULT_CONFIG.wallpaper, enabled: true, scope: 'window' as const },
+    };
+    const meta = {
+      hash: 'abc123',
+      filename: 'bg.png',
+      ext: '.png' as const,
+      mimeType: 'image/png',
+      bytes: 1024,
+      width: 1920,
+      height: 1080,
+      updatedAt: 1_764_892_800_000,
+    };
+
+    const handle = mountWallpaper(wpCfg, { initialMedia: meta });
+    const initialWrites = Object.fromEntries(attrWrites.entries());
+    assert.equal(initialWrites['data-agt-wallpaper'], 1);
+    assert.equal(initialWrites['data-agt-wallpaper-scope'], 1);
+    assert.equal(initialWrites['data-agt-wp-tone'], 1);
+
+    // Repeating identical snapshot update must produce zero redundant html setAttribute calls.
+    handle.applySnapshot({ config: wpCfg.wallpaper, media: meta });
+    assert.equal(attrWrites.get('data-agt-wallpaper'), 1);
+    assert.equal(attrWrites.get('data-agt-wallpaper-scope'), 1);
+    assert.equal(attrWrites.get('data-agt-wp-tone'), 1);
+
+    handle.dispose();
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+    if (prevBlobCache === undefined) delete (globalThis as Record<string, unknown>).__AGT_WALLPAPER_BLOB_CACHE__;
+    else (globalThis as Record<string, unknown>).__AGT_WALLPAPER_BLOB_CACHE__ = prevBlobCache;
+  }
+});
+
+test('mountSessionStats defers hover-card injection to rAF and skips popups unmounted during fast pointer sweeps', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+  const prevRO = (globalThis as Record<string, unknown>).ResizeObserver;
+  const prevHTMLElement = (globalThis as Record<string, unknown>).HTMLElement;
+  const prevElement = (globalThis as Record<string, unknown>).Element;
+
+  let moCallback: ((mutations: MutationRecord[]) => void) | null = null;
+  const rafQueue: Array<() => void> = [];
+  let roCreated = 0;
+
+  class FakeEl {
+    nodeType = 1;
+    tagName: string;
+    id = '';
+    className = '';
+    innerHTML = '';
+    children: FakeEl[] = [];
+    parentElement: FakeEl | null = null;
+    attrs = new Map<string, string>();
+    style: Record<string, string> = {};
+    isConnected = true;
+    __reactFiber$mock?: Record<string, unknown>;
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    appendChild(child: FakeEl) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (this.parentElement) {
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      }
+      this.isConnected = false;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+      if (k === 'id') this.id = v;
+      if (k === 'class') this.className = v;
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    matches(sel: string) {
+      return sel.includes('data-hover-card-popup') && this.attrs.has('data-hover-card-popup');
+    }
+    closest() {
+      return null;
+    }
+    querySelector(sel: string): FakeEl | null {
+      if (sel.includes('data-agt-hover-stats')) {
+        return this.children.find((c) => c.attrs.has('data-agt-hover-stats')) ?? null;
+      }
+      return null;
+    }
+    querySelectorAll(sel: string): FakeEl[] {
+      if (sel.includes('data-hover-card-popup')) {
+        const out: FakeEl[] = [];
+        const walk = (el: FakeEl) => {
+          for (const c of el.children) {
+            if (c.attrs.has('data-hover-card-popup')) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      return [];
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    getBoundingClientRect() {
+      return { left: 260, top: 100, width: 280, height: 180, right: 540, bottom: 280 };
+    }
+  }
+
+  class FakeMO {
+    constructor(cb: (mutations: MutationRecord[]) => void) {
+      moCallback = cb;
+    }
+    observe() {}
+    disconnect() {
+      moCallback = null;
+    }
+  }
+
+  const body = new FakeEl('body');
+  const makeHoverPopup = (cid: string) => {
+    const positioner = new FakeEl('div');
+    positioner.style.position = 'fixed';
+    const popup = new FakeEl('div');
+    popup.setAttribute('data-hover-card-popup', '');
+    popup.__reactFiber$mock = {
+      memoizedProps: { cascadeId: cid, surface: 'sidebar' },
+      return: null,
+    };
+    positioner.appendChild(popup);
+    return { positioner, popup };
+  };
+
+  try {
+    (globalThis as Record<string, unknown>).Element = FakeEl;
+    (globalThis as Record<string, unknown>).HTMLElement = FakeEl;
+    (globalThis as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as Record<string, unknown>).ResizeObserver = class {
+      constructor() {
+        roCreated += 1;
+      }
+      observe() {}
+      disconnect() {}
+    };
+    (globalThis as Record<string, unknown>).document = {
+      body,
+      hidden: false,
+      createElement: (tag: string) => new FakeEl(tag),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).window = {
+      innerHeight: 900,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      getComputedStyle: () => ({ position: 'static' }),
+    };
+
+    const handle = mountSessionStats({
+      ...DEFAULT_CONFIG,
+      sidebar: { ...DEFAULT_CONFIG.sidebar, overviewStats: false, hoverStats: true },
+    });
+
+    assert.ok(moCallback);
+    const emit = moCallback as (mutations: MutationRecord[]) => void;
+
+    // Row 1 popup mounts, then unmounts before rAF (fast pointer sweep across sidebar rows).
+    const first = makeHoverPopup('11111111-2222-4333-8444-555555555555');
+    body.appendChild(first.positioner);
+    emit([{ target: body, addedNodes: [first.positioner], removedNodes: [] } as unknown as MutationRecord]);
+
+    // Must NOT mutate popup synchronously inside MutationObserver (prevents interleaving with Floating UI).
+    assert.equal(first.popup.children.length, 0);
+    assert.equal(roCreated, 0);
+    assert.equal(rafQueue.length, 1);
+
+    // Unmount first popup before rAF runs, mount second popup which stays open.
+    first.positioner.remove();
+    first.popup.isConnected = false;
+    const second = makeHoverPopup('22222222-3333-4444-8555-666666666666');
+    body.appendChild(second.positioner);
+    emit([
+      { target: body, addedNodes: [], removedNodes: [first.positioner] } as unknown as MutationRecord,
+      { target: body, addedNodes: [second.positioner], removedNodes: [] } as unknown as MutationRecord,
+    ]);
+
+    // Coalesced into the single pending rAF.
+    assert.equal(rafQueue.length, 1);
+    assert.equal(second.popup.children.length, 0);
+
+    // Flush rAF: first (disconnected) is skipped with 0 DOM writes; second (connected) gets attached once.
+    const flush = rafQueue.shift()!;
+    flush();
+    assert.equal(first.popup.children.length, 0);
+    assert.equal(second.popup.children.length, 1);
+    assert.equal(second.popup.children[0]?.getAttribute('data-agt-hover-stats'), 'true');
+    assert.equal(roCreated, 1);
+
+    handle.dispose();
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+    if (prevRO === undefined) delete (globalThis as Record<string, unknown>).ResizeObserver;
+    else (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
+    if (prevHTMLElement === undefined) delete (globalThis as Record<string, unknown>).HTMLElement;
+    else (globalThis as Record<string, unknown>).HTMLElement = prevHTMLElement;
+    if (prevElement === undefined) delete (globalThis as Record<string, unknown>).Element;
+    else (globalThis as Record<string, unknown>).Element = prevElement;
   }
 });

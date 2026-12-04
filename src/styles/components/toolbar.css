@@ -6,7 +6,7 @@
   align-items: center;
   height: 28px;
   gap: 5px;
-  padding: 0 8px 0 6px;
+  padding: 0 10px 0 8px;
   margin: 0;
   border: 0;
   border-radius: 9999px;
@@ -39,14 +39,14 @@
 }
 
 .agt-toolbar-update-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 7px;
-  height: 7px;
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
   border-radius: 9999px;
   background: var(--primary, var(--agt-accent));
-  box-shadow: 0 0 0 1.5px var(--card, var(--agt-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary, var(--agt-accent)) 22%, transparent);
   pointer-events: none;
 }
 

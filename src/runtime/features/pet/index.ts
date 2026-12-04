@@ -41,8 +41,8 @@ import {
   getActiveConversationId,
   isComposerCompacting,
   isComposerRunning,
-  isComposerSurfaceVisible,
   isDynamicUpperSlotObstructing,
+  measureVisibleComposerSurface,
   readContextFromProvider,
   readEditorPlainText,
   SELECTORS,
@@ -52,6 +52,7 @@ import {
 } from '../../host/adapter.ts';
 import {
   createSharedSplitOverlayWatcher,
+  isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
   type SplitOverlayWatcher,
@@ -1136,24 +1137,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     scheduleRectSync();
   };
 
-  const LAYOUT_TRANSITION_PROPS = new Set([
-    'width',
-    'height',
-    'transform',
-    'left',
-    'right',
-    'top',
-    'bottom',
-    'margin-left',
-    'margin-right',
-    'padding-left',
-    'padding-right',
-    'flex-basis',
-  ]);
-
   const onDocTransitionEnd = (e: TransitionEvent) => {
-    if (!activeRunning) return;
-    if (e.propertyName && !LAYOUT_TRANSITION_PROPS.has(e.propertyName)) return;
+    if (!activeRunning || !isRelevantLayoutTransition(e)) return;
     scheduleRectSync();
   };
 
@@ -1524,14 +1509,15 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   const syncStageRect = () => {
     if (isStale() || !activeRunning || !stageRefs || !renderer) return;
     const el = currentSurfaceEl;
-    if (!isComposerSurfaceVisible(el)) {
+    const measured = measureVisibleComposerSurface(el);
+    if (!measured) {
       if (stageAnchored) setStageAnchored(false);
       syncSplitOverlayWatch(el);
       scheduleDiscover();
       return;
     }
 
-    const r = el.getBoundingClientRect();
+    const r = measured.rect;
     const viewH = window.innerHeight || 900;
     const rightEdge = typeof r.right === 'number' ? r.right : r.left + r.width;
     const valid =
@@ -2084,19 +2070,22 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
     if (typeof MutationObserver === 'function') {
       if (document.body) {
-        unsubBodyDom = subscribeBodyChildList(() => {
-          if (isStale() || !activeRunning) return;
-          if (
-            !currentSurfaceEl ||
-            !currentSurfaceEl.isConnected ||
-            !stageRefs?.stageEl.isConnected ||
-            !stageAnchored
-          ) {
-            scheduleDiscover();
-          } else {
-            scheduleRectSync();
-          }
-        });
+        unsubBodyDom = subscribeBodyChildList(
+          () => {
+            if (isStale() || !activeRunning) return;
+            if (
+              !currentSurfaceEl ||
+              !currentSurfaceEl.isConnected ||
+              !stageRefs?.stageEl.isConnected ||
+              !stageAnchored
+            ) {
+              scheduleDiscover();
+            } else {
+              scheduleRectSync();
+            }
+          },
+          { ignoreFloatingAndSidebar: true }
+        );
       }
 
       unsubRootAttrs = subscribeRootAttributes(
