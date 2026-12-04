@@ -10,6 +10,7 @@ import {
   aggregateTokenGroups,
   classifyContextLevel,
   computeModelUsageContextTokens,
+  detectCompactedSinceLastCall,
   formatCacheHitPct,
   formatContextPct,
   formatDurationSec,
@@ -698,4 +699,153 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
   );
   assert.match(cardEn, /Cache hit 98\.01% · Hit 31\.9M \/ Input 32\.6M · New 647K · 134 reqs/);
   assert.match(cardEn, /Latest 137\.5 tok\/s · Session avg 138\.0 tok\/s · TTFT 8\.6s · 92 outputs/);
+});
+
+test('aggregateTokenGroups maps WORKFLOWS (8) and FLOWS (10) into skills bucket', () => {
+  const zh = aggregateTokenGroups(
+    [
+      { name: 'Workflows', type: 8, numTokens: 1200 },
+      { name: 'Flows', type: 10, numTokens: 800 },
+    ],
+    'zh'
+  );
+  assert.equal(zh.length, 1);
+  assert.equal(zh[0].key, 'skills');
+  assert.equal(zh[0].tokens, 2000);
+  assert.deepEqual(
+    zh[0].items.map((it) => [it.label, it.tokens]),
+    [
+      ['工作流', 1200],
+      ['自动化流', 800],
+    ]
+  );
+
+  const en = aggregateTokenGroups(
+    [
+      { name: '', type: 8, numTokens: 500 },
+      { name: '', type: 10, numTokens: 300 },
+    ],
+    'en'
+  );
+  assert.deepEqual(
+    en[0].items.map((it) => it.label),
+    ['Workflows', 'Flows']
+  );
+});
+
+test('detectCompactedSinceLastCall mirrors host checkpoint scan and skips stale calibration', () => {
+  assert.equal(
+    detectCompactedSinceLastCall(
+      [
+        {
+          type: 23,
+          status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 10 } },
+          step: { case: 'checkpoint', value: { intentOnly: false } },
+        },
+      ],
+      12
+    ),
+    false
+  );
+
+  assert.equal(
+    detectCompactedSinceLastCall(
+      [
+        {
+          type: 23,
+          status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 15 } },
+          step: { case: 'checkpoint', value: { intentOnly: true } },
+        },
+      ],
+      12
+    ),
+    false
+  );
+
+  assert.equal(
+    detectCompactedSinceLastCall(
+      [
+        {
+          type: 23,
+          status: 2,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 15 } },
+          step: { case: 'checkpoint', value: { intentOnly: false } },
+        },
+      ],
+      12
+    ),
+    false
+  );
+
+  assert.equal(
+    detectCompactedSinceLastCall(
+      [
+        {
+          type: 23,
+          status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 12 } },
+          step: { case: 'checkpoint', value: { intentOnly: false } },
+        },
+      ],
+      12
+    ),
+    true
+  );
+
+  const pendingSnap = parseContextSnapshot(
+    {
+      estimatedTokensUsed: 42_000,
+      maxContextTokens: 512_000,
+      estimatedAfterCompaction: false,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 42_000 }],
+    },
+    {
+      inputTokens: '5000',
+      cacheReadTokens: '420000',
+      responseOutputTokens: '1200',
+    },
+    null,
+    1,
+    'zh',
+    true
+  );
+  assert.ok(pendingSnap);
+  assert.equal(pendingSnap.usedTokens, 42_000);
+  assert.equal(pendingSnap.compactedSinceLastCall, true);
+  assert.equal(pendingSnap.latestInputCache, null);
+
+  const cardZh = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    pendingSnap,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(cardZh, /agt-ctx-pending-note">自上次回复后已压缩，下一次回复后更新计数。/);
+
+  const cardEn = renderCardHtml(
+    null,
+    -1,
+    'Gemini 4 Neon',
+    pendingSnap,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    0,
+    1_700_000_000_000,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(
+    cardEn,
+    /agt-ctx-pending-note">Compacted since the last response; counts update after the next one\./
+  );
 });

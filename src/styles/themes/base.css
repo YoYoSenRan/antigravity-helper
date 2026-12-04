@@ -46,7 +46,21 @@ html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask {
   will-change: auto;
 }
 
-html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  animation: none;
+  transform: none;
+  will-change: auto;
+}
+
+html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content,
+html[data-agt-theme]
+  .animate-shimmer-text
+  > .shimmer-text-mask
+  > .shimmer-text-track
+  > .shimmer-text-content {
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
@@ -78,9 +92,16 @@ html[data-agt-theme] .animate-shimmer-text .text-foreground {
 
 @media (prefers-reduced-motion: reduce) {
   html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask,
-  html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+  html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track,
+  html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content,
+  html[data-agt-theme]
+    .animate-shimmer-text
+    > .shimmer-text-mask
+    > .shimmer-text-track
+    > .shimmer-text-content {
     display: contents;
     animation: none;
+    transform: none;
     background-image: none;
     background-clip: border-box;
     -webkit-background-clip: border-box;
@@ -89,9 +110,17 @@ html[data-agt-theme] .animate-shimmer-text .text-foreground {
 }
 
 html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask,
-html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
+html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track,
+html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content,
+html[data-agt-theme]
+  .no-animations
+  .animate-shimmer-text
+  > .shimmer-text-mask
+  > .shimmer-text-track
+  > .shimmer-text-content {
   display: contents;
   animation: none;
+  transform: none;
   background-image: none;
   background-clip: border-box;
   -webkit-background-clip: border-box;

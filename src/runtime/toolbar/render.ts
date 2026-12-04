@@ -142,6 +142,7 @@ export interface ToolbarStrings {
   ctxTitle: string;
   ctxCompactedChip: (n: number) => string;
   ctxCompactedTitle: (n: number) => string;
+  ctxCompactedPendingNote: string;
   ctxSuggestCompact: string;
   ctxWarnHigh: string;
   ctxCatSegTitle: (label: string, tok: string, pct: string, detail: string) => string;
@@ -249,6 +250,7 @@ const EN_STRINGS: ToolbarStrings = {
   ctxTitle: 'Session Context',
   ctxCompactedChip: (n) => `Compacted ×${n}`,
   ctxCompactedTitle: (n) => `Compacted ${n} time(s) in this session`,
+  ctxCompactedPendingNote: 'Compacted since the last response; counts update after the next one.',
   ctxSuggestCompact: 'Try /compact',
   ctxWarnHigh: 'High',
   ctxCatSegTitle: (label, tok, pct, detail) =>
@@ -357,6 +359,7 @@ const ZH_STRINGS: ToolbarStrings = {
   ctxTitle: '当前会话上下文',
   ctxCompactedChip: (n) => `已压缩 ${n} 次`,
   ctxCompactedTitle: (n) => `本会话已累计压缩 ${n} 次`,
+  ctxCompactedPendingNote: '自上次回复后已压缩，下一次回复后更新计数。',
   ctxSuggestCompact: '建议 /compact',
   ctxWarnHigh: '较高',
   ctxCatSegTitle: (label, tok, pct, detail) =>
@@ -1189,6 +1192,10 @@ function renderContextSection(
       ? `<div class="agt-ctx-right">${actionsWrapHtml}${rightSepHtml}${syncHtml}</div>`
       : '';
 
+  const pendingCompactionNoteHtml = context.compactedSinceLastCall
+    ? `<div class="agt-ctx-pending-note">${escHtml(s.ctxCompactedPendingNote)}</div>`
+    : '';
+
   return (
     `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
     `<div class="agt-ctx-head">` +
@@ -1204,6 +1211,7 @@ function renderContextSection(
     `<div class="agt-ctx-stack" style="width:${exactWidth.toFixed(1)}%">${stackSegs}</div>` +
     `</div>` +
     legendHtml +
+    pendingCompactionNoteHtml +
     `</div>`
   );
 }

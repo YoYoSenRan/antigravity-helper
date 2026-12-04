@@ -42,6 +42,16 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
     BASE_ZH_CN_DICT['Ask anything, @ to mention, / for actions'],
     '向 Agent 提问，@ 引用上下文，/ 执行操作'
   );
+  assert.equal(BASE_ZH_CN_DICT['Seasonal touches'], '节日点缀');
+  assert.equal(BASE_ZH_CN_DICT['Hide Seasonal Touches'], '隐藏节日点缀');
+  assert.equal(BASE_ZH_CN_DICT['Hide snow'], '隐藏雪花');
+  assert.equal(BASE_ZH_CN_DICT['Context Window'], '上下文窗口');
+  assert.equal(BASE_ZH_CN_DICT['% used'], '% 已用');
+  assert.equal(BASE_ZH_CN_DICT['Banked Resets'], '储备重置');
+  assert.equal(BASE_ZH_CN_DICT['Approved Sites'], '已批准站点');
+  assert.equal(BASE_ZH_CN_DICT['Computer use: app permissions'], '电脑操控：应用权限');
+  assert.equal(BASE_ZH_CN_DICT['Hide name and email'], '隐藏姓名和邮箱');
+  assert.equal(BASE_ZH_CN_DICT['Delivered to agent'], '已送达 Agent');
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Worktree'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Hooks'), false);
@@ -122,6 +132,40 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('Edited 1 artifact'), '已编辑 1 个产物');
   assert.equal(tr.translate('Auto (default)'), '自动（默认）');
   assert.equal(tr.translate('Voice (experimental)'), 'Voice（实验性）');
+  assert.equal(tr.translate('Gemini (latest)'), 'Gemini（最新）');
+  assert.equal(tr.translate('Preview (unavailable)'), 'Preview（不可用）');
+  assert.equal(tr.translate('Use banked reset (2 left)'), '使用储备重置（剩余 2 次）');
+  assert.equal(tr.translate('· Expires Dec 31 (27d left)'), '· Dec 31 过期（剩余 27 天）');
+  assert.equal(tr.translate('3 left'), '剩余 3');
+  assert.equal(tr.translate('2 available'), '可用 2');
+  assert.equal(tr.translate('2 tasks running'), '2 个任务运行中');
+  assert.equal(tr.translate('Show 5 more (12 remaining)'), '显示更多 5 项（剩余 12 项）');
+  assert.equal(tr.translate('Send all (4)'), '全部发送 (4)');
+  assert.equal(tr.translate('Show in Sidebar (2/5)'), '在侧边栏显示 (2/5)');
+  assert.equal(tr.translate('Step 2 of 5'), '第 2/5 步');
+  assert.equal(tr.translate('Question 1 of 3'), '第 1/3 题');
+  assert.equal(tr.translate('Turn 3 of 8'), '第 3/8 轮');
+  assert.equal(tr.translate('Fold lines 10-25'), '折叠第 10-25 行');
+  assert.equal(tr.translate('Marked 3 conversations as read'), '已将 3 个对话标记为已读');
+  assert.equal(tr.translate('Trust folders in demo?'), '信任 demo 中的文件夹？');
+  assert.equal(tr.translate('Changes take effect after restarting Antigravity.'), '重启 Antigravity 后更改生效。');
+  assert.equal(tr.translate('Saved Gemini API key ending in 1234'), '已保存尾号为 1234 的 Gemini API 密钥');
+  assert.equal(tr.translate('No sites match “example”.'), '没有匹配“example”的站点');
+  assert.equal(tr.translate('No plugins found for "foo".'), '未找到匹配“foo”的插件。');
+  assert.equal(
+    tr.translate('Low contrast ratio (2.1:1). Text may be hard to read.'),
+    '对比度偏低（2.1:1），文字可能不易辨认。'
+  );
+  assert.equal(tr.translate('Using browser · example.com'), '正在使用浏览器 · example.com');
+  assert.equal(tr.translate('Waiting for command completion (up to 30 seconds)'), '正在等待命令完成（最多 30 秒）');
+  assert.equal(tr.translate('Always allow Slack (still asks before deleting or sending)'), '始终允许 Slack（删除或发送前仍会询问）');
+  assert.equal(tr.translate('Never allow Terminal'), '从不允许 Terminal');
+  assert.equal(tr.translate('Context window 23% full'), '上下文窗口已用 23%');
+  assert.equal(
+    tr.translate('Context window about 50% full, compacted since the last response'),
+    '上下文窗口约已用 50%，自上次回复后已压缩'
+  );
+  assert.equal(tr.translate('50% of the context window used'), '上下文窗口已用 50%');
 });
 
 test('loadI18nOverrides reads valid files and degrades safely on missing or broken JSON', () => {
@@ -273,6 +317,13 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const searchInput = mkEl('INPUT', {
     attrs: { placeholder: 'Search settings', 'aria-label': 'Message input' },
   });
+  const ctxUsagePanel = mkEl('DIV', {
+    matchTokens: ['[data-testid="context-usage-panel"]'],
+  });
+  const ctxUsageSpan = mkEl('SPAN', { parent: ctxUsagePanel });
+  const ctxUsageOfText = mkText(' of', ctxUsageSpan);
+  const outsideOfSpan = mkEl('SPAN');
+  const outsideOfText = mkText(' of', outsideOfSpan);
 
   const allEls = [
     normalBtn,
@@ -291,6 +342,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     normalAriaBtn,
     protectedCancelBtn,
     searchInput,
+    ctxUsagePanel,
+    ctxUsageSpan,
+    outsideOfSpan,
   ];
   const allTexts = [
     normalText,
@@ -303,6 +357,8 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     projectNameText,
     modelNewBadgeText,
     sidecarNewBtnText,
+    ctxUsageOfText,
+    outsideOfText,
   ];
   const walkSequence: Array<MockEl | MockText> = [
     normalBtn,
@@ -328,6 +384,10 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     normalAriaBtn,
     protectedCancelBtn,
     searchInput,
+    ctxUsageSpan,
+    ctxUsageOfText,
+    outsideOfSpan,
+    outsideOfText,
   ];
 
   const bodyEl = mkEl('BODY');
@@ -423,6 +483,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     // Bare "New" badge stays "New" in model/menu badges, while standalone action button translates to "新建"
     assert.equal(modelNewBadgeText.nodeValue, 'New');
     assert.equal(sidecarNewBtnText.nodeValue, '新建');
+    // Bare " of" converts to " /" strictly inside context-usage-panel
+    assert.equal(ctxUsageOfText.nodeValue, ' /');
+    assert.equal(outsideOfText.nodeValue, ' of');
 
     // Attributes & protected aria-label
     assert.equal(normalAriaBtn.getAttribute('aria-label'), '更多选项');
@@ -437,6 +500,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(disconnected, true);
     assert.equal(normalText.nodeValue, 'Settings');
     assert.equal(planText.nodeValue, 'Plan');
+    assert.equal(ctxUsageOfText.nodeValue, ' of');
     assert.equal(normalAriaBtn.getAttribute('aria-label'), 'More options');
     assert.equal(normalAriaBtn.getAttribute('title'), 'Settings');
     assert.equal(protectedCancelBtn.getAttribute('title'), 'Cancel');

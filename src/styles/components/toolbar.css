@@ -157,21 +157,21 @@
   opacity: 0.45;
 }
 
-@container input-footer (max-width: 700px) {
+@container input-footer (max-width: 760px) {
   .agt-toolbar-btn .agt-toolbar-perf-divider,
   .agt-toolbar-btn .agt-toolbar-perf {
     display: none;
   }
 }
 
-@container input-footer (max-width: 535px) {
+@container input-footer (max-width: 595px) {
   .agt-toolbar-btn .agt-toolbar-sep,
   .agt-toolbar-btn .agt-toolbar-item:nth-of-type(n + 2) {
     display: none;
   }
 }
 
-@container input-footer (max-width: 380px) {
+@container input-footer (max-width: 440px) {
   .agt-toolbar-btn .agt-toolbar-divider,
   .agt-toolbar-btn .agt-toolbar-quota {
     display: none;
@@ -579,6 +579,13 @@ html[data-agt-theme='light'] .agt-ctx-leg-dot[data-cat='skills'] {
   font-weight: 400;
   color: var(--muted-foreground, var(--agt-muted));
   opacity: 0.78;
+}
+
+.agt-ctx-pending-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground, var(--agt-muted));
 }
 
 .agt-ctx-legend-tail {

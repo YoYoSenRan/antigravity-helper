@@ -1,4 +1,5 @@
 import {
+  detectCompactedSinceLastCall,
   parseContextSnapshot,
   parseSessionPerfSnapshot,
   type ContextSnapshot,
@@ -957,7 +958,19 @@ export function readContextFromProvider(
     const compactionCount = Array.isArray(state.compactedAtStepIndices)
       ? state.compactedAtStepIndices.length
       : 0;
-    return parseContextSnapshot(state.contextWindowUsage, latestUsage, perf, compactionCount, locale);
+    const rawCwu =
+      state.contextWindowUsage && typeof state.contextWindowUsage === 'object'
+        ? (state.contextWindowUsage as Record<string, unknown>)
+        : null;
+    const compactedSinceLastCall = detectCompactedSinceLastCall(steps, rawCwu?.lastStepIndex);
+    return parseContextSnapshot(
+      state.contextWindowUsage,
+      latestUsage,
+      perf,
+      compactionCount,
+      locale,
+      compactedSinceLastCall
+    );
   } catch {
     return null;
   }

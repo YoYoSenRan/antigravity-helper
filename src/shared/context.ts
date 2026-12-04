@@ -64,6 +64,7 @@ export interface ContextSnapshot {
   level: ContextLevel;
   compacted: boolean;
   compactionCount?: number;
+  compactedSinceLastCall?: boolean;
   categories: ContextCategoryBucket[];
   latestInputCache?: LatestInputCacheBreakdown | null;
   perf?: SessionPerfSnapshot | null;
@@ -454,6 +455,12 @@ function mapRawTokenGroup(
   if (lower.includes('subagent') || typeNum === 6) {
     return { cat: 'skills', label: isZh ? '子代理' : 'Subagents' };
   }
+  if (lower.includes('workflow') || typeNum === 8) {
+    return { cat: 'skills', label: isZh ? '工作流' : 'Workflows' };
+  }
+  if (lower.includes('flow') || typeNum === 10) {
+    return { cat: 'skills', label: isZh ? '自动化流' : 'Flows' };
+  }
   if (lower.includes('plugin') || typeNum === 9) {
     return { cat: 'skills', label: isZh ? '插件描述' : 'Plugins' };
   }
@@ -557,6 +564,68 @@ export function parseLatestInputCache(rawUsage: unknown): LatestInputCacheBreakd
   };
 }
 
+const CHECKPOINT_STEP_TYPE_NUM = 23;
+const DONE_STEP_STATUS_NUM = 3;
+const DONE_STEP_STATUS_RE = /^(?:CORTEX_STEP_STATUS_)?DONE$/i;
+
+function extractSourceStepIndex(metadata: Record<string, unknown>): number | null {
+  const srcInfo = isRecord(metadata.sourceTrajectoryStepInfo)
+    ? metadata.sourceTrajectoryStepInfo
+    : null;
+  if (srcInfo) {
+    const idx = parseNonNegInt(srcInfo.stepIndex);
+    if (idx !== null) return idx;
+  }
+  return parseNonNegInt(metadata.stepIndex);
+}
+
+/**
+ * Mirrors host `Eyd`: detects whether a completed non-intentOnly CHECKPOINT step occurred at or
+ * after `contextWindowUsage.lastStepIndex`, meaning usage numbers have not refreshed yet.
+ */
+export function detectCompactedSinceLastCall(
+  rawSteps: unknown,
+  rawLastStepIndex: unknown
+): boolean {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return false;
+  const lastStepIndex = parseNonNegInt(rawLastStepIndex);
+  if (lastStepIndex === null) return false;
+
+  for (let i = rawSteps.length - 1; i >= 0; i -= 1) {
+    const step = rawSteps[i];
+    if (!isRecord(step)) continue;
+    const metadata = isRecord(step.metadata) ? step.metadata : null;
+    const stepIndex = metadata ? extractSourceStepIndex(metadata) : null;
+    if (stepIndex === null) continue;
+    if (stepIndex < lastStepIndex) break;
+
+    const rawType = step.type;
+    const innerStep = isRecord(step.step) ? step.step : null;
+    const isCheckpoint =
+      rawType === CHECKPOINT_STEP_TYPE_NUM ||
+      (typeof rawType === 'string' && rawType.toUpperCase().includes('CHECKPOINT')) ||
+      innerStep?.case === 'checkpoint';
+    if (!isCheckpoint) continue;
+
+    const rawStatus = step.status;
+    const isDone =
+      rawStatus === DONE_STEP_STATUS_NUM ||
+      (typeof rawStatus === 'string' && DONE_STEP_STATUS_RE.test(rawStatus));
+    if (!isDone) continue;
+
+    if (
+      innerStep?.case === 'checkpoint' &&
+      isRecord(innerStep.value) &&
+      innerStep.value.intentOnly === true
+    ) {
+      continue;
+    }
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Parses host AgentState.contextWindowUsage (optionally calibrated with latest modelUsage) into ContextSnapshot.
  */
@@ -565,7 +634,8 @@ export function parseContextSnapshot(
   latestModelUsage?: unknown,
   perf: SessionPerfSnapshot | null = null,
   rawCompactionCount?: unknown,
-  locale: UiLocale = 'en'
+  locale: UiLocale = 'en',
+  compactedSinceLastCall = false
 ): ContextSnapshot | null {
   if (!isRecord(rawContextWindowUsage)) return null;
   const estUsed = parseNonNegInt(rawContextWindowUsage.estimatedTokensUsed);
@@ -573,9 +643,11 @@ export function parseContextSnapshot(
   if (estUsed === null || maxTokens === null || maxTokens <= 0) return null;
 
   const compacted = rawContextWindowUsage.estimatedAfterCompaction === true;
+  const pendingCompaction = Boolean(compactedSinceLastCall);
   const parsedCompactionCount = parseNonNegInt(rawCompactionCount) ?? 0;
-  const compactionCount = Math.max(compacted ? 1 : 0, parsedCompactionCount);
-  const calibrated = !compacted ? computeModelUsageContextTokens(latestModelUsage) : null;
+  const compactionCount = Math.max(compacted || pendingCompaction ? 1 : 0, parsedCompactionCount);
+  const skipCalibration = compacted || pendingCompaction;
+  const calibrated = !skipCalibration ? computeModelUsageContextTokens(latestModelUsage) : null;
   const cappedCalibrated = calibrated !== null ? Math.min(calibrated, maxTokens) : null;
   const usedTokens =
     cappedCalibrated !== null ? Math.max(estUsed, cappedCalibrated) : estUsed;
@@ -591,7 +663,7 @@ export function parseContextSnapshot(
         : Math.min(99.99, Math.max(0.01, Math.round(ratioPct * 100) / 100));
   const level = classifyContextLevel(pct);
   const categories = aggregateTokenGroups(rawContextWindowUsage.tokenGroups, locale);
-  const latestInputCache = !compacted ? parseLatestInputCache(latestModelUsage) : null;
+  const latestInputCache = !skipCalibration ? parseLatestInputCache(latestModelUsage) : null;
 
   return {
     usedTokens,
@@ -602,6 +674,7 @@ export function parseContextSnapshot(
     level,
     compacted,
     compactionCount,
+    ...(pendingCompaction ? { compactedSinceLastCall: true } : {}),
     categories,
     latestInputCache,
     perf,

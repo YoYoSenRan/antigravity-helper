@@ -247,6 +247,9 @@ function resolveContextualTranslation(
     ) {
       return raw.replace(trimmed, () => '新建');
     }
+    if (trimmed === 'of' && el.closest('[data-testid="context-usage-panel"]')) {
+      return raw.replace(trimmed, () => '/');
+    }
     const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
     if (
       overviewLabel &&
