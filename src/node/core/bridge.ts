@@ -6,6 +6,7 @@ import {
   RPC_LIVE_CONFIG_EVENT_CALLBACK,
   RPC_MAX_CHUNK_COUNT,
   RPC_MAX_REASSEMBLED_CHARS,
+  RPC_MAX_RESPONSE_CHUNK_CHARS,
   RPC_PERF_EVENT_CALLBACK,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
@@ -331,6 +332,11 @@ export async function ensureTargetRpcBinding(
   }
 }
 
+interface PrecomputedInjectScript {
+  quotedSource: string;
+  activeSlices: readonly RuntimeSliceName[];
+}
+
 interface AttachedTarget {
   id: string;
   url: string;
@@ -345,11 +351,19 @@ interface AttachedTarget {
   pending: Map<number, { resolve: (res: unknown) => void; reject: (err: Error) => void }>;
   nextId: number;
   send: CdpSendFn;
-  updateNewDocumentScript: (precomputed?: {
-    source: string;
-    activeSlices: readonly RuntimeSliceName[];
-  }) => Promise<{ source: string; activeSlices: readonly RuntimeSliceName[] }>;
-  inject: (precomputed?: { source: string; activeSlices: readonly RuntimeSliceName[] }) => Promise<void>;
+  sendRawFrame: (
+    buildFrame: (id: number) => string,
+    methodLabel: string,
+    timeoutMs?: number
+  ) => Promise<unknown>;
+  sendEvalExpression: (
+    expression: string,
+    opts?: { quotedExpression?: string; timeoutMs?: number; contextId?: number }
+  ) => Promise<unknown>;
+  updateNewDocumentScript: (
+    precomputed?: PrecomputedInjectScript
+  ) => Promise<PrecomputedInjectScript>;
+  inject: (precomputed?: PrecomputedInjectScript) => Promise<void>;
   healRpcIfNeeded: (forceProbe?: boolean) => Promise<void>;
   cleanupAndClose: (options?: { preserveDom?: boolean }) => Promise<void>;
 }
@@ -454,16 +468,84 @@ export async function listEligibleTargets(port: number): Promise<CdpTarget[]> {
   return (items as CdpTarget[]).filter(isEligibleAntigravityTarget);
 }
 
+const PARSED_RUNTIME_IDLE_MS = 15_000;
+const JSON_QUOTE_CHUNK_CHARS = 65_536;
+
 let cachedRawRuntimeJs = '';
 let cachedParsedRuntime: ParsedRuntimeBundle | null = null;
+let parsedRuntimeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearParsedRuntimeCache(): void {
+  if (parsedRuntimeIdleTimer) {
+    clearTimeout(parsedRuntimeIdleTimer);
+    parsedRuntimeIdleTimer = null;
+  }
+  cachedRawRuntimeJs = '';
+  cachedParsedRuntime = null;
+}
+
+function touchParsedRuntimeIdleEviction(): void {
+  if (parsedRuntimeIdleTimer) {
+    clearTimeout(parsedRuntimeIdleTimer);
+  }
+  parsedRuntimeIdleTimer = setTimeout(() => {
+    parsedRuntimeIdleTimer = null;
+    cachedRawRuntimeJs = '';
+    cachedParsedRuntime = null;
+  }, PARSED_RUNTIME_IDLE_MS);
+  parsedRuntimeIdleTimer.unref?.();
+}
 
 function getParsedRuntime(runtimeJs: string): ParsedRuntimeBundle {
   if (cachedParsedRuntime && cachedRawRuntimeJs === runtimeJs) {
+    touchParsedRuntimeIdleEviction();
     return cachedParsedRuntime;
   }
   cachedRawRuntimeJs = runtimeJs;
   cachedParsedRuntime = parseRuntimeBundle(runtimeJs);
+  touchParsedRuntimeIdleEviction();
   return cachedParsedRuntime;
+}
+
+/**
+ * JSON-quotes a large string in 64 KB surrogate-safe chunks so V8 avoids exponential Large Object
+ * Space doubling when serializing multi-megabyte UTF-16 CDP injection payloads.
+ */
+export function jsonQuoteStringChunked(raw: string, chunkSize = JSON_QUOTE_CHUNK_CHARS): string {
+  if (raw.length <= chunkSize) return JSON.stringify(raw);
+  const parts: string[] = ['"'];
+  let i = 0;
+  while (i < raw.length) {
+    let end = Math.min(raw.length, i + chunkSize);
+    if (end < raw.length && end > i + 1) {
+      const lastCode = raw.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    const quoted = JSON.stringify(raw.slice(i, end));
+    parts.push(quoted.slice(1, -1));
+    i = end;
+  }
+  parts.push('"');
+  return parts.join('');
+}
+
+function splitSurrogateSafeRanges(raw: string, maxChars: number): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let i = 0;
+  while (i < raw.length) {
+    let end = Math.min(raw.length, i + maxChars);
+    if (end < raw.length && end > i + 1) {
+      const lastCode = raw.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    ranges.push([i, end]);
+    i = end;
+  }
+  return ranges;
 }
 
 export function buildEffectiveScript(
@@ -555,14 +637,21 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         pending,
         nextId: 1,
         send(method, params = {}, timeoutMs = 10000) {
+          return entry.sendRawFrame(
+            (id) => JSON.stringify({ id, method, params }),
+            method,
+            timeoutMs
+          );
+        },
+        sendRawFrame(buildFrame, methodLabel, timeoutMs = 10000) {
           if (ws.readyState !== WebSocket.OPEN) {
-            return Promise.reject(new Error(`WebSocket is not open for ${method}`));
+            return Promise.reject(new Error(`WebSocket is not open for ${methodLabel}`));
           }
           const id = entry.nextId++;
           return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
               if (pending.delete(id)) {
-                reject(new Error(`CDP timeout: ${method}`));
+                reject(new Error(`CDP timeout: ${methodLabel}`));
               }
             }, timeoutMs);
             pending.set(id, {
@@ -576,7 +665,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               },
             });
             try {
-              ws.send(JSON.stringify({ id, method, params }));
+              ws.send(buildFrame(id));
             } catch (err) {
               clearTimeout(timeout);
               pending.delete(id);
@@ -584,23 +673,38 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             }
           });
         },
-        updateNewDocumentScript(precomputed?: {
-          source: string;
-          activeSlices: readonly RuntimeSliceName[];
-        }) {
-          const run = async (): Promise<{
-            source: string;
-            activeSlices: readonly RuntimeSliceName[];
-          }> => {
-            let source: string;
+        sendEvalExpression(expression, evalOpts) {
+          const timeoutMs = evalOpts?.timeoutMs ?? 10000;
+          const contextId = evalOpts?.contextId;
+          const quoted = evalOpts?.quotedExpression ?? jsonQuoteStringChunked(expression);
+          const ctxSuffix =
+            typeof contextId === 'number' && Number.isInteger(contextId)
+              ? `,"contextId":${contextId}`
+              : '';
+          return entry.sendRawFrame(
+            (id) =>
+              `{"id":${id},"method":"Runtime.evaluate","params":{"expression":${quoted},"awaitPromise":false${ctxSuffix}}}`,
+            'Runtime.evaluate',
+            timeoutMs
+          );
+        },
+        updateNewDocumentScript(precomputed?: PrecomputedInjectScript) {
+          const run = async (): Promise<PrecomputedInjectScript> => {
+            let quotedSource: string;
             let activeSlices: readonly RuntimeSliceName[];
             if (precomputed) {
-              source = precomputed.source;
+              quotedSource = precomputed.quotedSource;
               activeSlices = precomputed.activeSlices;
             } else {
               const payload = options.getPayload();
+              if (!payload.runtimeJs) {
+                return { quotedSource: '', activeSlices: [] };
+              }
               activeSlices = getActiveRuntimeSlices(payload.boot.config);
-              source = buildEffectiveScript(payload, entry.url);
+              quotedSource = jsonQuoteStringChunked(buildEffectiveScript(payload, entry.url));
+            }
+            if (!quotedSource) {
+              return { quotedSource: '', activeSlices };
             }
             if (entry.evalScriptId) {
               const prevId = entry.evalScriptId;
@@ -611,13 +715,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
                 .catch(() => {});
             }
             const addRes = (await entry
-              .send('Page.addScriptToEvaluateOnNewDocument', { source })
+              .sendRawFrame(
+                (id) =>
+                  `{"id":${id},"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":${quotedSource}}}`,
+                'Page.addScriptToEvaluateOnNewDocument'
+              )
               .catch(() => null)) as { result?: { identifier?: string } } | null;
             if (addRes?.result?.identifier) {
               entry.evalScriptId = addRes.result.identifier;
               entry.newDocSlices = new Set(activeSlices);
             }
-            return { source, activeSlices };
+            return { quotedSource, activeSlices };
           };
           const queued = scriptUpdateChain.then(run, run);
           scriptUpdateChain = queued.then(
@@ -626,7 +734,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           );
           return queued;
         },
-        async inject(precomputed?: { source: string; activeSlices: readonly RuntimeSliceName[] }) {
+        async inject(precomputed?: PrecomputedInjectScript) {
           if (options.rpcHandlers) {
             const bindRes = await ensureTargetRpcBinding(entry.send, { rebindIfMissing: true });
             if (!bindRes.ok) {
@@ -635,12 +743,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               log(`Restored missing RPC binding on target ${target.id} before reload`);
             }
           }
-          const { source, activeSlices } = await entry.updateNewDocumentScript(precomputed);
+          const { quotedSource, activeSlices } = await entry.updateNewDocumentScript(precomputed);
+          if (!quotedSource) return;
           const evalEpoch = entry.navEpoch;
-          await entry.send('Runtime.evaluate', {
-            expression: source,
-            awaitPromise: false,
-          });
+          await entry.sendEvalExpression('', { quotedExpression: quotedSource });
           if (entry.navEpoch === evalEpoch) {
             entry.loadedSlices = new Set(activeSlices);
           }
@@ -679,12 +785,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
                 return;
               }
             }
-            const { source, activeSlices } = await entry.updateNewDocumentScript();
+            const { quotedSource, activeSlices } = await entry.updateNewDocumentScript();
+            if (!quotedSource) return;
             const evalEpoch = entry.navEpoch;
-            await entry.send('Runtime.evaluate', {
-              expression: source,
-              awaitPromise: false,
-            });
+            await entry.sendEvalExpression('', { quotedExpression: quotedSource });
             if (entry.navEpoch === evalEpoch) {
               entry.loadedSlices = new Set(activeSlices);
             }
@@ -738,14 +842,40 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         contextId?: number
       ): Promise<void> => {
         if (ws.readyState !== WebSocket.OPEN) return;
-        const evalParams: Record<string, unknown> = {
-          expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${JSON.stringify(envelope)}); } catch {}`,
-          awaitPromise: false,
-        };
-        if (typeof contextId === 'number' && Number.isInteger(contextId)) {
-          evalParams.contextId = contextId;
+        const serialized = JSON.stringify(envelope);
+        if (serialized.length <= RPC_MAX_RESPONSE_CHUNK_CHARS) {
+          const evalParams: Record<string, unknown> = {
+            expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${serialized}); } catch {}`,
+            awaitPromise: false,
+          };
+          if (typeof contextId === 'number' && Number.isInteger(contextId)) {
+            evalParams.contextId = contextId;
+          }
+          await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+          return;
         }
-        await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+
+        const ranges = splitSurrogateSafeRanges(serialized, RPC_MAX_RESPONSE_CHUNK_CHARS);
+        const total = ranges.length;
+        for (let seq = 0; seq < total; seq += 1) {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          const [start, end] = ranges[seq];
+          const chunk: RpcChunkEnvelope = {
+            __agtChunk: true,
+            id: envelope.id,
+            seq,
+            total,
+            data: serialized.slice(start, end),
+          };
+          const evalParams: Record<string, unknown> = {
+            expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${JSON.stringify(chunk)}); } catch {}`,
+            awaitPromise: false,
+          };
+          if (typeof contextId === 'number' && Number.isInteger(contextId)) {
+            evalParams.contextId = contextId;
+          }
+          await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+        }
       };
 
       const handleBindingCalled = async (payload: string, contextId?: number): Promise<void> => {
@@ -836,13 +966,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           })
           .then(async () => {
             if (isInactive()) return;
-            const { source, activeSlices } = await entry.updateNewDocumentScript();
-            if (isInactive()) return;
+            const { quotedSource, activeSlices } = await entry.updateNewDocumentScript();
+            if (isInactive() || !quotedSource) return;
             const evalEpoch = entry.navEpoch;
-            await entry.send('Runtime.evaluate', {
-              expression: source,
-              awaitPromise: false,
-            });
+            await entry.sendEvalExpression('', { quotedExpression: quotedSource });
             if (entry.navEpoch === evalEpoch) {
               entry.loadedSlices = new Set(activeSlices);
             }
@@ -970,15 +1097,16 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       const openTargets = Array.from(attached.values());
       if (openTargets.length === 0) return;
       const payload = options.getPayload();
+      if (!payload.runtimeJs) return;
       const activeSlices = getActiveRuntimeSlices(payload.boot.config);
-      const sourceByUrl = new Map<string, string>();
+      const quotedByUrl = new Map<string, string>();
       for (const entry of openTargets) {
-        let source = sourceByUrl.get(entry.url);
-        if (source === undefined) {
-          source = buildEffectiveScript(payload, entry.url);
-          sourceByUrl.set(entry.url, source);
+        let quotedSource = quotedByUrl.get(entry.url);
+        if (quotedSource === undefined) {
+          quotedSource = jsonQuoteStringChunked(buildEffectiveScript(payload, entry.url));
+          quotedByUrl.set(entry.url, quotedSource);
         }
-        await entry.inject({ source, activeSlices }).catch((err) => {
+        await entry.inject({ quotedSource, activeSlices }).catch((err) => {
           log(`Reload failed on ${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
         });
       }
@@ -1014,10 +1142,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             chunks.length > 1 && sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
           const evalEpoch = entry.navEpoch;
           await entry
-            .send('Runtime.evaluate', {
-              expression: `${chunks.join('\n')}${suffix}`,
-              awaitPromise: false,
-            })
+            .sendEvalExpression(`${chunks.join('\n')}${suffix}`)
             .then((res) => {
               const hasException = Boolean(
                 (res as { result?: { exceptionDetails?: unknown } } | null)?.result
@@ -1076,10 +1201,9 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       const suffix = sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
       const evalEpoch = entry.navEpoch;
       try {
-        const res = (await entry.send('Runtime.evaluate', {
-          expression: `${sliceCode}\n${mountCall}${suffix}`,
-          awaitPromise: false,
-        })) as { result?: { exceptionDetails?: unknown } } | null;
+        const res = (await entry.sendEvalExpression(
+          `${sliceCode}\n${mountCall}${suffix}`
+        )) as { result?: { exceptionDetails?: unknown } } | null;
         const hasException = Boolean(res?.result?.exceptionDetails);
         if (hasException) {
           return { ok: false, loaded: false, error: 'Slice evaluation failed' };
@@ -1103,16 +1227,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       );
       if (openTargets.length === 0) return;
       const payload = options.getPayload();
+      if (!payload.runtimeJs) return;
       const activeSlices = getActiveRuntimeSlices(payload.boot.config);
-      const sourceByUrl = new Map<string, string>();
+      const quotedByUrl = new Map<string, string>();
       await Promise.all(
         openTargets.map((entry) => {
-          let source = sourceByUrl.get(entry.url);
-          if (source === undefined) {
-            source = buildEffectiveScript(payload, entry.url);
-            sourceByUrl.set(entry.url, source);
+          let quotedSource = quotedByUrl.get(entry.url);
+          if (quotedSource === undefined) {
+            quotedSource = jsonQuoteStringChunked(buildEffectiveScript(payload, entry.url));
+            quotedByUrl.set(entry.url, quotedSource);
           }
-          return entry.updateNewDocumentScript({ source, activeSlices }).catch(() => {});
+          return entry.updateNewDocumentScript({ quotedSource, activeSlices }).catch(() => {});
         })
       );
     },
@@ -1329,6 +1454,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       const entries = Array.from(attached.values());
       attached.clear();
       await Promise.all(entries.map((entry) => entry.cleanupAndClose({ preserveDom: true })));
+      clearParsedRuntimeCache();
     },
     resume() {
       if (stopped) return;
@@ -1346,6 +1472,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       const entries = Array.from(attached.values());
       attached.clear();
       await Promise.all(entries.map((entry) => entry.cleanupAndClose(stopOpts)));
+      clearParsedRuntimeCache();
     },
     attachedCount() {
       return attached.size;
@@ -1372,13 +1499,8 @@ function evalOnceOnTarget(wsUrl: string, expression: string): Promise<boolean> {
     }, 5000);
 
     ws.addEventListener('open', () => {
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          method: 'Runtime.evaluate',
-          params: { expression, awaitPromise: false },
-        })
-      );
+      const quoted = jsonQuoteStringChunked(expression);
+      ws.send(`{"id":1,"method":"Runtime.evaluate","params":{"expression":${quoted},"awaitPromise":false}}`);
     });
 
     ws.addEventListener('message', (event) => {

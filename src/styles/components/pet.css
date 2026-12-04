@@ -42,7 +42,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   opacity: 0.06 !important;
 }
 
-/* Full-width 1.5px whisper beam on composer top border — hidden while idle */
+/* Full-width 1.5px whisper beam on composer top border — hidden while idle (self-feathered without mask-image so GPU avoids a dedicated 120Hz offscreen RenderPass) */
 #agt-pet-stage .agt-pet-beam {
   position: absolute;
   left: 0;
@@ -51,12 +51,20 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   height: 1.5px;
   border-radius: 999px;
   opacity: 0;
+  visibility: hidden;
   overflow: hidden;
   pointer-events: none;
-  transition: opacity 320ms ease;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  transition:
+    opacity 320ms ease,
+    visibility 0s linear 320ms;
   z-index: 1;
+}
+
+#agt-pet-stage[data-glow='true']:not([data-mood='idle']):not([data-mood='sleep']) .agt-pet-beam {
+  visibility: visible;
+  transition:
+    opacity 320ms ease,
+    visibility 0s linear 0s;
 }
 
 #agt-pet-stage .agt-pet-beam::before {
@@ -65,16 +73,17 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 200%;
+  width: 72%;
   background-image: var(--agt-pet-beam-bg, none);
   background-size: 100% 100%;
   background-repeat: no-repeat;
-  transform: translate3d(-25%, 0, 0);
+  transform: translate3d(19%, 0, 0);
   pointer-events: none;
 }
 
 #agt-pet-stage[data-glow='false'] .agt-pet-beam {
   opacity: 0 !important;
+  visibility: hidden !important;
 }
 
 #agt-pet-stage[data-mood='idle'] .agt-pet-beam,
@@ -185,10 +194,18 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
 
 @keyframes agtPetBeamSlide {
   0% {
-    transform: translate3d(-50%, 0, 0);
+    opacity: 0;
+    transform: translate3d(-65%, 0, 0);
+  }
+  16% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
   }
   100% {
-    transform: translate3d(0%, 0, 0);
+    opacity: 0;
+    transform: translate3d(105%, 0, 0);
   }
 }
 
@@ -256,7 +273,6 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   pointer-events: auto;
   cursor: grab;
   border-radius: 8px;
-  will-change: transform;
 }
 
 /* Per-actor vivid dialogue bubble with role accent & pop-in spring */
@@ -266,10 +282,9 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   bottom: 52px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   transform: translateX(-50%) translateY(6px) scale(0.92);
   white-space: nowrap;
-  padding: 4px 10px 4px 8px;
+  padding: 4px 10px;
   border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
@@ -282,11 +297,13 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
     0 6px 18px rgba(0, 0, 0, 0.28),
     0 0 0 1px color-mix(in srgb, var(--agt-pet-accent) 14%, transparent);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition:
     opacity 160ms ease,
     transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    bottom 160ms ease;
+    bottom 160ms ease,
+    visibility 0s linear 220ms;
   z-index: 6;
 }
 
@@ -320,16 +337,6 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   border-color: color-mix(in srgb, var(--agt-pet-accent) 62%, var(--border, rgba(255, 255, 255, 0.18)));
 }
 
-#agt-pet-stage .agt-pet-bubble::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: var(--agt-pet-accent);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--agt-pet-accent) 65%, transparent);
-}
-
 #agt-pet-stage .agt-pet-bubble::after {
   content: '';
   position: absolute;
@@ -346,8 +353,14 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
 
 #agt-pet-stage .agt-pet-bubble[data-visible='true'] {
   opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0) scale(1);
   backdrop-filter: blur(10px);
+  transition:
+    opacity 160ms ease,
+    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    bottom 160ms ease,
+    visibility 0s linear 0s;
 }
 
 html[data-agt-theme='light'] #agt-pet-stage .agt-pet-bubble {
@@ -381,18 +394,25 @@ html[data-agt-theme='light'] #agt-pet-stage .agt-pet-bubble {
   border: 1px solid var(--border, var(--agt-border, rgba(255, 255, 255, 0.14)));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
   opacity: 0;
+  visibility: hidden;
   transform: translateX(-50%) translateY(5px) scale(0.95);
   transition:
     opacity 170ms ease,
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 200ms;
   pointer-events: none;
   z-index: 6;
 }
 
 #agt-pet-stage .agt-pet-toast[data-visible='true'] {
   opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0) scale(1);
   backdrop-filter: blur(10px);
+  transition:
+    opacity 170ms ease,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
 }
 
 /* Clickable compact reminder when context >= 88% */
@@ -412,15 +432,26 @@ html[data-agt-theme='light'] #agt-pet-stage .agt-pet-bubble {
   cursor: pointer;
   pointer-events: none;
   opacity: 0;
+  visibility: hidden;
   transform: translateX(-50%) translateY(4px);
-  transition: opacity 180ms ease, transform 180ms ease, background-color 140ms ease;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease,
+    background-color 140ms ease,
+    visibility 0s linear 180ms;
   z-index: 7;
 }
 
 #agt-pet-stage .agt-pet-action-bubble[data-visible='true'] {
   opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0);
   pointer-events: auto;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease,
+    background-color 140ms ease,
+    visibility 0s linear 0s;
 }
 
 #agt-pet-stage .agt-pet-action-bubble:hover {
@@ -446,19 +477,27 @@ html[data-agt-theme='light'] #agt-pet-stage .agt-pet-bubble {
   border: 1px solid var(--border, var(--agt-border, rgba(255, 255, 255, 0.15)));
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition:
     opacity 160ms ease,
     transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
-    bottom 160ms ease;
+    bottom 160ms ease,
+    visibility 0s linear 190ms;
   z-index: 9;
 }
 
 #agt-pet-stage .agt-pet-capsule[data-visible='true'] {
   opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0) scale(1);
   pointer-events: auto;
   backdrop-filter: blur(12px);
+  transition:
+    opacity 160ms ease,
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 160ms ease,
+    visibility 0s linear 0s;
 }
 
 #agt-pet-stage .agt-pet-capsule-status {

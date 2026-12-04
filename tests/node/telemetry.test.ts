@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { getSqliteFileStatInfo } from '../../src/node/core/sqlite.ts';
 import { createConversationTelemetryReader } from '../../src/node/features/telemetry.ts';
+import { createUsageStore } from '../../src/node/usage/store.ts';
 import {
   buildTelemetryFromMemorySteps,
   createTelemetryAccumulator,
@@ -726,6 +728,190 @@ test('SQLite telemetry reader computes turnCount, stepCount, peak/latest TPS, sp
     assert.equal(r2.snapshot?.toolTimeSec, 12); // 8s + 4s
     assert.equal(r2.snapshot?.turnCount, 2);
     assert.equal(r2.snapshot?.stepCount, 7);
+  } finally {
+    reader.clear();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getSqliteFileStatInfo ignores 0-byte WAL mtime churn and tracks non-empty WAL changes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-wal-sig-test-'));
+  const dbPath = path.join(dir, 'sample.db');
+  const walPath = `${dbPath}-wal`;
+  try {
+    fs.writeFileSync(dbPath, Buffer.from('sqlite-placeholder'));
+    const oldTime = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(dbPath, oldTime, oldTime);
+
+    const baseInfo = getSqliteFileStatInfo(dbPath);
+    assert.ok(baseInfo);
+    assert.ok(baseInfo.signature.endsWith(':0:0'));
+
+    // Empty 0-byte -wal with a brand-new mtime must NOT invalidate signature or bump mtimeMs.
+    fs.writeFileSync(walPath, Buffer.alloc(0));
+    const newerTime = new Date(Date.now() + 5_000);
+    fs.utimesSync(walPath, newerTime, newerTime);
+    const zeroWalInfo = getSqliteFileStatInfo(dbPath);
+    assert.ok(zeroWalInfo);
+    assert.equal(zeroWalInfo.signature, baseInfo.signature);
+    assert.equal(zeroWalInfo.mtimeMs, baseInfo.mtimeMs);
+
+    // Non-empty -wal MUST change signature and advance mtimeMs.
+    fs.writeFileSync(walPath, Buffer.alloc(4096, 7));
+    fs.utimesSync(walPath, newerTime, newerTime);
+    const activeWalInfo = getSqliteFileStatInfo(dbPath);
+    assert.ok(activeWalInfo);
+    assert.notEqual(activeWalInfo.signature, baseInfo.signature);
+    assert.ok(activeWalInfo.mtimeMs > baseInfo.mtimeMs);
+
+    // Truncating -wal back to 0 bytes restores canonical :0:0 and differs from active WAL sig.
+    fs.writeFileSync(walPath, Buffer.alloc(0));
+    const truncatedInfo = getSqliteFileStatInfo(dbPath);
+    assert.ok(truncatedInfo);
+    assert.notEqual(truncatedInfo.signature, activeWalInfo.signature);
+    assert.equal(truncatedInfo.signature, baseInfo.signature);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('usage sync head-sliced steps.metadata resolves field 1 both within and beyond 64-byte head', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-step-head-test-'));
+  const cacheDb = path.join(dir, 'usage-cache.db');
+  const cid = '44444444-4444-4444-8444-444444444444';
+  const dbPath = path.join(dir, `${cid}.db`);
+  const store = createUsageStore({ idleEvictMs: 0 });
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tsHeadSec = nowSec - 1800;
+    const tsLateSec = nowSec - 600;
+    const pbTs = (sec: number) => pbBytesField(1, concatBytes(pbVarintField(1, sec), pbVarintField(2, 0)));
+    const bigPad = pbBytesField(4, new Uint8Array(256).fill(65));
+
+    // Step 1: field 1 at offset 0 followed by 256-byte field 4 (fast 64-byte head path).
+    const metaFast = concatBytes(pbTs(tsHeadSec), bigPad);
+    // Step 2: 256-byte field 4 BEFORE field 1 (forces full-BLOB fallback path).
+    const metaFallback = concatBytes(bigPad, pbTs(tsLateSec));
+
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);
+    `);
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(1, 15, metaFast);
+    db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(2, 15, metaFallback);
+
+    const g0 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon',
+      inputTokens: 10_000,
+      outputTokens: 500,
+      cacheReadTokens: 20_000,
+      responseId: 'head-0',
+      lastStepIndex: 1,
+    });
+    const g1 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon',
+      inputTokens: 10_000,
+      outputTokens: 500,
+      cacheReadTokens: 20_000,
+      responseId: 'head-1',
+      lastStepIndex: 2,
+    });
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, g0, g0.length);
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(1, g1, g1.length);
+    db.close();
+
+    const reader = createConversationTelemetryReader({ store });
+    const res = await reader.readQuotaUsage(
+      [
+        {
+          key: 'only-late',
+          pool: 'gemini',
+          startMs: (tsLateSec - 60) * 1000,
+          endMs: (tsLateSec + 60) * 1000,
+        },
+        {
+          key: 'both',
+          pool: 'gemini',
+          startMs: (tsHeadSec - 60) * 1000,
+          endMs: (tsLateSec + 60) * 1000,
+        },
+      ],
+      dir,
+      cacheDb
+    );
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(cacheDb), true);
+    assert.equal(res.snapshot?.buckets['only-late'].requestCount, 1);
+    assert.equal(res.snapshot?.buckets['both'].requestCount, 2);
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('telemetry reader prunes long stepTsMap cleanly and falls back to SQLite PK lookup on incremental miss', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-step-prune-test-'));
+  const reader = createConversationTelemetryReader({ idleEvictMs: 0 });
+  const cid = '55555555-5555-4555-8555-555555555555';
+  const dbPath = path.join(dir, `${cid}.db`);
+  try {
+    const baseSec = 1796200000;
+    const tsMeta = (sec: number) =>
+      pbBytesField(1, concatBytes(pbVarintField(1, sec), pbVarintField(2, 0)));
+
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);
+    `);
+    const insStep = db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)');
+    db.exec('BEGIN');
+    for (let i = 0; i < 600; i += 1) {
+      insStep.run(i, 15, tsMeta(baseSec + i));
+    }
+    db.exec('COMMIT');
+
+    const g0 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon',
+      inputTokens: 1000,
+      outputTokens: 500,
+      responseId: 'prune-0',
+      ttftSec: 1,
+      streamSec: 5,
+      lastStepIndex: 599,
+    });
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, g0, g0.length);
+
+    const first = await reader.read(cid, dir);
+    assert.equal(first.ok, true);
+    assert.equal(first.snapshot?.stepCount, 600);
+    assert.equal(first.snapshot?.speedHistory?.[0]?.timestampMs, (baseSec + 599) * 1000);
+
+    // Append a new gen_metadata row pointing to step idx=10 (pruned from the 512-entry tail map).
+    const g1 = makeGenMetadataBlob({
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon',
+      inputTokens: 1000,
+      outputTokens: 600,
+      responseId: 'prune-1',
+      ttftSec: 1,
+      streamSec: 5,
+      lastStepIndex: 10,
+    });
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(1, g1, g1.length);
+    db.close();
+
+    const future = new Date(Date.now() + 3000);
+    fs.utimesSync(dbPath, future, future);
+
+    const second = await reader.read(cid, dir);
+    assert.equal(second.ok, true);
+    assert.equal(second.snapshot?.speedHistory?.length, 2);
+    assert.equal(second.snapshot?.speedHistory?.[1]?.timestampMs, (baseSec + 10) * 1000);
   } finally {
     reader.clear();
     fs.rmSync(dir, { recursive: true, force: true });

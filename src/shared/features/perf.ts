@@ -36,7 +36,9 @@ export const PERF_POLL_INTERVAL_MS = 2_000;
 export const PERF_AUTO_GC_IDLE_MS = 90_000;
 export const PERF_AUTO_GC_HEAP_THRESHOLD_BYTES = 512 * 1024 * 1024;
 export const PERF_AUTO_GC_COOLDOWN_MS = 15 * 60_000;
-export const PERF_PLUGIN_HIGH_RSS_BYTES = 80 * 1024 * 1024;
+// Calibrated for Node 22/24 `ps rss` (~45-50 MB bare process baseline incl. shared binary __TEXT)
+// plus ~90 MB active SQLite/CDP working-set headroom, still catching real leaks/rescans immediately.
+export const PERF_PLUGIN_HIGH_RSS_BYTES = 140 * 1024 * 1024;
 export const PERF_FD_WARN_TOTAL = 4_000;
 export const PERF_FD_ERR_TOTAL = 8_000;
 export const PERF_FD_WARN_PROC = 2_500;
@@ -1216,7 +1218,7 @@ const EN_STRINGS: PerfStrings = {
   hintHighHeap: (heap) =>
     `Renderer JS heap reached ${heap}; reloading the window can release retained session state.`,
   hintHighPluginRss: (rss) =>
-    `${APP_META.displayName} daemon memory reached ${rss} (above 80 MB budget); check if a full usage scan just ran.`,
+    `${APP_META.displayName} daemon memory reached ${rss} (above ${formatPerfBytes(PERF_PLUGIN_HIGH_RSS_BYTES)} budget); check if a full usage scan just ran.`,
   hintHighFd: (total, maxProc) =>
     `Open file descriptors are elevated (${formatPerfCount(total)} total, peak single process ${formatPerfCount(maxProc)}); check for unclosed session handles.`,
   hintExtensionJank: (count) =>
@@ -1398,7 +1400,7 @@ const ZH_STRINGS: PerfStrings = {
   hintHighRss: (rss) => `Antigravity 整机内存占用已达 ${rss}，关闭闲置标签或重启可释放内存。`,
   hintHighHeap: (heap) => `渲染进程 JS 堆已达 ${heap}，重载窗口可清理常驻会话缓存。`,
   hintHighPluginRss: (rss) =>
-    `本插件守护进程当前占 ${rss}（超过 80 MB 提醒线），可检查是否刚触发全量调用日志扫描。`,
+    `本插件守护进程当前占 ${rss}（超过 ${formatPerfBytes(PERF_PLUGIN_HIGH_RSS_BYTES)} 提醒线），可检查是否刚触发全量调用日志扫描。`,
   hintHighFd: (total, maxProc) =>
     `文件打开数偏高（总计 ${formatPerfCount(total)}，单进程最高 ${formatPerfCount(maxProc)}），建议排查未释放会话或文件句柄。`,
   hintExtensionJank: (count) =>

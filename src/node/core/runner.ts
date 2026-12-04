@@ -128,6 +128,26 @@ function getBundleContentHash(runtimeJs: string, cssText: string): string {
   return cachedBundleHashDigest;
 }
 
+function computeBundleFilesDigest(runtimePath: string, stylesPath: string): string {
+  const hash = crypto.createHash('sha256');
+  try {
+    if (fs.existsSync(runtimePath)) {
+      hash.update(fs.readFileSync(runtimePath));
+    }
+  } catch {
+    // Ignore transient unreadable runtime file.
+  }
+  hash.update('\0');
+  try {
+    if (fs.existsSync(stylesPath)) {
+      hash.update(fs.readFileSync(stylesPath));
+    }
+  } catch {
+    // Ignore missing optional styles bundle.
+  }
+  return hash.digest('hex');
+}
+
 /**
  * Computes a reload hash excluding hot-synced visual, ambient, pet, privacy, perf-relief, and
  * daemon-only config fields so changing them broadcasts live without tearing down the runtime.
@@ -137,6 +157,7 @@ export function computeCoreReloadSignature(input: {
   i18nOverrides: Record<string, string>;
   runtimeJs: string;
   cssText: string;
+  bundleDigest?: string;
 }): string {
   const {
     wallpaper: _ignoredWallpaper,
@@ -168,7 +189,7 @@ export function computeCoreReloadSignature(input: {
     .update('\0')
     .update(JSON.stringify(input.i18nOverrides))
     .update('\0')
-    .update(getBundleContentHash(input.runtimeJs, input.cssText))
+    .update(input.bundleDigest ?? getBundleContentHash(input.runtimeJs, input.cssText))
     .digest('hex');
 }
 
@@ -182,6 +203,7 @@ function computeShellReloadSignature(input: {
   i18nOverrides: Record<string, string>;
   runtimeJs: string;
   cssText: string;
+  bundleDigest?: string;
 }): string {
   return computeCoreReloadSignature({
     ...input,
@@ -226,15 +248,16 @@ export interface DaemonRpcContext {
  * Creates the daemon-side RPC handler map backing page-initiated settings and update actions.
  */
 export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
-  const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
   const initialPaths = ctx.getPaths();
   const sharedUsageStore =
     ctx.usageStore ??
-    (!ctx.homeAnalyticsReader || !ctx.monitorDataReader
+    (!ctx.telemetryReader || !ctx.homeAnalyticsReader || !ctx.monitorDataReader
       ? createUsageStore({
           legacyJsonFiles: [initialPaths.monitorCacheFile, initialPaths.homeAnalyticsCacheFile],
         })
       : undefined);
+  const telemetryReader =
+    ctx.telemetryReader ?? createConversationTelemetryReader({ store: sharedUsageStore });
   const homeAnalyticsReader =
     ctx.homeAnalyticsReader ?? createHomeAnalyticsReader({ store: sharedUsageStore });
   const monitorDataReader =
@@ -523,7 +546,12 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         params && typeof params === 'object' && Array.isArray(params.windows)
           ? params.windows
           : [];
-      return telemetryReader.readQuotaUsage(windows, ctx.getPaths().conversationsDir);
+      const paths = ctx.getPaths();
+      return telemetryReader.readQuotaUsage(
+        windows,
+        paths.conversationsDir,
+        paths.usageCacheDbFile
+      );
     },
 
     'analytics.getHome': async (params) => {
@@ -728,14 +756,13 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let stylesStatSig = readFileStatSig(stylesPath);
   let configStatSig = readFileStatSig(currentPaths.configFile);
   let i18nOverrideStatSig = readFileStatSig(currentPaths.i18nOverrideFile);
-  let runtimeJs = readTextSafe(runtimePath);
-  let cssText = readTextSafe(stylesPath);
   let i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
 
-  if (!runtimeJs) {
+  if (!runtimeStatSig || runtimeStatSig.endsWith(':0')) {
     console.error(`${APP_META.logPrefix} Missing ${runtimePath}. Run "pnpm build" first.`);
     process.exit(1);
   }
+  let bundleDigest = computeBundleFilesDigest(runtimePath, stylesPath);
 
   const log = (msg: string) => {
     const ts = new Date().toISOString();
@@ -797,6 +824,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const usageStore = createUsageStore({
     legacyJsonFiles: [currentPaths.monitorCacheFile, currentPaths.homeAnalyticsCacheFile],
   });
+  const telemetryReader = createConversationTelemetryReader({ store: usageStore });
   const perfCollector = createAppPerfCollector({
     sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
     disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
@@ -826,8 +854,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
     computeShellReloadSignature({
       config: currentConfig,
       i18nOverrides,
-      runtimeJs,
-      cssText,
+      runtimeJs: '',
+      cssText: '',
+      bundleDigest,
     });
 
   const computeActiveSliceSignature = (cfg: ThemeConfig) =>
@@ -862,6 +891,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     updateCoordinator,
     currencyCoordinator,
     wallpaperStore,
+    telemetryReader,
     usageStore,
     perfCollector,
     loadSliceTarget: (targetId, name) => loadSliceTargetFn(targetId, name),
@@ -973,13 +1003,13 @@ export function startDaemon(options?: StartDaemonOptions): void {
     getPayload: () => ({
       boot: {
         config: currentConfig,
-        cssText,
+        cssText: readTextSafe(stylesPath),
         i18nOverrides,
         updateStatus: updateCoordinator.getSnapshot(),
         wallpaperMedia: wallpaperStore.readMeta(currentPaths),
         rpcAvailable: true,
       } satisfies BootPayload,
-      runtimeJs,
+      runtimeJs: readTextSafe(runtimePath),
     }),
     getPaths: () => currentPaths,
     getConfig: () => currentConfig,
@@ -1075,13 +1105,12 @@ export function startDaemon(options?: StartDaemonOptions): void {
         updateCoordinator.reschedule();
         currencyCoordinator.reschedule();
       }
-      if (nextRuntimeStat !== runtimeStatSig) {
-        runtimeStatSig = nextRuntimeStat;
-        runtimeJs = readTextSafe(runtimePath) || runtimeJs;
-      }
-      if (nextStylesStat !== stylesStatSig) {
-        stylesStatSig = nextStylesStat;
-        cssText = readTextSafe(stylesPath);
+      if (nextRuntimeStat !== runtimeStatSig || nextStylesStat !== stylesStatSig) {
+        if (nextRuntimeStat && !nextRuntimeStat.endsWith(':0')) {
+          runtimeStatSig = nextRuntimeStat;
+          stylesStatSig = nextStylesStat;
+          bundleDigest = computeBundleFilesDigest(runtimePath, stylesPath);
+        }
       }
       if (nextI18nStat !== i18nOverrideStatSig) {
         i18nOverrideStatSig = nextI18nStat;
@@ -1220,8 +1249,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     runtimeStatSig = readFileStatSig(runtimePath);
     stylesStatSig = readFileStatSig(stylesPath);
     i18nOverrideStatSig = readFileStatSig(currentPaths.i18nOverrideFile);
-    runtimeJs = readTextSafe(runtimePath) || runtimeJs;
-    cssText = readTextSafe(stylesPath);
+    bundleDigest = computeBundleFilesDigest(runtimePath, stylesPath);
     i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
     lastReloadSig = computeReloadSignature();
     lastActiveSliceSig = computeActiveSliceSignature(currentConfig);
@@ -1276,6 +1304,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     stopDistWatcher();
     await bridge.suspend();
     perfCollector.dispose();
+    telemetryReader.clear();
     usageStore.close();
     if (shuttingDown) return;
     writeDevStandby(currentPaths.devStandbyFile, {
@@ -1388,6 +1417,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     updateCoordinator.stop();
     currencyCoordinator.stop();
     perfCollector.dispose();
+    telemetryReader.clear();
     usageStore.close();
     if (reloadTimer) clearTimeout(reloadTimer);
     if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 export interface SqliteStatementLike {
   all(...params: unknown[]): Array<Record<string, unknown>>;
   get(...params: unknown[]): Record<string, unknown> | undefined;
@@ -32,6 +34,39 @@ export const LOCAL_WRITABLE_DB_PRAGMAS =
 export const CHECKPOINT_AND_SHRINK_PRAGMA =
   'PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;';
 export const SHRINK_MEMORY_PRAGMA = 'PRAGMA shrink_memory;';
+
+export interface SqliteFileStatInfo {
+  signature: string;
+  mtimeMs: number;
+}
+
+/**
+ * Reads a SQLite database file's combined signature and effective modification time.
+ * Ignores 0-byte `-wal` files because they hold no uncommitted frames and their mtime
+ * can be bumped by SQLite opens/checkpoints without altering database contents.
+ */
+export function getSqliteFileStatInfo(dbPath: string): SqliteFileStatInfo | null {
+  try {
+    const dbStat = fs.statSync(dbPath);
+    let walPart = '0:0';
+    let latestMtimeMs = dbStat.mtimeMs;
+    try {
+      const walStat = fs.statSync(`${dbPath}-wal`);
+      if (walStat.size > 0) {
+        walPart = `${Math.trunc(walStat.mtimeMs)}:${walStat.size}`;
+        if (walStat.mtimeMs > latestMtimeMs) latestMtimeMs = walStat.mtimeMs;
+      }
+    } catch {
+      // WAL file may not exist when checkpointed.
+    }
+    return {
+      signature: `${Math.trunc(dbStat.mtimeMs)}:${dbStat.size}:${walPart}`,
+      mtimeMs: latestMtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
 
 let sqliteCtorPromise: Promise<DatabaseSyncCtor | null> | null = null;
 

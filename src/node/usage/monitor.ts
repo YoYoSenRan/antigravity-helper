@@ -67,28 +67,45 @@ export function queryMonitorRequestsSql(
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
 
-  const sessionRows = db
+  // Stream per-conversation counts over covering partial index idx_ue_mon_conv, then join small file_cursors in JS.
+  const cursorMetaMap = new Map<string, { fallbackTitle: string; lastActiveMs: number }>();
+  for (const c of db
+    .prepare('SELECT cascade_id, fallback_title, last_active_ms FROM file_cursors')
+    .all()) {
+    const cid = String(c.cascade_id || '');
+    if (!cid) continue;
+    cursorMetaMap.set(cid, {
+      fallbackTitle: String(c.fallback_title || ''),
+      lastActiveMs: Number(c.last_active_ms || 0),
+    });
+  }
+
+  const sessionAggRows = db
     .prepare(
-      `SELECT c.cascade_id, c.fallback_title, c.last_active_ms,
-              COUNT(*) AS req_cnt, COALESCE(SUM(e.cache_drop), 0) AS drop_cnt
-       FROM usage_events e
-       JOIN file_cursors c ON c.cascade_id = e.cascade_id
-       WHERE e.in_monitor = 1
-       GROUP BY e.cascade_id
-       ORDER BY c.last_active_ms DESC`
+      `SELECT cascade_id, COUNT(*) AS req_cnt, COALESCE(SUM(cache_drop), 0) AS drop_cnt
+       FROM usage_events
+       WHERE in_monitor = 1
+       GROUP BY cascade_id`
     )
     .all();
 
-  const conversationCount = sessionRows.length;
-  const sessions: MonitorSessionFacet[] = sessionRows
-    .slice(0, MONITOR_MAX_SESSION_FACETS)
-    .map((r) => ({
-      cascadeId: String(r.cascade_id || ''),
-      fallbackTitle: String(r.fallback_title || ''),
+  const joinedSessions: MonitorSessionFacet[] = [];
+  for (const r of sessionAggRows) {
+    const cascadeId = String(r.cascade_id || '');
+    const meta = cursorMetaMap.get(cascadeId);
+    if (!meta) continue;
+    joinedSessions.push({
+      cascadeId,
+      fallbackTitle: meta.fallbackTitle,
       requestCount: Number(r.req_cnt || 0),
       dropCount: Number(r.drop_cnt || 0),
-      lastActiveMs: Number(r.last_active_ms || 0),
-    }));
+      lastActiveMs: meta.lastActiveMs,
+    });
+  }
+  joinedSessions.sort((a, b) => b.lastActiveMs - a.lastActiveMs);
+
+  const conversationCount = joinedSessions.length;
+  const sessions: MonitorSessionFacet[] = joinedSessions.slice(0, MONITOR_MAX_SESSION_FACETS);
 
   const whereParts: string[] = ['e.in_monitor = 1'];
   const params: unknown[] = [];
@@ -143,6 +160,7 @@ export function queryMonitorRequestsSql(
   }
 
   const whereSql = whereParts.join(' AND ');
+  const sumJoinSql = search ? ' JOIN file_cursors c ON c.cascade_id = e.cascade_id' : '';
   const sumRow = db
     .prepare(
       `SELECT
@@ -157,8 +175,7 @@ export function queryMonitorRequestsSql(
         COALESCE(SUM(CASE WHEN e.cost_usd IS NOT NULL THEN e.cost_usd ELSE 0 END), 0) AS cost_sum,
         COALESCE(SUM(CASE WHEN e.cost_usd IS NOT NULL THEN 1 ELSE 0 END), 0) AS cost_samples,
         COALESCE(MAX(CASE WHEN e.cost_usd IS NOT NULL THEN e.cost_estimated ELSE 0 END), 0) AS cost_estimated
-       FROM usage_events e
-       JOIN file_cursors c ON c.cascade_id = e.cascade_id
+       FROM usage_events e${sumJoinSql}
        WHERE ${whereSql}`
     )
     .get(MONITOR_MIN_RATE_STREAM_SEC, MONITOR_MIN_RATE_STREAM_SEC, ...params);
@@ -258,11 +275,16 @@ export function queryMonitorOverviewSql(
   const rangeClause = startMs !== null ? 'in_monitor = 1 AND ts_ms >= ?' : 'in_monitor = 1';
   const rangeParams = startMs !== null ? [startMs] : [];
 
-  const sumRow = db
+  // Single per-model aggregation pass replaces both sumRow and modelRows full scans; conv_cnt runs on covering idx_ue_mon_ts.
+  const convCntRow = db
+    .prepare(`SELECT COUNT(DISTINCT cascade_id) AS conv_cnt FROM usage_events WHERE ${rangeClause}`)
+    .get(...rangeParams);
+
+  const modelRows = db
     .prepare(
       `SELECT
-        COUNT(DISTINCT cascade_id) AS conv_cnt,
-        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+        model_monitor AS model,
+        COALESCE(SUM(total_tokens), 0) AS tokens,
         COALESCE(SUM(input_tokens), 0) AS input_tokens,
         COALESCE(SUM(output_tokens), 0) AS output_tokens,
         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -270,8 +292,8 @@ export function queryMonitorOverviewSql(
         COUNT(*) AS calls,
         COALESCE(SUM(has_error), 0) AS errors,
         COALESCE(SUM(cache_drop), 0) AS drop_count,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS sum_rate_out,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS sum_rate_sec,
+        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS sum_out,
+        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS sum_sec,
         MAX(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN tps ELSE NULL END) AS peak_tps,
         COALESCE(SUM(CASE WHEN cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS cost_sum,
         COALESCE(SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END), 0) AS cost_samples,
@@ -279,9 +301,11 @@ export function queryMonitorOverviewSql(
         COALESCE(MAX(CASE WHEN cache_drop = 1 THEN input_tokens ELSE 0 END), 0) AS max_drop_input,
         MAX(CASE WHEN cache_drop = 1 AND cost_usd IS NOT NULL THEN cost_usd ELSE NULL END) AS max_drop_cost
        FROM usage_events
-       WHERE ${rangeClause}`
+       WHERE ${rangeClause}
+       GROUP BY model_monitor
+       ORDER BY tokens DESC`
     )
-    .get(
+    .all(
       MONITOR_MIN_RATE_STREAM_SEC,
       MONITOR_MAX_SANE_STREAM_SEC,
       MONITOR_MIN_RATE_STREAM_SEC,
@@ -290,6 +314,64 @@ export function queryMonitorOverviewSql(
       MONITOR_MAX_SANE_STREAM_SEC,
       ...rangeParams
     );
+
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let totalCalls = 0;
+  let totalErrors = 0;
+  let totalDropCount = 0;
+  let accRateOut = 0;
+  let accRateSec = 0;
+  let peakTpsVal: number | null = null;
+  let totalCostSum = 0;
+  let totalCostSamples = 0;
+  let totalCostEstimated = 0;
+  let maxDropInput = 0;
+  let maxDropCost: number | null = null;
+
+  for (const r of modelRows) {
+    totalTokens += Number(r.tokens || 0);
+    inputTokens += Number(r.input_tokens || 0);
+    outputTokens += Number(r.output_tokens || 0);
+    cacheReadTokens += Number(r.cache_read_tokens || 0);
+    cacheWriteTokens += Number(r.cache_write_tokens || 0);
+    totalCalls += Number(r.calls || 0);
+    totalErrors += Number(r.errors || 0);
+    totalDropCount += Number(r.drop_count || 0);
+    accRateOut += Number(r.sum_out || 0);
+    accRateSec += Number(r.sum_sec || 0);
+    if (r.peak_tps !== null && r.peak_tps !== undefined) {
+      const p = Number(r.peak_tps);
+      if (peakTpsVal === null || p > peakTpsVal) peakTpsVal = p;
+    }
+    totalCostSum += Number(r.cost_sum || 0);
+    totalCostSamples += Number(r.cost_samples || 0);
+    if (Number(r.cost_estimated) === 1) totalCostEstimated = 1;
+    const di = Number(r.max_drop_input || 0);
+    if (di > maxDropInput) maxDropInput = di;
+    if (r.max_drop_cost !== null && r.max_drop_cost !== undefined) {
+      const dc = Number(r.max_drop_cost);
+      if (maxDropCost === null || dc > maxDropCost) maxDropCost = dc;
+    }
+  }
+
+  const sumRow = {
+    conv_cnt: Number(convCntRow?.conv_cnt || 0),
+    calls: totalCalls,
+    errors: totalErrors,
+    drop_count: totalDropCount,
+    sum_rate_out: accRateOut,
+    sum_rate_sec: accRateSec,
+    peak_tps: peakTpsVal,
+    cost_sum: totalCostSum,
+    cost_samples: totalCostSamples,
+    cost_estimated: totalCostEstimated,
+    max_drop_input: maxDropInput,
+    max_drop_cost: maxDropCost,
+  };
 
   let prevTokens = 0;
   if (prevStartMs !== null && prevEndMs !== null) {
@@ -384,47 +466,15 @@ export function queryMonitorOverviewSql(
     });
   }
 
-  const totalTokens = Number(sumRow?.total_tokens || 0);
-  const inputTokens = Number(sumRow?.input_tokens || 0);
-  const outputTokens = Number(sumRow?.output_tokens || 0);
-  const cacheReadTokens = Number(sumRow?.cache_read_tokens || 0);
-  const cacheWriteTokens = Number(sumRow?.cache_write_tokens || 0);
   const promptSum = inputTokens + cacheReadTokens + cacheWriteTokens;
-
-  const modelRows = db
-    .prepare(
-      `SELECT
-        model_monitor AS model,
-        COALESCE(SUM(total_tokens), 0) AS tokens,
-        COUNT(*) AS calls,
-        COALESCE(SUM(has_error), 0) AS errors,
-        COALESCE(SUM(cache_drop), 0) AS drop_count,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS sum_out,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS sum_sec,
-        COALESCE(SUM(cache_read_tokens), 0) AS sum_cache_read,
-        COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS sum_prompt,
-        COALESCE(SUM(CASE WHEN cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS cost_sum,
-        COALESCE(SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END), 0) AS cost_samples,
-        COALESCE(MAX(CASE WHEN cost_usd IS NOT NULL THEN cost_estimated ELSE 0 END), 0) AS cost_estimated
-       FROM usage_events
-       WHERE ${rangeClause}
-       GROUP BY model_monitor
-       ORDER BY tokens DESC`
-    )
-    .all(
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      ...rangeParams
-    );
 
   const models: MonitorModelStat[] = modelRows.map((r) => {
     const mTokens = Number(r.tokens || 0);
     const mSumOut = Number(r.sum_out || 0);
     const mSumSec = Number(r.sum_sec || 0);
-    const mSumCR = Number(r.sum_cache_read || 0);
-    const mSumPrompt = Number(r.sum_prompt || 0);
+    const mSumCR = Number(r.cache_read_tokens || 0);
+    const mSumPrompt =
+      Number(r.input_tokens || 0) + mSumCR + Number(r.cache_write_tokens || 0);
     const mCostSamples = Number(r.cost_samples || 0);
     return {
       model: String(r.model || ''),

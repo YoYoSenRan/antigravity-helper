@@ -10,6 +10,9 @@
   font-family: inherit;
   user-select: none;
   flex-shrink: 0;
+  isolation: isolate;
+  contain: layout style paint;
+  transform: translateZ(0);
 }
 
 .agt-op[data-layout='cards'] {
@@ -175,6 +178,9 @@
   border-radius: 9999px;
   flex: none;
   background: var(--secondary-foreground, var(--foreground, var(--agt-text)));
+}
+
+.agt-op[data-collapsed='true'] .agt-op-summary-dot:not([hidden]) {
   animation: agt-op-step-pulse 1.5s ease-in-out infinite;
 }
 
@@ -796,10 +802,12 @@ html[data-agt-theme='light'] .agt-op-bar-fill::after {
     0 10px 28px -8px rgba(0, 0, 0, 0.36),
     0 2px 6px -2px rgba(0, 0, 0, 0.16);
   opacity: 0;
-  transform: translate3d(5px, 0, 0);
+  visibility: hidden;
+  transform: translateX(5px);
   transition:
     opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 170ms;
 }
 
 html[data-agt-theme='light'] .agt-op-popover {
@@ -809,21 +817,23 @@ html[data-agt-theme='light'] .agt-op-popover {
 }
 
 .agt-op-popover[data-side='right'] {
-  transform: translate3d(-5px, 0, 0);
+  transform: translateX(-5px);
 }
 
 .agt-op-popover[data-side='top'] {
-  transform: translate3d(0, 4px, 0);
+  transform: translateY(4px);
 }
 
 .agt-op-popover[data-open='true'] {
   opacity: 1;
+  visibility: visible;
   transform: translate3d(0, 0, 0);
   will-change: transform, opacity;
   transition:
     opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    top 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
 }
 
 .agt-op-pop-head {
@@ -851,12 +861,12 @@ html[data-agt-theme='light'] .agt-op-popover {
   background: color-mix(in srgb, var(--secondary-foreground, var(--agt-text)) 62%, transparent);
 }
 
-.agt-op-popover[data-state='running'] .agt-op-pop-dot {
+.agt-op-popover[data-open='true'][data-state='running'] .agt-op-pop-dot {
   background: var(--foreground, var(--agt-text));
   animation: agt-op-step-pulse 1.5s ease-in-out infinite;
 }
 
-.agt-op-popover[data-state='waiting'] .agt-op-pop-dot {
+.agt-op-popover[data-open='true'][data-state='waiting'] .agt-op-pop-dot {
   background: var(--agt-warn, #d97706);
   animation: agt-op-step-pulse 1.5s ease-in-out infinite;
 }

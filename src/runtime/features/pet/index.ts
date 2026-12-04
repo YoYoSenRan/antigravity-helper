@@ -377,10 +377,20 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     });
   };
 
+  const lastOverlayHalfW = new WeakMap<HTMLElement, { text: string; measured: number }>();
+
   const estimateHalfW = (el: HTMLElement, minHalf = 52): number => {
+    const text = el.textContent ?? '';
+    const cached = lastOverlayHalfW.get(el);
+    if (cached && cached.text === text && cached.measured > 0) {
+      return Math.max(minHalf, Math.ceil(cached.measured / 2) + 6);
+    }
     const measured = typeof el.offsetWidth === 'number' && el.offsetWidth > 0 ? el.offsetWidth : 0;
-    if (measured > 0) return Math.max(minHalf, Math.ceil(measured / 2) + 6);
-    const len = (el.textContent ?? '').length;
+    if (measured > 0) {
+      lastOverlayHalfW.set(el, { text, measured });
+      return Math.max(minHalf, Math.ceil(measured / 2) + 6);
+    }
+    const len = text.length;
     return Math.max(minHalf, Math.ceil((len * 11 + 18) / 2) + 4);
   };
 

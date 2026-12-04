@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 优化
+- 额度用量聚合改走共享 `usage_events` SQLite 索引直接范围扫描，收紧单会话遥测缓存上限并在三平台守护进程启动参数中启用保守 V8 内存上限（`--max-semi-space-size=2`、`--max-old-space-size=256`），显著降低后台常驻内存占用
+- 为守护进程大体积 RPC 响应新增分片回传与客户端自动重组机制（含代理对边界安全 JSON 分片转义），避免大壁纸等载荷阻塞单次传输
+- 优化前端 GPU 合成层与重绘开销：将流光文字动画改为纯 `translate3d` 合成层动画，移除像素桌宠呼吸光束 `mask-image` 离屏渲染与多余 `will-change`，为概览统计与任务进度面板启用 `contain: layout style paint` 并在工具栏卡片与快捷菜单关闭态补齐 `visibility: hidden`
+
 ## [0.12.1] - 2026-12-04
 
 ### 修复

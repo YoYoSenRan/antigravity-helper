@@ -7,6 +7,7 @@ import {
   createRpcPayloadReassembler,
   dispatchRpcPayload,
   ensureTargetRpcBinding,
+  jsonQuoteStringChunked,
   probeTargetRpcState,
 } from '../../src/node/core/bridge.ts';
 import { ensureConfigFile, loadConfig } from '../../src/node/core/store.ts';
@@ -34,10 +35,12 @@ import {
   mergeConfigPatch,
   parseRpcRequest,
   RPC_MAX_BINDING_CHUNK_CHARS,
+  RPC_MAX_RESPONSE_CHUNK_CHARS,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
   shouldShowToolbarUpdateNotice,
+  type RpcChunkEnvelope,
   type RpcResponseEnvelope,
   type UpdateStatusSnapshot,
 } from '../../src/shared/core/rpc.ts';
@@ -532,5 +535,74 @@ test('createRpcPayloadReassembler bounds pending buckets and createDaemonRpcHand
     assert.deepEqual(swapEvents, ['before', 'after']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('jsonQuoteStringChunked matches JSON.stringify byte-for-byte including surrogate pairs on chunk boundaries', () => {
+  // Place a surrogate-pair emoji (🐱 = \uD83D\uDC31) directly straddling chunk index 16.
+  const tricky =
+    'a'.repeat(15) +
+    '🐱中文"quotes"\\backslash\n\r\t\u2028\u2029' +
+    '✨'.repeat(20) +
+    'b'.repeat(30);
+  assert.equal(jsonQuoteStringChunked(tricky, 16), JSON.stringify(tricky));
+  assert.equal(jsonQuoteStringChunked(tricky, 7), JSON.stringify(tricky));
+  assert.equal(jsonQuoteStringChunked(tricky, 1024), JSON.stringify(tricky));
+  assert.equal(JSON.parse(jsonQuoteStringChunked(tricky, 16)), tricky);
+});
+
+test('mountRpc reassembles chunked daemon responses and rejects malformed chunks cleanly', async () => {
+  const g = globalThis as Record<string, unknown>;
+  let disposeRpc: (() => void) | null = null;
+  try {
+    disposeRpc = mountRpc(null, null, true);
+
+    // 1. Multi-chunk response exceeding RPC_MAX_RESPONSE_CHUNK_CHARS reassembles accurately.
+    const bigBase64 = 'A'.repeat(RPC_MAX_RESPONSE_CHUNK_CHARS + 50_000);
+    g[RPC_SEND_BINDING] = (rawPayload: string) => {
+      const req = JSON.parse(rawPayload) as { id: number };
+      const serialized = JSON.stringify({
+        id: req.id,
+        ok: true,
+        data: { ok: true, hash: 'h1', mimeType: 'image/jpeg', base64: bigBase64 },
+      } satisfies RpcResponseEnvelope);
+      const recv = g[RPC_RECV_CALLBACK] as ((msg: RpcResponseEnvelope | RpcChunkEnvelope) => void);
+      const chunkSize = 100_000;
+      const total = Math.ceil(serialized.length / chunkSize);
+      for (let seq = 0; seq < total; seq += 1) {
+        recv({
+          __agtChunk: true,
+          id: req.id,
+          seq,
+          total,
+          data: serialized.slice(seq * chunkSize, (seq + 1) * chunkSize),
+        });
+      }
+    };
+
+    const res = await callDaemon('wallpaper.getMedia', {});
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.hash, 'h1');
+      assert.equal(res.base64, bigBase64);
+    }
+
+    // 2. Malformed chunk metadata rejects fail-fast instead of hanging until timeout.
+    g[RPC_SEND_BINDING] = (rawPayload: string) => {
+      const req = JSON.parse(rawPayload) as { id: number };
+      const recv = g[RPC_RECV_CALLBACK] as ((msg: RpcResponseEnvelope | RpcChunkEnvelope) => void);
+      recv({
+        __agtChunk: true,
+        id: req.id,
+        seq: 0,
+        total: 9999,
+        data: 'bad',
+      });
+    };
+    await assert.rejects(() => callDaemon('wallpaper.getMedia', {}, 2000), /Malformed chunked/i);
+  } finally {
+    disposeRpc?.();
+    delete g[RPC_SEND_BINDING];
+    delete g[RPC_RECV_CALLBACK];
   }
 });

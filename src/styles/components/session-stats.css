@@ -8,6 +8,9 @@
   color: var(--foreground, var(--agt-text));
   font-family: inherit;
   flex-shrink: 0;
+  isolation: isolate;
+  contain: layout style paint;
+  transform: translateZ(0);
 }
 
 .agt-ov-stats[data-layout='cards'] {

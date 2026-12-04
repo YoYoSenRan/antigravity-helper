@@ -350,7 +350,7 @@ test('filterPerfEvents, evaluatePerfHealth, and buildSanitizedPerfReport summari
   });
   assert.equal(health.tone, 'warn');
   assert.ok(health.hints.length >= 4);
-  assert.ok(health.hints.some((h) => h.includes('80 MB')));
+  assert.ok(health.hints.some((h) => h.includes(formatPerfBytes(PERF_PLUGIN_HIGH_RSS_BYTES))));
   assert.ok(health.hints.some((h) => h.includes('文件打开数')));
 
   const report = JSON.parse(

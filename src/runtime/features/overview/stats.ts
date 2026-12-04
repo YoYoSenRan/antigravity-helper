@@ -139,6 +139,8 @@ interface OverviewPanelBinding {
   cascadeId: string | null;
   collapsed: boolean;
   lastRenderKey: string;
+  lastBadgeKey: string;
+  lastBodyKey: string;
   liveElapsed: LiveElapsedBinding[];
   isSyncingDom: boolean;
 }
@@ -874,28 +876,59 @@ export function mountSessionStats(
     const loading = !snap && Boolean(entry?.inFlight);
     const nowMs = Date.now();
 
-    const renderKey = [
-      cid,
-      binding.collapsed ? 1 : 0,
-      snap?.source ?? '',
-      snap?.updatedAtMs ?? 0,
-      snap?.requestCount ?? -1,
-      snap?.turnCount ?? 0,
-      snap?.stepCount ?? 0,
-      snap?.longContextRequests ?? 0,
-      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
-      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
-      snap?.modelTimeSec ?? 0,
-      snap?.toolTimeSec ?? 0,
-      snap?.speedHistory?.length ?? 0,
-      loading ? 1 : 0,
-      live.kind,
-      live.waitingCount,
-      live.backgroundTaskCount,
+    const badge = buildStatusBadge(live, labels, nowMs);
+    const badgeKey = [
+      badge.kind,
+      badge.pulse ? 1 : 0,
+      badge.hasLiveClock ? 1 : 0,
+      badge.hasLiveClock ? labels.statusRunning : badge.text,
       live.runningStartMs ?? 0,
-      live.completedDurationMs ?? 0,
-      live.stepCount,
     ].join('|');
+
+    const lastSpeedPoint =
+      snap?.speedHistory && snap.speedHistory.length > 0
+        ? snap.speedHistory[snap.speedHistory.length - 1]
+        : null;
+    const bodyKey = binding.collapsed
+      ? 'collapsed'
+      : [
+          cid,
+          snap?.source ?? '',
+          snap?.totalTokens ?? 0,
+          snap?.inputTokens ?? 0,
+          snap?.outputTokens ?? 0,
+          snap?.thinkingOutputTokens ?? 0,
+          snap?.responseOutputTokens ?? 0,
+          snap?.cacheReadTokens ?? 0,
+          snap?.cacheWriteTokens ?? 0,
+          snap?.requestCount ?? -1,
+          snap?.turnCount ?? 0,
+          snap?.stepCount ?? 0,
+          snap?.longContextRequests ?? 0,
+          snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
+          snap?.avgTps !== null && snap?.avgTps !== undefined ? Math.round(snap.avgTps * 10) : -1,
+          snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+          snap?.avgTtftSec !== null && snap?.avgTtftSec !== undefined ? Math.round(snap.avgTtftSec * 10) : -1,
+          snap?.modelTimeSec ?? 0,
+          snap?.toolTimeSec ?? 0,
+          snap?.estimatedCostUsd !== null && snap?.estimatedCostUsd !== undefined
+            ? Math.round(snap.estimatedCostUsd * 10000)
+            : -1,
+          snap?.modelLabel ?? snap?.modelId ?? '',
+          snap?.speedHistory?.length ?? 0,
+          lastSpeedPoint?.seq ?? 0,
+          snap?.lastUserInputMs ?? 0,
+          snap?.startedAtMs ?? 0,
+          loading ? 1 : 0,
+          live.kind,
+          live.waitingCount,
+          live.backgroundTaskCount,
+          live.runningStartMs ?? 0,
+          live.completedDurationMs ?? 0,
+          live.stepCount,
+        ].join('|');
+
+    const renderKey = `${binding.collapsed ? 1 : 0}|${badgeKey}|${bodyKey}`;
 
     if (renderKey === binding.lastRenderKey) {
       syncTickLifecycle();
@@ -915,18 +948,23 @@ export function mountSessionStats(
       bodyEl.hidden = binding.collapsed;
     }
 
-    const badge = buildStatusBadge(live, labels, nowMs);
-    const badgeTextHtml = badge.hasLiveClock
-      ? `<span data-agt-live-elapsed="clock" data-agt-live-prefix="${escHtml(`${labels.statusRunning} `)}">${escHtml(badge.text)}</span>`
-      : escHtml(badge.text);
+    let domRebuilt = false;
+    if (badgeKey !== binding.lastBadgeKey) {
+      binding.lastBadgeKey = badgeKey;
+      const badgeTextHtml = badge.hasLiveClock
+        ? `<span data-agt-live-elapsed="clock" data-agt-live-prefix="${escHtml(`${labels.statusRunning} `)}">${escHtml(badge.text)}</span>`
+        : escHtml(badge.text);
 
-    badgeSlotEl.innerHTML =
-      `<span class="agt-stats-badge" data-kind="${badge.kind}">` +
-      (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
-      badgeTextHtml +
-      `</span>`;
+      badgeSlotEl.innerHTML =
+        `<span class="agt-stats-badge" data-kind="${badge.kind}">` +
+        (badge.pulse ? `<span class="agt-stats-badge-dot" aria-hidden="true"></span>` : '') +
+        badgeTextHtml +
+        `</span>`;
+      domRebuilt = true;
+    }
 
-    if (!binding.collapsed) {
+    if (!binding.collapsed && bodyKey !== binding.lastBodyKey) {
+      binding.lastBodyKey = bodyKey;
       if (snap && snap.requestCount > 0) {
         const nextTitle = snap.source === 'memory' ? labels.memorySliceHint : '';
         if (bodyEl.title !== nextTitle) {
@@ -949,13 +987,18 @@ export function mountSessionStats(
           escHtml(loading ? labels.loadingHint : labels.emptyHint) +
           `</div>`;
       }
+      domRebuilt = true;
+    } else if (binding.collapsed) {
+      binding.lastBodyKey = bodyKey;
     }
 
-    binding.liveElapsed = bindLiveElapsedNodes(
-      sectionEl,
-      live.isRunning ? live.runningStartMs : null,
-      isZh
-    );
+    if (domRebuilt || binding.liveElapsed.length === 0) {
+      binding.liveElapsed = bindLiveElapsedNodes(
+        sectionEl,
+        live.isRunning ? live.runningStartMs : null,
+        isZh
+      );
+    }
     syncTickLifecycle();
   };
 
@@ -1177,6 +1220,8 @@ export function mountSessionStats(
     if (!cid) {
       binding.cascadeId = null;
       binding.lastRenderKey = '';
+      binding.lastBadgeKey = '';
+      binding.lastBodyKey = '';
       binding.liveElapsed = [];
       detachOverviewSectionDom(binding);
       syncTickLifecycle();
@@ -1221,6 +1266,8 @@ export function mountSessionStats(
           cascadeId: null,
           collapsed: false,
           lastRenderKey: '',
+          lastBadgeKey: '',
+          lastBodyKey: '',
           liveElapsed: [],
           isSyncingDom: false,
         };

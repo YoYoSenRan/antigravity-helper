@@ -25,6 +25,7 @@ import {
   writeDevStandby,
 } from '../../src/node/system/dev-lease.ts';
 import {
+  DAEMON_NODE_ARGS,
   generateLaunchAgentPlist,
   generateSystemdUserUnit,
   generateWindowsVbsLauncher,
@@ -105,6 +106,9 @@ test('generateLaunchAgentPlist, systemd unit, and Windows VBS produce valid temp
 
   assert.match(xml, /<string>com\.antigravity-helper\.daemon<\/string>/);
   assert.match(xml, /<string>\/opt\/homebrew\/bin\/node<\/string>/);
+  for (const arg of DAEMON_NODE_ARGS) {
+    assert.ok(xml.includes(`<string>${arg}</string>`));
+  }
   assert.match(xml, /<string>\/Users\/demo\/\.antigravity-helper\/runtime\/daemon\.mjs<\/string>/);
   assert.match(xml, /<key>KeepAlive<\/key>\s*<true\/>/);
 
@@ -114,7 +118,11 @@ test('generateLaunchAgentPlist, systemd unit, and Windows VBS produce valid temp
     daemonPath: '/home/demo/.antigravity-helper/runtime/daemon.mjs',
     cwd: '/home/demo/.antigravity-helper/runtime',
   });
-  assert.match(unit, /ExecStart="\/usr\/bin\/node" "\/home\/demo\/\.antigravity-helper\/runtime\/daemon\.mjs"/);
+  const escapedFlags = DAEMON_NODE_ARGS.join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(
+    unit,
+    new RegExp(`ExecStart="/usr/bin/node" ${escapedFlags} "/home/demo/\\.antigravity-helper/runtime/daemon\\.mjs"`)
+  );
   assert.match(unit, /Restart=always/);
 
   const vbs = generateWindowsVbsLauncher(
@@ -122,6 +130,7 @@ test('generateLaunchAgentPlist, systemd unit, and Windows VBS produce valid temp
     'C:\\Users\\demo\\.antigravity-helper\\runtime\\daemon.mjs'
   );
   assert.match(vbs, /WScript\.Shell/);
+  assert.ok(vbs.includes(DAEMON_NODE_ARGS.join(' ')));
   assert.match(vbs, /daemon\.mjs/);
 });
 

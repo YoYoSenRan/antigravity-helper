@@ -15,7 +15,7 @@ import {
   releaseDevLease,
   waitForDevStandbyAck,
 } from '../src/node/system/dev-lease.ts';
-import { isRunningProductionDaemon } from '../src/node/system/service.ts';
+import { DAEMON_NODE_ARGS, isRunningProductionDaemon } from '../src/node/system/service.ts';
 import { buildIndexedRuntimeBundle } from './runtime-bundler.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -178,7 +178,7 @@ function stopChildDaemon(child) {
 }
 
 function spawnDaemonProcess() {
-  const child = spawn(process.execPath, [daemonEntry, '--dev'], {
+  const child = spawn(process.execPath, [...DAEMON_NODE_ARGS, daemonEntry, '--dev'], {
     stdio: 'inherit',
   });
   daemon = child;
@@ -259,7 +259,7 @@ const rebuildDevRuntime = async () => {
   await buildIndexedRuntimeBundle({
     rootDir,
     outfile: runtimeOutfile,
-    minify: false,
+    minify: true,
     logLevel: 'warning',
   });
 };
@@ -268,6 +268,7 @@ stylesCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'styles', 'index.css')],
   outfile: path.join(distDir, 'styles.bundle.css'),
   bundle: true,
+  minify: true,
   logLevel: 'info',
 });
 

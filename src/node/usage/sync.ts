@@ -27,9 +27,11 @@ import {
 } from '../../shared/features/telemetry.ts';
 import {
   closeReadOnlyHostDb,
+  getSqliteFileStatInfo,
   openReadOnlyHostDb,
   type DatabaseSyncCtor,
   type SqliteDatabaseLike,
+  type SqliteStatementLike,
 } from '../core/sqlite.ts';
 import {
   MONITOR_MAX_SINGLE_CALL_DUR_SEC,
@@ -93,24 +95,7 @@ function sanitizeTitle(raw: string): string {
 }
 
 export function getDbFileSignature(dbPath: string): { signature: string; mtimeMs: number } | null {
-  try {
-    const dbStat = fs.statSync(dbPath);
-    let walPart = '0:0';
-    let latestMtime = dbStat.mtimeMs;
-    try {
-      const walStat = fs.statSync(`${dbPath}-wal`);
-      walPart = `${Math.trunc(walStat.mtimeMs)}:${walStat.size}`;
-      if (walStat.mtimeMs > latestMtime) latestMtime = walStat.mtimeMs;
-    } catch {
-      // WAL file may not exist when checkpointed.
-    }
-    return {
-      signature: `${Math.trunc(dbStat.mtimeMs)}:${dbStat.size}:${walPart}`,
-      mtimeMs: latestMtime,
-    };
-  } catch {
-    return null;
-  }
+  return getSqliteFileStatInfo(dbPath);
 }
 
 export async function readDirSignatureAsync(dir: string): Promise<string | null> {
@@ -291,6 +276,7 @@ export function syncSingleConversationDb(
     }
 
     const stepTimes: Array<[number, number]> = [];
+    const userStepTimes: Array<[number, number]> = [];
     const rawSpans: Array<[number, number]> = [];
 
     if (tables.has('steps')) {
@@ -315,25 +301,43 @@ export function syncSingleConversationDb(
       const stepFloor = canIncremental
         ? Math.max(dedupCutoffStepIdx, existingCursor!.lastStepIdx)
         : dedupCutoffStepIdx;
+      // Field 1 (createdAt) sits at offset 0 of steps.metadata, whereas tool steps (132) can
+      // carry 90+ KB payloads in later fields. Read a 64-byte head slice first and fall back to
+      // the full BLOB only if wire ordering places field 1 past byte 64.
+      const STEP_META_HEAD_BYTES = 64;
       const stmt = srcDb.prepare(
-        'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND +step_type IN (14, 15, 101, 132) AND metadata IS NOT NULL ORDER BY idx ASC'
+        `SELECT idx, step_type, CASE WHEN LENGTH(metadata) <= ${STEP_META_HEAD_BYTES} THEN metadata ELSE SUBSTR(metadata, 1, ${STEP_META_HEAD_BYTES}) END AS meta_head, LENGTH(metadata) AS meta_len FROM steps WHERE idx > ? AND +step_type IN (14, 15, 101, 132) AND metadata IS NOT NULL ORDER BY idx ASC`
       );
+      let fullMetaStmt: SqliteStatementLike | null = null;
       for (const row of stmt.iterate(stepFloor)) {
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx);
         const stepType = typeof row.step_type === 'number' ? row.step_type : Number(row.step_type);
-        const metaBytes = toUint8Array(row.metadata);
-        if (!metaBytes || !Number.isFinite(idx)) continue;
+        const headBytes = toUint8Array(row.meta_head);
+        if (!headBytes || !Number.isFinite(idx)) continue;
         if (idx > lastStepIdx) lastStepIdx = idx;
-        const ms = parseStepMetadataTimestampMs(metaBytes);
+        let ms = parseStepMetadataTimestampMs(headBytes);
+        if (ms === null && Number(row.meta_len) > STEP_META_HEAD_BYTES) {
+          if (!fullMetaStmt) {
+            fullMetaStmt = srcDb.prepare('SELECT metadata FROM steps WHERE idx = ?');
+          }
+          const fullRow = fullMetaStmt.get(idx);
+          const fullBytes = fullRow ? toUint8Array(fullRow.metadata) : null;
+          if (fullBytes) ms = parseStepMetadataTimestampMs(fullBytes);
+        }
         if (ms !== null && ms > 0) {
           if (stepType === 15) {
             stepTimes.push([idx, ms]);
             lastStepTsMs = ms;
+          } else if (stepType === USER_INPUT_STEP_TYPE) {
+            userStepTimes.push([idx, ms]);
           }
           const sec = ms / 1000;
           rawSpans.push([sec, sec]);
           if (ms > lastActiveMs) lastActiveMs = ms;
         }
+      }
+      if (stepTimes.length === 0 && userStepTimes.length > 0 && lastStepTsMs === 0) {
+        lastStepTsMs = userStepTimes[userStepTimes.length - 1][1];
       }
     }
 
@@ -375,11 +379,13 @@ export function syncSingleConversationDb(
             'SELECT metadata FROM steps WHERE idx <= ? AND idx > ? AND step_type = 15 AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 1'
           )
         : null;
+    let fallbackUserStepLookupStmt: SqliteStatementLike | null = null;
     const stepLookupCache = new Map<number, number>();
+    const fullEffectiveStepTimes = stepTimes.length > 0 ? stepTimes : userStepTimes;
 
     const resolveTsForStep = (maxStepIdx: number): number => {
       if (!canIncremental) {
-        return lookupTimestampAtStep(stepTimes, maxStepIdx, createdAtMs);
+        return lookupTimestampAtStep(fullEffectiveStepTimes, maxStepIdx, createdAtMs);
       }
       if (stepTimes.length > 0 && maxStepIdx >= stepTimes[0][0]) {
         return lookupTimestampAtStep(stepTimes, maxStepIdx, lastStepTsMs || createdAtMs);
@@ -392,6 +398,29 @@ export function syncSingleConversationDb(
       if (fallbackStepLookupStmt) {
         try {
           const hit = fallbackStepLookupStmt.get(maxStepIdx, dedupCutoffStepIdx);
+          const bytes = hit ? toUint8Array(hit.metadata) : null;
+          const ms = bytes ? parseStepMetadataTimestampMs(bytes) : null;
+          if (ms !== null && ms > 0) {
+            stepLookupCache.set(maxStepIdx, ms);
+            return ms;
+          }
+        } catch {
+          // Fall back to user step or cursor timestamp.
+        }
+      }
+      if (userStepTimes.length > 0 && maxStepIdx >= userStepTimes[0][0]) {
+        const ms = lookupTimestampAtStep(userStepTimes, maxStepIdx, lastStepTsMs || createdAtMs);
+        stepLookupCache.set(maxStepIdx, ms);
+        return ms;
+      }
+      if (tables.has('steps')) {
+        try {
+          if (!fallbackUserStepLookupStmt) {
+            fallbackUserStepLookupStmt = srcDb!.prepare(
+              'SELECT metadata FROM steps WHERE idx <= ? AND idx > ? AND step_type = 14 AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 1'
+            );
+          }
+          const hit = fallbackUserStepLookupStmt.get(maxStepIdx, dedupCutoffStepIdx);
           const bytes = hit ? toUint8Array(hit.metadata) : null;
           const ms = bytes ? parseStepMetadataTimestampMs(bytes) : null;
           if (ms !== null && ms > 0) {

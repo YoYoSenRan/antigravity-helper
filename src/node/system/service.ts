@@ -7,6 +7,16 @@ import { resolvePaths, resolveStableNodeExecPath, type ResolvedPaths } from '../
 
 export const LAUNCH_AGENT_LABEL = APP_META.launchAgentLabel;
 
+/**
+ * Conservative V8 memory flags passed strictly on the daemon's own Node argv (never NODE_OPTIONS)
+ * so short-lived SQLite/protobuf allocations scavenge early without affecting child processes or
+ * risking OOM on max-size 10 MiB wallpaper uploads.
+ */
+export const DAEMON_NODE_ARGS = [
+  '--max-semi-space-size=2',
+  '--max-old-space-size=256',
+] as const;
+
 export interface PlistParams {
   label: string;
   nodePath: string;
@@ -44,6 +54,7 @@ function escXml(value: string): string {
  * Generates the macOS LaunchAgent plist XML for running the helper daemon in the background.
  */
 export function generateLaunchAgentPlist(params: PlistParams): string {
+  const nodeArgXml = DAEMON_NODE_ARGS.map((arg) => `    <string>${escXml(arg)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -53,6 +64,7 @@ export function generateLaunchAgentPlist(params: PlistParams): string {
   <key>ProgramArguments</key>
   <array>
     <string>${escXml(params.nodePath)}</string>
+${nodeArgXml}
     <string>${escXml(params.daemonPath)}</string>
   </array>
   <key>WorkingDirectory</key>
@@ -78,13 +90,14 @@ export function generateLaunchAgentPlist(params: PlistParams): string {
 }
 
 export function generateSystemdUserUnit(params: SystemdUnitParams): string {
+  const nodeArgs = DAEMON_NODE_ARGS.join(' ');
   return `[Unit]
 Description=${params.description}
 After=default.target
 
 [Service]
 WorkingDirectory=${params.cwd}
-ExecStart="${params.nodePath}" "${params.daemonPath}"
+ExecStart="${params.nodePath}" ${nodeArgs} "${params.daemonPath}"
 Restart=always
 RestartSec=3
 KillMode=process
@@ -95,7 +108,8 @@ WantedBy=default.target
 }
 
 export function generateWindowsVbsLauncher(nodePath: string, daemonPath: string): string {
-  const cmd = `""${nodePath}"" ""${daemonPath}""`;
+  const nodeArgs = DAEMON_NODE_ARGS.join(' ');
+  const cmd = `""${nodePath}"" ${nodeArgs} ""${daemonPath}""`;
   return `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
 }
 
@@ -381,7 +395,7 @@ export function installBackgroundService(
     }
 
     stopDaemonByPidFile(paths.pidFile);
-    const child = spawn(nodeInfo.nodePath, [daemonPath], {
+    const child = spawn(nodeInfo.nodePath, [...DAEMON_NODE_ARGS, daemonPath], {
       cwd,
       detached: true,
       stdio: 'ignore',
@@ -453,7 +467,7 @@ export function installBackgroundService(
       // Never lock runtimeDir as cwd on Windows, otherwise update/rollback renameSync fails with EBUSY/EPERM.
       const winCwd = paths.configDir;
       fs.mkdirSync(winCwd, { recursive: true });
-      const child = spawn(nodeInfo.nodePath, [daemonPath], {
+      const child = spawn(nodeInfo.nodePath, [...DAEMON_NODE_ARGS, daemonPath], {
         cwd: winCwd,
         detached: true,
         stdio: 'ignore',

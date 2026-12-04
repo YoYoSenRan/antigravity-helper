@@ -134,9 +134,11 @@ const ICON_LAYERS_HTML =
 
 function findVisibleOverviewPanel(): HTMLElement | null {
   try {
-    const panels = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.overviewPanel));
+    const panels = document.querySelectorAll<HTMLElement>(SELECTORS.overviewPanel);
     if (panels.length === 0) return null;
-    for (const panel of panels) {
+    if (panels.length === 1) return panels[0] ?? null;
+    for (let i = 0; i < panels.length; i += 1) {
+      const panel = panels[i]!;
       const rect = panel.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) return panel;
     }
@@ -1047,7 +1049,7 @@ export function mountOverviewProgress(
           stopTickTimer();
           return;
         }
-        renderCurrentSnapshot();
+        renderCurrentSnapshot(true);
       }, TICK_INTERVAL_MS);
     }
   };
@@ -1649,7 +1651,7 @@ export function mountOverviewProgress(
   let lastExtractedAtMs = 0;
   let lastExtractedSnapshot: TurnProgressSnapshot | null = null;
 
-  const renderCurrentSnapshot = () => {
+  const renderCurrentSnapshot = (isClockTick = false) => {
     if (isStale() || !enabled) return;
     if (!currentPanel?.isConnected || !currentScrollContainer?.isConnected || !currentProvider) {
       detachRootNode();
@@ -1677,6 +1679,27 @@ export function mountOverviewProgress(
     const liveSig = liveSummary
       ? `${liveSummary.status ?? ''}|${liveSummary.notFullyIdle ? 1 : 0}|${liveSummary.killed ? 1 : 0}|${liveSummary.hasRunningSubagents ? 1 : 0}|${liveSummary.hasActiveSubagents ? 1 : 0}|${liveSummary.waitingSteps ?? ''}|${liveSummary.backgroundTaskCount ?? ''}|${liveSummary.lastUserInputTime ?? ''}|${liveSummary.interrupted ? 1 : 0}`
       : '';
+
+    // Fast path strictly for 1s active clock ticks when provider state & live summary have not changed:
+    // update footer elapsed text in place without re-extracting steps or touching layout/scroll metrics.
+    if (
+      isClockTick &&
+      rawState === lastExtractedRawState &&
+      liveSig === lastExtractedLiveSig &&
+      lastExtractedSnapshot &&
+      lastExtractedSnapshot.isActive &&
+      hasPlanMode &&
+      !toolsDrawerOpen &&
+      !collapsed &&
+      !popoverOpen &&
+      dom.root.parentElement === currentScrollContainer
+    ) {
+      const elapsedMs = lastExtractedSnapshot.elapsedMs + Math.max(0, nowMs - lastExtractedAtMs);
+      setTextIfChanged(dom.footerElapsedEl, strings.footerElapsed(formatProgressTurnClock(elapsedMs)));
+      syncTickLifecycle(true);
+      return;
+    }
+
     let snapshot: TurnProgressSnapshot | null;
     if (
       rawState === lastExtractedRawState &&

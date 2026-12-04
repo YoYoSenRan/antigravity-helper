@@ -72,6 +72,12 @@ export function extractLiveConfigSnapshot(config: ThemeConfig): LiveConfigSnapsh
  * Chromium caps single CDP Runtime.bindingCalled frames at ~4 MB; chunk above 512 KB for headroom.
  */
 export const RPC_MAX_BINDING_CHUNK_CHARS = 512 * 1024;
+/**
+ * Chunk large daemon -> renderer Runtime.evaluate responses (e.g. wallpaper base64) into small
+ * frames so V8 never double-escapes multi-MB JSON strings or fragments Malloc Large pages.
+ */
+export const RPC_MAX_RESPONSE_CHUNK_CHARS = 256 * 1024;
+export const RPC_MAX_RESPONSE_CHUNK_COUNT = 128;
 export const RPC_MAX_REASSEMBLED_CHARS = 20 * 1024 * 1024;
 export const RPC_MAX_CHUNK_COUNT = 64;
 

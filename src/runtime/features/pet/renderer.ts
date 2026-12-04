@@ -2480,7 +2480,8 @@ export function createPetRenderer(
     const frameInterval = isPerfReliefActive() ? (highPhysics ? 48 : 140) : highPhysics ? 24 : 70;
     const sinceDraw = lastDrawMs > 0 ? nowMs - lastDrawMs : frameInterval;
 
-    if (sinceDraw >= frameInterval) {
+    // Allow one 120Hz VSync frame tolerance so paceTimer wakeups draw on their first rAF instead of spinning an extra empty frame.
+    if (sinceDraw + 10 >= frameInterval) {
       const maxDt = highPhysics ? 0.05 : 0.1;
       const dt = Math.min(maxDt, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
@@ -2492,13 +2493,16 @@ export function createPetRenderer(
     if (needsContinuousLoop(nowMs)) {
       const remainingMs =
         lastDrawMs > 0 ? Math.max(0, frameInterval - (nowMs - lastDrawMs)) : frameInterval;
-      if (!highPhysics && remainingMs >= 20 && typeof window.setTimeout === 'function') {
+      const usePaceTimer =
+        typeof window.setTimeout === 'function' &&
+        (highPhysics ? remainingMs >= 20 : remainingMs >= 8);
+      if (usePaceTimer) {
         if (paceTimer === null) {
           paceTimer = window.setTimeout(() => {
             paceTimer = null;
             if (disposed || !config.enabled || !visible || document.hidden || rafId !== null) return;
             rafId = window.requestAnimationFrame(loop);
-          }, Math.max(12, remainingMs - 8));
+          }, Math.max(10, highPhysics ? remainingMs - 4 : remainingMs));
         }
       } else {
         rafId = window.requestAnimationFrame(loop);
@@ -2516,17 +2520,39 @@ export function createPetRenderer(
       drawScene(performance.now());
       return;
     }
-    activeUntilMs = Math.max(activeUntilMs, performance.now() + durationMs);
+    const now = performance.now();
+    activeUntilMs = Math.max(activeUntilMs, now + durationMs);
     if (wakeTimer !== null) {
       window.clearTimeout(wakeTimer);
       wakeTimer = null;
+    }
+    const highPhysics =
+      dragActor !== null ||
+      activeToy !== null ||
+      planes.length > 0 ||
+      actors.some(
+        (a) =>
+          a.behavior === 'tossed' ||
+          a.behavior === 'chase_mouse' ||
+          a.y > 0.5 ||
+          Math.abs(a.squash) > 0.025
+      );
+    const frameInterval = isPerfReliefActive() ? (highPhysics ? 48 : 140) : highPhysics ? 24 : 70;
+    // Keep the existing paceTimer intact if we are still within its throttle window during normal motion.
+    if (
+      paceTimer !== null &&
+      !highPhysics &&
+      lastDrawMs > 0 &&
+      now - lastDrawMs + 10 < frameInterval
+    ) {
+      return;
     }
     if (paceTimer !== null) {
       window.clearTimeout(paceTimer);
       paceTimer = null;
     }
     if (rafId === null && visible && !document.hidden) {
-      lastFrameMs = performance.now();
+      lastFrameMs = now;
       rafId = window.requestAnimationFrame(loop);
     }
   };

@@ -179,6 +179,8 @@ export function initUsageStoreSchema(db: LocalSqliteDb): void {
       ON usage_events(ts_ms DESC) WHERE in_monitor = 1 AND cache_drop = 1;
     CREATE INDEX IF NOT EXISTS idx_ue_mon_err_ts
       ON usage_events(ts_ms DESC) WHERE in_monitor = 1 AND has_error = 1;
+    CREATE INDEX IF NOT EXISTS idx_ue_mon_conv
+      ON usage_events(in_monitor, cascade_id, cache_drop);
     CREATE INDEX IF NOT EXISTS idx_ue_home_day
       ON usage_events(in_home, day_key, cascade_id);
     CREATE INDEX IF NOT EXISTS idx_ue_home_model_ts

@@ -419,9 +419,43 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(perfCss, /#agt-wallpaper-root\s+\.agt-wp-media/);
 
   const baseCss = fs.readFileSync(path.resolve('src/styles/themes/base.css'), 'utf8');
-  assert.match(baseCss, /animation-timing-function:\s*steps\(36,\s*end\)/);
-  assert.match(baseCss, /contain:\s*layout style paint/);
-  assert.match(baseCss, /transform:\s*translateZ\(0\)/);
+  assert.doesNotMatch(baseCss, /background-position\s*:/);
+  assert.match(baseCss, /@keyframes\s+agt-shimmer-mask/);
+  assert.match(baseCss, /@keyframes\s+agt-shimmer-track/);
+  assert.match(baseCss, /transform:\s*translate3d\(-50%,\s*0,\s*0\)/);
+
+  const statsCss = fs.readFileSync(path.resolve('src/styles/components/session-stats.css'), 'utf8');
+  const ovStatsBlock = statsCss.match(/\.agt-ov-stats\s*\{[^}]*\}/);
+  assert.ok(ovStatsBlock);
+  assert.match(ovStatsBlock[0], /isolation:\s*isolate/);
+  assert.match(ovStatsBlock[0], /contain:\s*layout style paint/);
+  assert.match(ovStatsBlock[0], /transform:\s*translateZ\(0\)/);
+
+  const progressCss = fs.readFileSync(path.resolve('src/styles/components/progress.css'), 'utf8');
+  const opBlock = progressCss.match(/\.agt-op\s*\{[^}]*\}/);
+  assert.ok(opBlock);
+  assert.match(opBlock[0], /isolation:\s*isolate/);
+  assert.match(opBlock[0], /contain:\s*layout style paint/);
+  assert.match(opBlock[0], /transform:\s*translateZ\(0\)/);
+  assert.match(progressCss, /\.agt-op\[data-collapsed='true'\]\s+\.agt-op-summary-dot/);
+
+  const petCss = fs.readFileSync(path.resolve('src/styles/components/pet.css'), 'utf8');
+  const beamBlock = petCss.match(/#agt-pet-stage\s+\.agt-pet-beam\s*\{[^}]*\}/);
+  assert.ok(beamBlock);
+  assert.doesNotMatch(beamBlock[0], /mask-image\s*:/);
+  const hitboxBlock = petCss.match(/#agt-pet-stage\s+\.agt-pet-hitbox\s*\{[^}]*\}/);
+  assert.ok(hitboxBlock);
+  assert.doesNotMatch(hitboxBlock[0], /will-change\s*:/);
+
+  const toolbarCss = fs.readFileSync(path.resolve('src/styles/components/toolbar.css'), 'utf8');
+  const closedToolbarBlock = toolbarCss.match(/\.agt-toolbar-card\[data-open='false'\]\s*\{[^}]*\}/);
+  assert.ok(closedToolbarBlock);
+  assert.match(closedToolbarBlock[0], /visibility:\s*hidden/);
+
+  const menuCss = fs.readFileSync(path.resolve('src/styles/components/menu.css'), 'utf8');
+  const closedMenuBlock = menuCss.match(/\.agt-menu\s*\{[^}]*\}/);
+  assert.ok(closedMenuBlock);
+  assert.match(closedMenuBlock[0], /visibility:\s*hidden/);
 });
 
 test('read-only host SQLite helper enforces query_only/cache_size/mmap_size and runs shrink_memory before close', () => {

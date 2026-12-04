@@ -3,6 +3,7 @@ import {
   RPC_DEFAULT_TIMEOUT_MS,
   RPC_LIVE_CONFIG_EVENT_CALLBACK,
   RPC_MAX_BINDING_CHUNK_CHARS,
+  RPC_MAX_RESPONSE_CHUNK_COUNT,
   RPC_PERF_EVENT_CALLBACK,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
@@ -26,7 +27,7 @@ interface PendingRpc {
 }
 
 type BridgeSendFn = (payload: string) => void;
-type BridgeRecvFn = (envelope: RpcResponseEnvelope) => void;
+type BridgeRecvFn = (envelope: RpcResponseEnvelope | RpcChunkEnvelope) => void;
 type UpdateEventRecvFn = (status: UpdateStatusSnapshot | null) => void;
 type UpdateProgressEventRecvFn = (progress: UpdateProgressSnapshot | null) => void;
 type WallpaperEventRecvFn = (snapshot: WallpaperStateSnapshot) => void;
@@ -44,6 +45,10 @@ type GlobalWithRpc = typeof globalThis & {
 };
 
 const pending = new Map<number, PendingRpc>();
+const responseChunkBuckets = new Map<
+  number,
+  { total: number; parts: Array<string | undefined>; received: number }
+>();
 const updateListeners = new Set<(status: UpdateStatusSnapshot | null) => void>();
 const updateProgressListeners = new Set<(progress: UpdateProgressSnapshot | null) => void>();
 const wallpaperListeners = new Set<(snapshot: WallpaperStateSnapshot) => void>();
@@ -203,8 +208,66 @@ export function subscribeLiveConfig(
   };
 }
 
-function handleResponse(envelope: RpcResponseEnvelope): void {
-  if (!envelope || typeof envelope.id !== 'number') return;
+function handleResponse(raw: RpcResponseEnvelope | RpcChunkEnvelope): void {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'number') return;
+
+  if ((raw as Partial<RpcChunkEnvelope>).__agtChunk === true) {
+    const chunk = raw as Partial<RpcChunkEnvelope>;
+    const waiter = pending.get(raw.id);
+    if (!waiter) {
+      responseChunkBuckets.delete(raw.id);
+      return;
+    }
+    const rejectChunkError = (msg: string) => {
+      responseChunkBuckets.delete(raw.id);
+      pending.delete(raw.id);
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(msg));
+    };
+    if (
+      typeof chunk.total !== 'number' ||
+      !Number.isInteger(chunk.total) ||
+      chunk.total < 1 ||
+      chunk.total > RPC_MAX_RESPONSE_CHUNK_COUNT ||
+      typeof chunk.seq !== 'number' ||
+      !Number.isInteger(chunk.seq) ||
+      chunk.seq < 0 ||
+      chunk.seq >= chunk.total ||
+      typeof chunk.data !== 'string'
+    ) {
+      rejectChunkError('Malformed chunked daemon RPC response');
+      return;
+    }
+    let bucket = responseChunkBuckets.get(raw.id);
+    if (!bucket) {
+      bucket = {
+        total: chunk.total,
+        parts: new Array<string | undefined>(chunk.total),
+        received: 0,
+      };
+      responseChunkBuckets.set(raw.id, bucket);
+    } else if (bucket.total !== chunk.total) {
+      rejectChunkError('Mismatched chunked daemon RPC response total');
+      return;
+    }
+    if (bucket.parts[chunk.seq] === undefined) {
+      bucket.received += 1;
+    }
+    bucket.parts[chunk.seq] = chunk.data;
+    if (bucket.received === bucket.total) {
+      responseChunkBuckets.delete(raw.id);
+      try {
+        const parsed = JSON.parse(bucket.parts.join('')) as RpcResponseEnvelope;
+        handleResponse(parsed);
+      } catch {
+        rejectChunkError('Failed to parse reassembled daemon RPC response');
+      }
+    }
+    return;
+  }
+
+  const envelope = raw as RpcResponseEnvelope;
+  responseChunkBuckets.delete(envelope.id);
   const waiter = pending.get(envelope.id);
   if (!waiter) return;
   pending.delete(envelope.id);
@@ -294,6 +357,7 @@ export function mountRpc(
       clearTimeout(waiter.timer);
       waiter.reject(new Error('Daemon RPC client disposed'));
     }
+    responseChunkBuckets.clear();
     updateListeners.clear();
     updateProgressListeners.clear();
     wallpaperListeners.clear();
@@ -369,6 +433,7 @@ export function callDaemon<M extends RpcMethod>(
 
   return new Promise<RpcContract[M]['res']>((resolve, reject) => {
     const timer = setTimeout(() => {
+      responseChunkBuckets.delete(id);
       if (pending.delete(id)) {
         reject(new Error(`Daemon RPC timeout (${timeoutMs}ms): ${method}`));
       }
