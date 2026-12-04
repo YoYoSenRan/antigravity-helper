@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   normalizeChangelogReleases,
   selectPendingChangelog,
@@ -17,7 +18,7 @@ import {
   type AppBundleFileName,
   type AppIdentity,
 } from '../shared/meta.ts';
-import type { UpdateStatusSnapshot } from '../shared/rpc.ts';
+import type { UpdateProgressSnapshot, UpdateStatusSnapshot } from '../shared/rpc.ts';
 import {
   deployFromMemoryBuffers,
   isValidManifest,
@@ -28,16 +29,19 @@ import {
 } from './manifest.ts';
 import { compareSemver, isNodeVersionSupported, type ResolvedPaths } from './paths.ts';
 
-export type FetchLike = (
-  input: string | URL,
-  init?: RequestInit
-) => Promise<{
+export type FetchLikeResponse = {
   ok: boolean;
   status: number;
   headers?: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
   json(): Promise<unknown>;
   arrayBuffer(): Promise<ArrayBuffer>;
-}>;
+};
+
+export type FetchLike = (
+  input: string | URL,
+  init?: RequestInit
+) => Promise<FetchLikeResponse>;
 
 export interface UpdateCheckResult {
   ok: boolean;
@@ -63,6 +67,210 @@ export interface UpdateApplyResult {
   releaseNotes?: ChangelogRelease[];
   message: string;
   error?: string;
+}
+
+const DEFAULT_CHECK_TIMEOUT_MS = 15_000;
+const DEFAULT_APPLY_TIMEOUT_MS = 60_000;
+const MAX_MANIFEST_TIMEOUT_ON_APPLY_MS = 20_000;
+const MAX_TAR_UNCOMPRESSED_BYTES = 16 * 1024 * 1024; // 16 MiB gzip bomb guard
+const MAX_DOWNLOAD_ASSET_BYTES = 16 * 1024 * 1024; // 16 MiB stream download guard
+const DOWNLOAD_PROGRESS_THROTTLE_MS = 100;
+const DOWNLOAD_PROGRESS_MIN_BYTES = 32 * 1024;
+const TAR_BLOCK_SIZE = 512;
+const BUNDLE_FILE_SET: ReadonlySet<string> = new Set<string>(APP_BUNDLE_FILES);
+
+function parseContentLength(headers?: { get(name: string): string | null }): number | null {
+  const raw = headers?.get('content-length');
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function computeDownloadBarPct(receivedBytes: number, totalBytes: number | null): {
+  barPct: number | null;
+  downloadPct: number | null;
+} {
+  if (!totalBytes || totalBytes <= 0) {
+    return { barPct: null, downloadPct: null };
+  }
+  const ratio = Math.max(0, Math.min(1, receivedBytes / totalBytes));
+  const downloadPct = Math.round(ratio * 100);
+  const barPct = Math.max(4, Math.min(82, Math.round(4 + ratio * 78)));
+  return { barPct, downloadPct };
+}
+
+async function readResponseBufferWithProgress(
+  res: FetchLikeResponse,
+  options: {
+    assetName: string;
+    onChunk?: (receivedBytes: number, totalBytes: number | null, final: boolean) => void;
+  }
+): Promise<Buffer> {
+  const totalBytes = parseContentLength(res.headers);
+  if (totalBytes !== null && totalBytes > MAX_DOWNLOAD_ASSET_BYTES) {
+    throw new Error(`Release asset "${options.assetName}" exceeds size limit (${totalBytes}B).`);
+  }
+
+  const stream = res.body;
+  if (stream && typeof stream.getReader === 'function') {
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let receivedBytes = 0;
+    let lastEmitAt = 0;
+    let lastEmitBytes = 0;
+
+    options.onChunk?.(0, totalBytes, false);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        receivedBytes += value.byteLength;
+        if (receivedBytes > MAX_DOWNLOAD_ASSET_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`Release asset "${options.assetName}" exceeded download size limit.`);
+        }
+        chunks.push(value);
+        const now = Date.now();
+        if (
+          now - lastEmitAt >= DOWNLOAD_PROGRESS_THROTTLE_MS ||
+          receivedBytes - lastEmitBytes >= DOWNLOAD_PROGRESS_MIN_BYTES
+        ) {
+          lastEmitAt = now;
+          lastEmitBytes = receivedBytes;
+          options.onChunk?.(receivedBytes, totalBytes, false);
+        }
+      }
+      options.onChunk?.(receivedBytes, totalBytes ?? receivedBytes, true);
+      return Buffer.concat(chunks, receivedBytes);
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if lock was already released.
+      }
+    }
+  }
+
+  options.onChunk?.(0, totalBytes, false);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.byteLength > MAX_DOWNLOAD_ASSET_BYTES) {
+    throw new Error(`Release asset "${options.assetName}" exceeds size limit (${buf.byteLength}B).`);
+  }
+  options.onChunk?.(buf.byteLength, totalBytes ?? buf.byteLength, true);
+  return buf;
+}
+
+function isTimeoutLikeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const msg = 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+  return name === 'TimeoutError' || /aborted due to timeout|timed out/i.test(msg);
+}
+
+function formatStageFetchError(err: unknown, stageLabel: string, timeoutMs: number): string {
+  if (isTimeoutLikeError(err)) {
+    const sec = Math.max(1, Math.round(timeoutMs / 1000));
+    return `Request timed out after ${sec}s while ${stageLabel}.`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+function readTarString(buf: Buffer, start: number, length: number): string {
+  const slice = buf.subarray(start, start + length);
+  const zeroIdx = slice.indexOf(0);
+  const raw = zeroIdx >= 0 ? slice.subarray(0, zeroIdx) : slice;
+  return raw.toString('utf8');
+}
+
+function parseTarOctalSize(buf: Buffer, start: number, length: number): number {
+  const slice = buf.subarray(start, start + length);
+  if (slice.length > 0 && (slice[0] & 0x80) !== 0) {
+    // GNU tar base-256 big-endian length encoding
+    let size = 0;
+    for (let i = 1; i < slice.length; i += 1) {
+      size = size * 256 + slice[i];
+      if (!Number.isSafeInteger(size)) {
+        throw new Error('Release archive entry size exceeds safe bounds.');
+      }
+    }
+    return size;
+  }
+  const text = readTarString(buf, start, length).trim();
+  if (!text) return 0;
+  if (!/^[0-7]+$/.test(text)) {
+    throw new Error(`Invalid tar entry size header: ${text}`);
+  }
+  const parsed = Number.parseInt(text, 8);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid tar entry size: ${text}`);
+  }
+  return parsed;
+}
+
+function isZeroTarBlock(buf: Buffer, offset: number): boolean {
+  for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
+    if (buf[offset + i] !== 0) return false;
+  }
+  return true;
+}
+
+export function buildReleaseArchiveFileName(
+  manifest: Pick<AppManifest, 'name' | 'version'>,
+  meta: AppIdentity = APP_META
+): string {
+  const pkgName = String(manifest.name || meta.appId).trim() || meta.appId;
+  const ver = String(manifest.version || '').trim().replace(/^v/i, '');
+  return `${pkgName}-v${ver}.tar.gz`;
+}
+
+/**
+ * Extracts only the allowlisted release bundle files from a gzipped POSIX tar archive in memory.
+ * Rejects truncated/corrupt archives and oversized decompression payloads; SHA-256 verification
+ * is still enforced downstream by deployFromMemoryBuffers.
+ */
+export function extractBundleFilesFromTarGz(
+  gzBuffer: Buffer
+): Record<AppBundleFileName, Buffer> {
+  const tarBuf = zlib.gunzipSync(gzBuffer, { maxOutputLength: MAX_TAR_UNCOMPRESSED_BYTES });
+  const extracted: Partial<Record<AppBundleFileName, Buffer>> = {};
+
+  let offset = 0;
+  while (offset + TAR_BLOCK_SIZE <= tarBuf.length) {
+    if (isZeroTarBlock(tarBuf, offset)) break;
+
+    const rawName = readTarString(tarBuf, offset, 100);
+    const size = parseTarOctalSize(tarBuf, offset + 124, 12);
+    const typeFlag = tarBuf[offset + 156];
+    const magic = readTarString(tarBuf, offset + 257, 6);
+    const prefix = magic.startsWith('ustar') ? readTarString(tarBuf, offset + 345, 155) : '';
+    const fullName = prefix ? `${prefix}/${rawName}` : rawName;
+    const normalized = fullName.replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+
+    const dataStart = offset + TAR_BLOCK_SIZE;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tarBuf.length) {
+      throw new Error(`Release archive entry "${normalized || rawName}" is truncated.`);
+    }
+
+    const isRegularFile = typeFlag === 0 || typeFlag === 48; // '\0' or '0'
+    if (isRegularFile && BUNDLE_FILE_SET.has(normalized)) {
+      extracted[normalized as AppBundleFileName] = Buffer.from(tarBuf.subarray(dataStart, dataEnd));
+    }
+
+    const paddedSize = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+    offset = dataStart + paddedSize;
+  }
+
+  const missing = APP_BUNDLE_FILES.filter((name) => !extracted[name]);
+  if (missing.length > 0) {
+    throw new Error(`Release archive is missing required file(s): ${missing.join(', ')}`);
+  }
+
+  return extracted as Record<AppBundleFileName, Buffer>;
 }
 
 export function buildReleaseAssetUrl(
@@ -107,7 +315,7 @@ export async function checkForUpdate(options: {
 }): Promise<UpdateCheckResult> {
   const meta = options.meta ?? APP_META;
   const fetchImpl: FetchLike = options.fetchImpl ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 10_000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const targetTag = options.tag ? String(options.tag).trim() : null;
   const releaseUrl = targetTag
     ? `${meta.releaseDownloadBaseUrl}/tag/${encodeURIComponent(targetTag)}`
@@ -236,7 +444,7 @@ export async function checkForUpdate(options: {
       releaseUrl,
       remoteManifest: null,
       releaseNotes: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: formatStageFetchError(err, 'checking for updates', timeoutMs),
     };
   }
 }
@@ -249,19 +457,56 @@ export async function applyReleaseUpdate(options: {
   fetchImpl?: FetchLike;
   nodeVersion?: string;
   timeoutMs?: number;
+  onProgress?: (progress: UpdateProgressSnapshot) => void;
 }): Promise<UpdateApplyResult> {
   const meta = options.meta ?? APP_META;
   const fetchImpl: FetchLike = options.fetchImpl ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 15_000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_APPLY_TIMEOUT_MS;
+  const manifestTimeoutMs = Math.min(timeoutMs, MAX_MANIFEST_TIMEOUT_ON_APPLY_MS);
+
+  let lastProgress: UpdateProgressSnapshot = {
+    stage: 'manifest',
+    stepIndex: 0,
+    targetVersion: options.tag ? String(options.tag).trim().replace(/^v/i, '') : null,
+    assetName: null,
+    barPct: null,
+    downloadPct: null,
+    receivedBytes: 0,
+    totalBytes: null,
+    updatedAt: Date.now(),
+  };
+
+  const emitProgress = (patch: Partial<UpdateProgressSnapshot>): void => {
+    lastProgress = {
+      ...lastProgress,
+      ...patch,
+      updatedAt: Date.now(),
+    };
+    try {
+      options.onProgress?.(lastProgress);
+    } catch {
+      // Isolate progress subscriber failures from update execution.
+    }
+  };
+
+  emitProgress({ stage: 'manifest', stepIndex: 0, barPct: null, downloadPct: null });
+
   const check = await checkForUpdate({
     paths: options.paths,
     tag: options.tag,
     meta,
     fetchImpl,
-    timeoutMs,
+    timeoutMs: manifestTimeoutMs,
   });
 
   if (!check.ok || !check.remoteManifest) {
+    const errText = check.error || 'Unable to load remote manifest.';
+    emitProgress({
+      stage: 'error',
+      stepIndex: 0,
+      barPct: 16,
+      error: errText,
+    });
     return {
       ok: false,
       applied: false,
@@ -271,7 +516,7 @@ export async function applyReleaseUpdate(options: {
       backupCreated: false,
       releaseUrl: check.releaseUrl,
       message: 'Update check failed.',
-      error: check.error || 'Unable to load remote manifest.',
+      error: errText,
     };
   }
 
@@ -291,6 +536,14 @@ export async function applyReleaseUpdate(options: {
 
   const nodeVer = options.nodeVersion ?? process.versions.node;
   if (!isNodeVersionSupported(nodeVer, remote.minNodeVersion)) {
+    const errText = `Release v${remote.version} requires Node.js >= ${remote.minNodeVersion} (current: v${nodeVer}).`;
+    emitProgress({
+      stage: 'error',
+      stepIndex: 0,
+      targetVersion: remote.version,
+      barPct: 16,
+      error: errText,
+    });
     return {
       ok: false,
       applied: false,
@@ -300,35 +553,171 @@ export async function applyReleaseUpdate(options: {
       backupCreated: false,
       releaseUrl: check.releaseUrl,
       message: 'Node.js version too old for this release.',
-      error: `Release v${remote.version} requires Node.js >= ${remote.minNodeVersion} (current: v${nodeVer}).`,
+      error: errText,
     };
   }
 
+  let activeStage = 'downloading release assets';
+  let activeStepIndex: 1 | 2 | 3 = 1;
   try {
     const pinnedTag =
       options.tag?.trim() ||
       (remote.version ? `v${remote.version.replace(/^v/i, '')}` : undefined);
-    const entries = await Promise.all(
-      APP_BUNDLE_FILES.map(async (name): Promise<[AppBundleFileName, Buffer]> => {
-        const assetUrl = buildReleaseAssetUrl(name, { tag: pinnedTag, meta });
-        const res = await fetchImpl(assetUrl, {
-          headers: { 'User-Agent': `${meta.appId}-updater` },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!res.ok) {
-          throw new Error(`Failed to download ${name} (${assetUrl}): HTTP ${res.status}`);
-        }
-        return [name, Buffer.from(await res.arrayBuffer())];
-      })
-    );
 
-    const buffers = Object.fromEntries(entries) as Record<AppBundleFileName, Buffer>;
+    let buffers: Record<AppBundleFileName, Buffer> | null = null;
+    const archiveName = buildReleaseArchiveFileName(remote, meta);
+    const archiveUrl = buildReleaseAssetUrl(archiveName, { tag: pinnedTag, meta });
+    activeStage = `downloading ${archiveName}`;
+    activeStepIndex = 1;
+    emitProgress({
+      stage: 'downloading',
+      stepIndex: 1,
+      targetVersion: remote.version,
+      assetName: archiveName,
+      barPct: null,
+      downloadPct: null,
+      receivedBytes: 0,
+      totalBytes: null,
+    });
+
+    const archiveRes = await fetchImpl(archiveUrl, {
+      headers: { 'User-Agent': `${meta.appId}-updater` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (archiveRes.ok) {
+      const archiveBytes = await readResponseBufferWithProgress(archiveRes, {
+        assetName: archiveName,
+        onChunk: (receivedBytes, totalBytes) => {
+          const { barPct, downloadPct } = computeDownloadBarPct(receivedBytes, totalBytes);
+          emitProgress({
+            stage: 'downloading',
+            stepIndex: 1,
+            targetVersion: remote.version,
+            assetName: archiveName,
+            barPct,
+            downloadPct,
+            receivedBytes,
+            totalBytes,
+          });
+        },
+      });
+      activeStage = `extracting ${archiveName}`;
+      activeStepIndex = 2;
+      emitProgress({
+        stage: 'verifying',
+        stepIndex: 2,
+        targetVersion: remote.version,
+        assetName: archiveName,
+        barPct: 88,
+        downloadPct: 100,
+        receivedBytes: archiveBytes.byteLength,
+        totalBytes: archiveBytes.byteLength,
+      });
+      buffers = extractBundleFilesFromTarGz(archiveBytes);
+    } else if (archiveRes.status !== 404) {
+      throw new Error(`Failed to download ${archiveName} (${archiveUrl}): HTTP ${archiveRes.status}`);
+    }
+
+    if (!buffers) {
+      activeStage = 'downloading release bundles';
+      activeStepIndex = 1;
+      const expectedTotalBytes = APP_BUNDLE_FILES.reduce(
+        (sum, name) => sum + (Number(remote.files[name]?.bytes) || 0),
+        0
+      );
+      const fallbackTotal = expectedTotalBytes > 0 ? expectedTotalBytes : null;
+      const perFileReceived: Record<string, number> = {};
+      let lastFallbackEmitAt = 0;
+
+      emitProgress({
+        stage: 'downloading',
+        stepIndex: 1,
+        targetVersion: remote.version,
+        assetName: null,
+        barPct: fallbackTotal ? 4 : null,
+        downloadPct: fallbackTotal ? 0 : null,
+        receivedBytes: 0,
+        totalBytes: fallbackTotal,
+      });
+
+      const entries = await Promise.all(
+        APP_BUNDLE_FILES.map(async (name): Promise<[AppBundleFileName, Buffer]> => {
+          const assetUrl = buildReleaseAssetUrl(name, { tag: pinnedTag, meta });
+          try {
+            const res = await fetchImpl(assetUrl, {
+              headers: { 'User-Agent': `${meta.appId}-updater` },
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (!res.ok) {
+              throw new Error(`Failed to download ${name} (${assetUrl}): HTTP ${res.status}`);
+            }
+            const buf = await readResponseBufferWithProgress(res, {
+              assetName: name,
+              onChunk: (received, _fileTotal, final) => {
+                perFileReceived[name] = received;
+                const now = Date.now();
+                if (!final && now - lastFallbackEmitAt < DOWNLOAD_PROGRESS_THROTTLE_MS) return;
+                lastFallbackEmitAt = now;
+                const totalReceived = Object.values(perFileReceived).reduce((a, b) => a + b, 0);
+                const { barPct, downloadPct } = computeDownloadBarPct(totalReceived, fallbackTotal);
+                emitProgress({
+                  stage: 'downloading',
+                  stepIndex: 1,
+                  targetVersion: remote.version,
+                  assetName: null,
+                  barPct,
+                  downloadPct,
+                  receivedBytes: totalReceived,
+                  totalBytes: fallbackTotal,
+                });
+              },
+            });
+            return [name, buf];
+          } catch (err) {
+            throw new Error(formatStageFetchError(err, `downloading ${name}`, timeoutMs));
+          }
+        })
+      );
+      buffers = Object.fromEntries(entries) as Record<AppBundleFileName, Buffer>;
+      const totalReceived = Object.values(perFileReceived).reduce((a, b) => a + b, 0);
+      activeStage = 'verifying release bundles';
+      activeStepIndex = 2;
+      emitProgress({
+        stage: 'verifying',
+        stepIndex: 2,
+        targetVersion: remote.version,
+        assetName: null,
+        barPct: 88,
+        downloadPct: 100,
+        receivedBytes: totalReceived,
+        totalBytes: fallbackTotal ?? totalReceived,
+      });
+    }
+
+    activeStage = 'deploying update';
+    activeStepIndex = 3;
+    emitProgress({
+      stage: 'deploying',
+      stepIndex: 3,
+      targetVersion: remote.version,
+      barPct: 96,
+    });
+
     const deployRes: DeployResult = deployFromMemoryBuffers(
       remote,
       buffers,
       options.paths.runtimeDir,
       options.paths.backupDir
     );
+
+    emitProgress({
+      stage: 'done',
+      stepIndex: 4,
+      targetVersion: deployRes.version,
+      barPct: 100,
+      downloadPct: 100,
+    });
 
     return {
       ok: true,
@@ -342,6 +731,17 @@ export async function applyReleaseUpdate(options: {
       message: `Updated to v${deployRes.version}${deployRes.backupCreated ? ' (previous version saved in backup/)' : ''}.`,
     };
   } catch (err) {
+    const errText = formatStageFetchError(err, activeStage, timeoutMs);
+    const failedStepIndex: 1 | 2 | 3 = /SHA-256 mismatch|Size mismatch/i.test(errText)
+      ? 2
+      : activeStepIndex;
+    emitProgress({
+      stage: 'error',
+      stepIndex: failedStepIndex,
+      targetVersion: remote.version,
+      barPct: lastProgress.barPct ?? (failedStepIndex === 1 ? 35 : 88),
+      error: errText,
+    });
     return {
       ok: false,
       applied: false,
@@ -351,7 +751,7 @@ export async function applyReleaseUpdate(options: {
       backupCreated: false,
       releaseUrl: check.releaseUrl,
       message: 'Update failed; existing installation was kept untouched.',
-      error: err instanceof Error ? err.message : String(err),
+      error: errText,
     };
   }
 }

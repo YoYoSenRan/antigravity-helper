@@ -127,7 +127,15 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
           arrayBuffer: async () => new ArrayBuffer(0),
         };
       }
-      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`))!;
+      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`));
+      if (!fileName) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
       return {
         ok: true,
         status: 200,
@@ -479,7 +487,15 @@ test('createRpcPayloadReassembler bounds pending buckets and createDaemonRpcHand
           arrayBuffer: async () => new ArrayBuffer(0),
         };
       }
-      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`))!;
+      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`));
+      if (!fileName) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
       return {
         ok: true,
         status: 200,

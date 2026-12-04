@@ -427,4 +427,18 @@ test('wallpaper.css uses scoped host token indirection without destructive shell
   assert.match(css, /\.agt-sub-tooltip/);
   assert.match(css, /\.agt-home-popover/);
   assert.match(css, /\.agt-home-tip/);
+  // Reply card keeps native column width with symmetric 12px padding, concentric 18px corners, balanced 12px trailing gap, and zeroed turn-cards-container bottom bloat
+  assert.match(css, /border-radius:\s*18px;\s*padding:\s*12px;\s*margin-bottom:\s*10px;/);
+  assert.match(
+    css,
+    /\[data-testid='agent-loading'\]:not\(\[data-testid='agent-response'\] \[data-testid='agent-loading'\]\)/
+  );
+  assert.match(css, /min-height:\s*56px;\s*padding:\s*12px 20px;/);
+  assert.match(css, /\.animate-shimmer-text\s*\{\s*--agt-shimmer-base:/);
+  assert.match(css, /\+ :is\(fieldset, \[data-testid='cascade-system-message-toolbar'\]\)/);
+  assert.match(css, /\[data-testid='turn-cards-container'\]:empty/);
+  assert.match(css, /\[data-testid='turn-cards-container'\]:not\(:empty\)/);
+  // Code blocks must not double-stack background on <pre> wrapping .md-code-surface
+  assert.match(css, /pre:not\(:has\(\.md-code-surface\)\)/);
+  assert.match(css, /\.md-code-surface pre \{\s*background-color:\s*transparent !important;/);
 });

@@ -11,8 +11,14 @@ import {
   mergeConfigPatch,
   type LiveConfigSnapshot,
   type RpcHandlerMap,
+  type UpdateProgressSnapshot,
 } from '../shared/rpc.ts';
-import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
+import {
+  getActiveRuntimeSlices,
+  isRuntimeSliceName,
+  type RuntimeSliceName,
+} from '../shared/runtime-slices.ts';
+import type { WallpaperMeta, WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { createCdpBridge, runCdpOneShot, type CdpOneShotResult } from './bridge.ts';
 import {
   createCurrencyRateCoordinator,
@@ -38,6 +44,7 @@ import {
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from './analytics.ts';
 import { createFileOpsService, type FileOpsService } from './file-ops.ts';
 import { createMonitorDataReader, type MonitorDataReader } from './monitor.ts';
+import { createUsageStore, type UsageStore } from './usage-store.ts';
 import {
   createAppPerfCollector,
   type AppPerfCollector,
@@ -93,6 +100,25 @@ export interface StartDaemonOptions {
   distDir?: string;
 }
 
+let cachedBundleHashRuntime: string | null = null;
+let cachedBundleHashCss: string | null = null;
+let cachedBundleHashDigest = '';
+
+function getBundleContentHash(runtimeJs: string, cssText: string): string {
+  if (runtimeJs === cachedBundleHashRuntime && cssText === cachedBundleHashCss) {
+    return cachedBundleHashDigest;
+  }
+  cachedBundleHashRuntime = runtimeJs;
+  cachedBundleHashCss = cssText;
+  cachedBundleHashDigest = crypto
+    .createHash('sha256')
+    .update(runtimeJs)
+    .update('\0')
+    .update(cssText)
+    .digest('hex');
+  return cachedBundleHashDigest;
+}
+
 /**
  * Computes a reload hash excluding hot-synced visual, ambient, pet, privacy, perf-relief, and
  * daemon-only config fields so changing them broadcasts live without tearing down the runtime.
@@ -134,10 +160,30 @@ export function computeCoreReloadSignature(input: {
     .update('\0')
     .update(JSON.stringify(input.i18nOverrides))
     .update('\0')
-    .update(input.runtimeJs)
-    .update('\0')
-    .update(input.cssText)
+    .update(getBundleContentHash(input.runtimeJs, input.cssText))
     .digest('hex');
+}
+
+/**
+ * Computes a shell-level reload hash that also excludes hot-mountable feature slices
+ * (`home.enabled`, `monitor.enabled`, `perf.enabled`) so toggling them injects/unmounts only
+ * the affected slice without tearing down the core shell or closing Settings.
+ */
+function computeShellReloadSignature(input: {
+  config: ThemeConfig;
+  i18nOverrides: Record<string, string>;
+  runtimeJs: string;
+  cssText: string;
+}): string {
+  return computeCoreReloadSignature({
+    ...input,
+    config: {
+      ...input.config,
+      home: { ...input.config.home, enabled: true },
+      monitor: { ...input.config.monitor, enabled: true },
+      perf: { ...input.config.perf, enabled: true },
+    },
+  });
 }
 
 export interface DaemonRpcContext {
@@ -149,15 +195,21 @@ export interface DaemonRpcContext {
   onBundleChanged?: () => void;
   onBeforeRuntimeSwap?: () => void;
   onAfterRuntimeSwap?: () => void;
+  onUpdateProgress?: (progress: UpdateProgressSnapshot | null) => void;
   scheduleServiceRestart?: () => boolean;
   updateCoordinator?: UpdateCoordinator;
   currencyCoordinator?: CurrencyRateCoordinator;
   currencyFetchImpl?: CurrencyFetchLike;
   telemetryReader?: ConversationTelemetryReader;
+  usageStore?: UsageStore;
   homeAnalyticsReader?: HomeAnalyticsReader;
   monitorDataReader?: MonitorDataReader;
   fileOpsService?: FileOpsService;
   perfCollector?: AppPerfCollector;
+  loadSliceTarget?: (
+    targetId: string | undefined,
+    name: RuntimeSliceName
+  ) => Promise<{ ok: boolean; loaded: boolean; error?: string }>;
   wallpaperStore?: WallpaperStore;
   fetchImpl?: FetchLike;
 }
@@ -167,8 +219,18 @@ export interface DaemonRpcContext {
  */
 export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const telemetryReader = ctx.telemetryReader ?? createConversationTelemetryReader();
-  const homeAnalyticsReader = ctx.homeAnalyticsReader ?? createHomeAnalyticsReader();
-  const monitorDataReader = ctx.monitorDataReader ?? createMonitorDataReader();
+  const initialPaths = ctx.getPaths();
+  const sharedUsageStore =
+    ctx.usageStore ??
+    (!ctx.homeAnalyticsReader || !ctx.monitorDataReader
+      ? createUsageStore({
+          legacyJsonFiles: [initialPaths.monitorCacheFile, initialPaths.homeAnalyticsCacheFile],
+        })
+      : undefined);
+  const homeAnalyticsReader =
+    ctx.homeAnalyticsReader ?? createHomeAnalyticsReader({ store: sharedUsageStore });
+  const monitorDataReader =
+    ctx.monitorDataReader ?? createMonitorDataReader({ store: sharedUsageStore });
   const fileOpsService = ctx.fileOpsService ?? createFileOpsService();
   const wallpaperStore = ctx.wallpaperStore ?? createWallpaperStore();
   let updateMutationInFlight = false;
@@ -359,7 +421,11 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           tag: params?.tag,
           force: params?.force,
           fetchImpl: ctx.fetchImpl,
+          onProgress: ctx.onUpdateProgress,
         });
+        if (res.ok && !res.applied) {
+          ctx.onUpdateProgress?.(null);
+        }
         if (res.ok && res.applied) {
           ctx.updateCoordinator?.recordApplied(res.version);
           restarting = ctx.scheduleServiceRestart ? ctx.scheduleServiceRestart() : false;
@@ -457,7 +523,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return homeAnalyticsReader.getHome(
         params,
         paths.conversationsDir,
-        paths.homeAnalyticsCacheFile
+        paths.usageCacheDbFile || paths.homeAnalyticsCacheFile
       );
     },
 
@@ -466,7 +532,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return monitorDataReader.queryRequests(
         params,
         paths.conversationsDir,
-        paths.monitorCacheFile
+        paths.usageCacheDbFile || paths.monitorCacheFile
       );
     },
 
@@ -475,7 +541,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return monitorDataReader.getOverview(
         params,
         paths.conversationsDir,
-        paths.monitorCacheFile
+        paths.usageCacheDbFile || paths.monitorCacheFile
       );
     },
 
@@ -510,6 +576,17 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         };
       }
       return ctx.perfCollector.gc(meta?.targetId);
+    },
+
+    'runtime.loadSlice': async (params, meta) => {
+      const name = params && typeof params === 'object' ? params.name : undefined;
+      if (!isRuntimeSliceName(name)) {
+        return { ok: false, loaded: false, error: 'Invalid runtime slice name' };
+      }
+      if (!ctx.loadSliceTarget) {
+        return { ok: false, loaded: false, error: 'Bridge slice loader unavailable' };
+      }
+      return ctx.loadSliceTarget(meta?.targetId, name);
     },
 
     'file.listEditors': async (params) => {
@@ -630,6 +707,19 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let currentConfig = ensureConfigFile(currentPaths.configFile);
   currentPaths = resolvePaths(currentConfig);
 
+  const readFileStatSig = (filePath: string): string => {
+    try {
+      const st = fs.statSync(filePath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '';
+    }
+  };
+
+  let runtimeStatSig = readFileStatSig(runtimePath);
+  let stylesStatSig = readFileStatSig(stylesPath);
+  let configStatSig = readFileStatSig(currentPaths.configFile);
+  let i18nOverrideStatSig = readFileStatSig(currentPaths.i18nOverrideFile);
   let runtimeJs = readTextSafe(runtimePath);
   let cssText = readTextSafe(stylesPath);
   let i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
@@ -654,6 +744,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const relaunchCtrl = createColdStartRelaunchController(log);
 
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let refreshNewDocTimer: ReturnType<typeof setTimeout> | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let shuttingDown = false;
   let distWatcher: fs.FSWatcher | null = null;
@@ -662,6 +753,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let syncWallpaperLive = (_snapshot: WallpaperStateSnapshot) => {};
   let syncPerfReliefLive = (_options: PerfReliefOptions) => {};
   let syncLiveConfigLive = (_snapshot: LiveConfigSnapshot) => {};
+  let syncSlicesLive = (_nextConfig: ThemeConfig, _media?: WallpaperMeta | null) => {};
   let samplePerfTargetFn = async (_targetId?: string): Promise<CdpTargetPerfSample | null> => null;
   let disablePerfTargetFn = async (_targetId?: string): Promise<void> => {};
   let runPerfGcTargetFn = async (_targetId?: string): Promise<PerfGcResult> => ({
@@ -671,10 +763,21 @@ export function startDaemon(options?: StartDaemonOptions): void {
     freedBytes: null,
     error: 'Bridge not initialized',
   });
+  let loadSliceTargetFn = async (
+    _targetId: string | undefined,
+    _name: RuntimeSliceName
+  ): Promise<{ ok: boolean; loaded: boolean; error?: string }> => ({
+    ok: false,
+    loaded: false,
+    error: 'Bridge not initialized',
+  });
   let stopDistWatcher = () => {};
   let startDistWatcher = () => {};
 
   const wallpaperStore = createWallpaperStore();
+  const usageStore = createUsageStore({
+    legacyJsonFiles: [currentPaths.monitorCacheFile, currentPaths.homeAnalyticsCacheFile],
+  });
   const perfCollector = createAppPerfCollector({
     sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
     disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
@@ -701,12 +804,15 @@ export function startDaemon(options?: StartDaemonOptions): void {
   });
 
   const computeReloadSignature = () =>
-    computeCoreReloadSignature({
+    computeShellReloadSignature({
       config: currentConfig,
       i18nOverrides,
       runtimeJs,
       cssText,
     });
+
+  const computeActiveSliceSignature = (cfg: ThemeConfig) =>
+    getActiveRuntimeSlices(cfg).join(',');
 
   const computeWallpaperSignature = (snapshot: WallpaperStateSnapshot) =>
     `${JSON.stringify(snapshot.config)}\0${snapshot.media?.hash ?? ''}`;
@@ -722,6 +828,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const computeLiveConfigSignature = (snapshot: LiveConfigSnapshot) => JSON.stringify(snapshot);
 
   let lastReloadSig = computeReloadSignature();
+  let lastActiveSliceSig = computeActiveSliceSignature(currentConfig);
   let lastWallpaperSig = computeWallpaperSignature({
     config: currentConfig.wallpaper,
     media: wallpaperStore.readMeta(currentPaths),
@@ -736,10 +843,13 @@ export function startDaemon(options?: StartDaemonOptions): void {
     updateCoordinator,
     currencyCoordinator,
     wallpaperStore,
+    usageStore,
     perfCollector,
+    loadSliceTarget: (targetId, name) => loadSliceTargetFn(targetId, name),
     onConfigUpdated: (nextConfig) => {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
+      configStatSig = readFileStatSig(currentPaths.configFile);
       updateCoordinator.reschedule();
       currencyCoordinator.reschedule();
       const nextSig = computeReloadSignature();
@@ -748,6 +858,11 @@ export function startDaemon(options?: StartDaemonOptions): void {
           config: currentConfig.wallpaper,
           media: wallpaperStore.readMeta(currentPaths),
         };
+        const nextActiveSliceSig = computeActiveSliceSignature(currentConfig);
+        if (nextActiveSliceSig !== lastActiveSliceSig) {
+          lastActiveSliceSig = nextActiveSliceSig;
+          syncSlicesLive(currentConfig, nextWallpaperSnapshot.media);
+        }
         const nextWallpaperSig = computeWallpaperSignature(nextWallpaperSnapshot);
         if (nextWallpaperSig !== lastWallpaperSig) {
           lastWallpaperSig = nextWallpaperSig;
@@ -772,7 +887,13 @@ export function startDaemon(options?: StartDaemonOptions): void {
     onWallpaperUpdated: (nextConfig, snapshot) => {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
+      configStatSig = readFileStatSig(currentPaths.configFile);
       lastWallpaperSig = computeWallpaperSignature(snapshot);
+      const nextActiveSliceSig = computeActiveSliceSignature(currentConfig);
+      if (nextActiveSliceSig !== lastActiveSliceSig) {
+        lastActiveSliceSig = nextActiveSliceSig;
+        syncSlicesLive(currentConfig, snapshot.media);
+      }
       syncWallpaperLive(snapshot);
     },
     onBundleChanged: () => {
@@ -789,6 +910,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
       if (path.resolve(distDir) === path.resolve(currentPaths.runtimeDir)) {
         startDistWatcher();
       }
+    },
+    onUpdateProgress: (progress) => {
+      void bridge.broadcastUpdateProgress(progress);
     },
     scheduleServiceRestart: () => {
       if (!isServiceInstalled(currentPaths)) return false;
@@ -840,37 +964,90 @@ export function startDaemon(options?: StartDaemonOptions): void {
     void bridge.broadcastUpdateStatus(status);
   };
 
+  const scheduleRefreshNewDocumentScripts = () => {
+    if (shuttingDown) return;
+    if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);
+    refreshNewDocTimer = setTimeout(() => {
+      refreshNewDocTimer = null;
+      if (!shuttingDown) {
+        void bridge.refreshNewDocumentScripts();
+      }
+    }, 450);
+    refreshNewDocTimer.unref?.();
+  };
+
   syncWallpaperLive = (snapshot) => {
-    void bridge.refreshNewDocumentScripts();
+    scheduleRefreshNewDocumentScripts();
     void bridge.broadcastWallpaperState(snapshot);
   };
 
   syncPerfReliefLive = (options) => {
-    void bridge.refreshNewDocumentScripts();
+    scheduleRefreshNewDocumentScripts();
     void bridge.broadcastPerfRelief(options);
   };
 
   syncLiveConfigLive = (snapshot) => {
-    void bridge.refreshNewDocumentScripts();
+    scheduleRefreshNewDocumentScripts();
     void bridge.broadcastLiveConfig(snapshot);
+  };
+
+  syncSlicesLive = (nextConfig, media) => {
+    if (refreshNewDocTimer) {
+      clearTimeout(refreshNewDocTimer);
+      refreshNewDocTimer = null;
+    }
+    if (!shuttingDown) {
+      void bridge.refreshNewDocumentScripts();
+    }
+    void bridge.syncSlices(nextConfig, media);
   };
 
   samplePerfTargetFn = (targetId) => bridge.samplePerfTarget(targetId);
   disablePerfTargetFn = (targetId) => bridge.disablePerfTarget(targetId);
   runPerfGcTargetFn = (targetId) => bridge.runPerfGcTarget(targetId);
+  loadSliceTargetFn = (targetId, name) => bridge.loadSliceTarget(targetId, name);
 
   scheduleReload = (reason: string) => {
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
       reloadTimer = null;
-      currentConfig = loadConfig(currentPaths.configFile);
-      currentPaths = resolvePaths(currentConfig);
-      updateCoordinator.reschedule();
-      currencyCoordinator.reschedule();
-      runtimeJs = readTextSafe(runtimePath) || runtimeJs;
-      cssText = readTextSafe(stylesPath);
-      i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
+      const nextConfigStat = readFileStatSig(currentPaths.configFile);
+      const nextRuntimeStat = readFileStatSig(runtimePath);
+      const nextStylesStat = readFileStatSig(stylesPath);
+      const nextI18nStat = readFileStatSig(currentPaths.i18nOverrideFile);
+
+      if (
+        reason === 'config.json' &&
+        nextConfigStat === configStatSig &&
+        nextRuntimeStat === runtimeStatSig &&
+        nextStylesStat === stylesStatSig &&
+        nextI18nStat === i18nOverrideStatSig
+      ) {
+        return;
+      }
+
+      if (nextConfigStat !== configStatSig || reason === 'rpc:config.update' || reason === 'currency:rate-sync') {
+        configStatSig = nextConfigStat;
+        currentConfig = loadConfig(currentPaths.configFile);
+        currentPaths = resolvePaths(currentConfig);
+        updateCoordinator.reschedule();
+        currencyCoordinator.reschedule();
+      }
+      if (nextRuntimeStat !== runtimeStatSig) {
+        runtimeStatSig = nextRuntimeStat;
+        runtimeJs = readTextSafe(runtimePath) || runtimeJs;
+      }
+      if (nextStylesStat !== stylesStatSig) {
+        stylesStatSig = nextStylesStat;
+        cssText = readTextSafe(stylesPath);
+      }
+      if (nextI18nStat !== i18nOverrideStatSig) {
+        i18nOverrideStatSig = nextI18nStat;
+        i18nOverrides = loadI18nOverrides(currentPaths.i18nOverrideFile);
+      }
+
       const nextSig = computeReloadSignature();
+      const nextActiveSliceSig = computeActiveSliceSignature(currentConfig);
       const nextWallpaperSnapshot: WallpaperStateSnapshot = {
         config: currentConfig.wallpaper,
         media: wallpaperStore.readMeta(currentPaths),
@@ -882,13 +1059,24 @@ export function startDaemon(options?: StartDaemonOptions): void {
       const nextLiveConfigSig = computeLiveConfigSignature(nextLiveConfig);
 
       if (nextSig !== lastReloadSig) {
+        if (refreshNewDocTimer) {
+          clearTimeout(refreshNewDocTimer);
+          refreshNewDocTimer = null;
+        }
         lastReloadSig = nextSig;
+        lastActiveSliceSig = nextActiveSliceSig;
         lastWallpaperSig = nextWallpaperSig;
         lastPerfReliefSig = nextPerfReliefSig;
         lastLiveConfigSig = nextLiveConfigSig;
         log(`Reloading (${reason}) across ${bridge.attachedCount()} target(s)`);
         void bridge.reloadAll();
         return;
+      }
+
+      if (nextActiveSliceSig !== lastActiveSliceSig) {
+        lastActiveSliceSig = nextActiveSliceSig;
+        log(`Syncing feature slices (${reason}) across ${bridge.attachedCount()} target(s)`);
+        syncSlicesLive(currentConfig, nextWallpaperSnapshot.media);
       }
 
       if (nextWallpaperSig !== lastWallpaperSig) {
@@ -995,7 +1183,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
     updateCoordinator.stop();
     currencyCoordinator.stop();
     perfCollector.dispose();
+    usageStore.close();
     if (reloadTimer) clearTimeout(reloadTimer);
+    if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);
     if (restartTimer) clearTimeout(restartTimer);
     stopDistWatcher();
     for (const w of configWatchers) {

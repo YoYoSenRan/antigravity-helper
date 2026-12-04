@@ -1334,6 +1334,87 @@ export const PET_ACTOR_PROFILES: readonly [PetActorProfile, PetActorProfile, Pet
   { actor: 2, walkSpeed: 34, chaseSpeed: 64, foodSpeed: 102, napBias: 0.44 },
 ];
 
+export interface PetWorkFormation {
+  readonly anchorX: number;
+  readonly dir: 1 | -1;
+}
+
+function getWorkFormationMetrics(actorCount: number): {
+  frontClear: number;
+  backClear: number;
+  centerOffset: number;
+} {
+  if (actorCount <= 1) return { frontClear: 42, backClear: 32, centerOffset: 0 };
+  if (actorCount === 2) return { frontClear: 114, backClear: 32, centerOffset: 26 };
+  return { frontClear: 126, backClear: 40, centerOffset: 40 };
+}
+
+/**
+ * Clamps a work formation lead anchor so neither work props nor sidekicks clip the canvas edges.
+ */
+export function clampPetWorkAnchor(
+  anchorX: number,
+  dir: 1 | -1,
+  actorCount: number,
+  trackW: number
+): number {
+  const safeW = Math.max(120, trackW);
+  const count = Math.max(1, Math.min(3, actorCount));
+  const { frontClear, backClear } = getWorkFormationMetrics(count);
+  const minAnchor = dir < 0 ? frontClear : backClear;
+  const maxAnchor = dir < 0 ? safeW - backClear : safeW - frontClear;
+  if (minAnchor > maxAnchor) {
+    return Math.max(28, Math.min(safeW - 28, Math.round((minAnchor + maxAnchor) / 2)));
+  }
+  return Math.max(minAnchor, Math.min(maxAnchor, anchorX));
+}
+
+/**
+ * Resolves a local work anchor and facing/layout direction around the squad's current positions.
+ */
+export function resolvePetWorkFormation(
+  actorXs: readonly number[],
+  trackW: number,
+  preferredDir: 1 | -1 = -1
+): PetWorkFormation {
+  const safeW = Math.max(120, trackW);
+  const count = Math.max(1, Math.min(3, actorXs.length));
+  const { frontClear, centerOffset } = getWorkFormationMetrics(count);
+
+  const leadX = actorXs[0] ?? safeW - 60;
+  let sumX = 0;
+  for (let i = 0; i < count; i += 1) {
+    sumX += actorXs[i] ?? leadX;
+  }
+  const centroid = sumX / count;
+
+  const minForLeft = frontClear - centerOffset;
+  const maxForRight = safeW - (frontClear - centerOffset);
+
+  let dir: 1 | -1;
+  if (centroid < minForLeft && centroid <= safeW * 0.5) {
+    dir = 1;
+  } else if (centroid > maxForRight && centroid >= safeW * 0.5) {
+    dir = -1;
+  } else if (count >= 2) {
+    let sideSum = 0;
+    for (let i = 1; i < count; i += 1) {
+      sideSum += actorXs[i] ?? leadX;
+    }
+    const sideAvg = sideSum / (count - 1);
+    if (Math.abs(sideAvg - leadX) > 6) {
+      dir = sideAvg > leadX ? 1 : -1;
+    } else {
+      dir = preferredDir;
+    }
+  } else {
+    dir = preferredDir;
+  }
+
+  const anchorX = clampPetWorkAnchor(centroid - dir * centerOffset, dir, count, safeW);
+  return { anchorX, dir };
+}
+
 export type PetSlangCategory =
   | 'idle'
   | 'pat'
@@ -1800,5 +1881,41 @@ export function pickPetReactionLine(
     return pool[(idx + 1) % pool.length];
   }
   return candidate;
+}
+
+/**
+ * Generates a crisp static inline SVG thumbnail for a pixel sprite (used in Settings cards).
+ */
+export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boolean): string {
+  const sp = PET_SPRITES[spriteKey];
+  const rows = sp.frames[0];
+  const palette = lightMode ? sp.lightPalette : sp.darkPalette;
+  const rects: string[] = [];
+
+  for (let r = 0; r < rows.length; r += 1) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c += 1) {
+      const ch = row[c];
+      if (ch === '.') continue;
+      const fill = palette[ch];
+      if (!fill) continue;
+      rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="${fill}"/>`);
+    }
+  }
+
+  if (sp.eyePos) {
+    const eyeFill = sp.visorEyeColor ?? (lightMode ? '#222633' : '#181c26');
+    const ew = sp.eyeWidth ?? 1;
+    const shineFill = sp.visorEyeColor ? '#d9f4fa' : 'rgba(255,255,255,0.72)';
+    for (const [ex, ey] of sp.eyePos) {
+      rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="2" fill="${eyeFill}"/>`);
+      rects.push(`<rect x="${ex}" y="${ey}" width="1" height="1" fill="${shineFill}"/>`);
+    }
+  }
+
+  return (
+    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -1 ${sp.w + 2} ${sp.h + 1}" ` +
+    `shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`
+  );
 }
 

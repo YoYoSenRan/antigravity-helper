@@ -9,13 +9,18 @@ import {
   type ContextSnapshot,
 } from '../../shared/context.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
-import { applyDigitRoll } from '../../shared/digit-roll.ts';
+import { applyDigitRoll, isDigitRollDisabled } from '../../shared/digit-roll.ts';
 import {
   buildQuotaUsageQueryWindows,
   matchActiveQuotaGroupIndex,
   type QuotaUsageSnapshot,
 } from '../../shared/quota.ts';
-import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
+import {
+  formatUpdateErrorMessage,
+  shouldShowToolbarUpdateNotice,
+  type UpdateProgressSnapshot,
+  type UpdateStatusSnapshot,
+} from '../../shared/rpc.ts';
 import { handleSparklinePointer, resetSparklinePointer } from '../../shared/sparkline.ts';
 import type { ConversationTelemetrySnapshot } from '../../shared/telemetry.ts';
 import {
@@ -40,9 +45,12 @@ import { executeQuickAction } from '../host/executor.ts';
 import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import {
   callDaemon,
+  emitLocalUpdateProgress,
   emitLocalUpdateStatus,
+  getLatestUpdateProgress,
   getLatestUpdateStatus,
   isDaemonRpcAvailable,
+  subscribeUpdateProgress,
   subscribeUpdateStatus,
 } from '../host/rpc.ts';
 import { sharedTelemetryStore } from '../host/telemetry-store.ts';
@@ -56,6 +64,7 @@ import {
   renderCardHtml,
   renderQuickActionButton,
   renderTriggerHtml,
+  resolveToolbarUpdateProgressView,
   TOOLBAR_BTN_ID,
   TOOLBAR_CARD_ID,
   type ActionUiState,
@@ -126,9 +135,21 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let subscribedProvider: AgentStateProvider | null = null;
   let unsubscribeProvider: () => void = () => {};
 
+  const isActiveProgress = (prog: UpdateProgressSnapshot | null | undefined): boolean =>
+    Boolean(
+      prog &&
+        (prog.stage === 'manifest' ||
+          prog.stage === 'downloading' ||
+          prog.stage === 'verifying' ||
+          prog.stage === 'deploying')
+    );
+
   const actionUiStates = new Map<string, ActionUiState>();
   let updateStatus: UpdateStatusSnapshot | null = getLatestUpdateStatus();
-  let updateUi: ToolbarUpdateUiState = { phase: 'idle' };
+  const initialUpdateProg = getLatestUpdateProgress();
+  let updateUi: ToolbarUpdateUiState = isActiveProgress(initialUpdateProg)
+    ? { phase: 'applying', progress: initialUpdateProg }
+    : { phase: 'idle', progress: initialUpdateProg };
   let updateErrTimer: number | null = null;
   let lastActionEnvSig = '';
   let lastContext: ContextSnapshot | null = null;
@@ -140,6 +161,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let lastQuotaUsageFetchedAt = 0;
   let quotaUsageInFlight: Promise<void> | null = null;
   let quotaUsageUnsupportedUntilMs = 0;
+  let lastTriggerEl: HTMLButtonElement | null = null;
+  let lastTriggerHtml = '';
+  let lastTriggerScopeKey = '';
+  let lastCardEl: HTMLDivElement | null = null;
+  let lastCardHtml = '';
+  let lastCardScopeKey = '';
   let isOpen = false;
   let isPinned = false;
   let cardDirty = true;
@@ -419,6 +446,23 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     };
   };
 
+  const flashSyncLabel = () => {
+    if (disposed || !isOpen || isDigitRollDisabled()) return;
+    const cardEl = document.getElementById(TOOLBAR_CARD_ID);
+    const lbl = cardEl?.querySelector<HTMLElement>('.agt-toolbar-sync-lbl');
+    if (!lbl) return;
+    lbl.classList.remove('is-synced');
+    void lbl.offsetWidth;
+    lbl.classList.add('is-synced');
+    lbl.addEventListener(
+      'animationend',
+      () => {
+        lbl.classList.remove('is-synced');
+      },
+      { once: true }
+    );
+  };
+
   const applyLiveSyncStatus = (status: SyncStatusKind) => {
     const cardEl = document.getElementById(TOOLBAR_CARD_ID);
     if (!cardEl) return;
@@ -445,6 +489,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (icon) {
       icon.classList.toggle('is-spinning', loading);
     }
+    lastCardHtml = '';
   };
 
   const refreshQuotaUsage = (force = false): void => {
@@ -586,6 +631,11 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     triggerEl?.setAttribute('data-open', String(next));
     if (cardEl) {
       cardEl.inert = !next;
+      if (next) {
+        cardEl.setAttribute('role', 'dialog');
+      } else {
+        cardEl.removeAttribute('role');
+      }
       cardEl.setAttribute('aria-hidden', String(!next));
       cardEl.setAttribute('data-open', String(next));
     }
@@ -635,6 +685,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const nextBtn = tmp.firstElementChild;
     if (nextBtn) {
       existing.replaceWith(nextBtn);
+      lastCardHtml = '';
     }
   };
 
@@ -747,13 +798,38 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       window.clearTimeout(updateErrTimer);
       updateErrTimer = null;
     }
-    updateUi = { phase: 'applying' };
+    const initialProg: UpdateProgressSnapshot = {
+      stage: 'manifest',
+      stepIndex: 0,
+      targetVersion: updateStatus?.latestVersion ?? null,
+      assetName: null,
+      barPct: null,
+      downloadPct: null,
+      receivedBytes: 0,
+      totalBytes: null,
+      updatedAt: Date.now(),
+    };
+    updateUi = { ...updateUi, phase: 'applying', error: undefined, progress: initialProg };
+    emitLocalUpdateProgress(initialProg);
     render();
     try {
       const res = await callDaemon('update.apply', undefined);
       if (disposed) return;
       if (res.ok) {
-        updateUi = { phase: 'idle' };
+        const doneProg: UpdateProgressSnapshot | null = res.applied
+          ? {
+              ...(updateUi.progress ?? initialProg),
+              stage: 'done',
+              stepIndex: 4,
+              targetVersion: res.version ?? updateStatus?.latestVersion ?? null,
+              barPct: 100,
+              downloadPct: 100,
+              error: undefined,
+              updatedAt: Date.now(),
+            }
+          : null;
+        updateUi = { phase: 'idle', progress: doneProg };
+        emitLocalUpdateProgress(doneProg);
         const cleared: UpdateStatusSnapshot = {
           currentVersion: res.version ?? updateStatus?.currentVersion ?? null,
           latestVersion: res.version ?? updateStatus?.latestVersion ?? null,
@@ -768,32 +844,64 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         render();
         return;
       }
-      updateUi = {
-        phase: 'error',
-        error: res.error || res.message || toolbarStrings.updateFailed,
+      const errRaw = res.error || res.message;
+      const errStep: 0 | 1 | 2 | 3 =
+        (updateUi.progress?.stepIndex ?? 1) > 3
+          ? 3
+          : ((updateUi.progress?.stepIndex ?? 1) as 0 | 1 | 2 | 3);
+      const errProg: UpdateProgressSnapshot = {
+        ...(updateUi.progress ?? initialProg),
+        stage: 'error',
+        stepIndex: errStep,
+        barPct: updateUi.progress?.barPct ?? 40,
+        error: errRaw,
+        updatedAt: Date.now(),
       };
+      updateUi = {
+        ...updateUi,
+        phase: 'error',
+        error: formatUpdateErrorMessage(errRaw, locale, 'apply'),
+        progress: errProg,
+      };
+      emitLocalUpdateProgress(errProg);
       render();
       updateErrTimer = window.setTimeout(() => {
         updateErrTimer = null;
         if (!disposed && updateUi.phase === 'error') {
-          updateUi = { phase: 'idle' };
+          updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: null };
           render();
         }
-      }, 3_500);
+      }, 8_000);
     } catch (err) {
       if (disposed) return;
-      updateUi = {
-        phase: 'error',
-        error: err instanceof Error ? err.message : String(err),
+      const errRaw = err instanceof Error ? err.message : String(err);
+      const errStep: 0 | 1 | 2 | 3 =
+        (updateUi.progress?.stepIndex ?? 1) > 3
+          ? 3
+          : ((updateUi.progress?.stepIndex ?? 1) as 0 | 1 | 2 | 3);
+      const errProg: UpdateProgressSnapshot = {
+        ...(updateUi.progress ?? initialProg),
+        stage: 'error',
+        stepIndex: errStep,
+        barPct: updateUi.progress?.barPct ?? 40,
+        error: errRaw,
+        updatedAt: Date.now(),
       };
+      updateUi = {
+        ...updateUi,
+        phase: 'error',
+        error: formatUpdateErrorMessage(errRaw, locale, 'apply'),
+        progress: errProg,
+      };
+      emitLocalUpdateProgress(errProg);
       render();
       updateErrTimer = window.setTimeout(() => {
         updateErrTimer = null;
         if (!disposed && updateUi.phase === 'error') {
-          updateUi = { phase: 'idle' };
+          updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: null };
           render();
         }
-      }, 3_500);
+      }, 8_000);
     }
   };
 
@@ -846,7 +954,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       cardEl.id = TOOLBAR_CARD_ID;
       cardEl.className = 'agt-toolbar-card';
       cardEl.setAttribute('data-agt-i18n-ignore', 'true');
-      cardEl.setAttribute('role', 'dialog');
+      if (isOpen) {
+        cardEl.setAttribute('role', 'dialog');
+      }
       cardEl.setAttribute('aria-label', toolbarStrings.cardAriaLabel);
       cardEl.setAttribute('aria-hidden', String(!isOpen));
       cardEl.setAttribute('data-open', String(isOpen));
@@ -860,9 +970,16 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           ?.closest<HTMLElement>('[data-agt-toolbar-cmd]')
           ?.getAttribute('data-agt-toolbar-cmd');
         if (toolbarCmd === 'refresh') {
-          void poller?.manualRefresh().finally(() => {
-            if (!disposed) refreshQuotaUsage(true);
-          });
+          void poller
+            ?.manualRefresh()
+            .then(() => {
+              if (!disposed && poller.getSyncStatus() === 'idle') {
+                flashSyncLabel();
+              }
+            })
+            .finally(() => {
+              if (!disposed) refreshQuotaUsage(true);
+            });
           return;
         }
         if (toolbarCmd === 'update-notes') {
@@ -897,10 +1014,11 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         handleSparklinePointer(e);
       });
       cardEl.addEventListener('mouseover', (e) => {
-        const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-cat-row]');
+        const targetEl = e.target as HTMLElement | null;
+        const catTarget = targetEl?.closest<HTMLElement>('[data-cat-row], .agt-ctx-seg[data-cat]');
         const ctxEl = cardEl?.querySelector<HTMLElement>('.agt-ctx');
         if (!ctxEl) return;
-        const cat = row?.getAttribute('data-cat-row');
+        const cat = catTarget?.getAttribute('data-cat-row') ?? catTarget?.getAttribute('data-cat');
         if (cat) {
           if (ctxEl.getAttribute('data-active-cat') !== cat) {
             ctxEl.setAttribute('data-active-cat', cat);
@@ -920,16 +1038,21 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     return { triggerEl, cardEl };
   };
 
-  const render = () => {
+  const render = (opts?: {
+    mount?: ReturnType<typeof findToolbarMount>;
+    skipContextSync?: boolean;
+  }) => {
     if (isStaleGeneration()) {
       dispose();
       return;
     }
     if (disposed) return;
-    const mount = findToolbarMount();
+    const mount = opts?.mount !== undefined ? opts.mount : findToolbarMount();
     if (mount) {
       observeComposerBox(mount.composerBox);
-      syncContextFromHost(mount.composerBox);
+      if (!opts?.skipContextSync) {
+        syncContextFromHost(mount.composerBox);
+      }
     }
 
     const groups = poller?.getGroups() ?? null;
@@ -937,6 +1060,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (!hasGroups && !lastContext) {
       document.getElementById(TOOLBAR_BTN_ID)?.remove();
       document.getElementById(TOOLBAR_CARD_ID)?.remove();
+      lastTriggerEl = null;
+      lastTriggerHtml = '';
+      lastCardEl = null;
+      lastCardHtml = '';
       return;
     }
 
@@ -950,16 +1077,47 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
     const nowMs = Date.now();
     const showUpdateNotice = shouldShowToolbarUpdateNotice(updateStatus);
-    els.triggerEl.setAttribute(
-      'aria-label',
-      formatTriggerAriaLabel(
-        activeGroup,
-        lastContext,
-        showUpdateNotice ? updateStatus?.latestVersion : null,
-        locale
-      )
+    const nextAriaLabel = formatTriggerAriaLabel(
+      activeGroup,
+      lastContext,
+      showUpdateNotice ? updateStatus?.latestVersion : null,
+      locale
     );
-    els.triggerEl.innerHTML = renderTriggerHtml(activeGroup, lastContext, showUpdateNotice, locale);
+    if (els.triggerEl.getAttribute('aria-label') !== nextAriaLabel) {
+      els.triggerEl.setAttribute('aria-label', nextAriaLabel);
+    }
+    const nextTriggerHtml = renderTriggerHtml(activeGroup, lastContext, showUpdateNotice, locale);
+    const triggerElChanged = els.triggerEl !== lastTriggerEl;
+    if (triggerElChanged || nextTriggerHtml !== lastTriggerHtml) {
+      const sameScope = !triggerElChanged && activeCid === lastTriggerScopeKey;
+      const prevArcDash = sameScope
+        ? els.triggerEl.querySelector('.agt-toolbar-gauge-arc')?.getAttribute('stroke-dasharray') ??
+          null
+        : null;
+      els.triggerEl.innerHTML = nextTriggerHtml;
+      lastTriggerEl = els.triggerEl;
+      lastTriggerHtml = nextTriggerHtml;
+      lastTriggerScopeKey = activeCid;
+      applyDigitRoll(els.triggerEl, { scopeKey: activeCid });
+      if (prevArcDash && !isDigitRollDisabled()) {
+        const nextArc = els.triggerEl.querySelector<SVGElement>('.agt-toolbar-gauge-arc');
+        const nextArcDash = nextArc?.getAttribute('stroke-dasharray') ?? null;
+        if (
+          nextArc &&
+          nextArcDash &&
+          prevArcDash !== nextArcDash &&
+          typeof nextArc.animate === 'function'
+        ) {
+          nextArc.animate(
+            [{ strokeDasharray: prevArcDash }, { strokeDasharray: nextArcDash }],
+            { duration: 260, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+          );
+        }
+      }
+    } else if (activeCid !== lastTriggerScopeKey) {
+      lastTriggerScopeKey = activeCid;
+      applyDigitRoll(els.triggerEl, { scopeKey: activeCid, animate: false });
+    }
     const hasBusyQuickAction = Array.from(actionUiStates.values()).some(
       (st) => st.phase === 'running'
     );
@@ -981,7 +1139,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           ? resolveQuickActions(BUILTIN_ACTIONS, actionEnv, 'toolbar-footer')
           : [];
         const wasVisible = els.cardEl.getAttribute('data-open') === 'true';
-        els.cardEl.innerHTML = renderCardHtml(
+        const nextCardHtml = renderCardHtml(
           groups,
           activeIdx,
           modelLabel,
@@ -999,10 +1157,22 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           lastQuotaUsage,
           lastTelemetry
         );
-        applyDigitRoll(els.cardEl, {
-          scopeKey: activeCid,
-          animate: wasVisible,
-        });
+        if (els.cardEl !== lastCardEl || nextCardHtml !== lastCardHtml) {
+          els.cardEl.innerHTML = nextCardHtml;
+          lastCardEl = els.cardEl;
+          lastCardHtml = nextCardHtml;
+          lastCardScopeKey = activeCid;
+          applyDigitRoll(els.cardEl, {
+            scopeKey: activeCid,
+            animate: wasVisible,
+          });
+        } else if (activeCid !== lastCardScopeKey) {
+          lastCardScopeKey = activeCid;
+          applyDigitRoll(els.cardEl, {
+            scopeKey: activeCid,
+            animate: false,
+          });
+        }
       }
     }
     if (isOpen) positionCard();
@@ -1035,7 +1205,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       actionEnvChanged = nextSig !== lastActionEnvSig;
     }
     if (needsRemount || ctxChanged || actionEnvChanged || (curModel && curModel !== lastModelLabel)) {
-      render();
+      render({ mount, skipContextSync: true });
     } else if (isOpen) {
       positionCard();
     }
@@ -1143,20 +1313,93 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     setOpen(false);
   };
 
+  let viewportRafId: number | null = null;
   const onViewportChange = () => {
     if (isStaleGeneration()) {
       dispose();
       return;
     }
-    if (!disposed && isOpen) positionCard();
+    if (disposed || !isOpen || viewportRafId !== null) return;
+    viewportRafId = window.requestAnimationFrame(() => {
+      viewportRafId = null;
+      if (!disposed && !isStaleGeneration() && isOpen) {
+        positionCard();
+      }
+    });
   };
+
+  const patchToolbarUpdateProgressDom = (): boolean => {
+    if (!isOpen || !updateStatus) return false;
+    const cardEl = document.getElementById(TOOLBAR_CARD_ID);
+    if (!cardEl) return false;
+    const trackEl = cardEl.querySelector<HTMLElement>('[data-agt-toolbar-update-progress]');
+    const barEl = cardEl.querySelector<HTMLElement>('.agt-update-bar');
+    if (!trackEl || !barEl) return false;
+    const view = resolveToolbarUpdateProgressView(updateStatus, updateUi, locale, toolbarStrings);
+    const textEl = barEl.querySelector<HTMLElement>('.agt-update-text');
+    if (textEl) {
+      textEl.textContent = view.titleText;
+      textEl.title = view.titleText;
+    }
+    const infoEl = barEl.querySelector<HTMLElement>('.agt-update-info');
+    let curEl = barEl.querySelector<HTMLElement>('.agt-update-cur');
+    if (view.metaText) {
+      if (!curEl && infoEl) {
+        curEl = document.createElement('span');
+        curEl.className = 'agt-update-cur';
+        infoEl.appendChild(curEl);
+      }
+      if (curEl) curEl.textContent = view.metaText;
+    } else {
+      curEl?.remove();
+    }
+    const dotEl = barEl.querySelector<HTMLElement>('.agt-update-dot');
+    if (dotEl) dotEl.setAttribute('data-pulse', view.pulse ? 'true' : 'false');
+    trackEl.setAttribute('data-tone', view.tone);
+    const fillEl = trackEl.querySelector<HTMLElement>('.agt-update-progress-fill');
+    const indet = view.barPct === null;
+    if (indet) trackEl.removeAttribute('aria-valuenow');
+    else trackEl.setAttribute('aria-valuenow', String(Math.round(view.barPct ?? 0)));
+    if (fillEl) {
+      fillEl.setAttribute('data-indeterminate', indet ? 'true' : 'false');
+      fillEl.style.width = indet ? '' : `${Math.max(0, Math.min(100, view.barPct ?? 0))}%`;
+    }
+    lastCardHtml = '';
+    return true;
+  };
+
+  const unsubscribeUpdateProgress = subscribeUpdateProgress((nextProgress) => {
+    if (isInactive()) return;
+    const prevActive = isActiveProgress(updateUi.progress);
+    const nextActive = isActiveProgress(nextProgress);
+    if (nextActive) {
+      updateUi = { ...updateUi, phase: 'applying', error: undefined, progress: nextProgress };
+    } else if (nextProgress?.stage === 'error') {
+      updateUi = {
+        ...updateUi,
+        phase: 'error',
+        error: formatUpdateErrorMessage(nextProgress.error, locale, 'apply'),
+        progress: nextProgress,
+      };
+    } else if (nextProgress?.stage === 'done') {
+      updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: nextProgress };
+    } else {
+      updateUi = { ...updateUi, phase: 'idle', error: undefined, progress: null };
+    }
+    if (prevActive && nextActive && patchToolbarUpdateProgressDom()) {
+      return;
+    }
+    render();
+  });
 
   const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
     if (isInactive()) return;
     const prevLatest = updateStatus?.latestVersion ?? null;
     updateStatus = nextStatus;
     if (!shouldShowToolbarUpdateNotice(nextStatus)) {
-      updateUi = { phase: 'idle' };
+      if (updateUi.progress?.stage !== 'done') {
+        updateUi = { phase: 'idle', progress: null };
+      }
     } else if (prevLatest !== (nextStatus?.latestVersion ?? null)) {
       updateUi = { ...updateUi, notesOpen: false };
     }
@@ -1189,6 +1432,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     disposed = true;
     unsubToolbarOverlay();
     unsubscribeUpdate();
+    unsubscribeUpdateProgress();
     unsubscribeTelemetry();
     poller?.dispose();
     detachContextProvider();
@@ -1210,6 +1454,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (obsTimer !== null) window.clearTimeout(obsTimer);
     if (clickTimer !== null) window.clearTimeout(clickTimer);
     if (ctxTimer !== null) window.clearTimeout(ctxTimer);
+    if (viewportRafId !== null) {
+      window.cancelAnimationFrame(viewportRafId);
+      viewportRafId = null;
+    }
     document.removeEventListener('visibilitychange', onWake);
     window.removeEventListener('focus', onWake);
     window.removeEventListener('blur', onWindowBlur);
@@ -1225,6 +1473,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       document.getElementById(TOOLBAR_BTN_ID)?.remove();
       document.getElementById(TOOLBAR_CARD_ID)?.remove();
     }
+    lastTriggerEl = null;
+    lastTriggerHtml = '';
+    lastCardEl = null;
+    lastCardHtml = '';
   };
 
   try {

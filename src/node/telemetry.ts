@@ -28,8 +28,9 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CACHE_ENTRIES = 64;
-const MAX_TIMED_CACHE_ENTRIES = 512;
-const QUOTA_YIELD_EVERY_OPENED_DBS = 4;
+const MAX_TIMED_CACHE_ENTRIES = 192;
+const TIMED_CACHE_IDLE_EVICT_MS = 5 * 60_000;
+const QUOTA_YIELD_EVERY_OPENED_DBS = 2;
 const MAX_QUOTA_WINDOWS = 16;
 const MAX_QUOTA_WINDOW_SPAN_MS = 31 * 24 * 60 * 60 * 1000;
 const USER_INPUT_STEP_TYPE = 14;
@@ -43,11 +44,14 @@ const VALID_QUOTA_POOLS: ReadonlySet<string> = new Set<QuotaPoolKind>([
   'other',
 ]);
 
-interface SqliteStatementLike {
-  all(...params: unknown[]): Array<Record<string, unknown>>;
-  iterate?(...params: unknown[]): IterableIterator<Record<string, unknown>>;
-  get(...params: unknown[]): Record<string, unknown> | undefined;
-}
+import {
+  closeReadOnlyHostDb,
+  loadDatabaseSync,
+  openReadOnlyHostDb,
+  type DatabaseSyncCtor,
+  type SqliteDatabaseLike,
+  type SqliteStatementLike,
+} from './sqlite-readonly.ts';
 
 function iterateRows(
   stmt: SqliteStatementLike,
@@ -58,27 +62,6 @@ function iterateRows(
 
 function yieldEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
-}
-
-interface SqliteDatabaseLike {
-  prepare(sql: string): SqliteStatementLike;
-  close(): void;
-}
-
-type DatabaseSyncCtor = new (
-  location: string,
-  options?: { readOnly?: boolean; open?: boolean; timeout?: number }
-) => SqliteDatabaseLike;
-
-let sqliteCtorPromise: Promise<DatabaseSyncCtor | null> | null = null;
-
-async function loadDatabaseSync(): Promise<DatabaseSyncCtor | null> {
-  if (!sqliteCtorPromise) {
-    sqliteCtorPromise = import('node:sqlite')
-      .then((mod) => (mod.DatabaseSync as unknown as DatabaseSyncCtor) ?? null)
-      .catch(() => null);
-  }
-  return sqliteCtorPromise;
 }
 
 interface CachedConversationEntry {
@@ -269,6 +252,27 @@ export interface ConversationTelemetryReader {
 export function createConversationTelemetryReader(): ConversationTelemetryReader {
   const cache = new Map<string, CachedConversationEntry>();
   const timedCache = new Map<string, CachedTimedDbEntry>();
+  let timedIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimedIdleTimer = () => {
+    if (timedIdleTimer) {
+      clearTimeout(timedIdleTimer);
+      timedIdleTimer = null;
+    }
+  };
+
+  const touchTimedIdleEviction = () => {
+    clearTimedIdleTimer();
+    timedIdleTimer = setTimeout(() => {
+      timedIdleTimer = null;
+      if (inFlightQuotaUsage) {
+        touchTimedIdleEviction();
+        return;
+      }
+      timedCache.clear();
+    }, TIMED_CACHE_IDLE_EVICT_MS);
+    timedIdleTimer.unref?.();
+  };
 
   const touchLru = (key: string, entry: CachedConversationEntry) => {
     cache.delete(key);
@@ -317,18 +321,33 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
 
     let db: SqliteDatabaseLike | null = null;
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1_000 });
+      db = openReadOnlyHostDb(DatabaseSync, dbPath);
 
       let startedAtMs = existing?.startedAtMs ?? null;
       let startedAtChecked = existing?.startedAtChecked ?? false;
       let sealedStepMaxIdx = existing ? existing.sealedStepMaxIdx : -1;
-      const stepTsMap = existing ? new Map(existing.stepTsMap) : new Map<number, number>();
+      let stepTsMap = existing ? existing.stepTsMap : new Map<number, number>();
+      let stepTsCloned = !existing;
       let turnCount = existing ? existing.turnCount : 0;
       let stepCount = existing ? existing.stepCount : 0;
       const newToolIntervals: TimeIntervalMs[] = [];
-      const pendingToolStepIdxs = existing
-        ? new Set(existing.pendingToolStepIdxs)
-        : new Set<number>();
+      let pendingToolStepIdxs = existing ? existing.pendingToolStepIdxs : new Set<number>();
+      let pendingToolsCloned = !existing;
+
+      const ensureStepTsWritable = () => {
+        if (!stepTsCloned) {
+          stepTsMap = new Map(stepTsMap);
+          stepTsCloned = true;
+        }
+        return stepTsMap;
+      };
+      const ensurePendingToolsWritable = () => {
+        if (!pendingToolsCloned) {
+          pendingToolStepIdxs = new Set(pendingToolStepIdxs);
+          pendingToolsCloned = true;
+        }
+        return pendingToolStepIdxs;
+      };
 
       try {
         // Re-check previously incomplete tool steps so completedAt timestamps are captured once finished.
@@ -337,7 +356,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           for (const pendingIdx of [...pendingToolStepIdxs]) {
             const row = checkStmt.get(pendingIdx);
             if (!row) {
-              pendingToolStepIdxs.delete(pendingIdx);
+              ensurePendingToolsWritable().delete(pendingIdx);
               continue;
             }
             const metaBytes = toUint8Array(row.metadata);
@@ -345,9 +364,9 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
             const iv = resolveToolExecutionInterval(timing);
             if (iv) {
               newToolIntervals.push(iv);
-              pendingToolStepIdxs.delete(pendingIdx);
+              ensurePendingToolsWritable().delete(pendingIdx);
             } else if (sealedStepMaxIdx - pendingIdx > 24) {
-              pendingToolStepIdxs.delete(pendingIdx);
+              ensurePendingToolsWritable().delete(pendingIdx);
             }
           }
         }
@@ -369,7 +388,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
             timing?.createdAtMs ??
             null;
           if (stepTs !== null) {
-            stepTsMap.set(sIdx, stepTs);
+            ensureStepTsWritable().set(sIdx, stepTs);
           }
           if (!startedAtChecked && timing?.createdAtMs !== null && timing?.createdAtMs !== undefined) {
             startedAtMs = timing.createdAtMs;
@@ -382,7 +401,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
             if (iv) {
               newToolIntervals.push(iv);
             } else if (pendingToolStepIdxs.size < MAX_PENDING_TOOL_RECHECK) {
-              pendingToolStepIdxs.add(sIdx);
+              ensurePendingToolsWritable().add(sIdx);
             }
           }
           stepCount += 1;
@@ -400,9 +419,8 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           ? mergeTimeIntervalsMs([...(existing?.toolIntervals ?? []), ...newToolIntervals])
           : existing?.toolIntervals ?? [];
 
-      const sealedAcc = existing
-        ? cloneTelemetryAccumulator(existing.sealedAcc)
-        : createTelemetryAccumulator();
+      let sealedAcc = existing ? existing.sealedAcc : createTelemetryAccumulator();
+      let sealedAccCloned = !existing;
       let sealedMaxIdx = existing ? existing.sealedMaxIdx : -1;
 
       // Stream rows beyond sealedMaxIdx so large gen_metadata blobs are never buffered all at once.
@@ -415,6 +433,10 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         if (!bytes || !Number.isFinite(idx)) continue;
         const parsed = parseGenMetadataBlob(bytes, idx);
         if (pendingTail) {
+          if (!sealedAccCloned) {
+            sealedAcc = cloneTelemetryAccumulator(sealedAcc);
+            sealedAccCloned = true;
+          }
           const prevTs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, 0);
           ingestGenMetadataRow(sealedAcc, pendingTail.parsed, prevTs > 0 ? prevTs : null);
           if (pendingTail.idx > sealedMaxIdx) sealedMaxIdx = pendingTail.idx;
@@ -425,8 +447,9 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         }
       }
 
-      const workingAcc = cloneTelemetryAccumulator(sealedAcc);
+      let workingAcc = sealedAcc;
       if (pendingTail) {
+        workingAcc = cloneTelemetryAccumulator(sealedAcc);
         const ts = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, 0);
         ingestGenMetadataRow(workingAcc, pendingTail.parsed, ts > 0 ? ts : null);
       }
@@ -492,11 +515,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close errors.
-      }
+      closeReadOnlyHostDb(db);
     }
   };
 
@@ -513,8 +532,9 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
 
     let db: SqliteDatabaseLike | null = null;
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1_000 });
-      const stepTsMap = existing ? new Map(existing.stepTsMap) : new Map<number, number>();
+      db = openReadOnlyHostDb(DatabaseSync, dbPath);
+      let stepTsMap = existing ? existing.stepTsMap : new Map<number, number>();
+      let stepTsCloned = !existing;
       let sealedStepMaxIdx = existing ? existing.sealedStepMaxIdx : -1;
 
       try {
@@ -524,15 +544,23 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
           if (!Number.isFinite(sIdx)) continue;
           const metaBytes = toUint8Array(sRow.metadata);
           const ts = metaBytes ? parseStepMetadataTimestampMs(metaBytes) : null;
-          if (ts !== null) stepTsMap.set(sIdx, ts);
+          if (ts !== null) {
+            if (!stepTsCloned) {
+              stepTsMap = new Map(stepTsMap);
+              stepTsCloned = true;
+            }
+            stepTsMap.set(sIdx, ts);
+          }
           if (sIdx > sealedStepMaxIdx) sealedStepMaxIdx = sIdx;
         }
       } catch {
         // Ignore missing steps table on partial/corrupted DBs.
       }
 
-      const sealedEntries = existing ? [...existing.sealedEntries] : [];
-      const sealedSeenKeys = existing ? new Set(existing.sealedSeenKeys) : new Set<string>();
+      let sealedEntries = existing ? existing.sealedEntries : [];
+      let sealedEntriesCloned = !existing;
+      let sealedSeenKeys = existing ? existing.sealedSeenKeys : new Set<string>();
+      let sealedSeenCloned = !existing;
       let sealedGenMaxIdx = existing ? existing.sealedGenMaxIdx : -1;
       let lastKnownTs =
         sealedEntries.length > 0
@@ -551,7 +579,17 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
             pendingTail.parsed.dedupKey && sealedSeenKeys.has(pendingTail.parsed.dedupKey)
           );
           if (!isDup) {
-            if (pendingTail.parsed.dedupKey) sealedSeenKeys.add(pendingTail.parsed.dedupKey);
+            if (pendingTail.parsed.dedupKey) {
+              if (!sealedSeenCloned) {
+                sealedSeenKeys = new Set(sealedSeenKeys);
+                sealedSeenCloned = true;
+              }
+              sealedSeenKeys.add(pendingTail.parsed.dedupKey);
+            }
+            if (!sealedEntriesCloned) {
+              sealedEntries = [...sealedEntries];
+              sealedEntriesCloned = true;
+            }
             const tsMs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, lastKnownTs);
             lastKnownTs = tsMs;
             sealedEntries.push(buildTimedUsageEntry(pendingTail.parsed, tsMs));
@@ -564,11 +602,11 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
         }
       }
 
-      const entries = [...sealedEntries];
+      let entries = sealedEntries;
       if (pendingTail) {
         if (!pendingTail.parsed.dedupKey || !sealedSeenKeys.has(pendingTail.parsed.dedupKey)) {
           const tsMs = resolveStepTimestampMs(pendingTail.parsed.maxStepIdx, stepTsMap, lastKnownTs);
-          entries.push(buildTimedUsageEntry(pendingTail.parsed, tsMs));
+          entries = [...sealedEntries, buildTimedUsageEntry(pendingTail.parsed, tsMs)];
         }
       }
 
@@ -586,11 +624,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     } catch {
       return { entries: existing?.entries ?? [], fromCache: false };
     } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close errors.
-      }
+      closeReadOnlyHostDb(db);
     }
   };
 
@@ -625,13 +659,14 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
 
       let fileNames: string[];
       try {
-        fileNames = fs.readdirSync(conversationsDir);
+        fileNames = await fs.promises.readdir(conversationsDir);
       } catch {
         return {
           ok: true,
           snapshot: { buckets, scannedDbCount: 0, updatedAtMs: Date.now() },
         };
       }
+      touchTimedIdleEviction();
 
       let scannedDbCount = 0;
       let openedSinceYield = 0;
@@ -701,6 +736,7 @@ export function createConversationTelemetryReader(): ConversationTelemetryReader
     read,
     readQuotaUsage,
     clear: () => {
+      clearTimedIdleTimer();
       cache.clear();
       timedCache.clear();
     },

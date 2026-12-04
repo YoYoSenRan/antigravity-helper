@@ -43,11 +43,15 @@ import {
 } from '../../shared/file-menu.ts';
 import {
   extractLiveConfigSnapshot,
+  formatUpdateBytes,
+  formatUpdateErrorMessage,
   hasPendingUpdate,
   type ConfigPatch,
+  type UpdateProgressSnapshot,
   type UpdateStatusSnapshot,
 } from '../../shared/rpc.ts';
 import {
+  buildPetPresetThumbSvg,
   PET_COMPANION_MODES,
   PET_MOTION_MODES,
   PET_PRESETS,
@@ -90,21 +94,25 @@ import {
   callDaemon,
   emitLocalLiveConfig,
   emitLocalPerfReliefOptions,
+  emitLocalUpdateProgress,
   emitLocalUpdateStatus,
   emitLocalWallpaperState,
+  getLatestUpdateProgress,
   getLatestUpdateStatus,
   getLatestWallpaperState,
   isDaemonRpcAvailable,
   subscribeLiveConfig,
   subscribePerfReliefOptions,
+  subscribeUpdateProgress,
   subscribeUpdateStatus,
   subscribeWallpaperState,
 } from '../host/rpc.ts';
+import type { RuntimeSliceName } from '../../shared/runtime-slices.ts';
+import { seedWallpaperBlobCache } from '../host/wallpaper-cache.ts';
 import type { AmbientHandle } from './ambient.ts';
-import { buildPetPresetThumbSvg } from './pet-renderer.ts';
 import type { PetHandle } from './pet.ts';
 import { applyPrivacyMaskAttrs } from './sidebar.ts';
-import { seedWallpaperBlobCache, type WallpaperHandle } from './wallpaper.ts';
+import type { WallpaperHandle, WallpaperRuntimeSnapshot } from './wallpaper.ts';
 
 export const SETTINGS_NAV_ID = 'agt-settings-nav';
 export const SETTINGS_PANE_ID = 'agt-settings-pane';
@@ -130,6 +138,10 @@ export interface MountSettingsOptions {
   wallpaper?: WallpaperHandle | null;
   ambient?: AmbientHandle | null;
   pet?: PetHandle | null;
+  getWallpaper?: () => WallpaperHandle | null;
+  getAmbient?: () => AmbientHandle | null;
+  getPet?: () => PetHandle | null;
+  onSliceChange?: (listener: (name: RuntimeSliceName, mounted: boolean) => void) => () => void;
 }
 
 type UpdateBusyPhase = 'idle' | 'checking' | 'applying' | 'rollingBack';
@@ -142,6 +154,7 @@ interface SettingsRuntimeState {
   saveIndicator: 'idle' | 'preview' | 'saving' | 'saved';
   errorBanner: string;
   updatePhase: UpdateBusyPhase;
+  updateProgress: UpdateProgressSnapshot | null;
   updateStatus: UpdateStatusSnapshot | null;
   updateStatusText: string;
   updateStatusTone: 'neutral' | 'ok' | 'warn' | 'error';
@@ -275,6 +288,180 @@ function safeGithubReleaseHref(rawUrl: string | null | undefined): string {
   const trimmed = String(rawUrl || '').trim();
   if (/^https:\/\/github\.com\//i.test(trimmed)) return trimmed;
   return APP_META.releaseDownloadBaseUrl;
+}
+
+function isActiveUpdateProgress(progress: UpdateProgressSnapshot | null): boolean {
+  if (!progress) return false;
+  return (
+    progress.stage === 'manifest' ||
+    progress.stage === 'downloading' ||
+    progress.stage === 'verifying' ||
+    progress.stage === 'deploying'
+  );
+}
+
+interface SettingsUpdateProgressView {
+  tone: 'running' | 'done' | 'error';
+  pulse: boolean;
+  title: string;
+  metric: string;
+  barPct: number | null;
+  stepIndex: 0 | 1 | 2 | 3 | 4;
+  errorDetail: string;
+}
+
+function buildSettingsUpdateProgressView(
+  progress: UpdateProgressSnapshot,
+  locale: SettingsLocale,
+  s: SettingsStrings,
+  doneOverrideText: string
+): SettingsUpdateProgressView {
+  if (progress.stage === 'manifest') {
+    return {
+      tone: 'running',
+      pulse: true,
+      title: s.updateStageManifest(progress.targetVersion),
+      metric: s.updateMetricConnecting,
+      barPct: null,
+      stepIndex: 0,
+      errorDetail: '',
+    };
+  }
+  if (progress.stage === 'downloading') {
+    const metric =
+      progress.totalBytes && progress.totalBytes > 0
+        ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)} · ${progress.downloadPct ?? 0}%`
+        : progress.receivedBytes > 0
+          ? s.updateMetricDownloadedOnly(formatUpdateBytes(progress.receivedBytes))
+          : s.updateMetricConnecting;
+    return {
+      tone: 'running',
+      pulse: true,
+      title: s.updateStageDownloading(progress.assetName),
+      metric,
+      barPct: progress.barPct,
+      stepIndex: 1,
+      errorDetail: '',
+    };
+  }
+  if (progress.stage === 'verifying') {
+    const metric =
+      progress.receivedBytes > 0
+        ? `${formatUpdateBytes(progress.receivedBytes)} · ${s.updateMetricVerifying}`
+        : s.updateMetricVerifying;
+    return {
+      tone: 'running',
+      pulse: true,
+      title: s.updateStageVerifying,
+      metric,
+      barPct: progress.barPct ?? 88,
+      stepIndex: 2,
+      errorDetail: '',
+    };
+  }
+  if (progress.stage === 'deploying') {
+    const pct = progress.barPct ?? 96;
+    return {
+      tone: 'running',
+      pulse: true,
+      title: s.updateStageDeploying,
+      metric: `${pct}%`,
+      barPct: pct,
+      stepIndex: 3,
+      errorDetail: '',
+    };
+  }
+  if (progress.stage === 'done') {
+    return {
+      tone: 'done',
+      pulse: false,
+      title: doneOverrideText || s.statusAppliedReloaded(progress.targetVersion || ''),
+      metric: s.updateMetricDone,
+      barPct: 100,
+      stepIndex: 4,
+      errorDetail: '',
+    };
+  }
+  const stepNum = Math.min(4, progress.stepIndex + 1);
+  const failedMetric =
+    progress.stepIndex === 1 && progress.receivedBytes > 0 && progress.totalBytes
+      ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)} · ${s.updateMetricFailed}`
+      : s.updateMetricFailed;
+  return {
+    tone: 'error',
+    pulse: false,
+    title: s.updateStageError(stepNum),
+    metric: failedMetric,
+    barPct: progress.barPct ?? (progress.stepIndex === 0 ? 16 : 40),
+    stepIndex: progress.stepIndex,
+    errorDetail: formatUpdateErrorMessage(progress.error, locale, 'apply'),
+  };
+}
+
+function renderSettingsUpdateStepsHtml(
+  s: SettingsStrings,
+  stepIndex: 0 | 1 | 2 | 3 | 4,
+  tone: 'running' | 'done' | 'error'
+): string {
+  return s.updateSteps
+    .map((label, i) => {
+      let stepState: 'pending' | 'active' | 'done' | 'error' = 'pending';
+      let icon = '○';
+      if (tone === 'done' || i < stepIndex) {
+        stepState = 'done';
+        icon = '✓';
+      } else if (i === stepIndex && tone === 'error') {
+        stepState = 'error';
+        icon = '✕';
+      } else if (i === stepIndex) {
+        stepState = 'active';
+        icon = '●';
+      }
+      const sep =
+        i < s.updateSteps.length - 1
+          ? '<span class="agt-s-up-step-sep" aria-hidden="true">›</span>'
+          : '';
+      return (
+        `<span class="agt-s-up-step" data-state="${stepState}">` +
+        `<span aria-hidden="true">${icon}</span>` +
+        `<span>${escHtml(label)}</span>` +
+        `</span>${sep}`
+      );
+    })
+    .join('');
+}
+
+function renderSettingsUpdateProgressHtml(
+  progress: UpdateProgressSnapshot,
+  locale: SettingsLocale,
+  s: SettingsStrings,
+  doneOverrideText: string
+): string {
+  const v = buildSettingsUpdateProgressView(progress, locale, s, doneOverrideText);
+  const indet = v.barPct === null;
+  const widthStyle = indet ? '' : ` style="width:${Math.max(0, Math.min(100, v.barPct ?? 0))}%"`;
+  const ariaNow = indet ? '' : ` aria-valuenow="${Math.round(v.barPct ?? 0)}"`;
+  const errHtml = v.errorDetail
+    ? `<div class="agt-s-up-prog-err">${escHtml(v.errorDetail)}</div>`
+    : '';
+  return (
+    `<div class="agt-s-up-prog" data-agt-update-progress="true" data-tone="${v.tone}">` +
+    `<div class="agt-s-up-prog-head">` +
+    `<div class="agt-s-up-prog-title-wrap">` +
+    `<span class="agt-s-up-prog-dot" data-pulse="${v.pulse ? 'true' : 'false'}" aria-hidden="true"></span>` +
+    `<span class="agt-s-up-prog-title" title="${escHtml(v.title)}">${escHtml(v.title)}</span>` +
+    `</div>` +
+    `<span class="agt-s-up-prog-metric">${escHtml(v.metric)}</span>` +
+    `</div>` +
+    `<div class="agt-s-up-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"${ariaNow}>` +
+    `<div class="agt-s-up-prog-fill" data-indeterminate="${indet ? 'true' : 'false'}"${widthStyle}>` +
+    `<span class="agt-s-up-prog-sheen" aria-hidden="true"></span>` +
+    `</div>` +
+    `</div>` +
+    `<div class="agt-s-up-steps">${renderSettingsUpdateStepsHtml(s, v.stepIndex, v.tone)}</div>` +
+    errHtml +
+    `</div>`
+  );
 }
 
 function renderChangelogReleaseBlockHtml(
@@ -445,9 +632,13 @@ function renderSwitchRowHtml(opts: {
  * Mounts the embedded plugin settings category and panel inside Antigravity's native Settings modal.
  */
 export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOptions = {}): () => void {
+  const getWallpaper = (): WallpaperHandle | null => opts.getWallpaper?.() ?? opts.wallpaper ?? null;
+  const getAmbient = (): AmbientHandle | null => opts.getAmbient?.() ?? opts.ambient ?? null;
+  const getPet = (): PetHandle | null => opts.getPet?.() ?? opts.pet ?? null;
   const persisted = globalThis.__AGT_SETTINGS_UI_STATE__;
   const initialUpdateStatus = getLatestUpdateStatus();
-  const initialWpSnap = opts.wallpaper?.getSnapshot() ?? null;
+  const initialUpdateProgress = getLatestUpdateProgress();
+  const initialWpSnap = getWallpaper()?.getSnapshot() ?? null;
   const initialRpcWp = getLatestWallpaperState();
   const seededConfig = structuredClone(initialConfig);
   if (initialWpSnap?.config) {
@@ -469,7 +660,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     metaLoadState: 'idle',
     saveIndicator: 'idle',
     errorBanner: '',
-    updatePhase: 'idle',
+    updatePhase: isActiveUpdateProgress(initialUpdateProgress) ? 'applying' : 'idle',
+    updateProgress: initialUpdateProgress,
     updateStatus: initialUpdateStatus,
     updateStatusText: '',
     updateStatusTone: 'neutral',
@@ -798,7 +990,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         wpCfg.fit === 'tile' && state.wallpaperPreviewUrl
           ? `background-image:url('${escHtml(state.wallpaperPreviewUrl.replace(/['\\]/g, '\\$&'))}');`
           : '';
-      const wpCanPeek = Boolean(opts.wallpaper?.canPeekModal(paneEl));
+      const wpCanPeek = Boolean(getWallpaper()?.canPeekModal(paneEl));
       const wpIsDefault = isDefaultWallpaperVisualParams(wpCfg);
       const wpMetaSummary = wpMedia
         ? [
@@ -1561,9 +1753,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const checkBtnLabel =
         state.updatePhase === 'checking' ? s.checkingUpdateBtn : s.checkUpdateBtn;
       const applyBtnLabel =
-        state.updatePhase === 'applying' ? s.applyingUpdateBtn : s.applyUpdateBtn;
+        state.updatePhase === 'applying'
+          ? s.applyingUpdateBtn
+          : state.updateProgress?.stage === 'error'
+            ? s.retryUpdateBtn
+            : s.applyUpdateBtn;
       const rollbackBtnLabel =
         state.updatePhase === 'rollingBack' ? s.rollingBackBtn : s.rollbackBtn;
+      const updateProgressHtml = state.updateProgress
+        ? renderSettingsUpdateProgressHtml(
+            state.updateProgress,
+            locale,
+            s,
+            state.updateStatusTone === 'ok' ? state.updateStatusText : ''
+          )
+        : '';
 
       const pendingNotes = pendingUpdate ? (state.updateStatus?.releaseNotes ?? []) : [];
       const pendingReleaseHref = safeGithubReleaseHref(state.updateStatus?.releaseUrl);
@@ -1679,14 +1883,16 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>` +
         `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-mode">${modeButtons}</div></div>` +
         `</div>` +
-        (effectiveStatusText
-          ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
-            `<span>${escHtml(effectiveStatusText)}</span>` +
-            (isDismissedInToolbar
-              ? `<span class="agt-s-status-note">${escHtml(s.dismissedToolbarNote)}</span>`
-              : '') +
-            `</div>`
-          : '') +
+        (updateProgressHtml
+          ? updateProgressHtml
+          : effectiveStatusText
+            ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
+              `<span>${escHtml(effectiveStatusText)}</span>` +
+              (isDismissedInToolbar
+                ? `<span class="agt-s-status-note">${escHtml(s.dismissedToolbarNote)}</span>`
+                : '') +
+              `</div>`
+            : '') +
         pendingNotesHtml +
         `</div>` +
         `</section>` +
@@ -1899,7 +2105,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       openSelectMenu = null;
     }
     if (prev !== next && (prev === 'theme' || next === null)) {
-      opts.wallpaper?.setModalPeek(false);
+      getWallpaper()?.setModalPeek(false);
       isDraggingWallpaperSlider = false;
     }
     activeSection = next;
@@ -2214,7 +2420,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     state.wallpaperError = '';
     state.saveIndicator = 'saving';
     clearSavedPillTimer();
-    opts.wallpaper?.preview(state.config.wallpaper);
+    getWallpaper()?.preview(state.config.wallpaper);
 
     if (options.silentRerender && !hadError) {
       updateSavePillOnly();
@@ -2234,7 +2440,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.config.wallpaper = confirmedWp;
       lastConfirmedConfig.wallpaper = structuredClone(confirmedWp);
       state.wallpaperMedia = snapshot.media;
-      opts.wallpaper?.applySnapshot(snapshot);
+      getWallpaper()?.applySnapshot(snapshot);
       state.saveIndicator = 'saved';
       if (changedFromOptimistic) {
         renderPane();
@@ -2246,7 +2452,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } catch (err) {
       if (isStale() || seq !== wallpaperOpSeq) return;
       state.config.wallpaper = prevWp;
-      opts.wallpaper?.preview(prevWp);
+      getWallpaper()?.preview(prevWp);
       state.saveIndicator = 'idle';
       state.wallpaperError = err instanceof Error ? err.message : String(err);
       renderPane();
@@ -2318,7 +2524,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.config.wallpaper = normalizeWallpaperConfig(res.snapshot.config);
       state.wallpaperMedia = res.snapshot.media;
       state.wallpaperError = '';
-      opts.wallpaper?.applySnapshot(res.snapshot);
+      getWallpaper()?.applySnapshot(res.snapshot);
       state.saveIndicator = 'saved';
       renderPane();
       scheduleSavedPillClear();
@@ -2355,7 +2561,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       state.config.wallpaper = normalizeWallpaperConfig(snapshot.config);
       state.wallpaperMedia = null;
       state.wallpaperPreviewUrl = '';
-      opts.wallpaper?.applySnapshot(snapshot);
+      getWallpaper()?.applySnapshot(snapshot);
       state.saveIndicator = 'saved';
       renderPane();
       scheduleSavedPillClear();
@@ -2454,8 +2660,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (seq !== configOpSeq) return;
       const needsSyncRender = JSON.stringify(confirmed) !== optimisticJson;
       state.config = confirmed;
-      opts.ambient?.setConfig(state.config.ambient);
-      opts.pet?.setConfig(state.config.pet);
+      getAmbient()?.setConfig(state.config.ambient);
+      getPet()?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
@@ -2482,8 +2688,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } catch (err) {
       if (isStale() || seq !== configOpSeq) return;
       state.config = structuredClone(lastConfirmedConfig);
-      opts.ambient?.setConfig(state.config.ambient);
-      opts.pet?.setConfig(state.config.pet);
+      getAmbient()?.setConfig(state.config.ambient);
+      getPet()?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
@@ -2520,7 +2726,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
       case 'ambient.enabled':
         cfg.ambient.enabled = !cfg.ambient.enabled;
-        opts.ambient?.setConfig(cfg.ambient);
+        getAmbient()?.setConfig(cfg.ambient);
         void submitConfigPatch({ ambient: { enabled: cfg.ambient.enabled } });
         return;
       case 'ambient.auto': {
@@ -2532,28 +2738,28 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           lastManualAmbientTheme = cfg.ambient.theme;
         }
         cfg.ambient.theme = nextTheme;
-        opts.ambient?.setConfig(cfg.ambient);
+        getAmbient()?.setConfig(cfg.ambient);
         const patched = updateAmbientThemeSelectionInPlace(nextTheme);
         void submitConfigPatch({ ambient: { theme: nextTheme } }, { silentRerender: patched });
         return;
       }
       case 'ambient.corners': {
         cfg.ambient.corners = !cfg.ambient.corners;
-        opts.ambient?.setConfig(cfg.ambient);
+        getAmbient()?.setConfig(cfg.ambient);
         const patched = updateToggleInPlace(key, cfg.ambient.corners);
         void submitConfigPatch({ ambient: { corners: cfg.ambient.corners } }, { silentRerender: patched });
         return;
       }
       case 'ambient.petLink': {
         cfg.ambient.petLink = !cfg.ambient.petLink;
-        opts.ambient?.setConfig(cfg.ambient);
+        getAmbient()?.setConfig(cfg.ambient);
         const patched = updateToggleInPlace(key, cfg.ambient.petLink);
         void submitConfigPatch({ ambient: { petLink: cfg.ambient.petLink } }, { silentRerender: patched });
         return;
       }
       case 'ambient.hideNativeHoliday': {
         cfg.ambient.hideNativeHoliday = !cfg.ambient.hideNativeHoliday;
-        opts.ambient?.setConfig(cfg.ambient);
+        getAmbient()?.setConfig(cfg.ambient);
         const patched = updateToggleInPlace(key, cfg.ambient.hideNativeHoliday);
         void submitConfigPatch(
           { ambient: { hideNativeHoliday: cfg.ambient.hideNativeHoliday } },
@@ -2563,33 +2769,33 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
       case 'pet.enabled':
         cfg.pet.enabled = !cfg.pet.enabled;
-        opts.pet?.setConfig(cfg.pet);
+        getPet()?.setConfig(cfg.pet);
         void submitConfigPatch({ pet: { enabled: cfg.pet.enabled } });
         return;
       case 'pet.glow': {
         cfg.pet.glow = !cfg.pet.glow;
-        opts.pet?.setConfig(cfg.pet);
+        getPet()?.setConfig(cfg.pet);
         const patched = updateToggleInPlace(key, cfg.pet.glow);
         void submitConfigPatch({ pet: { glow: cfg.pet.glow } }, { silentRerender: patched });
         return;
       }
       case 'pet.toast': {
         cfg.pet.toast = !cfg.pet.toast;
-        opts.pet?.setConfig(cfg.pet);
+        getPet()?.setConfig(cfg.pet);
         const patched = updateToggleInPlace(key, cfg.pet.toast);
         void submitConfigPatch({ pet: { toast: cfg.pet.toast } }, { silentRerender: patched });
         return;
       }
       case 'pet.interact': {
         cfg.pet.interact = !cfg.pet.interact;
-        opts.pet?.setConfig(cfg.pet);
+        getPet()?.setConfig(cfg.pet);
         const patched = updateToggleInPlace(key, cfg.pet.interact);
         void submitConfigPatch({ pet: { interact: cfg.pet.interact } }, { silentRerender: patched });
         return;
       }
       case 'pet.nightEaster': {
         cfg.pet.nightEaster = !cfg.pet.nightEaster;
-        opts.pet?.setConfig(cfg.pet);
+        getPet()?.setConfig(cfg.pet);
         const patched = updateToggleInPlace(key, cfg.pet.nightEaster);
         void submitConfigPatch({ pet: { nightEaster: cfg.pet.nightEaster } }, { silentRerender: patched });
         return;
@@ -2738,11 +2944,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
   const handleUpdateCommand = async (cmd: 'update.check' | 'update.apply' | 'update.rollback') => {
     if (state.updatePhase !== 'idle' || !isDaemonRpcAvailable()) return;
+    const locale = resolveSettingsLocale(state.config);
     const s = getStrings();
     state.errorBanner = '';
 
     if (cmd === 'update.check') {
       state.updatePhase = 'checking';
+      state.updateProgress = null;
+      emitLocalUpdateProgress(null);
       state.updateStatusText = '';
       renderPane();
       try {
@@ -2751,7 +2960,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         state.updatePhase = 'idle';
         if (res.currentVersion) state.version = res.currentVersion;
         if (!res.ok) {
-          state.updateStatusText = res.error || 'Update check failed.';
+          state.updateStatusText = formatUpdateErrorMessage(res.error, locale, 'check');
           state.updateStatusTone = 'error';
         } else {
           const nextStatus: UpdateStatusSnapshot = {
@@ -2779,7 +2988,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       } catch (err) {
         if (isStale()) return;
         state.updatePhase = 'idle';
-        state.updateStatusText = err instanceof Error ? err.message : String(err);
+        state.updateStatusText = formatUpdateErrorMessage(
+          err instanceof Error ? err.message : String(err),
+          locale,
+          'check'
+        );
         state.updateStatusTone = 'error';
         renderPane();
       }
@@ -2788,14 +3001,49 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
     if (cmd === 'update.apply') {
       state.updatePhase = 'applying';
+      state.updateStatusText = '';
+      state.updateStatusTone = 'neutral';
+      const initialProg: UpdateProgressSnapshot = {
+        stage: 'manifest',
+        stepIndex: 0,
+        targetVersion: state.updateStatus?.latestVersion ?? null,
+        assetName: null,
+        barPct: null,
+        downloadPct: null,
+        receivedBytes: 0,
+        totalBytes: null,
+        updatedAt: Date.now(),
+      };
+      state.updateProgress = initialProg;
+      emitLocalUpdateProgress(initialProg);
       renderPane();
       try {
         const res = await callDaemon('update.apply', undefined);
         if (isStale()) return;
         state.updatePhase = 'idle';
         if (!res.ok) {
-          state.updateStatusText = res.error || res.message;
+          const errRaw = res.error || res.message;
+          state.updateStatusText = formatUpdateErrorMessage(errRaw, locale, 'apply');
           state.updateStatusTone = 'error';
+          if (state.updateProgress?.stage !== 'error') {
+            const prevStep = state.updateProgress?.stepIndex ?? 1;
+            const errProg: UpdateProgressSnapshot = {
+              ...(state.updateProgress ?? initialProg),
+              stage: 'error',
+              stepIndex: prevStep > 3 ? 3 : prevStep,
+              barPct: state.updateProgress?.barPct ?? 35,
+              error: errRaw,
+              updatedAt: Date.now(),
+            };
+            state.updateProgress = errProg;
+            emitLocalUpdateProgress(errProg);
+          }
+        } else if (!res.applied) {
+          state.updateProgress = null;
+          emitLocalUpdateProgress(null);
+          if (res.version) state.version = res.version;
+          state.updateStatusText = s.statusUpToDate(res.version || state.version || '');
+          state.updateStatusTone = 'ok';
         } else {
           if (res.version) state.version = res.version;
           if (res.backupCreated && res.previousVersion) state.backupVersion = res.previousVersion;
@@ -2814,6 +3062,18 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             ? s.statusAppliedRestarting(res.version || '')
             : s.statusAppliedReloaded(res.version || '');
           state.updateStatusTone = 'ok';
+          const doneProg: UpdateProgressSnapshot = {
+            ...(state.updateProgress ?? initialProg),
+            stage: 'done',
+            stepIndex: 4,
+            targetVersion: res.version ?? state.version,
+            barPct: 100,
+            downloadPct: 100,
+            error: undefined,
+            updatedAt: Date.now(),
+          };
+          state.updateProgress = doneProg;
+          emitLocalUpdateProgress(doneProg);
           if (!res.restarting) {
             state.metaLoadState = 'idle';
             void loadRemoteMetadata(true);
@@ -2823,22 +3083,36 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         renderPane();
       } catch (err) {
         if (isStale()) return;
+        const errRaw = err instanceof Error ? err.message : String(err);
         state.updatePhase = 'idle';
-        state.updateStatusText = err instanceof Error ? err.message : String(err);
+        state.updateStatusText = formatUpdateErrorMessage(errRaw, locale, 'apply');
         state.updateStatusTone = 'error';
+        const prevStep = state.updateProgress?.stepIndex ?? 1;
+        const errProg: UpdateProgressSnapshot = {
+          ...(state.updateProgress ?? initialProg),
+          stage: 'error',
+          stepIndex: prevStep > 3 ? 3 : prevStep,
+          barPct: state.updateProgress?.barPct ?? 35,
+          error: errRaw,
+          updatedAt: Date.now(),
+        };
+        state.updateProgress = errProg;
+        emitLocalUpdateProgress(errProg);
         renderPane();
       }
       return;
     }
 
     state.updatePhase = 'rollingBack';
+    state.updateProgress = null;
+    emitLocalUpdateProgress(null);
     renderPane();
     try {
       const res = await callDaemon('update.rollback');
       if (isStale()) return;
       state.updatePhase = 'idle';
       if (!res.ok) {
-        state.updateStatusText = res.error || 'Rollback failed.';
+        state.updateStatusText = formatUpdateErrorMessage(res.error, locale, 'rollback');
         state.updateStatusTone = 'error';
       } else {
         if (res.restoredVersion) state.version = res.restoredVersion;
@@ -2854,7 +3128,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } catch (err) {
       if (isStale()) return;
       state.updatePhase = 'idle';
-      state.updateStatusText = err instanceof Error ? err.message : String(err);
+      state.updateStatusText = formatUpdateErrorMessage(
+        err instanceof Error ? err.message : String(err),
+        locale,
+        'rollback'
+      );
       state.updateStatusTone = 'error';
       renderPane();
     }
@@ -3028,7 +3306,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             lastManualAmbientTheme = nextTheme;
           }
           state.config.ambient.theme = nextTheme;
-          opts.ambient?.setConfig(state.config.ambient);
+          getAmbient()?.setConfig(state.config.ambient);
           const patched = updateAmbientThemeSelectionInPlace(nextTheme);
           void submitConfigPatch({ ambient: { theme: nextTheme } }, { silentRerender: patched });
         }
@@ -3040,7 +3318,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const preset = petPresetBtn.getAttribute('data-agt-pet-preset') as PetPresetId;
         if ((PET_PRESET_IDS as readonly string[]).includes(preset) && preset !== state.config.pet.preset) {
           state.config.pet.preset = preset;
-          opts.pet?.setConfig(state.config.pet);
+          getPet()?.setConfig(state.config.pet);
           const patched = updateRadioGroupInPlace('data-agt-pet-preset', preset);
           void submitConfigPatch({ pet: { preset } }, { silentRerender: patched });
         }
@@ -3052,7 +3330,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const motion = petMotionBtn.getAttribute('data-agt-pet-motion') as PetMotionMode;
         if ((PET_MOTION_MODES as readonly string[]).includes(motion) && motion !== state.config.pet.motion) {
           state.config.pet.motion = motion;
-          opts.pet?.setConfig(state.config.pet);
+          getPet()?.setConfig(state.config.pet);
           const patched = updateRadioGroupInPlace('data-agt-pet-motion', motion, {
             labelId: 'agt-s-lbl-pet-motion',
             text: getStrings().petMotionDescs[motion],
@@ -3070,7 +3348,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           companions !== state.config.pet.companions
         ) {
           state.config.pet.companions = companions;
-          opts.pet?.setConfig(state.config.pet);
+          getPet()?.setConfig(state.config.pet);
           const patched = updateRadioGroupInPlace('data-agt-pet-companions', companions, {
             labelId: 'agt-s-lbl-pet-comp',
             text: getStrings().petCompanionDescs[companions],
@@ -3157,7 +3435,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       if (peekBtn && !peekBtn.disabled) {
         e.preventDefault();
         e.stopPropagation();
-        opts.wallpaper?.setModalPeek(true, paneEl);
+        getWallpaper()?.setModalPeek(true, paneEl);
         return;
       }
       if (target.closest('[data-agt-wp-slider]')) {
@@ -3292,7 +3570,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         clearSavedPillTimer();
         updateSavePillOnly();
         updateWallpaperMiniPreviewInPlace();
-        opts.wallpaper?.preview(patch);
+        getWallpaper()?.preview(patch);
         return;
       }
 
@@ -3466,7 +3744,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   };
 
   const detachFromModal = () => {
-    opts.wallpaper?.setModalPeek(false);
+    getWallpaper()?.setModalPeek(false);
     isDraggingWallpaperSlider = false;
     openSelectMenu = null;
     if (sidebarObserver) {
@@ -3692,6 +3970,77 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }, 100);
   };
 
+  const patchUpdateProgressDom = (): boolean => {
+    if (!paneEl || activeSection !== 'updates' || !state.updateProgress) return false;
+    const box = paneEl.querySelector<HTMLElement>('[data-agt-update-progress]');
+    if (!box) return false;
+    const locale = resolveSettingsLocale(state.config);
+    const s = getStrings();
+    const v = buildSettingsUpdateProgressView(
+      state.updateProgress,
+      locale,
+      s,
+      state.updateStatusTone === 'ok' ? state.updateStatusText : ''
+    );
+    box.setAttribute('data-tone', v.tone);
+    const dot = box.querySelector<HTMLElement>('.agt-s-up-prog-dot');
+    if (dot) dot.setAttribute('data-pulse', v.pulse ? 'true' : 'false');
+    const titleEl = box.querySelector<HTMLElement>('.agt-s-up-prog-title');
+    if (titleEl) {
+      titleEl.textContent = v.title;
+      titleEl.title = v.title;
+    }
+    const metricEl = box.querySelector<HTMLElement>('.agt-s-up-prog-metric');
+    if (metricEl) metricEl.textContent = v.metric;
+    const trackEl = box.querySelector<HTMLElement>('.agt-s-up-prog-track');
+    const fillEl = box.querySelector<HTMLElement>('.agt-s-up-prog-fill');
+    const indet = v.barPct === null;
+    if (trackEl) {
+      if (indet) trackEl.removeAttribute('aria-valuenow');
+      else trackEl.setAttribute('aria-valuenow', String(Math.round(v.barPct ?? 0)));
+    }
+    if (fillEl) {
+      fillEl.setAttribute('data-indeterminate', indet ? 'true' : 'false');
+      fillEl.style.width = indet ? '' : `${Math.max(0, Math.min(100, v.barPct ?? 0))}%`;
+    }
+    const stepsEl = box.querySelector<HTMLElement>('.agt-s-up-steps');
+    if (stepsEl) {
+      stepsEl.innerHTML = renderSettingsUpdateStepsHtml(s, v.stepIndex, v.tone);
+    }
+    const existingErr = box.querySelector<HTMLElement>('.agt-s-up-prog-err');
+    if (v.errorDetail) {
+      if (existingErr) {
+        existingErr.textContent = v.errorDetail;
+      } else {
+        const el = document.createElement('div');
+        el.className = 'agt-s-up-prog-err';
+        el.textContent = v.errorDetail;
+        box.appendChild(el);
+      }
+    } else {
+      existingErr?.remove();
+    }
+    return true;
+  };
+
+  const unsubscribeUpdateProgress = subscribeUpdateProgress((nextProgress) => {
+    if (isStale()) return;
+    const prevActive = isActiveUpdateProgress(state.updateProgress);
+    const nextActive = isActiveUpdateProgress(nextProgress);
+    state.updateProgress = nextProgress;
+    if (nextActive) {
+      state.updatePhase = 'applying';
+    } else if (state.updatePhase === 'applying' && nextProgress && (nextProgress.stage === 'error' || nextProgress.stage === 'done')) {
+      state.updatePhase = 'idle';
+    }
+    if (activeSection === 'updates' && !isDraggingWallpaperSlider) {
+      if (prevActive && nextActive && patchUpdateProgressDom()) {
+        return;
+      }
+      renderPane();
+    }
+  });
+
   const unsubscribeUpdate = subscribeUpdateStatus((nextStatus) => {
     if (isStale()) return;
     state.updateStatus = nextStatus;
@@ -3708,44 +4057,52 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
   });
 
-  const unsubscribeWallpaper = opts.wallpaper
-    ? opts.wallpaper.subscribe((snap) => {
-        if (isStale()) return;
-        const prevTone = state.wallpaperTone;
-        const prevHole = state.wallpaperHole;
-        const prevError = state.wallpaperError;
-        state.wallpaperTone = snap.tone;
-        state.wallpaperHole = snap.holeActive;
-        if (snap.renderError) {
-          const s = getStrings();
-          state.wallpaperError = s.wallpaperErrors[snap.renderError] || s.wallpaperErrors['decode-failed'];
-        }
-        if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
-        const prevMediaHash = state.wallpaperMedia?.hash ?? '';
-        const prevPreviewUrl = state.wallpaperPreviewUrl;
-        const prevWpJson = JSON.stringify(state.config.wallpaper);
-        state.wallpaperMedia = snap.media;
-        state.wallpaperPreviewUrl = snap.previewUrl;
-        if (!isDraggingWallpaperSlider) {
-          const nextWp = normalizeWallpaperConfig(snap.config);
-          const nextWpJson = JSON.stringify(nextWp);
-          state.config.wallpaper = nextWp;
-          const nextMediaHash = snap.media?.hash ?? '';
-          const themeVisualChanged =
-            nextWpJson !== prevWpJson ||
-            nextMediaHash !== prevMediaHash ||
-            snap.previewUrl !== prevPreviewUrl ||
-            snap.tone !== prevTone ||
-            snap.holeActive !== prevHole ||
-            state.wallpaperError !== prevError;
-          if (activeSection === 'theme' && themeVisualChanged) {
-            renderPane();
-          } else if (activeSection === 'pet' && snap.tone !== prevTone) {
-            renderPane();
-          }
-        }
-      })
-    : subscribeWallpaperState((snap) => {
+  const applyWallpaperRuntimeSnap = (snap: WallpaperRuntimeSnapshot) => {
+    if (isStale()) return;
+    const prevTone = state.wallpaperTone;
+    const prevHole = state.wallpaperHole;
+    const prevError = state.wallpaperError;
+    state.wallpaperTone = snap.tone;
+    state.wallpaperHole = snap.holeActive;
+    if (snap.renderError) {
+      const s = getStrings();
+      state.wallpaperError = s.wallpaperErrors[snap.renderError] || s.wallpaperErrors['decode-failed'];
+    }
+    if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
+    const prevMediaHash = state.wallpaperMedia?.hash ?? '';
+    const prevPreviewUrl = state.wallpaperPreviewUrl;
+    const prevWpJson = JSON.stringify(state.config.wallpaper);
+    state.wallpaperMedia = snap.media;
+    state.wallpaperPreviewUrl = snap.previewUrl;
+    if (!isDraggingWallpaperSlider) {
+      const nextWp = normalizeWallpaperConfig(snap.config);
+      const nextWpJson = JSON.stringify(nextWp);
+      state.config.wallpaper = nextWp;
+      const nextMediaHash = snap.media?.hash ?? '';
+      const themeVisualChanged =
+        nextWpJson !== prevWpJson ||
+        nextMediaHash !== prevMediaHash ||
+        snap.previewUrl !== prevPreviewUrl ||
+        snap.tone !== prevTone ||
+        snap.holeActive !== prevHole ||
+        state.wallpaperError !== prevError;
+      if (activeSection === 'theme' && themeVisualChanged) {
+        renderPane();
+      } else if (activeSection === 'pet' && snap.tone !== prevTone) {
+        renderPane();
+      }
+    }
+  };
+
+  let unsubscribeWallpaper: () => void = () => {};
+  const bindWallpaperSubscription = () => {
+    unsubscribeWallpaper();
+    const wpHandle = getWallpaper();
+    if (wpHandle) {
+      applyWallpaperRuntimeSnap(wpHandle.getSnapshot());
+      unsubscribeWallpaper = wpHandle.subscribe(applyWallpaperRuntimeSnap);
+    } else {
+      unsubscribeWallpaper = subscribeWallpaperState((snap) => {
         if (isStale()) return;
         if (wallpaperPendingOps > 0 || state.wallpaperUploading) return;
         const prevMediaHash = state.wallpaperMedia?.hash ?? '';
@@ -3763,6 +4120,16 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           }
         }
       });
+    }
+  };
+  bindWallpaperSubscription();
+  const unsubscribeSliceChange = opts.onSliceChange
+    ? opts.onSliceChange((name) => {
+        if (name === 'wallpaper') {
+          bindWallpaperSubscription();
+        }
+      })
+    : () => {};
 
   const unsubscribePerfRelief = subscribePerfReliefOptions((nextPerf) => {
     if (isStale() || configPendingOps > 0) return;
@@ -3901,6 +4268,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     persistUiState();
     disposed = true;
     unsubscribeUpdate();
+    unsubscribeUpdateProgress();
+    unsubscribeSliceChange();
     unsubscribeWallpaper();
     unsubscribePerfRelief();
     unsubscribeLiveConfig();

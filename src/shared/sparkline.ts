@@ -30,6 +30,7 @@ export interface SpeedSparklineOptions {
   title?: string;
   summaryMeta?: string;
   className?: string;
+  rollKeyPrefix?: string;
 }
 
 /**
@@ -112,13 +113,20 @@ export function buildSpeedSparklineHtml(
   const titleHtml = opts.title
     ? `<span class="agt-stats-spark-title">${escHtml(opts.title)}</span>`
     : '';
+  const valRollAttrs = opts.rollKeyPrefix
+    ? ` data-agt-roll-key="${escHtml(`${opts.rollKeyPrefix}:val`)}" data-agt-roll-val="${lastPt.sample.tps.toFixed(1)}"`
+    : '';
+  const metaRollAttrs =
+    opts.rollKeyPrefix && opts.summaryMeta
+      ? ` data-agt-roll-key="${escHtml(`${opts.rollKeyPrefix}:meta`)}"`
+      : '';
 
   return (
     `<div class="${cls}" data-def-x="${lastPt.xPct}" data-def-y="${lastPt.yPct}" ` +
     `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}">` +
     `<div class="agt-stats-spark-head">` +
-    `<span class="agt-stats-spark-left">${titleHtml}<span class="agt-stats-spark-val">${escHtml(defaultVal)}</span></span>` +
-    `<span class="agt-stats-spark-meta" title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
+    `<span class="agt-stats-spark-left">${titleHtml}<span class="agt-stats-spark-val"${valRollAttrs}>${escHtml(defaultVal)}</span></span>` +
+    `<span class="agt-stats-spark-meta"${metaRollAttrs} title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
     `</div>` +
     `<div class="agt-stats-spark-plot">` +
     `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
@@ -139,6 +147,8 @@ export function buildSpeedSparklineHtml(
   );
 }
 
+const lastHoveredSparkKey = new WeakMap<HTMLElement, string>();
+
 function applySparklinePoint(
   sparkEl: HTMLElement,
   x: string,
@@ -146,6 +156,9 @@ function applySparklinePoint(
   val: string,
   meta: string
 ): void {
+  const key = `${x}|${y}|${val}|${meta}`;
+  if (lastHoveredSparkKey.get(sparkEl) === key) return;
+  lastHoveredSparkKey.set(sparkEl, key);
   const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
   const metaEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-meta');
   const guideEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-guide');
@@ -155,12 +168,12 @@ function applySparklinePoint(
     metaEl.textContent = meta;
     metaEl.title = meta;
   }
-  if (guideEl) {
+  if (guideEl && guideEl.style.left !== x) {
     guideEl.style.left = x;
   }
   if (dotEl) {
-    dotEl.style.left = x;
-    dotEl.style.top = y;
+    if (dotEl.style.left !== x) dotEl.style.left = x;
+    if (dotEl.style.top !== y) dotEl.style.top = y;
   }
 }
 

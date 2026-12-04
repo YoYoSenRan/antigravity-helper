@@ -533,22 +533,22 @@ function buildGridHtml(
     `<div class="agt-stats-tile">` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.totalTokens)}</div>` +
     `<div class="agt-stats-tile-val" data-agt-roll-key="stats:tokens" data-agt-roll-val="${snap.totalTokens}">${escHtml(totalTok)}</div>` +
-    `<div class="agt-stats-tile-sub" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-tokens" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile">` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</div>` +
     `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${snap.cacheHitRate !== null ? snap.cacheHitRate : ''}">${escHtml(cacheVal)}</div>` +
-    `<div class="agt-stats-tile-sub" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cache" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${costTitleAttr}>` +
     `<div class="agt-stats-tile-lbl">${escHtml(labels.estCost)}</div>` +
     `<div class="agt-stats-tile-val" data-agt-roll-key="stats:cost" data-agt-roll-val="${snap.estimatedCostUsd !== null ? snap.estimatedCostUsd : ''}">${escHtml(costVal)}</div>` +
-    `<div class="agt-stats-tile-sub" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cost" data-agt-roll-val="${snap.requestCount}" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${speedTitleAttr}>` +
     `<div class="agt-stats-tile-lbl">${escHtml(speedLbl)}</div>` +
     `<div class="agt-stats-tile-val" data-level="${speedLevel}" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
-    `<div class="agt-stats-tile-sub" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
+    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-speed" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
     `</div>` +
     `</div>`
   );
@@ -575,15 +575,15 @@ export function buildDurationStripHtml(
     `<div class="agt-stats-durations">` +
     `<div class="agt-stats-dur-col">` +
     `<div class="agt-stats-dur-lbl">${escHtml(labels.modelTime)}</div>` +
-    `<div class="agt-stats-dur-val">${escHtml(modelText)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-model" data-agt-roll-val="${modelSec}">${escHtml(modelText)}</div>` +
     `</div>` +
     `<div class="agt-stats-dur-col">` +
     `<div class="agt-stats-dur-lbl">${escHtml(labels.toolTime)}</div>` +
-    `<div class="agt-stats-dur-val">${escHtml(toolText)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-tool" data-agt-roll-val="${toolSec}">${escHtml(toolText)}</div>` +
     `</div>` +
     `<div class="agt-stats-dur-col">` +
     `<div class="agt-stats-dur-lbl">${escHtml(labels.ttftLabel)}</div>` +
-    `<div class="agt-stats-dur-val">${escHtml(ttftText)}</div>` +
+    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-ttft" data-agt-roll-val="${ttftSec !== null ? ttftSec : ''}">${escHtml(ttftText)}</div>` +
     `</div>` +
     `</div>`
   );
@@ -618,7 +618,7 @@ export function buildStatsMetaHtml(input: {
   const outputSplit = buildOutputBreakdownText(snap, labels);
   const modelDisplay = snap.modelLabel || snap.modelId || '';
   const outputSplitSpan = outputSplit
-    ? `<span class="agt-stats-meta-muted" title="${escHtml(outputSplit)}">${escHtml(outputSplit)}</span>`
+    ? `<span class="agt-stats-meta-muted" data-agt-roll-key="stats:meta-output" title="${escHtml(outputSplit)}">${escHtml(outputSplit)}</span>`
     : '';
 
   const totalSteps = Math.max(live.stepCount || 0, snap.stepCount || 0);
@@ -630,7 +630,7 @@ export function buildStatsMetaHtml(input: {
         : labels.stepsCount(totalSteps)
       : '';
   const stepsSpan = stepsLabelText
-    ? `<span class="agt-stats-meta-muted">${escHtml(stepsLabelText)}</span>`
+    ? `<span class="agt-stats-meta-muted" data-agt-roll-key="stats:meta-steps" data-agt-roll-val="${totalSteps}">${escHtml(stepsLabelText)}</span>`
     : '';
 
   let row1RightHtml = '';
@@ -929,7 +929,9 @@ export function mountSessionStats(
         if (bodyEl.title !== nextTitle) {
           bodyEl.title = nextTitle;
         }
-        const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory);
+        const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+          rollKeyPrefix: 'stats:spark',
+        });
         const durationHtml = buildDurationStripHtml(snap, isZh);
         const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
         bodyEl.innerHTML =
@@ -1037,7 +1039,10 @@ export function mountSessionStats(
     if (snap && snap.requestCount > 0) {
       parts.push(buildGridHtml(snap, labels, true, isZh, config.currency));
 
-      const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, { compact: true });
+      const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+        compact: true,
+        rollKeyPrefix: 'stats:spark',
+      });
       if (sparkHtml) {
         parts.push(sparkHtml);
       }
@@ -1668,7 +1673,10 @@ export function mountSessionStats(
     if (overviewPanels.size > 0 || hoverPopups.size > 0) {
       scheduleFullSync();
     }
-    if (hasStore && (!overviewEnabled || overviewPanels.size > 0)) {
+    if (
+      hasStore &&
+      (!overviewEnabled || overviewPanels.size > 0 || Boolean(unsubBodyDom))
+    ) {
       stopDiscoverTimer();
     }
   };
@@ -1688,7 +1696,7 @@ export function mountSessionStats(
     }
     removeOverviewInjected();
     tryBootstrap();
-    if (!store || overviewPanels.size === 0) {
+    if (!store || (overviewPanels.size === 0 && !unsubBodyDom)) {
       if (discoverTimer === null) {
         discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
       }

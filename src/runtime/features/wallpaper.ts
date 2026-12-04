@@ -7,7 +7,13 @@ import {
   type WallpaperStateSnapshot,
 } from '../../shared/wallpaper.ts';
 import { detectHostThemeMode } from '../host/adapter.ts';
+import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeWallpaperState } from '../host/rpc.ts';
+import {
+  clearWallpaperBlobCache,
+  revokeUrlSafe,
+  seedWallpaperBlobCache,
+} from '../host/wallpaper-cache.ts';
 
 export const WALLPAPER_ROOT_ID = 'agt-wallpaper-root';
 export const WALLPAPER_HTML_ATTR = 'data-agt-wallpaper';
@@ -23,16 +29,7 @@ export const WALLPAPER_PEEK_ATTR = 'data-agt-wp-peeking';
 const BROWSER_HOLE_ATTR_RE = /^data-has-.*browser-hole$/i;
 const MAX_DATA_URL_FALLBACK_BYTES = 4 * 1024 * 1024;
 
-interface WallpaperBlobCacheEntry {
-  hash: string;
-  mimeType: string;
-  blobUrl: string;
-  dataUrl?: string;
-}
-
-declare global {
-  var __AGT_WALLPAPER_BLOB_CACHE__: WallpaperBlobCacheEntry | undefined;
-}
+export { clearWallpaperBlobCache, seedWallpaperBlobCache };
 
 export interface WallpaperRuntimeSnapshot {
   config: WallpaperConfig;
@@ -57,42 +54,6 @@ export interface WallpaperHandle {
 export interface MountWallpaperOptions {
   generation?: number;
   initialMedia?: WallpaperMeta | null;
-}
-
-function revokeUrlSafe(url: string): void {
-  if (!url || !url.startsWith('blob:')) return;
-  try {
-    URL.revokeObjectURL(url);
-  } catch {
-    // Ignore revoke errors in non-browser test environments.
-  }
-}
-
-/**
- * Seeds the cross-reload Blob cache (e.g. immediately after local upload) so UI renders with zero delay.
- */
-export function seedWallpaperBlobCache(
-  hash: string,
-  blobUrl: string,
-  mimeType: string,
-  dataUrl?: string
-): void {
-  const prev = globalThis.__AGT_WALLPAPER_BLOB_CACHE__;
-  if (prev && prev.blobUrl !== blobUrl) {
-    revokeUrlSafe(prev.blobUrl);
-  }
-  globalThis.__AGT_WALLPAPER_BLOB_CACHE__ = { hash, blobUrl, mimeType, dataUrl };
-}
-
-/**
- * Clears and revokes any cached Blob URL held across hot reloads.
- */
-export function clearWallpaperBlobCache(): void {
-  const prev = globalThis.__AGT_WALLPAPER_BLOB_CACHE__;
-  globalThis.__AGT_WALLPAPER_BLOB_CACHE__ = undefined;
-  if (prev?.blobUrl) {
-    revokeUrlSafe(prev.blobUrl);
-  }
 }
 
 function decodeBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
@@ -451,32 +412,43 @@ export function mountWallpaper(
     }
   };
 
+  const lastAppliedCssVars = new Map<string, string>();
+
+  const setHtmlCssVarIfChanged = (html: HTMLElement, name: string, value: string) => {
+    if (lastAppliedCssVars.get(name) === value) return;
+    lastAppliedCssVars.set(name, value);
+    html.style.setProperty(name, value);
+  };
+
   const applyCssVars = () => {
     const html = document.documentElement;
     if (!html?.style) return;
     const filterVal = config.blurPx > 0 ? `blur(${config.blurPx}px)` : 'none';
     const surface = computeWallpaperSurfaceTokens(config.surfaceOpacity, tone);
     if (config.replyCard) {
-      html.setAttribute(WALLPAPER_CARD_ATTR, '1');
-    } else {
+      if (html.getAttribute(WALLPAPER_CARD_ATTR) !== '1') {
+        html.setAttribute(WALLPAPER_CARD_ATTR, '1');
+      }
+    } else if (html.hasAttribute(WALLPAPER_CARD_ATTR)) {
       html.removeAttribute(WALLPAPER_CARD_ATTR);
     }
-    html.style.setProperty('--agt-wp-opacity', String(config.opacity));
-    html.style.setProperty('--agt-wp-blur', `${config.blurPx}px`);
-    html.style.setProperty('--agt-wp-filter', filterVal);
-    html.style.setProperty('--agt-wp-scrim', String(config.scrim));
-    html.style.setProperty('--agt-wp-fit', config.fit === 'tile' ? 'cover' : config.fit);
-    html.style.setProperty('--agt-wp-surface-chrome', surface.chrome);
-    html.style.setProperty('--agt-wp-surface-panel', surface.panel);
-    html.style.setProperty('--agt-wp-surface-card', surface.card);
-    html.style.setProperty('--agt-wp-surface-elevated', surface.elevated);
-    html.style.setProperty('--agt-wp-surface-frame', surface.frame);
-    html.style.setProperty('--agt-wp-surface-border', surface.border);
-    html.style.setProperty('--agt-wp-surface-blur-val', surface.blurVal);
+    setHtmlCssVarIfChanged(html, '--agt-wp-opacity', String(config.opacity));
+    setHtmlCssVarIfChanged(html, '--agt-wp-blur', `${config.blurPx}px`);
+    setHtmlCssVarIfChanged(html, '--agt-wp-filter', filterVal);
+    setHtmlCssVarIfChanged(html, '--agt-wp-scrim', String(config.scrim));
+    setHtmlCssVarIfChanged(html, '--agt-wp-fit', config.fit === 'tile' ? 'cover' : config.fit);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-chrome', surface.chrome);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-panel', surface.panel);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-card', surface.card);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-elevated', surface.elevated);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-frame', surface.frame);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-border', surface.border);
+    setHtmlCssVarIfChanged(html, '--agt-wp-surface-blur-val', surface.blurVal);
     syncTileLayer();
   };
 
   const clearCssVars = () => {
+    lastAppliedCssVars.clear();
     const html = document.documentElement;
     if (!html?.style) return;
     for (const name of [
@@ -700,6 +672,10 @@ export function mountWallpaper(
       });
       img.addEventListener('load', () => {
         if (isStale()) return;
+        const cached = globalThis.__AGT_WALLPAPER_BLOB_CACHE__;
+        if (cached && cached.blobUrl && img.src === cached.blobUrl && cached.dataUrl) {
+          cached.dataUrl = undefined;
+        }
         if (renderError === 'decode-failed') {
           renderError = null;
           notify();
@@ -920,6 +896,9 @@ export function mountWallpaper(
     }
   };
 
+  let unsubRouteDom: (() => void) | null = null;
+  let lastChatHostProbeAtMs = 0;
+
   const syncObservers = (needActive: boolean) => {
     if (!needActive) {
       if (bodyObserver) {
@@ -929,6 +908,10 @@ export function mountWallpaper(
       if (htmlObserver) {
         htmlObserver.disconnect();
         htmlObserver = null;
+      }
+      if (unsubRouteDom) {
+        unsubRouteDom();
+        unsubRouteDom = null;
       }
       if (routeObserver) {
         routeObserver.disconnect();
@@ -976,9 +959,9 @@ export function mountWallpaper(
       });
     }
 
-    // Lightweight route/layout observer with O(1) fast-path during token streaming and self-healing on layout changes.
-    if (!routeObserver && document.body && typeof MutationObserver === 'function') {
-      routeObserver = new MutationObserver(() => {
+    // Share the single document.body childList observer (already filters streaming & plugin DOM churn).
+    if (!unsubRouteDom && document.body && typeof MutationObserver === 'function') {
+      unsubRouteDom = subscribeBodyChildList(() => {
         if (isStale() || !config.enabled || !media) return;
         if (config.scope === 'chat') {
           if (effectiveScope === 'chat') {
@@ -986,9 +969,16 @@ export function mountWallpaper(
             scheduleStructureSync();
             return;
           }
-          // Recover from early-hydration window fallback once the chat host container mounts.
-          if (!rootEl?.isConnected || findChatHostElement()) {
+          if (!rootEl?.isConnected) {
             scheduleStructureSync();
+            return;
+          }
+          const nowMs = Date.now();
+          if (nowMs - lastChatHostProbeAtMs >= 250) {
+            lastChatHostProbeAtMs = nowMs;
+            if (findChatHostElement()) {
+              scheduleStructureSync();
+            }
           }
           return;
         }
@@ -1004,7 +994,6 @@ export function mountWallpaper(
           scheduleStructureSync();
         }
       });
-      routeObserver.observe(document.body, { childList: true, subtree: true });
     }
   };
 
@@ -1082,7 +1071,8 @@ export function mountWallpaper(
       failedHash = '';
       failedRetryAfterMs = 0;
     }
-    if (!config.enabled && !media) {
+    if (!config.enabled) {
+      fetchedHash = '';
       clearWallpaperBlobCache();
     }
     render();

@@ -322,6 +322,8 @@ export function mountOverviewSubagents(
       });
   };
 
+  const lastRowStateRef = new Map<string, { rawState: unknown; stats: SubagentRowStats | null }>();
+
   const syncProviderSubscriptions = (activeIds: Set<string>) => {
     for (const [id, entry] of providerSubs) {
       if (!activeIds.has(id)) {
@@ -331,6 +333,7 @@ export function mountOverviewSubagents(
           // Ignore host unsubscribe errors.
         }
         providerSubs.delete(id);
+        lastRowStateRef.delete(id);
       }
     }
   };
@@ -386,7 +389,14 @@ export function mountOverviewSubagents(
           } catch {
             rawState = null;
           }
-          const memStats = extractSubagentRowStatsFromState(rawState);
+          const prevMemo = lastRowStateRef.get(cid);
+          let memStats: SubagentRowStats | null;
+          if (prevMemo && prevMemo.rawState === rawState) {
+            memStats = prevMemo.stats;
+          } else {
+            memStats = extractSubagentRowStatsFromState(rawState);
+            lastRowStateRef.set(cid, { rawState, stats: memStats });
+          }
           if (memStats) {
             applyStatsToRow(row, memStats);
             continue;

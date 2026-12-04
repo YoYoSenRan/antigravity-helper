@@ -8,6 +8,7 @@ import {
   MAX_MANIFEST_CHANGELOG_RELEASES,
   parseChangelogMarkdown,
 } from '../src/shared/changelog.ts';
+import { buildIndexedRuntimeBundle } from './runtime-bundler.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
@@ -175,15 +176,15 @@ const daemonCtx = await esbuild.context({
   ],
 });
 
-const runtimeCtx = await esbuild.context({
-  entryPoints: [path.join(rootDir, 'src', 'runtime', 'index.ts')],
-  outfile: path.join(distDir, 'runtime.bundle.js'),
-  bundle: true,
-  format: 'iife',
-  platform: 'browser',
-  target: 'es2022',
-  logLevel: 'info',
-});
+const runtimeOutfile = path.join(distDir, 'runtime.bundle.js');
+const rebuildDevRuntime = async () => {
+  await buildIndexedRuntimeBundle({
+    rootDir,
+    outfile: runtimeOutfile,
+    minify: false,
+    logLevel: 'warning',
+  });
+};
 
 const stylesCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'styles', 'index.css')],
@@ -192,10 +193,44 @@ const stylesCtx = await esbuild.context({
   logLevel: 'info',
 });
 
-await Promise.all([daemonCtx.rebuild(), runtimeCtx.rebuild(), stylesCtx.rebuild()]);
+await Promise.all([daemonCtx.rebuild(), rebuildDevRuntime(), stylesCtx.rebuild()]);
 writeDevManifest();
 lastDaemonHash = hashFileSafe(daemonEntry);
-await Promise.all([daemonCtx.watch(), runtimeCtx.watch(), stylesCtx.watch()]);
+await Promise.all([daemonCtx.watch(), stylesCtx.watch()]);
+
+let runtimeWatchTimer = null;
+const runtimeWatchers = [];
+const scheduleDevRuntimeRebuild = () => {
+  if (shuttingDown) return;
+  if (runtimeWatchTimer) clearTimeout(runtimeWatchTimer);
+  runtimeWatchTimer = setTimeout(() => {
+    runtimeWatchTimer = null;
+    if (shuttingDown) return;
+    void rebuildDevRuntime()
+      .then(() => {
+        writeDevManifest();
+      })
+      .catch((err) => {
+        console.error('[dev] runtime rebuild failed:', err instanceof Error ? err.message : String(err));
+      });
+  }, 80);
+};
+for (const dir of [
+  path.join(rootDir, 'src', 'runtime'),
+  path.join(rootDir, 'src', 'shared'),
+  path.join(rootDir, 'src', 'i18n'),
+]) {
+  try {
+    if (fs.existsSync(dir)) {
+      const w = fs.watch(dir, { recursive: true }, () => {
+        scheduleDevRuntimeRebuild();
+      });
+      runtimeWatchers.push(w);
+    }
+  } catch {
+    // Ignore unsupported recursive watch errors.
+  }
+}
 
 let changelogWatchTimer = null;
 let changelogWatcher = null;
@@ -226,6 +261,16 @@ async function shutdown(exitCode = 0) {
     clearTimeout(changelogWatchTimer);
     changelogWatchTimer = null;
   }
+  if (runtimeWatchTimer) {
+    clearTimeout(runtimeWatchTimer);
+    runtimeWatchTimer = null;
+  }
+  for (const w of runtimeWatchers) {
+    try {
+      w.close();
+    } catch {}
+  }
+  runtimeWatchers.length = 0;
   try {
     changelogWatcher?.close();
   } catch {}
@@ -234,7 +279,6 @@ async function shutdown(exitCode = 0) {
   daemon = null;
   await Promise.all([
     daemonCtx.dispose().catch(() => {}),
-    runtimeCtx.dispose().catch(() => {}),
     stylesCtx.dispose().catch(() => {}),
     stopChildDaemon(activeDaemon),
   ]);

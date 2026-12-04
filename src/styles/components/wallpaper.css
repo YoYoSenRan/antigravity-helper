@@ -110,6 +110,7 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) > body {
   --agt-host-sidebar: var(--sidebar, var(--background, #141619));
   --agt-host-onyx-frame: var(--onyx-frame, var(--card, var(--background, #141619)));
   --agt-host-onyx-raised: var(--onyx-raised, var(--card, var(--background, #141619)));
+  --agt-host-muted: var(--muted-foreground, var(--agt-muted, #9ca3af));
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) > body {
@@ -119,6 +120,7 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   --agt-host-sidebar: var(--sidebar, var(--background, #ffffff));
   --agt-host-onyx-frame: var(--onyx-frame, var(--card, var(--background, #ffffff)));
   --agt-host-onyx-raised: var(--onyx-raised, var(--card, var(--background, #ffffff)));
+  --agt-host-muted: var(--muted-foreground, var(--agt-muted, #6b7280));
 }
 
 /* Token-driven card/panel/composer/bubble translucency: automatically covers current & future bg-card/--glass UI */
@@ -241,6 +243,22 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
+/* Lift secondary text contrast and specular edge on translucent toolbar card over wallpaper */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card {
+  --muted-foreground: color-mix(in srgb, var(--foreground, #e5e7eb) 36%, var(--agt-host-muted));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 18px 42px -14px rgba(0, 0, 0, 0.42);
+}
+
+html[data-agt-wallpaper='on'][data-agt-theme='light']:not([data-agt-wallpaper-hole='1'])
+  .agt-toolbar-card {
+  --muted-foreground: color-mix(in srgb, var(--foreground, #111827) 42%, var(--agt-host-muted));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 14px 34px -12px rgba(15, 23, 42, 0.18);
+}
+
 /* Clean legibility shadow on floating message action bars (no heavy pill boxes) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   :is(
@@ -258,12 +276,15 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
 }
 
-/* Optional airy translucent card behind AI replies (only renders once a real step or turn card exists) */
+/* Optional airy translucent card behind AI replies and standalone loading status (matches host column width, symmetric 12px frame, concentric corners) */
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']:has(
     > [data-step-list='true'] > *,
     > [data-testid='turn-cards-container'] > *
-  ) {
+  ),
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-loading']:not([data-testid='agent-response'] [data-testid='agent-loading']) {
+  box-sizing: border-box;
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-card, 59%),
@@ -271,17 +292,81 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
   );
   backdrop-filter: var(--agt-wp-surface-blur, none);
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border-radius: 18px;
+  padding: 12px;
+  margin-bottom: 10px;
   box-shadow: inset 0 0 0 0.5px
     color-mix(in srgb, var(--foreground, #ffffff) var(--agt-wp-surface-border, 8%), transparent);
 }
 
-/* Subtle muted-text contrast boost over wallpapers (preserves shimmer gradient text) */
+/* Match single-row thinking card height (56px) and horizontal text inset (20px) for standalone loading status */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-loading']:not([data-testid='agent-response'] [data-testid='agent-loading']) {
+  min-height: 56px;
+  padding: 12px 20px;
+}
+
+/* Align trailing status / action bar with padded reply text and balance gap below the card */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']:has(
+    > [data-step-list='true'] > *,
+    > [data-testid='turn-cards-container'] > *
+  )
+  + :is(fieldset, [data-testid='cascade-system-message-toolbar']) {
+  box-sizing: border-box;
+  padding-inline: 12px;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']:has(
+    > [data-step-list='true'] > *,
+    > [data-testid='turn-cards-container'] > *
+  )
+  + fieldset
+  [data-testid='cascade-system-message-toolbar']:first-child
+  > :only-child {
+  padding-top: 0 !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']:has(
+    > [data-step-list='true'] > *,
+    > [data-testid='turn-cards-container'] > *
+  )
+  + fieldset
+  [data-testid='cascade-system-message-toolbar']
+  > :last-child:not(:first-child) {
+  padding-top: 4px !important;
+}
+
+/* Strip native bottom padding on turn-cards-container inside reply card so top & bottom insets match symmetrically */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  > [data-testid='turn-cards-container']:empty {
+  padding: 0 !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  > [data-testid='turn-cards-container']:not(:empty) {
+  padding-bottom: 0 !important;
+}
+
+/* Subtle muted-text & shimmer-base contrast boost over wallpapers (preserves shimmer gradient text) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   [data-testid='conversation-view']
   .text-muted-foreground:not(.animate-shimmer-text) {
   color: color-mix(in srgb, var(--foreground, #e5e7eb) 62%, var(--muted-foreground, #9ca3af));
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='conversation-view']
+  .animate-shimmer-text {
+  --agt-shimmer-base: color-mix(
+    in srgb,
+    var(--foreground, #e5e7eb) 62%,
+    var(--muted-foreground, #9ca3af)
+  );
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
@@ -290,14 +375,41 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   color: color-mix(in srgb, var(--foreground, #111827) 72%, var(--muted-foreground, #6b7280));
 }
 
-/* Adaptive code-block legibility lift when wallpaper is active (native --muted is ~4.3% alpha) */
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='conversation-view']
+  .animate-shimmer-text {
+  --agt-shimmer-base: color-mix(
+    in srgb,
+    var(--foreground, #111827) 72%,
+    var(--muted-foreground, #6b7280)
+  );
+}
+
+/* Adaptive code-block legibility lift when wallpaper is active (never double-stack <pre> wrapping or inside .md-code-surface) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-markdown-root] pre {
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  [data-markdown-root]
+  pre:not(:has(.md-code-surface)):not(.md-code-surface *) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-panel, 69%),
     transparent
   ) !important;
+}
+
+/* Lighter single tint when code block already sits inside the translucent AI reply card */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  :is(.md-code-surface, [data-markdown-root] pre:not(:has(.md-code-surface)):not(.md-code-surface *)) {
+  background-color: color-mix(
+    in srgb,
+    var(--agt-host-bg) var(--agt-wp-surface-frame, 48%),
+    transparent
+  ) !important;
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface pre {
+  background-color: transparent !important;
 }
 
 /* Replace native opaque bottom fade strip with a transparent alpha mask so no solid band covers wallpaper */

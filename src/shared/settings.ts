@@ -200,8 +200,20 @@ export interface SettingsStrings {
   checkingUpdateBtn: string;
   applyUpdateBtn: string;
   applyingUpdateBtn: string;
+  retryUpdateBtn: string;
   rollbackBtn: string;
   rollingBackBtn: string;
+  updateSteps: readonly [string, string, string, string];
+  updateStageManifest: (version: string | null) => string;
+  updateStageDownloading: (asset: string | null) => string;
+  updateStageVerifying: string;
+  updateStageDeploying: string;
+  updateStageError: (stepNum: number) => string;
+  updateMetricConnecting: string;
+  updateMetricDownloadedOnly: (received: string) => string;
+  updateMetricVerifying: string;
+  updateMetricDone: string;
+  updateMetricFailed: string;
   statusUpToDate: (version: string) => string;
   statusUpdateAvailable: (latest: string) => string;
   statusAppliedRestarting: (version: string) => string;
@@ -506,8 +518,22 @@ const EN_STRINGS: SettingsStrings = {
   checkingUpdateBtn: 'Checking…',
   applyUpdateBtn: 'Update now',
   applyingUpdateBtn: 'Updating…',
+  retryUpdateBtn: 'Retry update',
   rollbackBtn: 'Rollback',
   rollingBackBtn: 'Rolling back…',
+  updateSteps: ['Check manifest', 'Download package', 'Extract & verify', 'Deploy & restart'],
+  updateStageManifest: (version) =>
+    version ? `Fetching v${version} release manifest…` : 'Fetching release manifest…',
+  updateStageDownloading: (asset) =>
+    asset ? `Downloading update package (${asset})` : 'Downloading update bundles',
+  updateStageVerifying: 'Extracting & verifying SHA-256…',
+  updateStageDeploying: 'Backing up & deploying runtime…',
+  updateStageError: (stepNum) => `Update interrupted (step ${stepNum} failed)`,
+  updateMetricConnecting: 'Connecting to GitHub',
+  updateMetricDownloadedOnly: (received) => `Downloaded ${received}`,
+  updateMetricVerifying: 'SHA-256 verify',
+  updateMetricDone: 'Done · 100%',
+  updateMetricFailed: 'Interrupted',
   statusUpToDate: (version) => `Up to date (v${version}).`,
   statusUpdateAvailable: (latest) => `New version v${latest} is available.`,
   statusAppliedRestarting: (version) => `Updated to v${version}. Restarting daemon…`,
@@ -805,8 +831,22 @@ const ZH_STRINGS: SettingsStrings = {
   checkingUpdateBtn: '检查中…',
   applyUpdateBtn: '立即更新',
   applyingUpdateBtn: '更新中…',
+  retryUpdateBtn: '重试更新',
   rollbackBtn: '回滚版本',
   rollingBackBtn: '回滚中…',
+  updateSteps: ['检查清单', '下载压缩包', '解压与校验', '部署并重启'],
+  updateStageManifest: (version) =>
+    version ? `正在获取 v${version} 版本清单与校验值…` : '正在获取版本清单与校验值…',
+  updateStageDownloading: (asset) =>
+    asset ? `正在下载更新包（${asset}）` : '正在下载更新产物',
+  updateStageVerifying: '正在内存中解压并校验 SHA-256…',
+  updateStageDeploying: '正在备份旧版并替换运行时文件…',
+  updateStageError: (stepNum) => `更新中断（第 ${stepNum} 步失败）`,
+  updateMetricConnecting: '连接 GitHub Releases',
+  updateMetricDownloadedOnly: (received) => `已下载 ${received}`,
+  updateMetricVerifying: 'SHA-256 校验',
+  updateMetricDone: '已完成 · 100%',
+  updateMetricFailed: '已中断',
   statusUpToDate: (version) => `已是最新版本（v${version}）。`,
   statusUpdateAvailable: (latest) => `发现新版本 v${latest}。`,
   statusAppliedRestarting: (version) => `已更新至 v${version}，正在重启后台服务…`,

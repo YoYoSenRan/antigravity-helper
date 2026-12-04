@@ -242,6 +242,8 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   image-rendering: crisp-edges;
   pointer-events: none;
   display: block;
+  contain: strict;
+  transform: translateZ(0);
 }
 
 /* Tight per-actor hit-box following each companion independently; blank track remains click-through */

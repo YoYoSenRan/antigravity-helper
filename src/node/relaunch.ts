@@ -883,6 +883,22 @@ export function createColdStartRelaunchController(
       );
 
       for (const proc of procs) {
+        if (proc.hasCdpFlag || ignoredPids.has(proc.pid)) {
+          continue;
+        }
+        const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+        if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec > maxWindowSec) {
+          ignoredPids.add(proc.pid);
+          log(
+            `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+          );
+          continue;
+        }
+        if (process.platform === 'darwin' && hasProtectedHost) {
+          ignoredPids.add(proc.pid);
+          continue;
+        }
+
         const activeWals = findActiveConversationWals(paths.conversationsDir, {
           windowSec: 15,
           procElapsedSec: proc.elapsedSec,
@@ -893,7 +909,7 @@ export function createColdStartRelaunchController(
           hasActivePort: hasReachableCdp,
           hasActiveWal: activeWals.length > 0,
           guard,
-          isIgnored: ignoredPids.has(proc.pid),
+          isIgnored: false,
         });
 
         if (decision.action === 'skip') continue;
@@ -904,10 +920,6 @@ export function createColdStartRelaunchController(
               `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
             );
           }
-          continue;
-        }
-        if (process.platform === 'darwin' && hasProtectedHost) {
-          ignoredPids.add(proc.pid);
           continue;
         }
 
@@ -941,6 +953,7 @@ export function createColdStartRelaunchController(
         }
       }
 
+      idleProbeStreak += 1;
       idleProbeStreak += 1;
       return false;
     },

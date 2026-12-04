@@ -411,13 +411,13 @@ function renderCollapsedBarHtml(
     `<div class="agt-home-collapsed-main">` +
     `<span class="agt-home-pace" data-tone="${banner.tone}">${escapeHtml(banner.label)}</span>` +
     `<span class="agt-home-collapsed-muted">${escapeHtml(s.collapsedRanges[snap.range])}</span>` +
-    `<strong class="agt-home-collapsed-strong">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</strong>` +
+    `<strong class="agt-home-collapsed-strong" data-agt-roll-key="home:col:active-time" data-agt-roll-val="${sum.minutes}">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</strong>` +
     `<span class="agt-home-collapsed-sep">·</span>` +
-    `<strong class="agt-home-collapsed-strong">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</strong>` +
+    `<strong class="agt-home-collapsed-strong" data-agt-roll-key="home:col:tokens" data-agt-roll-val="${sum.tokens}">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</strong>` +
     `<span class="agt-home-collapsed-sep">·</span>` +
-    `<span class="agt-home-collapsed-muted">${escapeHtml(callsSummary)}</span>` +
+    `<span class="agt-home-collapsed-muted" data-agt-roll-key="home:col:calls" data-agt-roll-val="${sum.calls}">${escapeHtml(callsSummary)}</span>` +
     `<span class="agt-home-collapsed-sep">·</span>` +
-    `<span class="agt-home-collapsed-muted">${escapeHtml(streakSummary)}</span>` +
+    `<span class="agt-home-collapsed-muted" data-agt-roll-key="home:col:streak" data-agt-roll-val="${snap.streak.currentDays}">${escapeHtml(streakSummary)}</span>` +
     `</div>` +
     expandBtn +
     `</div>`
@@ -453,8 +453,8 @@ function renderMetricsStripHtml(
   const latePct = timeRhythm.lateNightPct;
   const lateWarn = latePct >= HOME_LATE_NIGHT_WARN_PCT;
   const tile1SubHtml =
-    `${escapeHtml(`${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}`)} · ` +
-    `<span${lateWarn ? ' class="agt-home-warn-txt"' : ''}>${escapeHtml(`${s.lateNightPrefix}${latePct}%`)}</span>`;
+    `<span data-agt-roll-key="home:sub-avg-min" data-agt-roll-val="${avgMin.toFixed(2)}">${escapeHtml(`${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}`)}</span> · ` +
+    `<span${lateWarn ? ' class="agt-home-warn-txt"' : ''} data-agt-roll-key="home:sub-late-pct" data-agt-roll-val="${latePct}">${escapeHtml(`${s.lateNightPrefix}${latePct}%`)}</span>`;
   const tile1SubTitle = `${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)} · ${s.lateNightPrefix}${latePct}%`;
 
   const cacheRateText =
@@ -463,15 +463,15 @@ function renderMetricsStripHtml(
 
   const okRate = formatSuccessRatePct(sum.calls, sum.errors);
   const sessionsText = `${formatHomeCount(sum.sessions, locale)} ${s.sessionsUnit}`;
-  let tile3SubHtml = escapeHtml(sessionsText);
+  let tile3SubHtml = `<span data-agt-roll-key="home:sub-sessions" data-agt-roll-val="${sum.sessions}">${escapeHtml(sessionsText)}</span>`;
   let tile3SubTitle = sessionsText;
   if (sum.errors > 0) {
     const okLabel = `${okRate.toFixed(1)}%${s.okRateSuffix}`;
     const errLabel = `${formatHomeCount(sum.errors, locale)}${s.errorsSuffix}`;
-    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(okLabel)}</span> · <span class="agt-home-err-txt">${escapeHtml(errLabel)}</span>`;
+    tile3SubHtml = `<span class="agt-home-ok-txt" data-agt-roll-key="home:sub-ok-rate" data-agt-roll-val="${okRate.toFixed(1)}">${escapeHtml(okLabel)}</span> · <span class="agt-home-err-txt" data-agt-roll-key="home:sub-errors" data-agt-roll-val="${sum.errors}">${escapeHtml(errLabel)}</span>`;
     tile3SubTitle = `${okLabel} · ${errLabel}`;
   } else if (sum.calls > 0) {
-    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(s.stableAllText)}</span> · ${escapeHtml(sessionsText)}`;
+    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(s.stableAllText)}</span> · <span data-agt-roll-key="home:sub-sessions" data-agt-roll-val="${sum.sessions}">${escapeHtml(sessionsText)}</span>`;
     tile3SubTitle = `${s.stableAllText} · ${sessionsText}`;
   }
 
@@ -504,7 +504,7 @@ function renderMetricsStripHtml(
     `<div class="agt-home-metric-body">` +
     `<div class="agt-home-metric-top">` +
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileActiveTime)}</span>` +
-    `<span class="agt-home-delta" data-dir="${dMin.dir}">${escapeHtml(fmtDelta(dMin))}</span>` +
+    `<span class="agt-home-delta" data-dir="${dMin.dir}" data-agt-roll-key="home:delta-min" data-agt-roll-val="${dMin.pct ?? ''}">${escapeHtml(fmtDelta(dMin))}</span>` +
     `</div>` +
     `<div class="agt-home-metric-val" data-agt-roll-key="home:active-time" data-agt-roll-val="${sum.minutes}">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(tile1SubTitle)}">${tile1SubHtml}</div>` +
@@ -515,10 +515,10 @@ function renderMetricsStripHtml(
     `<div class="agt-home-metric-body">` +
     `<div class="agt-home-metric-top">` +
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileTotalTokens)}</span>` +
-    `<span class="agt-home-delta" data-dir="${dTok.dir}">${escapeHtml(fmtDelta(dTok))}</span>` +
+    `<span class="agt-home-delta" data-dir="${dTok.dir}" data-agt-roll-key="home:delta-tok" data-agt-roll-val="${dTok.pct ?? ''}">${escapeHtml(fmtDelta(dTok))}</span>` +
     `</div>` +
     `<div class="agt-home-metric-val" data-agt-roll-key="home:tokens" data-agt-roll-val="${sum.tokens}">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</div>` +
-    `<div class="agt-home-metric-sub" title="${escapeHtml(tile2Sub)}">${escapeHtml(tile2Sub)}</div>` +
+    `<div class="agt-home-metric-sub" data-agt-roll-key="home:sub-tokens" title="${escapeHtml(tile2Sub)}">${escapeHtml(tile2Sub)}</div>` +
     `</div>` +
     renderSparklineSvg(snap.sparkline.tokens, 'var(--agt-home-m0)', 'agt-home-sp-tok') +
     `</div>` +
@@ -536,7 +536,7 @@ function renderMetricsStripHtml(
     `<div class="agt-home-metric-body">` +
     `<div class="agt-home-metric-top">` +
     `<span class="agt-home-metric-lbl">${escapeHtml(s.tileStreakFocus)}</span>` +
-    `<span class="agt-home-metric-ratio">${escapeHtml(activeDaysRatio)}</span>` +
+    `<span class="agt-home-metric-ratio" data-agt-roll-key="home:ratio-days" data-agt-roll-val="${sum.activeDays}">${escapeHtml(activeDaysRatio)}</span>` +
     `</div>` +
     `<div class="agt-home-metric-val" data-agt-roll-key="home:streak" data-agt-roll-val="${snap.streak.currentDays}">${escapeHtml(streakVal)}</div>` +
     `<div class="agt-home-metric-sub" title="${escapeHtml(focusSub)}">${focusSubHtml}</div>` +
@@ -1178,6 +1178,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     if (!popoverOpen && (!popoverEl || popoverEl.getAttribute('data-open') !== 'true')) return;
     popoverOpen = false;
     if (popoverEl) {
+      popoverEl.inert = true;
+      popoverEl.removeAttribute('role');
       popoverEl.setAttribute('data-open', 'false');
       popoverEl.setAttribute('aria-hidden', 'true');
     }
@@ -1206,15 +1208,19 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     const existing = document.getElementById(HOME_POPOVER_ID);
     if (existing instanceof HTMLDivElement) {
       popoverEl = existing;
+      if (!popoverOpen) {
+        existing.inert = true;
+        existing.removeAttribute('role');
+      }
       return existing;
     }
     const el = document.createElement('div');
     el.id = HOME_POPOVER_ID;
     el.className = 'agt-home-popover';
-    el.setAttribute('role', 'listbox');
     el.setAttribute('aria-label', strings.projectFilterAria);
     el.setAttribute('aria-hidden', 'true');
     el.setAttribute('data-open', 'false');
+    el.inert = true;
     el.setAttribute('data-agt-owned', '1');
     el.setAttribute('data-agt-i18n-ignore', 'true');
     el.addEventListener('click', handlePopoverClick);
@@ -1231,6 +1237,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       return;
     }
     const r = btn.getBoundingClientRect();
+    popoverEl.inert = false;
+    popoverEl.setAttribute('role', 'listbox');
     popoverEl.setAttribute('data-open', 'true');
     popoverEl.setAttribute('aria-hidden', 'false');
 
@@ -1249,6 +1257,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   const renderPopoverContents = (projectNameMap: ReadonlyMap<string, string>): void => {
     if (!popoverOpen) {
       if (popoverEl) {
+        popoverEl.inert = true;
+        popoverEl.removeAttribute('role');
         popoverEl.setAttribute('data-open', 'false');
         popoverEl.setAttribute('aria-hidden', 'true');
       }
@@ -1329,6 +1339,9 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       panelEl.setAttribute('data-busy', loading && Boolean(snapshot) ? 'true' : 'false');
       panelEl.setAttribute('data-collapsed', 'true');
       panelEl.innerHTML = renderCollapsedBarHtml(snapshot, banner, loading, errorMsg, locale, strings);
+      if (readySnapshot) {
+        applyDigitRoll(panelEl, { animate: !loading });
+      }
       return;
     }
 
@@ -1717,8 +1730,12 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }, 80);
   };
 
+  const HOME_OBS_IGNORE_SELECTOR =
+    '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-pet-stage, #agt-ambient-stage, #agt-toolbar-card, #agt-toolbar-btn, #agt-wallpaper-root';
+
   const observer = new MutationObserver((mutations) => {
     if (isStale() || document.hidden) return;
+    let cachedHomeProbe: Element | null | undefined = undefined;
     for (const m of mutations) {
       const t = m.target;
       if (t instanceof Element) {
@@ -1726,7 +1743,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
           seatEl?.contains(t) ||
           tipEl?.contains(t) ||
           popoverEl?.contains(t) ||
-          t.closest('#agt-pet-stage, #agt-toolbar-card, #agt-toolbar-btn')
+          t.closest(HOME_OBS_IGNORE_SELECTOR)
         ) {
           continue;
         }
@@ -1742,9 +1759,17 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
           ) {
             continue;
           }
-          // When not mounted on Home, ignore unrelated style/class mutations outside any .agy-home subtree.
-          if (!activeHomeEl?.isConnected && !t.closest('.agy-home') && !t.querySelector('.agy-home')) {
-            continue;
+          // When not mounted on Home, probe `.agy-home` at most once per batch instead of scanning every mutated subtree.
+          if (!activeHomeEl?.isConnected) {
+            if (cachedHomeProbe === undefined) {
+              cachedHomeProbe = document.querySelector('.agy-home');
+            }
+            if (
+              !cachedHomeProbe ||
+              (t !== cachedHomeProbe && !t.contains(cachedHomeProbe) && !cachedHomeProbe.contains(t))
+            ) {
+              continue;
+            }
           }
         }
       }

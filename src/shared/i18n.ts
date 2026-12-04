@@ -78,7 +78,7 @@ const RE_COUNT_AVAILABLE = /^(\d+)\s+available$/i;
 const RE_WINDOW_LIMIT_COMBINED = /^(\d+)\s*([smhd])\s+limit,\s*resets in\s+(.+)$/i;
 const RE_WINDOW_LIMIT = /^(\d+)\s*([smhd])\s+limit$/i;
 const RE_NAMED_LIMIT_RESETS = /^(Weekly|Daily|Monthly)\s+limit,\s*resets in\s+(.+)$/i;
-const RE_MODEL_NAMED_LIMIT = /^(.+?)\s+(Weekly|Daily|Monthly)\s+limit$/i;
+const RE_MODEL_NAMED_LIMIT_SUFFIX = /\s+(Weekly|Daily|Monthly)\s+limit$/i;
 const RE_RESETS_IN = /^Resets in\s+(.+)$/i;
 const RE_FILES_CHANGED = /^(\d+)\s+files?\s+changed$/i;
 const RE_STEPS_CHIP = /^(\d+(?:\/\d+)?)\s+steps?$/i;
@@ -99,7 +99,7 @@ const RE_PLUS_MORE_SHOW_ALL = /^\+(\d+)\s+more\s*\(Show all\)$/i;
 const RE_PLUS_MORE = /^\+(\d+)\s+more$/i;
 const RE_PAREN_STEPS = /^\((\d+)\s+steps?\)$/i;
 const RE_PAREN_ATTEMPT = /^\(attempt\s+(\d+)\/(\d+)\)$/i;
-const RE_EXPIRES_DAYS_LEFT = /^·\s*Expires\s+(.+?)\s*\((\d+)d\s+left\)$/i;
+const RE_EXPIRES_DAYS_LEFT = /^·\s*Expires\s+(\S(?:.*\S)?)\s*\((\d+)d\s+left\)$/i;
 const RE_DOT_PLUS_MORE = /^·\s*\+(\d+)\s+more$/i;
 const RE_DOT_VERIFIED_BY = /^·\s*verified by\s+(.+)$/i;
 const RE_HELP_AND_SIDE_Q = /^(\d+)\s+Help\s*·\s*(\d+)\s+Side\s+Questions?$/i;
@@ -125,7 +125,7 @@ const RE_STARTED_QUOTED = /^Started\s+"(.+)"\.?$/i;
 const RE_SEARCH_GOOGLE = /^Search Google for "(.+)"$/;
 const RE_SYSTEM_DEFAULT_APP = /^System default\s*\((.+)\)$/i;
 
-const RE_WORKED_FOR_UPDATES = /^Worked for\s+([<0-9smhd\s]+?)\s*·\s*(\d+)\s+updates?$/i;
+const RE_WORKED_FOR_UPDATES = /^Worked for\s+([<0-9smhd]+(?:\s+[<0-9smhd]+)*)\s*·\s*(\d+)\s+updates?$/i;
 const RE_WORKED_FOR = /^Worked for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i;
 const RE_WELCOME_TO = /^Welcome to\s+(.+?)!$/i;
 const RE_WAITING_CMD_COMPLETION = /^Waiting for command completion\s*\(up to\s+(\d+)\s+seconds?\)$/i;
@@ -181,13 +181,13 @@ const RE_MORE_ACTIONS_FOR = /^More actions for\s+(.+)$/i;
 const RE_MORE_OPTIONS_FOR = /^More options for\s+(.+)$/i;
 const RE_MOVE_TO_GROUP = /^Move to Group:\s*(.+)$/i;
 const RE_MOVE_CONV_TO = /^Move this conversation to\s+"(.+?)"\?$/i;
-const RE_MANAGE_APP_SETTINGS = /^Manage\s+(.+?)\s+app settings\.?$/i;
+const RE_MANAGE_APP_SETTINGS = /^Manage\s+(\S(?:.*\S)?)\s+app settings\.?$/i;
 const RE_MAX_ATTACHMENTS = /^Maximum\s+(\d+)\s+attachments?\s+reached$/i;
 const RE_MARKED_CONVS_READ = /^Marked\s+(\d+)\s+conversations?\s+as\s+read$/i;
-const RE_REMOVE_FROM_RECENT = /^Remove\s+(.+?)\s+from\s+Recent$/i;
+const RE_REMOVE_FROM_RECENT = /^Remove\s+(\S(?:.*\S)?)\s+from\s+Recent$/i;
 const RE_REVOKE_ALL = /^Revoke\s+all:\s*(.+)$/i;
 const RE_OPEN_SUBAGENT = /^Open Subagent:\s*(.+)$/i;
-const RE_OPEN_SKILL = /^Open\s+(.+?)\s+skill$/i;
+const RE_OPEN_SKILL = /^Open\s+(\S(?:.*\S)?)\s+skill$/i;
 const RE_OPEN_IN_GENERIC = /^Open in\s+(.+)$/;
 const RE_OPEN_GENERIC = /^Open\s+(.+)$/;
 const RE_PAUSE_GENERIC = /^Pause\s+(.+)$/;
@@ -197,14 +197,14 @@ const RE_PLAYBACK_SPEED = /^Playback speed\s+([\d.]+)x$/i;
 const RE_PREVIEW_UNAVAIL = /^Preview unavailable\s*[—–-]\s*(.+)$/i;
 const RE_PROCESS_EXITED_CODE = /^Process exited with code\s+(-?\d+)(\.)?$/i;
 const RE_PROJECT_COLON = /^Project:\s*(.+)$/i;
-const RE_PUBLISH_ORIGIN = /^Publish\s+(.+?)\s+to origin$/i;
-const RE_PUBLISHED_ORIGIN = /^Published\s+(.+?)\s+to origin\.?$/i;
+const RE_PUBLISH_ORIGIN = /^Publish\s+(\S(?:.*\S)?)\s+to origin$/i;
+const RE_PUBLISHED_ORIGIN = /^Published\s+(\S(?:.*\S)?)\s+to origin\.?$/i;
 const RE_PUSH_COMMITS = /^Push\s+(\d+)\s+commits?\s+to\s+(.+)$/i;
 const RE_PUSHED_COMMITS = /^Pushed\s+(\d+)\s+commits?\s+to\s+(.+?)\.?$/i;
 const RE_PUSHED_TO = /^Pushed to\s+(.+?)\.?$/i;
 const RE_ARTIFACT_IMAGE = /^Artifact\s+image\s+(\d+)$/i;
 const RE_ALWAYS_ALLOW_STILL_ASKS =
-  /^Always allow\s+(.+?)\s*\(still asks before deleting or sending\)$/i;
+  /^Always allow\s+(\S(?:.*\S)?)\s*\(still asks before deleting or sending\)$/i;
 const RE_ADD_COUNT = /^Add\s*\((\d+)\)$/i;
 const RE_AGENT_PERM_SELECTOR = /^Agent permissions preset selector,\s*current:\s*(.+)$/i;
 const RE_ALL_CHANGES_SINCE = /^All changes since\s+(.+)$/i;
@@ -246,12 +246,12 @@ const RE_COULDNT_LOAD_PLUGIN = /^Couldn't load plugin configuration:\s*(.+)$/i;
 const RE_COPY_LINK_TO = /^Copy link to\s+(.+)$/i;
 const RE_COPIED_LINK_TO = /^Copied link to\s+(.+)$/i;
 const RE_NEVER_ALLOW = /^Never allow\s+(.+)$/i;
-const RE_NO_COOKIES_IN_CHROME = /^No cookies found for\s+(.+?)\s+in Chrome\.?$/i;
+const RE_NO_COOKIES_IN_CHROME = /^No cookies found for\s+(\S(?:.*\S)?)\s+in Chrome\.?$/i;
 const RE_NO_MATCH_ENTITY = /^No\s+(sites|settings|connectors)\s+match\s+[“"](.+?)[”"]\.?$/i;
 const RE_NO_MATCH_LANGS = /^No matching languages for\s+[“"](.+?)[”"]\.?$/i;
 const RE_NO_FOUND_FOR = /^No\s+(plugins|MCP servers)\s+found for\s+[“"](.+?)[”"]\.?$/i;
 const RE_NO_SERVER_PORT =
-  /^No server is listening on port\s+(\d+)\s+inside the\s+(.+?)\s+workspace\.\s*Start it, or ask the agent to, then retry\.?$/i;
+  /^No server is listening on port\s+(\d+)\s+inside the\s+(\S(?:.*\S)?)\s+workspace\.\s*Start it, or ask the agent to, then retry\.?$/i;
 const RE_NOTHING_ON_PORT = /^Nothing is running on port\s+(\d+)\.?$/i;
 const RE_LINE_RANGE = /^Line\s+(\d+)\s*→\s*(\d+)$/i;
 const RE_LINE_SINGLE = /^Line\s+(\d+)$/i;
@@ -389,6 +389,8 @@ function translateEphemeralClause(clause: string): string {
   return `${head}${m[4] ? '和 ' : '与'}${second}`;
 }
 
+const MAX_DYNAMIC_TRANSLATE_LEN = 360;
+
 /**
  * Creates a prototype-free dictionary + dynamic template translator.
  */
@@ -398,6 +400,8 @@ export function createTextTranslator(
 ): TextTranslator {
   const exactDict: Record<string, string> = Object.create(null);
   const lowerDict: Record<string, string> = Object.create(null);
+  let maxExactKeyLen = 0;
+  let hasNonAlphaExactKey = false;
 
   const ingest = (source: Readonly<I18nDict> | undefined) => {
     if (!source) return;
@@ -405,6 +409,8 @@ export function createTextTranslator(
       if (!k || k.startsWith('_') || k.startsWith('/')) continue;
       if (typeof v !== 'string' || !v) continue;
       exactDict[k] = v;
+      if (k.length > maxExactKeyLen) maxExactKeyLen = k.length;
+      if (!hasNonAlphaExactKey && !RE_HAS_ALPHA.test(k)) hasNonAlphaExactKey = true;
       if (/\s/.test(k)) {
         lowerDict[k.toLowerCase()] = v;
       }
@@ -413,9 +419,10 @@ export function createTextTranslator(
 
   ingest(baseDict);
   ingest(normalizeOverrideDict(overrides));
+  const maxLookupLen = Math.max(MAX_DYNAMIC_TRANSLATE_LEN, maxExactKeyLen + 2);
 
   const lookupExact = (trimmed: string): string | null => {
-    if (!trimmed || trimmed.startsWith('/')) return null;
+    if (!trimmed || trimmed.length > maxExactKeyLen + 2 || trimmed.startsWith('/')) return null;
     if (Object.prototype.hasOwnProperty.call(exactDict, trimmed)) {
       return exactDict[trimmed];
     }
@@ -427,6 +434,7 @@ export function createTextTranslator(
   };
 
   const translateDynamic = (raw: string, trimmed: string): string | null => {
+    if (trimmed.length > MAX_DYNAMIC_TRANSLATE_LEN) return null;
     const c0 = trimmed.charCodeAt(0);
 
     // 0-9 leading patterns
@@ -1111,10 +1119,13 @@ export function createTextTranslator(
         }
       }
     } else if (lastCh === 116 || lastCh === 84) {
-      const mModLim = trimmed.match(RE_MODEL_NAMED_LIMIT);
-      if (mModLim) {
-        const p = NAMED_PERIOD_MAP[mModLim[2].toLowerCase()] || mModLim[2];
-        return replaceTrimmed(raw, trimmed, `${mModLim[1].trim()} ${p}限额`);
+      const mModLim = RE_MODEL_NAMED_LIMIT_SUFFIX.exec(trimmed);
+      if (mModLim && mModLim.index > 0) {
+        const modelPart = trimmed.slice(0, mModLim.index).trim();
+        if (modelPart) {
+          const p = NAMED_PERIOD_MAP[mModLim[1].toLowerCase()] || mModLim[1];
+          return replaceTrimmed(raw, trimmed, `${modelPart} ${p}限额`);
+        }
       }
     }
 
@@ -1124,7 +1135,8 @@ export function createTextTranslator(
   const translate = (raw: string): string | null => {
     if (!raw) return null;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('/')) return null;
+    if (!trimmed || trimmed.length > maxLookupLen || trimmed.startsWith('/')) return null;
+    if (!hasNonAlphaExactKey && !RE_HAS_ALPHA.test(trimmed)) return null;
 
     let replacement = lookupExact(trimmed);
     if (replacement === null && trimmed.endsWith('.')) {
@@ -1141,7 +1153,7 @@ export function createTextTranslator(
       return replaceTrimmed(raw, trimmed, replacement);
     }
 
-    if (!RE_HAS_ALPHA.test(trimmed)) return null;
+    if (hasNonAlphaExactKey && !RE_HAS_ALPHA.test(trimmed)) return null;
     return translateDynamic(raw, trimmed);
   };
 

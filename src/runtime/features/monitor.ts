@@ -4,13 +4,18 @@ import { formatExchangeRate } from '../../shared/currency.ts';
 import { applyDigitRoll } from '../../shared/digit-roll.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import {
+  detectMonitorModelBrand,
+  extractMonitorModelSubLabel,
   formatMonitorCost,
   formatMonitorDuration,
+  formatMonitorRelativeTime,
   formatMonitorTime,
   formatMonitorTokens,
   getMonitorStrings,
   MONITOR_DEFAULT_PAGE_SIZE,
+  MONITOR_NAV_BTN_ID,
   MONITOR_RANGES,
+  type MonitorModelBrand,
   type MonitorOverviewSnapshot,
   type MonitorRange,
   type MonitorRequestRow,
@@ -23,7 +28,7 @@ import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
-export const MONITOR_NAV_BTN_ID = 'agt-monitor-nav-btn';
+export { MONITOR_NAV_BTN_ID };
 export const MONITOR_PANE_ID = 'agt-monitor-pane';
 export const MONITOR_ACTIVE_ATTR = 'data-agt-monitor-active';
 export const MONITOR_NAV_ACTIVE_ATTR = 'data-agt-monitor-nav-active';
@@ -111,6 +116,56 @@ const ICON_KPI_COST_SVG =
   '<path d="M9.5 9.5c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2-1.1 2-2.5 2-2.5.8-2.5 2 1.1 2 2.5 2 2.5-.8 2.5-2" />' +
   '<path d="M12 6v1.5M12 16.5V18" />' +
   '</svg>';
+
+const BRAND_SVG_DEFS =
+  '<svg class="agt-mon-svg-defs" width="0" height="0" aria-hidden="true">' +
+  '<defs>' +
+  '<linearGradient id="agt-mon-gem-g" gradientUnits="userSpaceOnUse" x1="7" x2="11" y1="15.5" y2="12">' +
+  '<stop stop-color="#08b962" /><stop offset="1" stop-color="#08b962" stop-opacity="0" />' +
+  '</linearGradient>' +
+  '<linearGradient id="agt-mon-gem-r" gradientUnits="userSpaceOnUse" x1="8" x2="11.5" y1="5.5" y2="11">' +
+  '<stop stop-color="#f94543" /><stop offset="1" stop-color="#f94543" stop-opacity="0" />' +
+  '</linearGradient>' +
+  '<linearGradient id="agt-mon-gem-y" gradientUnits="userSpaceOnUse" x1="3.5" x2="17.5" y1="13.5" y2="12">' +
+  '<stop stop-color="#fabc12" /><stop offset=".46" stop-color="#fabc12" stop-opacity="0" />' +
+  '</linearGradient>' +
+  '</defs>' +
+  '</svg>';
+
+const GEMINI_STAR_PATH =
+  'M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z';
+
+const MODEL_BRAND_SVGS: Readonly<Record<MonitorModelBrand, string>> = {
+  gemini:
+    '<svg class="agt-mon-brand-ic" viewBox="0 0 24 24" aria-hidden="true">' +
+    `<path d="${GEMINI_STAR_PATH}" fill="#3186ff" />` +
+    `<path d="${GEMINI_STAR_PATH}" fill="url(#agt-mon-gem-g)" />` +
+    `<path d="${GEMINI_STAR_PATH}" fill="url(#agt-mon-gem-r)" />` +
+    `<path d="${GEMINI_STAR_PATH}" fill="url(#agt-mon-gem-y)" />` +
+    '</svg>',
+  claude:
+    '<svg class="agt-mon-brand-ic" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#d97757" />' +
+    '</svg>',
+  openai:
+    '<svg class="agt-mon-brand-ic agt-mon-brand-openai" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z" />' +
+    '</svg>',
+  other:
+    '<svg class="agt-mon-brand-ic agt-mon-brand-other" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />' +
+    '<path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />' +
+    '</svg>',
+};
+
+function formatCompactHitPct(pct: number): string {
+  if (pct > 0 && pct < 1) return '<1%';
+  return `${Math.round(pct)}%`;
+}
+
+function formatCompactSpeed(tps: number): string {
+  return tps >= 10 ? `${Math.round(tps)}/s` : `${tps.toFixed(1)}/s`;
+}
 
 export interface MountMonitorOptions {
   generation?: number;
@@ -381,6 +436,7 @@ export function mountUsageMonitor(
     ).join('');
 
     pane.innerHTML =
+      BRAND_SVG_DEFS +
       `<div class="agt-mon-shell">` +
       `<header class="agt-mon-head">` +
       `<div class="agt-mon-head-left">` +
@@ -432,27 +488,27 @@ export function mountUsageMonitor(
       `<table class="agt-mon-table">` +
       `<colgroup>` +
       `<col class="agt-col-time" />` +
-      `<col class="agt-col-model" />` +
       `<col class="agt-col-session" />` +
+      `<col class="agt-col-model" />` +
+      `<col class="agt-col-tok" />` +
+      `<col class="agt-col-hit" />` +
+      `<col class="agt-col-out" />` +
       `<col class="agt-col-speed" />` +
       `<col class="agt-col-ttft" />` +
-      `<col class="agt-col-num" />` +
-      `<col class="agt-col-num-wide" />` +
-      `<col class="agt-col-hit" />` +
-      `<col class="agt-col-num" />` +
       `<col class="agt-col-cost" />` +
+      `<col class="agt-col-status" />` +
       `</colgroup>` +
       `<thead><tr>` +
       `<th>${escapeHtml(strings.colTime)}</th>` +
-      `<th>${escapeHtml(strings.colModel)}</th>` +
       `<th>${escapeHtml(strings.colSession)}</th>` +
-      `<th class="agt-mon-num">${escapeHtml(strings.colSpeed)}</th>` +
-      `<th class="agt-mon-num">${escapeHtml(strings.colTtft)}</th>` +
-      `<th class="agt-mon-num">${escapeHtml(strings.colInput)}</th>` +
-      `<th class="agt-mon-num">${escapeHtml(strings.colCacheRead)}</th>` +
+      `<th>${escapeHtml(strings.colModel)}</th>` +
+      `<th class="agt-mon-num">${escapeHtml(strings.colTotalTokens)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colCacheHit)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colOutput)}</th>` +
+      `<th class="agt-mon-num">${escapeHtml(strings.colSpeed)}</th>` +
+      `<th class="agt-mon-num">${escapeHtml(strings.colTtft)}</th>` +
       `<th class="agt-mon-num">${escapeHtml(strings.colCost)}</th>` +
+      `<th class="agt-mon-num">${escapeHtml(strings.colStatus)}</th>` +
       `</tr></thead>` +
       `<tbody data-mon-el="tbody"></tbody>` +
       `</table>` +
@@ -624,6 +680,19 @@ export function mountUsageMonitor(
         if (hit) {
           openDrawer(hit);
         }
+      }
+    });
+
+    pane.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      const rowTr = target?.closest<HTMLElement>('tr[data-mon-row-id]');
+      if (!rowTr || !requestsSnap) return;
+      ev.preventDefault();
+      const rowId = rowTr.getAttribute('data-mon-row-id');
+      const hit = requestsSnap.rows.find((r) => r.id === rowId);
+      if (hit) {
+        openDrawer(hit);
       }
     });
 
@@ -871,7 +940,7 @@ export function mountUsageMonitor(
       const rangeTag = strings.rangeLabels[requestsRange];
       const dropPill =
         sum.dropCount > 0
-          ? `<span class="agt-mon-pill agt-mon-pill-err">${escapeHtml(strings.dropTag)} ${sum.dropCount}</span>`
+          ? `<span class="agt-mon-pill agt-mon-pill-err" data-agt-roll-key="mon-req:drops" data-agt-roll-val="${sum.dropCount}">${escapeHtml(strings.dropTag)} ${sum.dropCount}</span>`
           : '';
       const hitFootHtml =
         hitPct !== null
@@ -891,7 +960,7 @@ export function mountUsageMonitor(
         `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(rangeTag)}</span>` +
         `</div>` +
         `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-req:count" data-agt-roll-val="${sum.totalCount}">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
-        `<div class="agt-mon-kpi-sub">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
+        `<div class="agt-mon-kpi-sub" data-agt-roll-key="mon-req:tokens" data-agt-roll-val="${sum.totalTokens}">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
         `</div>` +
         `<div class="agt-mon-kpi">` +
         `<div class="agt-mon-kpi-top">` +
@@ -952,56 +1021,84 @@ export function mountUsageMonitor(
     if (pageCaption) pageCaption.textContent = strings.pageCaption(from, to, sum.totalCount);
 
     if (tbody) {
+      const nowMs = Date.now();
       tbody.innerHTML = snap.rows
         .map((r) => {
           const sessionName = resolveSessionLabel(r.cascadeId, r.fallbackTitle, sessionTitles, strings);
+          const fullTime = formatMonitorTime(r.timestampMs);
+          const relText = formatMonitorRelativeTime(r.timestampMs, nowMs, strings);
+          const timeTitle = relText && relText !== '—' ? `${relText} · ${fullTime}` : fullTime;
+          const brand = detectMonitorModelBrand(r.model, r.modelId);
+          const modelSub = extractMonitorModelSubLabel(r, strings);
+          const modelTitle = modelSub ? `${r.model} · ${modelSub}` : r.model;
+          const sessionTitle = `${sessionName} · #${r.stepIdx}`;
+
+          const totalTokens =
+            r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens;
+          const tokBreakdownParts = [
+            `${strings.drawerNewInput} ${formatMonitorTokens(r.inputTokens)}`,
+            `${strings.drawerCacheRead} ${formatMonitorTokens(r.cacheReadTokens)}`,
+          ];
+          if (r.cacheWriteTokens > 0) {
+            tokBreakdownParts.push(
+              `${strings.drawerCacheWrite} ${formatMonitorTokens(r.cacheWriteTokens)}`
+            );
+          }
+          const tokTitle = tokBreakdownParts.join(' · ');
+
           const hitPct = r.cacheHitRate !== null ? r.cacheHitRate * 100 : null;
-          const hitCls = r.cacheDrop
-            ? 'agt-mon-tone-err agt-mon-strong'
-            : hitPct !== null && hitPct >= 88
-              ? 'agt-mon-tone-ok'
-              : hitPct !== null && hitPct < 60
-                ? 'agt-mon-tone-warn'
-                : '';
-          const costCls =
-            r.costUsd !== null && r.costUsd >= 0.5 ? 'agt-mon-tone-warn agt-mon-strong' : '';
-          const speedText = r.tps !== null ? `${r.tps.toFixed(1)} tok/s` : '—';
-          const speedTitle = r.tps === null ? strings.burstSpeedHint : '';
+          const hitCls =
+            r.cacheDrop || r.hasError
+              ? 'agt-mon-tone-err agt-mon-cell-strong'
+              : hitPct !== null && hitPct >= 80
+                ? 'agt-mon-tone-ok agt-mon-cell-strong'
+                : hitPct !== null
+                  ? 'agt-mon-tone-warn agt-mon-cell-strong'
+                  : 'agt-mon-cell-muted';
+          const hitText = hitPct !== null ? formatCompactHitPct(hitPct) : '—';
+
+          const outputTitle =
+            r.thinkingOutputTokens > 0
+              ? strings.drawerOutputSplit(
+                  formatMonitorTokens(r.thinkingOutputTokens),
+                  formatMonitorTokens(r.responseOutputTokens)
+                )
+              : '';
+          const speedText = r.tps !== null ? formatCompactSpeed(r.tps) : '—';
+          const speedCls = r.tps !== null ? 'agt-mon-cell-secondary' : 'agt-mon-cell-muted';
+          const speedTitle = r.tps === null ? strings.burstSpeedHint : `${r.tps.toFixed(1)} tok/s`;
+
           const ttftText = r.ttftSec !== null ? `${r.ttftSec.toFixed(1)}s` : '—';
           const ttftCls =
-            r.ttftSec !== null && r.ttftSec >= 20 ? 'agt-mon-tone-warn' : 'agt-mon-td-muted';
+            r.ttftSec !== null && r.ttftSec >= 20 ? 'agt-mon-tone-warn' : 'agt-mon-cell-muted';
+
+          const costCls =
+            r.cacheDrop || (r.costUsd !== null && r.costUsd >= 0.5)
+              ? 'agt-mon-tone-warn agt-mon-cell-strong'
+              : 'agt-mon-cell-strong';
+
+          const statusHtml = r.hasError
+            ? `<span class="agt-mon-status is-err"><i aria-hidden="true"></i>${escapeHtml(strings.statusErr)}</span>`
+            : r.cacheDrop
+              ? `<span class="agt-mon-status is-warn"><i aria-hidden="true"></i>${escapeHtml(strings.statusDrop)}</span>`
+              : `<span class="agt-mon-status is-ok"><i aria-hidden="true"></i>${escapeHtml(strings.statusOk)}</span>`;
+
           const isSelected = selectedRow?.id === r.id;
-          const dotColor = pickModelDotColor(r.model);
 
           return (
-            `<tr class="agt-mon-tr" data-mon-row-id="${escapeHtml(r.id)}" data-drop="${String(
+            `<tr class="agt-mon-tr" tabindex="0" data-mon-row-id="${escapeHtml(r.id)}" data-drop="${String(
               r.cacheDrop
-            )}" data-selected="${String(isSelected)}">` +
-            `<td class="agt-mon-td-muted">${escapeHtml(formatMonitorTime(r.timestampMs))}</td>` +
-            `<td class="agt-mon-td-model" title="${escapeHtml(r.model)}"><span class="agt-mon-model-cell"><span class="agt-mon-model-dot" style="background:${dotColor}"></span><span class="agt-mon-trunc">${escapeHtml(r.model)}</span></span></td>` +
-            `<td class="agt-mon-td-session" title="${escapeHtml(sessionName)}"><span class="agt-mon-session-name">${escapeHtml(sessionName)}</span></td>` +
-            `<td class="agt-mon-num ${r.tps === null ? 'agt-mon-td-muted' : ''}"${
-              speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ''
-            }>${escapeHtml(speedText)}</td>` +
+            )}" data-error="${String(r.hasError)}" data-selected="${String(isSelected)}">` +
+            `<td class="agt-mon-cell-time" title="${escapeHtml(timeTitle)}">${escapeHtml(fullTime)}</td>` +
+            `<td class="agt-mon-cell-session" title="${escapeHtml(sessionTitle)}">${escapeHtml(sessionName)}</td>` +
+            `<td title="${escapeHtml(modelTitle)}"><div class="agt-mon-mcell">${MODEL_BRAND_SVGS[brand]}<span class="agt-mon-cell-model">${escapeHtml(r.model)}</span></div></td>` +
+            `<td class="agt-mon-num agt-mon-cell-strong" title="${escapeHtml(tokTitle)}">${escapeHtml(formatMonitorTokens(totalTokens))}</td>` +
+            `<td class="agt-mon-num ${hitCls}">${escapeHtml(hitText)}</td>` +
+            `<td class="agt-mon-num"${outputTitle ? ` title="${escapeHtml(outputTitle)}"` : ''}>${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
+            `<td class="agt-mon-num ${speedCls}" title="${escapeHtml(speedTitle)}">${escapeHtml(speedText)}</td>` +
             `<td class="agt-mon-num ${ttftCls}">${escapeHtml(ttftText)}</td>` +
-            `<td class="agt-mon-num ${r.inputTokens >= 50_000 ? 'agt-mon-strong' : ''}">${escapeHtml(
-              formatMonitorTokens(r.inputTokens)
-            )}</td>` +
-            `<td class="agt-mon-num agt-mon-td-secondary">${escapeHtml(
-              formatMonitorTokens(r.cacheReadTokens)
-            )}</td>` +
-            `<td class="agt-mon-num"><span class="agt-mon-hit-wrap">` +
-            (r.hasError
-              ? `<span class="agt-mon-chip-err">${escapeHtml(strings.errorTag)}</span>`
-              : r.cacheDrop
-                ? `<span class="agt-mon-chip-err">${escapeHtml(strings.dropTag)}</span>`
-                : '') +
-            `<span class="${hitCls}">${hitPct !== null ? formatCacheHitPct(hitPct) : '—'}</span>` +
-            `</span></td>` +
-            `<td class="agt-mon-num">${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
-            `<td class="agt-mon-num ${costCls}">${escapeHtml(
-              formatMonitorCost(r.costUsd, r.costEstimated, currency)
-            )}</td>` +
+            `<td class="agt-mon-num ${costCls}">${escapeHtml(formatMonitorCost(r.costUsd, r.costEstimated, currency))}</td>` +
+            `<td class="agt-mon-num">${statusHtml}</td>` +
             `</tr>`
           );
         })
@@ -1052,13 +1149,13 @@ export function mountUsageMonitor(
             : 'var(--agt-mon-accent)';
     const deltaHtml =
       sum.tokenDeltaPct !== null && sum.tokenDeltaPct !== 0
-        ? `<span class="${sum.tokenDeltaPct > 0 ? 'agt-mon-chip-ok' : 'agt-mon-chip-warn'}">${
+        ? `<span class="${sum.tokenDeltaPct > 0 ? 'agt-mon-chip-ok' : 'agt-mon-chip-warn'}" data-agt-roll-key="mon-ov:delta" data-agt-roll-val="${sum.tokenDeltaPct}">${
             sum.tokenDeltaPct > 0 ? '+' : ''
           }${sum.tokenDeltaPct}%</span>`
         : '';
     const peakPill =
       sum.peakTps !== null
-        ? `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(`${sum.peakTps.toFixed(0)} tok/s`)}</span>`
+        ? `<span class="agt-mon-pill agt-mon-pill-neutral" data-agt-roll-key="mon-ov:peak-tps" data-agt-roll-val="${sum.peakTps}">${escapeHtml(`${sum.peakTps.toFixed(0)} tok/s`)}</span>`
         : '';
     const currencyTag = currency.code.toUpperCase();
     const ovHitFootHtml =
@@ -1077,7 +1174,7 @@ export function mountUsageMonitor(
       `<div class="agt-mon-kpi">` +
       `<div class="agt-mon-kpi-top"><span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_TOKENS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.kpiTokens)}</span></span>${deltaHtml}</div>` +
       `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-ov:tokens" data-agt-roll-val="${sum.totalTokens}">${escapeHtml(formatMonitorTokens(sum.totalTokens))}</div>` +
-      `<div class="agt-mon-kpi-sub">${escapeHtml(
+      `<div class="agt-mon-kpi-sub" data-agt-roll-key="mon-ov:calls-sub">${escapeHtml(
         strings.kpiCallsSub(sum.calls, formatMonitorDuration(sum.activeSec))
       )}</div>` +
       `</div>` +

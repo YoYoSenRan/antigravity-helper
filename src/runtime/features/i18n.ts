@@ -5,7 +5,7 @@ import {
   type TextTranslator,
 } from '../../shared/i18n.ts';
 
-export const BASE_ZH_CN_DICT: Readonly<I18nDict> = Object.freeze({ ...baseZhCnDict });
+export const BASE_ZH_CN_DICT: Readonly<I18nDict> = Object.freeze(baseZhCnDict as I18nDict);
 
 interface TextRecord {
   origRaw: string;
@@ -254,67 +254,70 @@ function resolveContextualTranslation(
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (shouldSkipByEntityContext(trimmed, el, isAttr)) return null;
+
+  let candidate: string | null = null;
 
   if (el && typeof el.closest === 'function') {
     if (!isAttr) {
       const effortLabel = THINKING_EFFORT_LABELS[trimmed];
       if (effortLabel && isModelEffortElement(el)) {
-        return raw.replace(trimmed, () => effortLabel);
-      }
-      if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
-        return raw.replace(trimmed, () => '刚刚');
-      }
-      if (trimmed === 'Runs' && isAutomationScheduleSentence(el)) {
-        return raw.replace(trimmed, () => '运行于');
-      }
-      if (trimmed === 'in' && isAutomationScheduleSentence(el)) {
-        return raw.replace(trimmed, () => '位于');
+        candidate = raw.replace(trimmed, () => effortLabel);
+      } else if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
+        candidate = raw.replace(trimmed, () => '刚刚');
+      } else if (trimmed === 'Runs' && isAutomationScheduleSentence(el)) {
+        candidate = raw.replace(trimmed, () => '运行于');
+      } else if (trimmed === 'in' && isAutomationScheduleSentence(el)) {
+        candidate = raw.replace(trimmed, () => '位于');
       }
     }
-    if (trimmed === 'Plan' && el.closest('[role="dialog"], .settings-modal-container')) {
-      return raw.replace(trimmed, () => '订阅方案');
-    }
-    if (trimmed === 'Default' && el.closest('[data-testid="permissions-default-tag"]')) {
-      return raw.replace(trimmed, () => '全局默认');
-    }
-    if (
-      trimmed === 'View' &&
-      el.closest('button') &&
-      !el.closest('[aria-haspopup], [role="menuitem"], [role="menu"], header')
-    ) {
-      return raw.replace(trimmed, () => '查看');
-    }
-    if (
-      trimmed === 'New' &&
-      !translator.lookupExact(trimmed) &&
-      (el.closest('[data-testid="sidecar-new-button"]') ||
-        (el.closest('button') &&
-          !el.closest(
-            '[role="menu"], [role="menuitem"], [role="option"], [data-tooltip-id], [data-testid="customization-new-badge"]'
-          )))
-    ) {
-      return raw.replace(trimmed, () => '新建');
-    }
-    if (trimmed === 'of' && el.closest('[data-testid="context-usage-panel"]')) {
-      return raw.replace(trimmed, () => '/');
-    }
-    const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
-    if (
-      overviewLabel &&
-      ((el.closest('[data-testid="overview-panel"]') && !el.closest(OVERVIEW_ITEM_ROW_SELECTOR)) ||
-        isOverviewCustomizeMenuItem(el))
-    ) {
-      return raw.replace(trimmed, () => overviewLabel);
+    if (candidate === null) {
+      if (trimmed === 'Plan' && el.closest('[role="dialog"], .settings-modal-container')) {
+        candidate = raw.replace(trimmed, () => '订阅方案');
+      } else if (trimmed === 'Default' && el.closest('[data-testid="permissions-default-tag"]')) {
+        candidate = raw.replace(trimmed, () => '全局默认');
+      } else if (
+        trimmed === 'View' &&
+        el.closest('button') &&
+        !el.closest('[aria-haspopup], [role="menuitem"], [role="menu"], header')
+      ) {
+        candidate = raw.replace(trimmed, () => '查看');
+      } else if (
+        trimmed === 'New' &&
+        !translator.lookupExact(trimmed) &&
+        (el.closest('[data-testid="sidecar-new-button"]') ||
+          (el.closest('button') &&
+            !el.closest(
+              '[role="menu"], [role="menuitem"], [role="option"], [data-tooltip-id], [data-testid="customization-new-badge"]'
+            )))
+      ) {
+        candidate = raw.replace(trimmed, () => '新建');
+      } else if (trimmed === 'of' && el.closest('[data-testid="context-usage-panel"]')) {
+        candidate = raw.replace(trimmed, () => '/');
+      } else {
+        const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
+        if (
+          overviewLabel &&
+          ((el.closest('[data-testid="overview-panel"]') && !el.closest(OVERVIEW_ITEM_ROW_SELECTOR)) ||
+            isOverviewCustomizeMenuItem(el))
+        ) {
+          candidate = raw.replace(trimmed, () => overviewLabel);
+        }
+      }
     }
   }
 
-  return translator.translate(raw);
+  if (candidate === null) {
+    candidate = translator.translate(raw);
+  }
+  if (candidate === null) return null;
+  if (shouldSkipByEntityContext(trimmed, el, isAttr)) return null;
+  return candidate;
 }
 
 export interface MountI18nOptions {
   baseDict?: Readonly<I18nDict>;
   overrides?: I18nDict;
+  onTranslatorReady?: (translator: TextTranslator | null) => void;
 }
 
 /**
@@ -323,9 +326,12 @@ export interface MountI18nOptions {
  */
 export function mountI18n(options?: MountI18nOptions): () => void {
   const translator = createTextTranslator(options?.baseDict ?? BASE_ZH_CN_DICT, options?.overrides);
+  options?.onTranslatorReady?.(translator);
   const origTextMap = getOrigTextMap();
   const immutableTextExclCache = new WeakMap<Element, true>();
   const immutableContainerExclCache = new WeakMap<Element, true>();
+  const missTextMap = new WeakMap<Text, { raw: string; parent: Element | null }>();
+  const missAttrMap = new WeakMap<Element, Partial<Record<TranslatableAttr, string>>>();
 
   let observer: MutationObserver | null = null;
   let disposed = false;
@@ -336,11 +342,16 @@ export function mountI18n(options?: MountI18nOptions): () => void {
   let dclHandler: (() => void) | null = null;
   const dirtyRoots = new Set<Node>();
   const dirtyAttrEls = new Set<Element>();
+  let pendingRootQueue: Node[] = [];
+  let pendingRootQueueIdx = 0;
+  const FLUSH_TIME_BUDGET_MS = 6;
 
   // Per-node mutation rate circuit breaker: prevents host-vs-i18n ping-pong loops.
   const MAX_MUTATIONS_PER_WINDOW = 6;
   const MUTATION_WINDOW_MS = 1_000;
   const nodeChurnMap = new WeakMap<Node, { count: number; windowStart: number; tripped: boolean }>();
+
+  const isNodeCircuitTripped = (node: Node): boolean => Boolean(nodeChurnMap.get(node)?.tripped);
 
   const allowNodeMutation = (node: Node): boolean => {
     const now = Date.now();
@@ -363,12 +374,14 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     return true;
   };
 
+  const EXCLUDE_CACHE_MAX_DEPTH = 24;
+
   const findCachedExcludedAncestor = (
     el: Element,
     cache: WeakMap<Element, true>
   ): boolean => {
     let cur: Element | null = el;
-    for (let depth = 0; cur && depth < 6; depth += 1) {
+    for (let depth = 0; cur && depth < EXCLUDE_CACHE_MAX_DEPTH; depth += 1) {
       if (cache.get(cur) === true) {
         if (el.isConnected) cache.set(el, true);
         return true;
@@ -385,29 +398,47 @@ export function mountI18n(options?: MountI18nOptions): () => void {
   ): void => {
     if (hit.isConnected) cache.set(hit, true);
     let cur: Element | null = el;
-    for (let depth = 0; cur && cur !== hit && depth < 6; depth += 1) {
+    for (let depth = 0; cur && cur !== hit && depth < EXCLUDE_CACHE_MAX_DEPTH; depth += 1) {
       if (cur.isConnected) cache.set(cur, true);
       cur = cur.parentElement;
     }
   };
 
-  const isExcludedElement = (el: Element | null, batchSafeSet?: Set<Element>): boolean => {
+  const isExcludedElement = (
+    el: Element | null,
+    batchSafeSet?: Set<Element>,
+    batchExclSet?: Set<Element>
+  ): boolean => {
     if (!el || el.nodeType !== 1) return true;
     if (findCachedExcludedAncestor(el, immutableTextExclCache)) return true;
+    if (batchExclSet && batchExclSet.has(el)) return true;
     if (batchSafeSet && batchSafeSet.has(el)) return false;
     const hit = el.closest(TEXT_IMMUTABLE_EXCLUDE_SELECTOR);
     if (hit) {
       cacheExcludedPath(el, hit, immutableTextExclCache);
       return true;
     }
-    if (el.closest(EXTRA_EXCLUDE_SELECTOR)) {
+    const extraHit = el.closest(EXTRA_EXCLUDE_SELECTOR);
+    if (extraHit) {
+      if (batchExclSet) {
+        let cur: Element | null = el;
+        for (let d = 0; cur && d < EXCLUDE_CACHE_MAX_DEPTH; d += 1) {
+          batchExclSet.add(cur);
+          if (cur === extraHit) break;
+          cur = cur.parentElement;
+        }
+      }
       return true;
     }
     if (batchSafeSet) batchSafeSet.add(el);
     return false;
   };
 
-  const canTranslateElementAttrs = (el: Element | null, batchSafeSet?: Set<Element>): boolean => {
+  const canTranslateElementAttrs = (
+    el: Element | null,
+    batchSafeSet?: Set<Element>,
+    batchExclSet?: Set<Element>
+  ): boolean => {
     if (!el || el.nodeType !== 1) return false;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (findCachedExcludedAncestor(el, immutableContainerExclCache)) return false;
@@ -418,7 +449,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       }
       return !el.closest(EXTRA_EXCLUDE_SELECTOR);
     }
-    return !isExcludedElement(el, batchSafeSet);
+    return !isExcludedElement(el, batchSafeSet, batchExclSet);
   };
 
   const translateSingleAttr = (el: Element, attrName: TranslatableAttr): void => {
@@ -429,6 +460,8 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     if (!cur) {
       if (el.hasAttribute(origAttr)) el.removeAttribute(origAttr);
       if (el.hasAttribute(lastAttr)) el.removeAttribute(lastAttr);
+      const missRec = missAttrMap.get(el);
+      if (missRec) delete missRec[attrName];
       return;
     }
 
@@ -447,10 +480,16 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     if (savedOrig !== null && savedLast === cur) {
       return;
     }
+    if (savedOrig === null && savedLast === null && missAttrMap.get(el)?.[attrName] === cur) {
+      return;
+    }
+    if (isNodeCircuitTripped(el)) return;
 
     const nextVal = resolveContextualTranslation(cur, el, translator, true);
     if (nextVal !== null && nextVal !== cur) {
       if (!allowNodeMutation(el)) return;
+      const missRec = missAttrMap.get(el);
+      if (missRec) delete missRec[attrName];
       isMutatingDom = true;
       try {
         if (savedOrig !== cur) el.setAttribute(origAttr, cur);
@@ -459,9 +498,17 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       } finally {
         isMutatingDom = false;
       }
-    } else if (nextVal === null && (savedOrig !== null || savedLast !== null)) {
-      el.removeAttribute(origAttr);
-      el.removeAttribute(lastAttr);
+    } else if (nextVal === null) {
+      if (savedOrig !== null || savedLast !== null) {
+        el.removeAttribute(origAttr);
+        el.removeAttribute(lastAttr);
+      }
+      let missRec = missAttrMap.get(el);
+      if (!missRec) {
+        missRec = {};
+        missAttrMap.set(el, missRec);
+      }
+      missRec[attrName] = cur;
     }
   };
 
@@ -476,9 +523,14 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     if (!cur) return;
     const rec = origTextMap.get(node);
     if (rec && rec.lastVal === cur) return;
+    const parent = node.parentElement;
+    const prevMiss = missTextMap.get(node);
+    if (!rec && prevMiss && prevMiss.raw === cur && prevMiss.parent === parent) return;
+    if (isNodeCircuitTripped(node)) return;
 
-    const nextVal = resolveContextualTranslation(cur, node.parentElement, translator, false);
+    const nextVal = resolveContextualTranslation(cur, parent, translator, false);
     if (nextVal !== null) {
+      missTextMap.delete(node);
       if (node.nodeValue !== nextVal) {
         if (!allowNodeMutation(node)) return;
         isMutatingDom = true;
@@ -491,8 +543,9 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       } else {
         origTextMap.set(node, { origRaw: cur, lastVal: nextVal });
       }
-    } else if (rec) {
-      origTextMap.delete(node);
+    } else {
+      if (rec) origTextMap.delete(node);
+      missTextMap.set(node, { raw: cur, parent });
     }
   };
 
@@ -500,6 +553,15 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     acceptNode(node: Node): number {
       if (node.nodeType === 1) {
         const el = node as Element;
+        if (immutableTextExclCache.get(el) === true) {
+          if (
+            (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') &&
+            canTranslateElementAttrs(el)
+          ) {
+            translateElementAttrs(el);
+          }
+          return NodeFilter.FILTER_REJECT;
+        }
         if (typeof el.matches === 'function' && el.matches(FULL_EXCLUDE_SELECTOR)) {
           if (el.isConnected && el.matches(TEXT_IMMUTABLE_EXCLUDE_SELECTOR)) {
             immutableTextExclCache.set(el, true);
@@ -567,51 +629,87 @@ export function mountI18n(options?: MountI18nOptions): () => void {
 
   const flushTranslations = (): void => {
     clearScheduledFlush();
-    if (disposed || (dirtyRoots.size === 0 && dirtyAttrEls.size === 0)) return;
+    const hasQueuedRoots = pendingRootQueueIdx < pendingRootQueue.length;
+    if (disposed || (!hasQueuedRoots && dirtyRoots.size === 0 && dirtyAttrEls.size === 0)) return;
+
+    const readNowMs = (): number =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const startMs = readNowMs();
 
     try {
+      const batchSafeSet = new Set<Element>();
+      const batchExclSet = new Set<Element>();
       if (dirtyAttrEls.size > 0) {
         const attrsBatch = Array.from(dirtyAttrEls);
         dirtyAttrEls.clear();
-        const batchSafeSet = new Set<Element>();
         for (let i = 0; i < attrsBatch.length; i += 1) {
           const el = attrsBatch[i];
           if (!el || !el.isConnected) continue;
-          if (canTranslateElementAttrs(el, batchSafeSet)) {
+          if (canTranslateElementAttrs(el, batchSafeSet, batchExclSet)) {
             translateElementAttrs(el);
           }
         }
       }
 
-      if (dirtyRoots.size === 0) return;
-
-      if (dirtyRoots.size > 200) {
+      if (dirtyRoots.size > 0) {
+        const incoming = Array.from(dirtyRoots);
+        const rootSet = new Set<Node>(incoming);
         dirtyRoots.clear();
-        scanRoot(document.body);
-        return;
-      }
 
-      const roots = Array.from(dirtyRoots);
-      const rootSet = new Set<Node>(roots);
-      dirtyRoots.clear();
-
-      for (let i = 0; i < roots.length; i += 1) {
-        const r = roots[i];
-        if (!r || !r.isConnected) continue;
-        let covered = false;
-        for (let p = r.parentNode; p; p = p.parentNode) {
-          if (rootSet.has(p)) {
-            covered = true;
-            break;
+        if (pendingRootQueueIdx < pendingRootQueue.length) {
+          for (let i = pendingRootQueueIdx; i < pendingRootQueue.length; i += 1) {
+            const q = pendingRootQueue[i];
+            if (q && q.isConnected) rootSet.add(q);
           }
         }
-        if (!covered) {
-          scanRoot(r);
+
+        const deduped: Node[] = [];
+        for (const r of rootSet) {
+          if (!r || !r.isConnected) continue;
+          let covered = false;
+          for (let p = r.parentNode; p; p = p.parentNode) {
+            if (rootSet.has(p)) {
+              covered = true;
+              break;
+            }
+          }
+          if (!covered) {
+            deduped.push(r);
+          }
         }
+        pendingRootQueue = deduped;
+        pendingRootQueueIdx = 0;
+      }
+
+      let processed = 0;
+      while (pendingRootQueueIdx < pendingRootQueue.length) {
+        const r = pendingRootQueue[pendingRootQueueIdx];
+        pendingRootQueueIdx += 1;
+        if (!r || !r.isConnected) continue;
+        scanRoot(r);
+        processed += 1;
+        if (
+          pendingRootQueueIdx < pendingRootQueue.length &&
+          processed >= 1 &&
+          readNowMs() - startMs >= FLUSH_TIME_BUDGET_MS
+        ) {
+          break;
+        }
+      }
+
+      if (pendingRootQueueIdx >= pendingRootQueue.length) {
+        pendingRootQueue = [];
+        pendingRootQueueIdx = 0;
       }
     } finally {
       // Discard mutations produced by our own translation pass so observer never self-triggers.
       observer?.takeRecords?.();
+    }
+
+    if (!disposed && (pendingRootQueueIdx < pendingRootQueue.length || dirtyRoots.size > 0 || dirtyAttrEls.size > 0)) {
+      scheduleFlush();
     }
   };
 
@@ -631,26 +729,36 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     observer = new MutationObserver((mutations) => {
       if (disposed || isMutatingDom) return;
       const batchSafeSet = new Set<Element>();
+      const batchExclSet = new Set<Element>();
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (m.type === 'characterData') {
           const target = m.target as Text;
-          if (target.parentElement && !isExcludedElement(target.parentElement, batchSafeSet)) {
+          if (target.parentElement && !isExcludedElement(target.parentElement, batchSafeSet, batchExclSet)) {
             dirtyRoots.add(target);
           }
         } else if (m.type === 'attributes') {
           const target = m.target;
-          if (target.nodeType === 1 && canTranslateElementAttrs(target as Element, batchSafeSet)) {
+          if (target.nodeType === 1 && canTranslateElementAttrs(target as Element, batchSafeSet, batchExclSet)) {
             dirtyAttrEls.add(target as Element);
           }
         } else if (m.type === 'childList' && m.addedNodes.length > 0) {
-          if (m.target.nodeType === 1 && isExcludedElement(m.target as Element, batchSafeSet)) {
+          if (m.target.nodeType === 1 && isExcludedElement(m.target as Element, batchSafeSet, batchExclSet)) {
             continue;
           }
           for (let j = 0; j < m.addedNodes.length; j += 1) {
             const added = m.addedNodes[j];
-            if (added.nodeType === 1 || added.nodeType === 3) {
+            if (added.nodeType === 3) {
               dirtyRoots.add(added);
+            } else if (added.nodeType === 1) {
+              const addedEl = added as Element;
+              if (
+                !isExcludedElement(addedEl, batchSafeSet, batchExclSet) ||
+                ((addedEl.tagName === 'INPUT' || addedEl.tagName === 'TEXTAREA') &&
+                  canTranslateElementAttrs(addedEl, batchSafeSet, batchExclSet))
+              ) {
+                dirtyRoots.add(addedEl);
+              }
             }
           }
         }
@@ -678,6 +786,8 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     clearScheduledFlush();
     dirtyRoots.clear();
     dirtyAttrEls.clear();
+    pendingRootQueue = [];
+    pendingRootQueueIdx = 0;
     if (dclHandler) {
       window.removeEventListener('DOMContentLoaded', dclHandler);
       dclHandler = null;
@@ -690,6 +800,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       }
       observer = null;
     }
+    options?.onTranslatorReady?.(null);
     restoreAllI18nTranslations(document.body);
   };
 }

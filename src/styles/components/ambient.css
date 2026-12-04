@@ -59,6 +59,8 @@ body[data-has-three-layer-browser-hole='true'] #agt-ambient-stage {
 #agt-ambient-stage canvas {
   display: block;
   pointer-events: none;
+  contain: strict;
+  transform: translateZ(0);
 }
 
 /* Suppress Antigravity native winter snow/frost overlays while our ambient effect is active */

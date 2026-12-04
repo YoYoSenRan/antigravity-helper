@@ -10,6 +10,7 @@ import {
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
+  RPC_UPDATE_PROGRESS_EVENT_CALLBACK,
   RPC_WALLPAPER_EVENT_CALLBACK,
   type LiveConfigSnapshot,
   type RpcChunkEnvelope,
@@ -17,10 +18,19 @@ import {
   type RpcHandlerMap,
   type RpcRequestEnvelope,
   type RpcResponseEnvelope,
+  type UpdateProgressSnapshot,
   type UpdateStatusSnapshot,
 } from '../shared/rpc.ts';
 import { buildRuntimeSourceUrl, type PerfGcResult } from '../shared/perf.ts';
-import type { WallpaperStateSnapshot } from '../shared/wallpaper.ts';
+import {
+  assembleRuntimeScript,
+  getActiveRuntimeSlices,
+  isRuntimeSliceName,
+  parseRuntimeBundle,
+  type ParsedRuntimeBundle,
+  type RuntimeSliceName,
+} from '../shared/runtime-slices.ts';
+import type { WallpaperMeta, WallpaperStateSnapshot } from '../shared/wallpaper.ts';
 import { parsePortFileContent, type ResolvedPaths } from './paths.ts';
 import type { CdpTargetPerfSample } from './perf.ts';
 
@@ -220,7 +230,13 @@ export interface CdpBridge {
   start: () => void;
   reloadAll: () => Promise<void>;
   refreshNewDocumentScripts: () => Promise<void>;
+  syncSlices: (nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null) => Promise<void>;
+  loadSliceTarget: (
+    targetId: string | undefined,
+    name: RuntimeSliceName
+  ) => Promise<{ ok: boolean; loaded: boolean; error?: string }>;
   broadcastUpdateStatus: (status: UpdateStatusSnapshot | null) => Promise<void>;
+  broadcastUpdateProgress: (progress: UpdateProgressSnapshot | null) => Promise<void>;
   broadcastWallpaperState: (snapshot: WallpaperStateSnapshot) => Promise<void>;
   broadcastPerfRelief: (options: PerfReliefOptions) => Promise<void>;
   broadcastLiveConfig: (snapshot: LiveConfigSnapshot) => Promise<void>;
@@ -320,12 +336,19 @@ interface AttachedTarget {
   evalScriptId: string | null;
   healing: boolean;
   perfEnabled: boolean;
+  lastRpcProbeAtMs: number;
+  loadedSlices: Set<RuntimeSliceName>;
+  newDocSlices: Set<RuntimeSliceName>;
+  navEpoch: number;
   pending: Map<number, { resolve: (res: unknown) => void; reject: (err: Error) => void }>;
   nextId: number;
   send: CdpSendFn;
-  updateNewDocumentScript: () => Promise<string>;
-  inject: () => Promise<void>;
-  healRpcIfNeeded: () => Promise<void>;
+  updateNewDocumentScript: (precomputed?: {
+    source: string;
+    activeSlices: readonly RuntimeSliceName[];
+  }) => Promise<{ source: string; activeSlices: readonly RuntimeSliceName[] }>;
+  inject: (precomputed?: { source: string; activeSlices: readonly RuntimeSliceName[] }) => Promise<void>;
+  healRpcIfNeeded: (forceProbe?: boolean) => Promise<void>;
   cleanupAndClose: () => Promise<void>;
 }
 
@@ -429,15 +452,43 @@ export async function listEligibleTargets(port: number): Promise<CdpTarget[]> {
   return (items as CdpTarget[]).filter(isEligibleAntigravityTarget);
 }
 
-function buildEffectiveScript(
+let cachedRawRuntimeJs = '';
+let cachedParsedRuntime: ParsedRuntimeBundle | null = null;
+
+function getParsedRuntime(runtimeJs: string): ParsedRuntimeBundle {
+  if (cachedParsedRuntime && cachedRawRuntimeJs === runtimeJs) {
+    return cachedParsedRuntime;
+  }
+  cachedRawRuntimeJs = runtimeJs;
+  cachedParsedRuntime = parseRuntimeBundle(runtimeJs);
+  return cachedParsedRuntime;
+}
+
+export function buildEffectiveScript(
   payload: { boot: BootPayload; runtimeJs: string },
   targetUrl?: string
 ): string {
-  const bootJson = JSON.stringify(payload.boot);
+  const parsed = getParsedRuntime(payload.runtimeJs);
+  const activeSlices = getActiveRuntimeSlices(payload.boot.config);
+  // Offline one-shot injections (no live daemon RPC) eagerly include settings so it works without RPC.
+  if (
+    payload.boot.config.enabled &&
+    payload.boot.rpcAvailable === false &&
+    !activeSlices.includes('settings')
+  ) {
+    activeSlices.push('settings');
+  }
+  const runtimeCode = assembleRuntimeScript(parsed, activeSlices);
+  const effectiveBoot = payload.boot.config.i18n.enabled
+    ? payload.boot
+    : { ...payload.boot, i18nOverrides: undefined };
+  const bootJson = JSON.stringify(effectiveBoot);
   const sourceUrl = buildRuntimeSourceUrl(targetUrl);
   const suffix = sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
-  return `globalThis.__AGT_BOOT__ = ${bootJson};\n${payload.runtimeJs}${suffix}`;
+  return `globalThis.__AGT_BOOT__ = ${bootJson};\n${runtimeCode}${suffix}`;
 }
+
+const RPC_HEALTH_PROBE_INTERVAL_MS = 15_000;
 
 export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
   const log = options.log ?? (() => {});
@@ -445,6 +496,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let scanning = false;
   let stopped = false;
+  let lastWorkingPort: number | null = null;
 
   const attachTarget = (target: CdpTarget): Promise<void> => {
     const wsUrl = target.webSocketDebuggerUrl;
@@ -491,6 +543,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         evalScriptId: null,
         healing: false,
         perfEnabled: false,
+        lastRpcProbeAtMs: 0,
+        loadedSlices: new Set<RuntimeSliceName>(),
+        newDocSlices: new Set<RuntimeSliceName>(),
+        navEpoch: 0,
         pending,
         nextId: 1,
         send(method, params = {}, timeoutMs = 10000) {
@@ -523,12 +579,28 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             }
           });
         },
-        updateNewDocumentScript() {
-          const run = async (): Promise<string> => {
-            const source = buildEffectiveScript(options.getPayload(), entry.url);
+        updateNewDocumentScript(precomputed?: {
+          source: string;
+          activeSlices: readonly RuntimeSliceName[];
+        }) {
+          const run = async (): Promise<{
+            source: string;
+            activeSlices: readonly RuntimeSliceName[];
+          }> => {
+            let source: string;
+            let activeSlices: readonly RuntimeSliceName[];
+            if (precomputed) {
+              source = precomputed.source;
+              activeSlices = precomputed.activeSlices;
+            } else {
+              const payload = options.getPayload();
+              activeSlices = getActiveRuntimeSlices(payload.boot.config);
+              source = buildEffectiveScript(payload, entry.url);
+            }
             if (entry.evalScriptId) {
               const prevId = entry.evalScriptId;
               entry.evalScriptId = null;
+              entry.newDocSlices = new Set<RuntimeSliceName>();
               await entry
                 .send('Page.removeScriptToEvaluateOnNewDocument', { identifier: prevId })
                 .catch(() => {});
@@ -538,8 +610,9 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               .catch(() => null)) as { result?: { identifier?: string } } | null;
             if (addRes?.result?.identifier) {
               entry.evalScriptId = addRes.result.identifier;
+              entry.newDocSlices = new Set(activeSlices);
             }
-            return source;
+            return { source, activeSlices };
           };
           const queued = scriptUpdateChain.then(run, run);
           scriptUpdateChain = queued.then(
@@ -548,7 +621,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           );
           return queued;
         },
-        async inject() {
+        async inject(precomputed?: { source: string; activeSlices: readonly RuntimeSliceName[] }) {
           if (options.rpcHandlers) {
             const bindRes = await ensureTargetRpcBinding(entry.send, { rebindIfMissing: true });
             if (!bindRes.ok) {
@@ -557,13 +630,18 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               log(`Restored missing RPC binding on target ${target.id} before reload`);
             }
           }
-          const source = await entry.updateNewDocumentScript();
+          const { source, activeSlices } = await entry.updateNewDocumentScript(precomputed);
+          const evalEpoch = entry.navEpoch;
           await entry.send('Runtime.evaluate', {
             expression: source,
             awaitPromise: false,
           });
+          if (entry.navEpoch === evalEpoch) {
+            entry.loadedSlices = new Set(activeSlices);
+          }
+          entry.lastRpcProbeAtMs = Date.now();
         },
-        async healRpcIfNeeded() {
+        async healRpcIfNeeded(forceProbe = false) {
           if (
             !options.rpcHandlers ||
             !options.getConfig().enabled ||
@@ -572,6 +650,15 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           ) {
             return;
           }
+          const nowMs = Date.now();
+          if (
+            !forceProbe &&
+            entry.lastRpcProbeAtMs > 0 &&
+            nowMs - entry.lastRpcProbeAtMs < RPC_HEALTH_PROBE_INTERVAL_MS
+          ) {
+            return;
+          }
+          entry.lastRpcProbeAtMs = nowMs;
           const probe = await probeTargetRpcState(entry.send);
           if (!probe || (probe.hasSend && probe.rpcAvailable === true)) return;
 
@@ -587,11 +674,16 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
                 return;
               }
             }
-            const source = await entry.updateNewDocumentScript();
+            const { source, activeSlices } = await entry.updateNewDocumentScript();
+            const evalEpoch = entry.navEpoch;
             await entry.send('Runtime.evaluate', {
               expression: source,
               awaitPromise: false,
             });
+            if (entry.navEpoch === evalEpoch) {
+              entry.loadedSlices = new Set(activeSlices);
+            }
+            entry.lastRpcProbeAtMs = Date.now();
             log(`Restored live RPC bridge on target ${target.id}`);
           } catch (err) {
             log(`Failed to heal RPC bridge on ${target.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -609,6 +701,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               .send('Page.removeScriptToEvaluateOnNewDocument', { identifier: entry.evalScriptId })
               .catch(() => {});
             entry.evalScriptId = null;
+            entry.newDocSlices.clear();
           }
           if (options.rpcHandlers) {
             await entry
@@ -670,7 +763,12 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           const msg = JSON.parse(String(event.data)) as {
             id?: number;
             method?: string;
-            params?: { name?: string; payload?: string; executionContextId?: number };
+            params?: {
+              name?: string;
+              payload?: string;
+              executionContextId?: number;
+              frame?: { id?: string; parentId?: string };
+            };
             error?: { message?: string };
           };
           if (typeof msg.id === 'number') {
@@ -691,6 +789,13 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             typeof msg.params.payload === 'string'
           ) {
             void handleBindingCalled(msg.params.payload, msg.params.executionContextId);
+          } else if (
+            (msg.method === 'Page.frameNavigated' && !msg.params?.frame?.parentId) ||
+            msg.method === 'Runtime.executionContextsCleared'
+          ) {
+            entry.navEpoch += 1;
+            entry.lastRpcProbeAtMs = 0;
+            entry.loadedSlices = new Set(entry.newDocSlices);
           }
         } catch {
           // Ignore malformed CDP frames.
@@ -720,13 +825,18 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           .catch(() => {})
           .then(() => setupRpc)
           .then(async () => {
-            const source = await entry.updateNewDocumentScript();
+            const { source, activeSlices } = await entry.updateNewDocumentScript();
+            const evalEpoch = entry.navEpoch;
             await entry.send('Runtime.evaluate', {
               expression: source,
               awaitPromise: false,
             });
+            if (entry.navEpoch === evalEpoch) {
+              entry.loadedSlices = new Set(activeSlices);
+            }
           })
           .then(() => {
+            entry.lastRpcProbeAtMs = Date.now();
             options.onAttached?.();
             log(`Injected into target ${target.id} (${target.title || target.url || 'page'})`);
           })
@@ -770,11 +880,23 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     let portReachable = false;
     let targetCount = 0;
     try {
-      const port = discoverCdpPort(options.getPaths(), options.getConfig());
-      if (port === null) return;
-
-      const targets = await listEligibleTargets(port).catch(() => null);
-      if (!targets) return;
+      let targets: CdpTarget[] | null = null;
+      if (attached.size > 0 && lastWorkingPort !== null) {
+        targets = await listEligibleTargets(lastWorkingPort).catch(() => null);
+      }
+      if (!targets) {
+        const port = discoverCdpPort(options.getPaths(), options.getConfig());
+        if (port === null) {
+          lastWorkingPort = null;
+          return;
+        }
+        targets = await listEligibleTargets(port).catch(() => null);
+        if (!targets) {
+          lastWorkingPort = null;
+          return;
+        }
+        lastWorkingPort = port;
+      }
 
       portReachable = true;
       targetCount = targets.length;
@@ -814,23 +936,167 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       }, 3000);
     },
     async reloadAll() {
-      for (const entry of attached.values()) {
-        await entry.inject().catch((err) => {
+      const openTargets = Array.from(attached.values());
+      if (openTargets.length === 0) return;
+      const payload = options.getPayload();
+      const activeSlices = getActiveRuntimeSlices(payload.boot.config);
+      const sourceByUrl = new Map<string, string>();
+      for (const entry of openTargets) {
+        let source = sourceByUrl.get(entry.url);
+        if (source === undefined) {
+          source = buildEffectiveScript(payload, entry.url);
+          sourceByUrl.set(entry.url, source);
+        }
+        await entry.inject({ source, activeSlices }).catch((err) => {
           log(`Reload failed on ${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
         });
       }
     },
-    async refreshNewDocumentScripts() {
+    async syncSlices(nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null) {
+      const openTargets = Array.from(attached.values()).filter(
+        (entry) => entry.ws.readyState === WebSocket.OPEN
+      );
+      if (openTargets.length === 0) return;
+      const payload = options.getPayload();
+      const parsed = getParsedRuntime(payload.runtimeJs);
+      const desiredSlices = getActiveRuntimeSlices(nextConfig);
+      const syncCall = `try { globalThis.__AGT_SHELL__?.syncSlices?.(${JSON.stringify(nextConfig)}, ${JSON.stringify(wallpaperMedia ?? null)}); } catch {}`;
+
       await Promise.all(
-        Array.from(attached.values()).map((entry) =>
-          entry.ws.readyState === WebSocket.OPEN
-            ? entry.updateNewDocumentScript().catch(() => {})
-            : Promise.resolve()
-        )
+        openTargets.map(async (entry) => {
+          const missingNames: RuntimeSliceName[] = [];
+          const chunks: string[] = [];
+          if (parsed.indexed) {
+            for (const name of desiredSlices) {
+              if (!entry.loadedSlices.has(name)) {
+                const sliceCode = parsed.slices[name];
+                if (sliceCode) {
+                  missingNames.push(name);
+                  chunks.push(sliceCode);
+                }
+              }
+            }
+          }
+          chunks.push(syncCall);
+          const sourceUrl = buildRuntimeSourceUrl(entry.url);
+          const suffix =
+            chunks.length > 1 && sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
+          const evalEpoch = entry.navEpoch;
+          await entry
+            .send('Runtime.evaluate', {
+              expression: `${chunks.join('\n')}${suffix}`,
+              awaitPromise: false,
+            })
+            .then((res) => {
+              const hasException = Boolean(
+                (res as { result?: { exceptionDetails?: unknown } } | null)?.result
+                  ?.exceptionDetails
+              );
+              if (!hasException && entry.navEpoch === evalEpoch) {
+                for (const name of missingNames) {
+                  entry.loadedSlices.add(name);
+                }
+              }
+            })
+            .catch(() => {});
+        })
+      );
+    },
+    async loadSliceTarget(targetId, name) {
+      if (!isRuntimeSliceName(name)) {
+        return { ok: false, loaded: false, error: `Unknown runtime slice: ${String(name)}` };
+      }
+      const entry =
+        (targetId ? attached.get(targetId) : undefined) ??
+        Array.from(attached.values()).find((e) => e.ws.readyState === WebSocket.OPEN);
+      if (!entry || entry.ws.readyState !== WebSocket.OPEN) {
+        return { ok: false, loaded: false, error: 'Target not attached' };
+      }
+
+      const payload = options.getPayload();
+      const parsed = getParsedRuntime(payload.runtimeJs);
+      const mountCall = `try { globalThis.__AGT_SHELL__?.mountSlice?.(${JSON.stringify(name)}); } catch {}`;
+
+      if (!parsed.indexed || entry.loadedSlices.has(name)) {
+        try {
+          const res = (await entry.send('Runtime.evaluate', {
+            expression: mountCall,
+            awaitPromise: false,
+          })) as { result?: { exceptionDetails?: unknown } } | null;
+          const hasException = Boolean(res?.result?.exceptionDetails);
+          return hasException
+            ? { ok: false, loaded: false, error: 'Slice mount failed' }
+            : { ok: true, loaded: true };
+        } catch (err) {
+          return {
+            ok: false,
+            loaded: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+
+      const sliceCode = parsed.slices[name];
+      if (!sliceCode) {
+        return { ok: false, loaded: false, error: `Slice payload missing: ${name}` };
+      }
+
+      const sourceUrl = buildRuntimeSourceUrl(entry.url);
+      const suffix = sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
+      const evalEpoch = entry.navEpoch;
+      try {
+        const res = (await entry.send('Runtime.evaluate', {
+          expression: `${sliceCode}\n${mountCall}${suffix}`,
+          awaitPromise: false,
+        })) as { result?: { exceptionDetails?: unknown } } | null;
+        const hasException = Boolean(res?.result?.exceptionDetails);
+        if (hasException) {
+          return { ok: false, loaded: false, error: 'Slice evaluation failed' };
+        }
+        if (entry.navEpoch !== evalEpoch) {
+          return { ok: false, loaded: false, error: 'Target navigated during slice load' };
+        }
+        entry.loadedSlices.add(name);
+        return { ok: true, loaded: true };
+      } catch (err) {
+        return {
+          ok: false,
+          loaded: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    async refreshNewDocumentScripts() {
+      const openTargets = Array.from(attached.values()).filter(
+        (entry) => entry.ws.readyState === WebSocket.OPEN
+      );
+      if (openTargets.length === 0) return;
+      const payload = options.getPayload();
+      const activeSlices = getActiveRuntimeSlices(payload.boot.config);
+      const sourceByUrl = new Map<string, string>();
+      await Promise.all(
+        openTargets.map((entry) => {
+          let source = sourceByUrl.get(entry.url);
+          if (source === undefined) {
+            source = buildEffectiveScript(payload, entry.url);
+            sourceByUrl.set(entry.url, source);
+          }
+          return entry.updateNewDocumentScript({ source, activeSlices }).catch(() => {});
+        })
       );
     },
     async broadcastUpdateStatus(status) {
       const expr = `try { globalThis.${RPC_UPDATE_EVENT_CALLBACK}?.(${JSON.stringify(status)}); } catch {}`;
+      await Promise.all(
+        Array.from(attached.values()).map((entry) =>
+          entry.ws.readyState === WebSocket.OPEN
+            ? entry.send('Runtime.evaluate', { expression: expr, awaitPromise: false }).catch(() => {})
+            : Promise.resolve()
+        )
+      );
+    },
+    async broadcastUpdateProgress(progress) {
+      const expr = `try { globalThis.${RPC_UPDATE_PROGRESS_EVENT_CALLBACK}?.(${JSON.stringify(progress)}); } catch {}`;
       await Promise.all(
         Array.from(attached.values()).map((entry) =>
           entry.ws.readyState === WebSocket.OPEN

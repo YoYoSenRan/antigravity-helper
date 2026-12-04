@@ -7,12 +7,14 @@ import {
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
   RPC_UPDATE_EVENT_CALLBACK,
+  RPC_UPDATE_PROGRESS_EVENT_CALLBACK,
   RPC_WALLPAPER_EVENT_CALLBACK,
   type LiveConfigSnapshot,
   type RpcChunkEnvelope,
   type RpcContract,
   type RpcMethod,
   type RpcResponseEnvelope,
+  type UpdateProgressSnapshot,
   type UpdateStatusSnapshot,
 } from '../../shared/rpc.ts';
 import type { WallpaperStateSnapshot } from '../../shared/wallpaper.ts';
@@ -26,6 +28,7 @@ interface PendingRpc {
 type BridgeSendFn = (payload: string) => void;
 type BridgeRecvFn = (envelope: RpcResponseEnvelope) => void;
 type UpdateEventRecvFn = (status: UpdateStatusSnapshot | null) => void;
+type UpdateProgressEventRecvFn = (progress: UpdateProgressSnapshot | null) => void;
 type WallpaperEventRecvFn = (snapshot: WallpaperStateSnapshot) => void;
 type PerfEventRecvFn = (options: PerfReliefOptions) => void;
 type LiveConfigEventRecvFn = (snapshot: LiveConfigSnapshot) => void;
@@ -34,6 +37,7 @@ type GlobalWithRpc = typeof globalThis & {
   [RPC_SEND_BINDING]?: BridgeSendFn;
   [RPC_RECV_CALLBACK]?: BridgeRecvFn;
   [RPC_UPDATE_EVENT_CALLBACK]?: UpdateEventRecvFn;
+  [RPC_UPDATE_PROGRESS_EVENT_CALLBACK]?: UpdateProgressEventRecvFn;
   [RPC_WALLPAPER_EVENT_CALLBACK]?: WallpaperEventRecvFn;
   [RPC_PERF_EVENT_CALLBACK]?: PerfEventRecvFn;
   [RPC_LIVE_CONFIG_EVENT_CALLBACK]?: LiveConfigEventRecvFn;
@@ -41,16 +45,19 @@ type GlobalWithRpc = typeof globalThis & {
 
 const pending = new Map<number, PendingRpc>();
 const updateListeners = new Set<(status: UpdateStatusSnapshot | null) => void>();
+const updateProgressListeners = new Set<(progress: UpdateProgressSnapshot | null) => void>();
 const wallpaperListeners = new Set<(snapshot: WallpaperStateSnapshot) => void>();
 const perfReliefListeners = new Set<(options: PerfReliefOptions) => void>();
 const liveConfigListeners = new Set<(snapshot: LiveConfigSnapshot) => void>();
 let nextRequestId = 1;
 let activeReceiver: BridgeRecvFn | null = null;
 let activeUpdateReceiver: UpdateEventRecvFn | null = null;
+let activeUpdateProgressReceiver: UpdateProgressEventRecvFn | null = null;
 let activeWallpaperReceiver: WallpaperEventRecvFn | null = null;
 let activePerfReceiver: PerfEventRecvFn | null = null;
 let activeLiveConfigReceiver: LiveConfigEventRecvFn | null = null;
 let latestUpdateStatus: UpdateStatusSnapshot | null = null;
+let latestUpdateProgress: UpdateProgressSnapshot | null = null;
 let latestWallpaperState: WallpaperStateSnapshot | null = null;
 let latestPerfReliefOptions: PerfReliefOptions | null = null;
 let latestLiveConfig: LiveConfigSnapshot | null = null;
@@ -92,6 +99,34 @@ export function subscribeUpdateStatus(
   updateListeners.add(listener);
   return () => {
     updateListeners.delete(listener);
+  };
+}
+
+function notifyUpdateProgressListeners(progress: UpdateProgressSnapshot | null): void {
+  latestUpdateProgress = progress ? { ...progress } : null;
+  for (const listener of Array.from(updateProgressListeners)) {
+    try {
+      listener(latestUpdateProgress);
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+export function getLatestUpdateProgress(): UpdateProgressSnapshot | null {
+  return latestUpdateProgress;
+}
+
+export function emitLocalUpdateProgress(progress: UpdateProgressSnapshot | null): void {
+  notifyUpdateProgressListeners(progress);
+}
+
+export function subscribeUpdateProgress(
+  listener: (progress: UpdateProgressSnapshot | null) => void
+): () => void {
+  updateProgressListeners.add(listener);
+  return () => {
+    updateProgressListeners.delete(listener);
   };
 }
 
@@ -207,6 +242,7 @@ export function mountRpc(
     }
   }
   latestUpdateStatus = initialUpdateStatus;
+  latestUpdateProgress = null;
   latestWallpaperState = initialWallpaperState;
   latestPerfReliefOptions = initialPerfRelief ? { ...initialPerfRelief } : null;
   latestLiveConfig = initialLiveConfig;
@@ -215,6 +251,9 @@ export function mountRpc(
   };
   const updateReceiver: UpdateEventRecvFn = (status) => {
     notifyUpdateListeners(status ?? null);
+  };
+  const updateProgressReceiver: UpdateProgressEventRecvFn = (progress) => {
+    notifyUpdateProgressListeners(progress ?? null);
   };
   const wallpaperReceiver: WallpaperEventRecvFn = (snapshot) => {
     if (snapshot && typeof snapshot === 'object') {
@@ -236,23 +275,27 @@ export function mountRpc(
   };
   activeReceiver = receiver;
   activeUpdateReceiver = updateReceiver;
+  activeUpdateProgressReceiver = updateProgressReceiver;
   activeWallpaperReceiver = wallpaperReceiver;
   activePerfReceiver = perfReceiver;
   activeLiveConfigReceiver = liveConfigReceiver;
   g[RPC_RECV_CALLBACK] = receiver;
   g[RPC_UPDATE_EVENT_CALLBACK] = updateReceiver;
+  g[RPC_UPDATE_PROGRESS_EVENT_CALLBACK] = updateProgressReceiver;
   g[RPC_WALLPAPER_EVENT_CALLBACK] = wallpaperReceiver;
   g[RPC_PERF_EVENT_CALLBACK] = perfReceiver;
   g[RPC_LIVE_CONFIG_EVENT_CALLBACK] = liveConfigReceiver;
 
   return () => {
     bootRpcAvailable = null;
+    latestUpdateProgress = null;
     for (const [id, waiter] of pending) {
       pending.delete(id);
       clearTimeout(waiter.timer);
       waiter.reject(new Error('Daemon RPC client disposed'));
     }
     updateListeners.clear();
+    updateProgressListeners.clear();
     wallpaperListeners.clear();
     perfReliefListeners.clear();
     liveConfigListeners.clear();
@@ -266,6 +309,12 @@ export function mountRpc(
       activeUpdateReceiver = null;
       if (g[RPC_UPDATE_EVENT_CALLBACK] === updateReceiver) {
         delete g[RPC_UPDATE_EVENT_CALLBACK];
+      }
+    }
+    if (activeUpdateProgressReceiver === updateProgressReceiver) {
+      activeUpdateProgressReceiver = null;
+      if (g[RPC_UPDATE_PROGRESS_EVENT_CALLBACK] === updateProgressReceiver) {
+        delete g[RPC_UPDATE_PROGRESS_EVENT_CALLBACK];
       }
     }
     if (activeWallpaperReceiver === wallpaperReceiver) {

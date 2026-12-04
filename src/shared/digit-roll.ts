@@ -4,6 +4,7 @@ export interface DigitRollSegment {
   kind: 'static' | 'roll';
   text: string;
   prev?: string;
+  direction?: DigitRollDirection;
 }
 
 export interface DigitRollPlan {
@@ -30,6 +31,7 @@ interface ContainerRollCache {
 }
 
 const DIGIT_RE = /[0-9]/;
+const NUM_TOKEN_RE = /\d[\d,]*(?:\.\d+)?(?:[KMBT](?![a-zA-Z])|%)?/g;
 const ROLL_DURATION_MS = 240;
 const ROLL_STAGGER_MS = 14;
 const ROLL_MAX_STAGGER_MS = 56;
@@ -48,12 +50,126 @@ function extractTrailingUnit(text: string): string {
   return m ? m[0] : '';
 }
 
+function extractFormatSkeleton(text: string): string {
+  return text.replace(/[0-9,]+/g, '#');
+}
+
 function extractDigits(text: string): string {
   let out = '';
   for (let i = 0; i < text.length; i += 1) {
     if (isAsciiDigit(text[i]!)) out += text[i]!;
   }
   return out;
+}
+
+function parseScaledTokenNumber(token: string): number | null {
+  const m = token.replace(/,/g, '').match(/^(-?\d+(?:\.\d+)?)([KMBT])?%?$/);
+  if (!m) return null;
+  const base = Number(m[1]);
+  if (!Number.isFinite(base)) return null;
+  const unit = m[2];
+  if (unit === 'K') return base * 1e3;
+  if (unit === 'M') return base * 1e6;
+  if (unit === 'B') return base * 1e9;
+  if (unit === 'T') return base * 1e12;
+  return base;
+}
+
+interface TokenizedNumbers {
+  statics: string[];
+  tokens: string[];
+}
+
+function tokenizeNumbers(text: string): TokenizedNumbers {
+  const statics: string[] = [];
+  const tokens: string[] = [];
+  let lastIndex = 0;
+  NUM_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = NUM_TOKEN_RE.exec(text)) !== null) {
+    statics.push(text.slice(lastIndex, match.index));
+    tokens.push(match[0]);
+    lastIndex = match.index + match[0].length;
+  }
+  statics.push(text.slice(lastIndex));
+  return { statics, tokens };
+}
+
+function pushStaticSegment(segments: DigitRollSegment[], text: string): void {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last && last.kind === 'static') {
+    last.text += text;
+  } else {
+    segments.push({ kind: 'static', text });
+  }
+}
+
+function appendSingleDiffSegments(
+  segments: DigitRollSegment[],
+  prevText: string,
+  nextText: string,
+  direction: DigitRollDirection,
+  includeDirection: boolean
+): number {
+  let changedCount = 0;
+  if (prevText === nextText) {
+    pushStaticSegment(segments, nextText);
+    return 0;
+  }
+
+  if (prevText.length === nextText.length) {
+    for (let i = 0; i < nextText.length; i += 1) {
+      const nextCh = nextText[i]!;
+      const prevCh = prevText[i]!;
+      if (isAsciiDigit(nextCh) && nextCh !== prevCh) {
+        const seg: DigitRollSegment = {
+          kind: 'roll',
+          text: nextCh,
+          prev: isAsciiDigit(prevCh) ? prevCh : '\u00A0',
+        };
+        if (includeDirection) seg.direction = direction;
+        segments.push(seg);
+        changedCount += 1;
+      } else {
+        pushStaticSegment(segments, nextCh);
+      }
+    }
+    return changedCount;
+  }
+
+  const sameFormat =
+    extractTrailingUnit(prevText) === extractTrailingUnit(nextText) &&
+    extractFormatSkeleton(prevText) === extractFormatSkeleton(nextText);
+  const prevDigits = sameFormat ? extractDigits(prevText) : '';
+  const nextDigits = extractDigits(nextText);
+  let digitCursor = 0;
+  const digitOffset = prevDigits.length - nextDigits.length;
+
+  for (let i = 0; i < nextText.length; i += 1) {
+    const nextCh = nextText[i]!;
+    if (!isAsciiDigit(nextCh)) {
+      pushStaticSegment(segments, nextCh);
+      continue;
+    }
+    const prevIdx = digitCursor + digitOffset;
+    const prevCh =
+      sameFormat && prevIdx >= 0 && prevIdx < prevDigits.length ? prevDigits[prevIdx]! : '';
+    digitCursor += 1;
+    if (prevCh && prevCh === nextCh) {
+      pushStaticSegment(segments, nextCh);
+    } else {
+      const seg: DigitRollSegment = {
+        kind: 'roll',
+        text: nextCh,
+        prev: prevCh || '\u00A0',
+      };
+      if (includeDirection) seg.direction = direction;
+      segments.push(seg);
+      changedCount += 1;
+    }
+  }
+  return changedCount;
 }
 
 /**
@@ -86,7 +202,7 @@ export function buildDigitRollPlan(
   if (!prevText || !nextText || prevText === nextText) return null;
   if (!DIGIT_RE.test(prevText) || !DIGIT_RE.test(nextText)) return null;
 
-  const direction: DigitRollDirection =
+  let direction: DigitRollDirection =
     prevNum !== null && nextNum !== null
       ? nextNum >= prevNum
         ? 'up'
@@ -98,57 +214,43 @@ export function buildDigitRollPlan(
   const segments: DigitRollSegment[] = [];
   let changedCount = 0;
 
-  const pushStatic = (ch: string) => {
-    const last = segments[segments.length - 1];
-    if (last && last.kind === 'static') {
-      last.text += ch;
-    } else {
-      segments.push({ kind: 'static', text: ch });
-    }
-  };
+  const prevTok = tokenizeNumbers(prevText);
+  const nextTok = tokenizeNumbers(nextText);
+  const canMultiDiff =
+    prevTok.tokens.length >= 2 &&
+    prevTok.tokens.length === nextTok.tokens.length &&
+    prevTok.statics.length === nextTok.statics.length &&
+    prevTok.statics.every((s, idx) => s === nextTok.statics[idx]);
 
-  if (prevText.length === nextText.length) {
-    for (let i = 0; i < nextText.length; i += 1) {
-      const nextCh = nextText[i]!;
-      const prevCh = prevText[i]!;
-      if (isAsciiDigit(nextCh) && nextCh !== prevCh) {
-        segments.push({
-          kind: 'roll',
-          text: nextCh,
-          prev: isAsciiDigit(prevCh) ? prevCh : '\u00A0',
-        });
-        changedCount += 1;
-      } else {
-        pushStatic(nextCh);
-      }
-    }
-  } else {
-    const sameUnit = extractTrailingUnit(prevText) === extractTrailingUnit(nextText);
-    const prevDigits = sameUnit ? extractDigits(prevText) : '';
-    const nextDigits = extractDigits(nextText);
-    let digitCursor = 0;
-    const digitOffset = prevDigits.length - nextDigits.length;
-
-    for (let i = 0; i < nextText.length; i += 1) {
-      const nextCh = nextText[i]!;
-      if (!isAsciiDigit(nextCh)) {
-        pushStatic(nextCh);
+  if (canMultiDiff) {
+    let firstChangedDir: DigitRollDirection | null = null;
+    for (let i = 0; i < nextTok.tokens.length; i += 1) {
+      pushStaticSegment(segments, nextTok.statics[i]!);
+      const pToken = prevTok.tokens[i]!;
+      const nToken = nextTok.tokens[i]!;
+      if (pToken === nToken) {
+        pushStaticSegment(segments, nToken);
         continue;
       }
-      const prevIdx = digitCursor + digitOffset;
-      const prevCh = sameUnit && prevIdx >= 0 && prevIdx < prevDigits.length ? prevDigits[prevIdx]! : '';
-      digitCursor += 1;
-      if (prevCh && prevCh === nextCh) {
-        pushStatic(nextCh);
-      } else {
-        segments.push({
-          kind: 'roll',
-          text: nextCh,
-          prev: prevCh || '\u00A0',
-        });
-        changedCount += 1;
-      }
+      const pVal = parseScaledTokenNumber(pToken);
+      const nVal = parseScaledTokenNumber(nToken);
+      const tokDir: DigitRollDirection =
+        pVal !== null && nVal !== null
+          ? nVal >= pVal
+            ? 'up'
+            : 'down'
+          : nToken >= pToken
+            ? 'up'
+            : 'down';
+      if (firstChangedDir === null) firstChangedDir = tokDir;
+      changedCount += appendSingleDiffSegments(segments, pToken, nToken, tokDir, true);
     }
+    pushStaticSegment(segments, nextTok.statics[nextTok.statics.length - 1]!);
+    if (firstChangedDir !== null && (prevNum === null || nextNum === null)) {
+      direction = firstChangedDir;
+    }
+  } else {
+    changedCount = appendSingleDiffSegments(segments, prevText, nextText, direction, false);
   }
 
   if (changedCount === 0) return null;
@@ -184,7 +286,6 @@ function mountRollAnimation(el: HTMLElement, nextText: string, plan: DigitRollPl
   const wrap = document.createElement('span');
   wrap.className = 'agt-roll-wrap';
 
-  const animClass = plan.direction === 'up' ? 'agt-roll-up' : 'agt-roll-down';
   let rollingIndex = 0;
   let lastDelayMs = 0;
 
@@ -197,6 +298,9 @@ function mountRollAnimation(el: HTMLElement, nextText: string, plan: DigitRollPl
       wrap.appendChild(st);
       continue;
     }
+
+    const segDir = seg.direction ?? plan.direction;
+    const animClass = segDir === 'up' ? 'agt-roll-up' : 'agt-roll-down';
 
     const cell = document.createElement('span');
     cell.className = 'agt-roll-cell';
@@ -215,7 +319,7 @@ function mountRollAnimation(el: HTMLElement, nextText: string, plan: DigitRollPl
     const secondChar = document.createElement('span');
     secondChar.className = 'agt-roll-char';
 
-    if (plan.direction === 'up') {
+    if (segDir === 'up') {
       firstChar.textContent = seg.prev ?? '\u00A0';
       firstChar.setAttribute('aria-hidden', 'true');
       firstChar.classList.add('agt-roll-old');
@@ -239,6 +343,8 @@ function mountRollAnimation(el: HTMLElement, nextText: string, plan: DigitRollPl
   // Restore pure plain text right after animation completes so copy-paste and a11y stay clean.
   const restorePlainText = () => {
     if (!el.isConnected || elementRollTokens.get(el) !== token) return;
+    const activeFirst = 'firstChild' in el ? el.firstChild : (el as unknown as { children?: unknown[] }).children?.[0];
+    if (activeFirst !== wrap) return;
     el.textContent = nextText;
   };
 

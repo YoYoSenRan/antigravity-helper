@@ -1,5 +1,6 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import { detectHostThemeMode } from '../host/adapter.ts';
+import { subscribeRootAttributes } from '../host/dom-bus.ts';
 import { subscribeLiveConfig } from '../host/rpc.ts';
 
 const STYLE_ID = 'agt-styles';
@@ -25,7 +26,7 @@ export function mountTheme(config: ThemeConfig, cssText: string): () => void {
     styleEl.textContent = cssText;
   }
 
-  let observer: MutationObserver | null = null;
+  let unsubRootAttrs: (() => void) | null = null;
   let mql: MediaQueryList | null = null;
 
   const syncMode = () => {
@@ -42,21 +43,20 @@ export function mountTheme(config: ThemeConfig, cssText: string): () => void {
   const onMediaChange = () => syncMode();
 
   const stopWatchers = () => {
-    observer?.disconnect();
-    observer = null;
+    unsubRootAttrs?.();
+    unsubRootAttrs = null;
     mql?.removeEventListener('change', onMediaChange);
     mql = null;
   };
 
   const startWatchers = () => {
-    if (!observer && typeof MutationObserver === 'function') {
-      observer = new MutationObserver(() => {
-        syncMode();
-      });
-      observer.observe(root, { attributes: true, attributeFilter: ['class', 'style'] });
-      if (document.body) {
-        observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-      }
+    if (!unsubRootAttrs && typeof MutationObserver === 'function') {
+      unsubRootAttrs = subscribeRootAttributes(
+        () => {
+          syncMode();
+        },
+        { htmlAttributes: ['class', 'style'], bodyAttributes: ['class'] }
+      );
     }
     if (!mql && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       mql = window.matchMedia('(prefers-color-scheme: dark)');

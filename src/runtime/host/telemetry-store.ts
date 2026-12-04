@@ -227,11 +227,18 @@ export function createTelemetryStore(
     const baseTtlMs =
       live.isRunning || live.isBackground ? RUNNING_CACHE_TTL_MS : IDLE_CACHE_TTL_MS;
     const ttlMs = existing && !existing.lastFetchOk ? FAILED_CACHE_TTL_MS : baseTtlMs;
+    const minMetaRefetchGapMs = 1_500;
 
     if (existing) {
       if (existing.inFlight) return;
-      if (!hint?.force && !metaChanged && !rpcJustRecovered && nowMs - existing.fetchedAtMs < ttlMs) {
-        return;
+      const elapsedMs = nowMs - existing.fetchedAtMs;
+      if (!hint?.force && !rpcJustRecovered) {
+        if (!metaChanged && elapsedMs < ttlMs) {
+          return;
+        }
+        if (metaChanged && (live.isRunning || live.isBackground) && elapsedMs < minMetaRefetchGapMs) {
+          return;
+        }
       }
     }
 

@@ -33,7 +33,13 @@ import {
   type QuotaPacing,
   type QuotaUsageSnapshot,
 } from '../../shared/quota.ts';
-import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
+import {
+  formatUpdateBytes,
+  formatUpdateErrorMessage,
+  shouldShowToolbarUpdateNotice,
+  type UpdateProgressSnapshot,
+  type UpdateStatusSnapshot,
+} from '../../shared/rpc.ts';
 import { buildSpeedSparklineHtml } from '../../shared/sparkline.ts';
 import {
   formatTelemetryTokens,
@@ -61,6 +67,7 @@ export interface ToolbarUpdateUiState {
   phase: ToolbarUpdatePhase;
   error?: string;
   notesOpen?: boolean;
+  progress?: UpdateProgressSnapshot | null;
 }
 
 export interface ToolbarStrings {
@@ -168,6 +175,12 @@ export interface ToolbarStrings {
   updateDismiss: string;
   updateApplying: string;
   updateApply: string;
+  updateRetry: string;
+  updateStageManifest: string;
+  updateStageDownload: (ver: string | null, pct: number | null) => string;
+  updateStageVerify: string;
+  updateStageDeploy: string;
+  updateStageDone: (ver: string | null) => string;
   updateNotesShow: string;
   updateNotesHide: string;
   updateNotesMore: (n: number) => string;
@@ -280,6 +293,15 @@ const EN_STRINGS: ToolbarStrings = {
   updateDismiss: 'Skip',
   updateApplying: 'Updating…',
   updateApply: 'Update now',
+  updateRetry: 'Retry',
+  updateStageManifest: 'Checking manifest…',
+  updateStageDownload: (ver, pct) => {
+    const label = ver ? `Downloading v${ver}` : 'Downloading update';
+    return pct !== null ? `${label} · ${pct}%` : `${label}…`;
+  },
+  updateStageVerify: 'Verifying SHA-256…',
+  updateStageDeploy: 'Installing & restarting…',
+  updateStageDone: (ver) => (ver ? `Updated to v${ver}, reloading…` : 'Updated, reloading…'),
   updateNotesShow: 'Notes',
   updateNotesHide: 'Hide',
   updateNotesMore: (n) => `+${n} more in Settings`,
@@ -392,6 +414,15 @@ const ZH_STRINGS: ToolbarStrings = {
   updateDismiss: '忽略此版',
   updateApplying: '更新中…',
   updateApply: '立即更新',
+  updateRetry: '重试',
+  updateStageManifest: '正在检查清单…',
+  updateStageDownload: (ver, pct) => {
+    const label = ver ? `下载 v${ver}` : '下载更新包';
+    return pct !== null ? `${label} · ${pct}%` : `${label}…`;
+  },
+  updateStageVerify: '正在解压并校验…',
+  updateStageDeploy: '正在部署并重启…',
+  updateStageDone: (ver) => (ver ? `已更新至 v${ver}，正在重载…` : '已完成更新，正在重载…'),
   updateNotesShow: '更新内容',
   updateNotesHide: '收起',
   updateNotesMore: (n) => `其余 ${n} 项更新详见设置页`,
@@ -499,20 +530,22 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
   if (group.fiveHour) {
     const b = group.fiveHour;
     const lvl = classifyQuotaLevel(b.pct, b.disabled);
+    const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">5h</span>` +
-        `<span class="agt-toolbar-val">${formatQuotaPct(b.remainingFraction)}</span>` +
+        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:5h" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
   if (group.weekly) {
     const b = group.weekly;
     const lvl = classifyQuotaLevel(b.pct, b.disabled);
+    const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">7d</span>` +
-        `<span class="agt-toolbar-val">${formatQuotaPct(b.remainingFraction)}</span>` +
+        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:7d" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
@@ -568,11 +601,12 @@ function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStri
   if (!perf) return '';
   const parts: string[] = [];
   if (perf.cacheHitRate !== null) {
-    const pct = formatCacheHitPct(perf.cacheHitRate * 100);
+    const hitPct = perf.cacheHitRate * 100;
+    const pct = formatCacheHitPct(hitPct);
     parts.push(
       `<span class="agt-toolbar-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">${escHtml(s.cacheShort)}</span>` +
-        `<span class="agt-toolbar-val">${pct}</span>` +
+        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:cache" data-agt-roll-val="${hitPct.toFixed(2)}">${pct}</span>` +
         `</span>`
     );
   }
@@ -580,7 +614,7 @@ function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStri
   if (tps !== null) {
     parts.push(
       `<span class="agt-toolbar-perf-item">` +
-        `<span class="agt-toolbar-val">${formatTps(tps)}</span>` +
+        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:tps" data-agt-roll-val="${tps.toFixed(2)}">${formatTps(tps)}</span>` +
         `<span class="agt-toolbar-lbl">tok/s</span>` +
         `</span>`
     );
@@ -703,12 +737,14 @@ function renderContextPerfInline(
   if (!perf) return '';
   const parts: string[] = [];
   if (perf.cacheHitRate !== null) {
-    const pct = formatCacheHitPct(perf.cacheHitRate * 100);
+    const hitPct = perf.cacheHitRate * 100;
+    const pct = formatCacheHitPct(hitPct);
     const aria = formatPerfCacheTitle(perf, s);
+    const cacheGoodAttr = !perf.cacheWarn && hitPct >= 80 ? ' data-good="true"' : '';
     parts.push(
-      `<span class="agt-ctx-perf-item" data-perf-kind="cache"${perf.cacheWarn ? ' data-warn="true"' : ''} tabindex="0" aria-label="${escHtml(aria)}">` +
+      `<span class="agt-ctx-perf-item" data-perf-kind="cache"${perf.cacheWarn ? ' data-warn="true"' : ''}${cacheGoodAttr} tabindex="0" aria-label="${escHtml(aria)}">` +
         `<span class="agt-ctx-perf-lbl">${escHtml(s.cacheShort)}</span>` +
-        `<b class="agt-ctx-perf-val">${pct}</b>` +
+        `<b class="agt-ctx-perf-val" data-agt-roll-key="tb:perf:cache" data-agt-roll-val="${hitPct.toFixed(2)}">${pct}</b>` +
         renderCachePopoverHtml(perf, latestCache, s) +
         `</span>`
     );
@@ -718,7 +754,7 @@ function renderContextPerfInline(
     const aria = formatPerfRateTitle(perf, s);
     parts.push(
       `<span class="agt-ctx-perf-item" data-perf-kind="speed" tabindex="0" aria-label="${escHtml(aria)}">` +
-        `<b class="agt-ctx-perf-val">${formatTps(tps)}</b>` +
+        `<b class="agt-ctx-perf-val" data-agt-roll-key="tb:perf:tps" data-agt-roll-val="${tps.toFixed(2)}">${formatTps(tps)}</b>` +
         `<span class="agt-ctx-perf-lbl">tok/s</span>` +
         renderSpeedPopoverHtml(perf, tps, s) +
         `</span>`
@@ -739,10 +775,11 @@ export function renderTriggerHtml(
     ? `<span class="agt-toolbar-update-dot" aria-hidden="true"></span>`
     : '';
   if (context) {
-    const pctLabel = formatContextPct(context.pctExact ?? context.pct);
+    const ctxVal = context.pctExact ?? context.pct;
+    const pctLabel = formatContextPct(ctxVal);
     const ctxHtml =
       buildGaugeSvg(context.pct, context.level) +
-      `<span class="agt-toolbar-ctx" data-level="${context.level}">${pctLabel}</span>`;
+      `<span class="agt-toolbar-ctx" data-level="${context.level}" data-agt-roll-key="tb-bar:ctx-pct" data-agt-roll-val="${ctxVal.toFixed(2)}">${pctLabel}</span>`;
     const quotaHtml = group
       ? `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
         `<span class="agt-toolbar-quota">${renderQuotaTriggerParts(group)}</span>`
@@ -900,7 +937,8 @@ function renderQuotaBudgetLine(
   budget: QuotaBudgetEstimate | null,
   hasQuotaUsage: boolean,
   currency: CurrencyConfig,
-  s: ToolbarStrings
+  s: ToolbarStrings,
+  rollKey?: string
 ): string {
   if (!hasQuotaUsage || bucket.disabled) return '';
   if (bucket.remainingFraction >= 0.995 && !budget) {
@@ -912,23 +950,32 @@ function renderQuotaBudgetLine(
   const approx = budget.costEstimated ? '≈' : '';
   const spentText = `${approx}${formatBudgetCurrency(budget.spentUsd, currency)}`;
   const tokText = formatTelemetryTokens(budget.spentTokens);
+  const spentRollAttrs = rollKey
+    ? ` data-agt-roll-key="${escHtml(`${rollKey}:spent`)}" data-agt-roll-val="${budget.spentUsd}"`
+    : '';
+  const tokRollAttrs = rollKey
+    ? ` data-agt-roll-key="${escHtml(`${rollKey}:tok`)}" data-agt-roll-val="${budget.spentTokens}"`
+    : '';
 
   if (!budget.canEstimateFull || budget.estimatedFullUsd === null) {
     return (
       `<div class="agt-quota-budget">` +
-      `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
-      `<span class="agt-quota-budget-dot" aria-hidden="true">·</span>${escHtml(tokText)}</span>` +
+      `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
+      `<span class="agt-quota-budget-dot" aria-hidden="true">·</span><span${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
       `<span class="agt-quota-budget-right agt-quota-budget-muted">${escHtml(s.budgetLowThresholdShort)}</span>` +
       `</div>`
     );
   }
 
   const fullText = `≈${formatBudgetCurrency(budget.estimatedFullUsd, currency)}`;
+  const fullRollAttrs = rollKey
+    ? ` data-agt-roll-key="${escHtml(`${rollKey}:full`)}" data-agt-roll-val="${budget.estimatedFullUsd}"`
+    : '';
   return (
     `<div class="agt-quota-budget">` +
-    `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val">${escHtml(spentText)}</b>` +
-    `<span class="agt-quota-budget-dot" aria-hidden="true">·</span>${escHtml(tokText)}</span>` +
-    `<span class="agt-quota-budget-right">${escHtml(s.budgetFullLabel)} <b class="agt-quota-budget-val">${escHtml(fullText)}</b></span>` +
+    `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
+    `<span class="agt-quota-budget-dot" aria-hidden="true">·</span><span${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
+    `<span class="agt-quota-budget-right">${escHtml(s.budgetFullLabel)} <b class="agt-quota-budget-val"${fullRollAttrs}>${escHtml(fullText)}</b></span>` +
     `</div>`
   );
 }
@@ -1022,7 +1069,7 @@ function renderQuotaPaceOverlay(
   const budgetHtml = renderQuotaPaceBudgetDetails(budget, currency, s);
   const hitMarkHtml = pacing
     ? `<span class="agt-quota-pace-hit" style="left:${leftStr}" tabindex="0" aria-label="${escHtml(aria)}">` +
-      `<span class="agt-quota-pace-mark"></span>` +
+      `<span class="agt-quota-pace-mark" data-pace="${pacing.status}"></span>` +
       `</span>`
     : '';
 
@@ -1053,20 +1100,33 @@ function renderFluidMeter(
   const meta = formatBucketMeta(bucket, nowMs, locale, s);
   const pacing = computeQuotaPacing(bucket, nowMs);
   const paceHtml = renderQuotaPaceOverlay(bucket, pacing, budget, currency, s);
-  const budgetLineHtml = renderQuotaBudgetLine(bucket, budget, hasQuotaUsage, currency, s);
+  const budgetLineHtml = renderQuotaBudgetLine(
+    bucket,
+    budget,
+    hasQuotaUsage,
+    currency,
+    s,
+    rollKey
+  );
   const titleAttr = bucket.disabled
     ? ` title="${escHtml(bucket.disabledReason || s.quotaDisabledFallbackTitle)}"`
     : '';
   const rollAttrs = rollKey
     ? ` data-agt-roll-key="${escHtml(rollKey)}" data-agt-roll-val="${clampedPct.toFixed(2)}"`
     : '';
+  const isImminent =
+    !bucket.disabled &&
+    bucket.remainingFraction < 0.995 &&
+    bucket.resetMs !== null &&
+    bucket.resetMs - nowMs <= 30 * 60_000;
+  const metaImminentAttr = isImminent ? ' data-imminent="true"' : '';
 
   return (
     `<div class="agt-quota-meter" data-level="${level}"${bucket.disabled ? ' data-disabled="true"' : ''}${titleAttr}>` +
     `<div class="agt-quota-meter-head">` +
     `<span class="agt-quota-meter-lbl">${escHtml(title)}</span>` +
     `<b class="agt-quota-meter-pct"${rollAttrs}>${pctLabel}</b>` +
-    `<span class="agt-quota-meter-meta">${escHtml(meta)}</span>` +
+    `<span class="agt-quota-meter-meta"${metaImminentAttr}>${escHtml(meta)}</span>` +
     `</div>` +
     `<div class="agt-quota-bar">` +
     `<div class="agt-toolbar-track">` +
@@ -1127,7 +1187,7 @@ function renderContextSection(
   const statusChips: string[] = [];
   if (compactionCount > 0) {
     statusChips.push(
-      `<span class="agt-ctx-chip" data-kind="compacted" title="${escHtml(s.ctxCompactedTitle(compactionCount))}">${escHtml(s.ctxCompactedChip(compactionCount))}</span>`
+      `<span class="agt-ctx-chip" data-kind="compacted" data-agt-roll-key="tb:ctx-compactions" data-agt-roll-val="${compactionCount}" title="${escHtml(s.ctxCompactedTitle(compactionCount))}">${escHtml(s.ctxCompactedChip(compactionCount))}</span>`
     );
   }
   if (inlineActions.length === 0) {
@@ -1172,7 +1232,7 @@ function renderContextSection(
         `<span class="agt-ctx-leg-dot" data-cat="${cat.key}"></span>` +
         `<span class="agt-ctx-leg-lbl">${escHtml(cat.label)}</span>` +
         `<b class="agt-ctx-leg-val" data-agt-roll-key="tb:cat:${cat.key}" data-agt-roll-val="${cat.tokens}">${escHtml(formatTokenCount(cat.tokens))}</b>` +
-        `<span class="agt-ctx-leg-pct">${catPct}%</span>` +
+        `<span class="agt-ctx-leg-pct" data-agt-roll-key="tb:cat-pct:${cat.key}" data-agt-roll-val="${catPct}">${catPct}%</span>` +
         `</span>`
       );
     })
@@ -1186,7 +1246,7 @@ function renderContextSection(
   const legendTailHtml =
     `<span class="agt-ctx-legend-tail${perfInlineHtml ? ' has-perf' : ''}">` +
     perfInlineHtml +
-    `<span class="agt-ctx-meta-narrow">${escHtml(narrowMeta)}</span>` +
+    `<span class="agt-ctx-meta-narrow" data-agt-roll-key="tb:ctx-meta-narrow">${escHtml(narrowMeta)}</span>` +
     `</span>`;
 
   const legendHtml =
@@ -1210,7 +1270,7 @@ function renderContextSection(
       : '';
 
   const pendingCompactionNoteHtml = context.compactedSinceLastCall
-    ? `<div class="agt-ctx-pending-note">${escHtml(s.ctxCompactedPendingNote)}</div>`
+    ? `<div class="agt-ctx-pending-note"><span class="agt-ctx-pending-dot" aria-hidden="true"></span><span>${escHtml(s.ctxCompactedPendingNote)}</span></div>`
     : '';
 
   let sparkHtml = '';
@@ -1226,6 +1286,8 @@ function renderContextSection(
       title: s.sparkTitle,
       summaryMeta: s.sparkSummary(avgVal, peakVal, ttftVal),
       className: 'agt-toolbar-spark',
+      gradSuffix: 'tb-speed',
+      rollKeyPrefix: 'tb:spark',
     });
   }
 
@@ -1236,7 +1298,7 @@ function renderContextSection(
     `<span class="agt-toolbar-title">${escHtml(s.ctxTitle)}</span>` +
     `<b class="agt-ctx-pct" data-level="${context.level}" data-agt-roll-key="tb:ctx-pct" data-agt-roll-val="${(context.pctExact ?? context.pct).toFixed(2)}">${pctLabel}</b>` +
     statusChip +
-    `<span class="agt-ctx-meta">${escHtml(summaryMeta)}</span>` +
+    `<span class="agt-ctx-meta" data-agt-roll-key="tb:ctx-meta">${escHtml(summaryMeta)}</span>` +
     `</div>` +
     rightHtml +
     `</div>` +
@@ -1263,16 +1325,18 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
 
   const numParts: string[] = [];
   if (h5) {
+    const valPct = Math.max(0, Math.min(100, h5.remainingFraction * 100)).toFixed(2);
     numParts.push(
       `<span class="agt-quota-pstat" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span>5h</span><b>${formatQuotaPct(h5.remainingFraction)}</b>` +
+        `<span>5h</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:5h`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(h5.remainingFraction)}</b>` +
         `</span>`
     );
   }
   if (d7) {
+    const valPct = Math.max(0, Math.min(100, d7.remainingFraction * 100)).toFixed(2);
     numParts.push(
       `<span class="agt-quota-pstat" data-level="${d7Lvl}"${d7.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span>7d</span><b>${formatQuotaPct(d7.remainingFraction)}</b>` +
+        `<span>7d</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:7d`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(d7.remainingFraction)}</b>` +
         `</span>`
     );
   }
@@ -1386,7 +1450,7 @@ function renderQuotaSection(
 
   if (others.length === 0) {
     return (
-      `<div class="agt-quota-single">` +
+      `<div class="agt-quota-single" data-active="true">` +
       `<div class="agt-quota-col-head">` +
       `<div class="agt-quota-head-left">` +
       `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
@@ -1406,7 +1470,7 @@ function renderQuotaSection(
   }
 
   const leftCol =
-    `<div class="agt-quota-col agt-quota-col-left">` +
+    `<div class="agt-quota-col agt-quota-col-left" data-active="true">` +
     `<div class="agt-quota-col-head">` +
     `<div class="agt-quota-head-left">` +
     `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
@@ -1433,7 +1497,7 @@ function renderQuotaSection(
             ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s)
             : '';
       return (
-        `<div class="agt-quota-col agt-quota-col-${side}">` +
+        `<div class="agt-quota-col agt-quota-col-${side}" data-active="${isActive ? 'true' : 'false'}">` +
         `<div class="agt-quota-col-head">` +
         `<div class="agt-quota-head-left">` +
         `<span class="agt-quota-dot" data-level="${lvl}"></span>` +
@@ -1461,7 +1525,7 @@ function renderQuotaSection(
   }
 
   const rightCol =
-    `<div class="agt-quota-col agt-quota-col-right">` +
+    `<div class="agt-quota-col agt-quota-col-right" data-active="false">` +
     `<div class="agt-quota-col-head">` +
     `<div class="agt-quota-head-left">` +
     `<span class="agt-toolbar-title">${escHtml(s.otherPoolsTitle)}</span>` +
@@ -1479,6 +1543,130 @@ function renderQuotaSection(
 
 const MAX_TOOLBAR_UPDATE_NOTES = 5;
 
+export interface ToolbarUpdateProgressView {
+  tone: 'idle' | 'running' | 'done' | 'error';
+  pulse: boolean;
+  titleText: string;
+  metaText: string;
+  barPct: number | null;
+  showBar: boolean;
+}
+
+export function resolveToolbarUpdateProgressView(
+  updateStatus: UpdateStatusSnapshot,
+  updateUi: ToolbarUpdateUiState | undefined,
+  locale: UiLocale,
+  s: ToolbarStrings
+): ToolbarUpdateProgressView {
+  const latest = updateStatus.latestVersion;
+  const current = updateStatus.currentVersion;
+  const prog = updateUi?.progress ?? null;
+  const applying = updateUi?.phase === 'applying';
+  const hasError = updateUi?.phase === 'error' && Boolean(updateUi.error);
+
+  if (hasError) {
+    return {
+      tone: 'error',
+      pulse: false,
+      titleText: updateUi?.error || s.updateFailed,
+      metaText: '',
+      barPct: prog?.barPct ?? 40,
+      showBar: Boolean(prog),
+    };
+  }
+
+  if (prog && (applying || prog.stage === 'done')) {
+    const targetVer = prog.targetVersion || latest;
+    if (prog.stage === 'manifest') {
+      return {
+        tone: 'running',
+        pulse: true,
+        titleText: s.updateStageManifest,
+        metaText: '',
+        barPct: null,
+        showBar: true,
+      };
+    }
+    if (prog.stage === 'downloading') {
+      const metaText =
+        prog.totalBytes && prog.totalBytes > 0
+          ? `${formatUpdateBytes(prog.receivedBytes)} / ${formatUpdateBytes(prog.totalBytes)}`
+          : prog.receivedBytes > 0
+            ? formatUpdateBytes(prog.receivedBytes)
+            : '';
+      return {
+        tone: 'running',
+        pulse: true,
+        titleText: s.updateStageDownload(targetVer, prog.downloadPct),
+        metaText,
+        barPct: prog.barPct,
+        showBar: true,
+      };
+    }
+    if (prog.stage === 'verifying') {
+      return {
+        tone: 'running',
+        pulse: true,
+        titleText: s.updateStageVerify,
+        metaText: 'SHA-256',
+        barPct: prog.barPct ?? 88,
+        showBar: true,
+      };
+    }
+    if (prog.stage === 'deploying') {
+      return {
+        tone: 'running',
+        pulse: true,
+        titleText: s.updateStageDeploy,
+        metaText: `${prog.barPct ?? 96}%`,
+        barPct: prog.barPct ?? 96,
+        showBar: true,
+      };
+    }
+    if (prog.stage === 'done') {
+      return {
+        tone: 'done',
+        pulse: false,
+        titleText: s.updateStageDone(targetVer),
+        metaText: '100%',
+        barPct: 100,
+        showBar: true,
+      };
+    }
+  }
+
+  if (applying) {
+    return {
+      tone: 'running',
+      pulse: true,
+      titleText: s.updateStageManifest,
+      metaText: '',
+      barPct: null,
+      showBar: true,
+    };
+  }
+
+  if (prog?.stage === 'error') {
+    return {
+      tone: 'error',
+      pulse: false,
+      titleText: formatUpdateErrorMessage(prog.error, locale, 'apply'),
+      metaText: '',
+      barPct: prog.barPct ?? 40,
+      showBar: true,
+    };
+  }
+
+  return {
+    tone: 'idle',
+    pulse: false,
+    titleText: latest ? s.updateAvailableVer(latest) : s.updateAvailable,
+    metaText: current ? s.updateCurrentVer(current) : '',
+    barPct: null,
+    showBar: false,
+  };
+}
+
 function renderUpdateBanner(
   updateStatus: UpdateStatusSnapshot | null | undefined,
   updateUi: ToolbarUpdateUiState | undefined,
@@ -1486,20 +1674,22 @@ function renderUpdateBanner(
   locale: UiLocale,
   s: ToolbarStrings
 ): string {
-  if (!shouldShowToolbarUpdateNotice(updateStatus) || !updateStatus) return '';
-  const latest = updateStatus.latestVersion;
-  const current = updateStatus.currentVersion;
+  const prog = updateUi?.progress ?? null;
+  const activeProg =
+    prog !== null &&
+    (prog.stage === 'manifest' ||
+      prog.stage === 'downloading' ||
+      prog.stage === 'verifying' ||
+      prog.stage === 'deploying' ||
+      prog.stage === 'done');
+  if (!updateStatus || (!shouldShowToolbarUpdateNotice(updateStatus) && !activeProg)) return '';
+
   const applying = updateUi?.phase === 'applying';
-  const hasError = updateUi?.phase === 'error' && Boolean(updateUi.error);
-  const titleText = hasError
-    ? updateUi?.error || s.updateFailed
-    : latest
-      ? s.updateAvailableVer(latest)
-      : s.updateAvailable;
-  const curMeta =
-    !hasError && current
-      ? `<span class="agt-update-cur">${escHtml(s.updateCurrentVer(current))}</span>`
-      : '';
+  const view = resolveToolbarUpdateProgressView(updateStatus, updateUi, locale, s);
+  const hasError = view.tone === 'error';
+  const curMeta = view.metaText
+    ? `<span class="agt-update-cur">${escHtml(view.metaText)}</span>`
+    : '';
   const disabledAttr = applying || !rpcAvailable ? ' disabled' : '';
 
   const pendingReleases = !hasError ? (updateStatus.releaseNotes ?? []) : [];
@@ -1543,22 +1733,43 @@ function renderUpdateBanner(
       `</div>`
     : '';
 
+  const progressTrackHtml = view.showBar
+    ? `<div class="agt-update-progress-track" data-agt-toolbar-update-progress="true" data-tone="${view.tone}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${
+        view.barPct !== null ? ` aria-valuenow="${Math.round(view.barPct)}"` : ''
+      }>` +
+      `<div class="agt-update-progress-fill" data-indeterminate="${view.barPct === null ? 'true' : 'false'}"${
+        view.barPct !== null
+          ? ` style="width:${Math.max(0, Math.min(100, view.barPct))}%"`
+          : ''
+      }></div>` +
+      `</div>`
+    : '';
+
+  const primaryLabel = applying ? s.updateApplying : hasError ? s.updateRetry : s.updateApply;
+  const barToneAttr =
+    view.tone === 'error'
+      ? ' data-tone="error"'
+      : view.tone === 'done'
+        ? ' data-tone="done"'
+        : '';
+
   return (
     `<div class="agt-update-wrap">` +
-    `<div class="agt-update-bar"${hasError ? ' data-tone="error"' : ''}>` +
+    `<div class="agt-update-bar"${barToneAttr}>` +
     `<div class="agt-update-info">` +
-    `<span class="agt-update-dot" aria-hidden="true"></span>` +
-    `<span class="agt-update-text" title="${escHtml(titleText)}">${escHtml(titleText)}</span>` +
+    `<span class="agt-update-dot" data-pulse="${view.pulse ? 'true' : 'false'}" aria-hidden="true"></span>` +
+    `<span class="agt-update-text" title="${escHtml(view.titleText)}">${escHtml(view.titleText)}</span>` +
     curMeta +
     `</div>` +
     `<div class="agt-update-actions">` +
     notesBtnHtml +
     `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
     `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
-      applying ? s.updateApplying : s.updateApply
+      primaryLabel
     )}</button>` +
     `</div>` +
     `</div>` +
+    progressTrackHtml +
     notesBodyHtml +
     `</div>`
   );

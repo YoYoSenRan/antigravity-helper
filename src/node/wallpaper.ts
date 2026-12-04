@@ -104,31 +104,58 @@ function ensureSafeWallpaperDir(wallpaperDir: string): boolean {
   return true;
 }
 
+interface CachedWallpaperMeta {
+  dirPath: string;
+  metaFile: string;
+  metaKey: string;
+  mediaPath: string;
+  mediaKey: string;
+  meta: WallpaperMeta;
+}
+
+let cachedWallpaperMeta: CachedWallpaperMeta | null = null;
+
 /**
  * Reads and verifies managed wallpaper metadata and confirms the underlying image file is intact.
  */
 export function readWallpaperMetaSync(paths: ResolvedPaths): WallpaperMeta | null {
   try {
-    if (!fs.existsSync(paths.wallpaperDir) || !fs.existsSync(paths.wallpaperMetaFile)) {
+    const metaStat = fs.lstatSync(paths.wallpaperMetaFile, { throwIfNoEntry: false });
+    if (!metaStat || !metaStat.isFile() || metaStat.isSymbolicLink() || metaStat.size > 16 * 1024) {
+      if (cachedWallpaperMeta?.metaFile === paths.wallpaperMetaFile) cachedWallpaperMeta = null;
       return null;
     }
-    const dirStat = fs.lstatSync(paths.wallpaperDir);
-    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
 
-    const metaStat = fs.lstatSync(paths.wallpaperMetaFile);
-    if (!metaStat.isFile() || metaStat.isSymbolicLink() || metaStat.size > 16 * 1024) {
-      return null;
+    const metaKey = `${metaStat.mtimeMs}:${metaStat.ctimeMs}:${metaStat.size}`;
+    if (
+      cachedWallpaperMeta &&
+      cachedWallpaperMeta.dirPath === paths.wallpaperDir &&
+      cachedWallpaperMeta.metaFile === paths.wallpaperMetaFile &&
+      cachedWallpaperMeta.metaKey === metaKey
+    ) {
+      const mediaStat = fs.lstatSync(cachedWallpaperMeta.mediaPath, { throwIfNoEntry: false });
+      if (
+        mediaStat &&
+        mediaStat.isFile() &&
+        !mediaStat.isSymbolicLink() &&
+        `${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}` === cachedWallpaperMeta.mediaKey
+      ) {
+        return cachedWallpaperMeta.meta;
+      }
+      cachedWallpaperMeta = null;
     }
+
+    const dirStat = fs.lstatSync(paths.wallpaperDir, { throwIfNoEntry: false });
+    if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
 
     const parsed = JSON.parse(fs.readFileSync(paths.wallpaperMetaFile, 'utf8')) as unknown;
     const meta = normalizeWallpaperMeta(parsed);
     if (!meta) return null;
 
     const mediaPath = resolveMediaFilePath(paths.wallpaperDir, meta.ext);
-    if (!fs.existsSync(mediaPath)) return null;
-
-    const mediaStat = fs.lstatSync(mediaPath);
+    const mediaStat = fs.lstatSync(mediaPath, { throwIfNoEntry: false });
     if (
+      !mediaStat ||
       !mediaStat.isFile() ||
       mediaStat.isSymbolicLink() ||
       mediaStat.size <= 0 ||
@@ -142,11 +169,20 @@ export function readWallpaperMetaSync(paths: ResolvedPaths): WallpaperMeta | nul
       return null;
     }
 
-    return {
+    const resolved: WallpaperMeta = {
       ...meta,
       bytes: mediaStat.size,
       mimeType: WALLPAPER_MIME_BY_EXT[meta.ext],
     };
+    cachedWallpaperMeta = {
+      dirPath: paths.wallpaperDir,
+      metaFile: paths.wallpaperMetaFile,
+      metaKey,
+      mediaPath,
+      mediaKey: `${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}`,
+      meta: resolved,
+    };
+    return resolved;
   } catch {
     return null;
   }

@@ -1,6 +1,5 @@
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
-  createTextTranslator,
   resolveUiLocale,
   type I18nDict,
   type TextTranslator,
@@ -32,7 +31,7 @@ import {
   type HostReduxStore,
 } from '../host/adapter.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
-import { BASE_ZH_CN_DICT } from './i18n.ts';
+import type { RuntimeShellApi } from '../shell-registry.ts';
 
 export const OVERVIEW_PROGRESS_ID = 'agt-overview-progress';
 export const OVERVIEW_PROGRESS_POPOVER_ID = 'agt-op-popover';
@@ -57,6 +56,7 @@ export interface OverviewProgressHandle {
 export interface MountOverviewProgressOptions {
   generation?: number;
   i18nOverrides?: I18nDict;
+  getTranslator?: () => TextTranslator | null;
   findPanel?: () => HTMLElement | null;
   resolveProvider?: (panel: HTMLElement) => {
     conversationId: string | null;
@@ -792,6 +792,8 @@ export function mountOverviewProgress(
   let tickTimer: number | null = null;
   let rafId: number | null = null;
   let syncScheduled = false;
+  let providerThrottleTimer: number | null = null;
+  let lastProviderSyncAtMs = 0;
   let pctRafId: number | null = null;
   let scrollRafId: number | null = null;
   let scrollAnimSeq = 0;
@@ -819,8 +821,13 @@ export function mountOverviewProgress(
   const visibleStepById = new Map<string, ProgressStepItem>();
   const dom = createProgressDom(strings);
   const popoverDom = createPopoverDom();
-  const translator: TextTranslator | null =
-    locale === 'zh' ? createTextTranslator(BASE_ZH_CN_DICT, opts.i18nOverrides) : null;
+  const resolveTranslator = (): TextTranslator | null => {
+    if (locale !== 'zh') return null;
+    const explicit = opts.getTranslator?.();
+    if (explicit) return explicit;
+    const shell = (globalThis as { __AGT_SHELL__?: RuntimeShellApi }).__AGT_SHELL__;
+    return shell?.getI18nTranslator?.() ?? null;
+  };
 
   type TimerHandle = number | ReturnType<typeof globalThis.setTimeout>;
   let hoveredStepId: string | null = null;
@@ -1055,6 +1062,10 @@ export function mountOverviewProgress(
 
   const cancelRaf = () => {
     syncScheduled = false;
+    if (providerThrottleTimer !== null) {
+      window.clearTimeout(providerThrottleTimer);
+      providerThrottleTimer = null;
+    }
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -1077,6 +1088,30 @@ export function mountOverviewProgress(
     });
     if (syncScheduled) {
       rafId = id;
+    }
+  };
+
+  const PROVIDER_SYNC_MIN_INTERVAL_MS = 120;
+  const scheduleProviderSync = () => {
+    if (isStale()) return;
+    const now = Date.now();
+    const elapsed = now - lastProviderSyncAtMs;
+    if (elapsed >= PROVIDER_SYNC_MIN_INTERVAL_MS || typeof window.setTimeout !== 'function') {
+      if (providerThrottleTimer !== null) {
+        window.clearTimeout(providerThrottleTimer);
+        providerThrottleTimer = null;
+      }
+      lastProviderSyncAtMs = now;
+      scheduleSync();
+      return;
+    }
+    if (providerThrottleTimer === null) {
+      providerThrottleTimer = window.setTimeout(() => {
+        providerThrottleTimer = null;
+        if (isStale()) return;
+        lastProviderSyncAtMs = Date.now();
+        scheduleSync();
+      }, Math.max(16, PROVIDER_SYNC_MIN_INTERVAL_MS - elapsed));
     }
   };
 
@@ -1344,7 +1379,13 @@ export function mountOverviewProgress(
         ? steps
         : steps.slice(steps.length - MAX_COLLAPSED_STEPS);
 
+    const tailStepId = visibleSteps.length > 0 ? visibleSteps[visibleSteps.length - 1].id : '';
+    const stepsGrew = steps.length !== lastStepCount || tailStepId !== lastTailStepId;
+    lastStepCount = steps.length;
+    lastTailStepId = tailStepId;
+
     const canMeasureFlip =
+      stepsGrew &&
       hasRenderedSteps &&
       !pendingExpandToggle &&
       !prefersReducedMotion() &&
@@ -1408,40 +1449,47 @@ export function mountOverviewProgress(
       dom.listEl.replaceChildren(...orderedNodes);
     }
 
-    const tailStepId = visibleSteps.length > 0 ? visibleSteps[visibleSteps.length - 1].id : '';
-    const stepsGrew = steps.length !== lastStepCount || tailStepId !== lastTailStepId;
-    lastStepCount = steps.length;
-    lastTailStepId = tailStepId;
-
-    if (canMeasureFlip && stepsGrew && prevIds.size > 0) {
+    if (canMeasureFlip && prevIds.size > 0) {
+      // Phase 1: cancel existing animations so post-layout rects are measured cleanly.
+      for (let i = 0; i < orderedNodes.length; i += 1) {
+        const row = orderedNodes[i];
+        if (!row) continue;
+        rowAnimations.get(row)?.cancel();
+        rowAnimations.delete(row);
+      }
+      // Phase 2 (pure reads): collect all post-layout tops before creating any animations.
+      const pendingAnims: Array<{ row: HTMLElement; deltaY: number | null }> = [];
       for (let i = 0; i < visibleSteps.length; i += 1) {
         const item = visibleSteps[i];
         const row = orderedNodes[i];
         if (!row || typeof row.animate !== 'function') continue;
-
-        rowAnimations.get(row)?.cancel();
-        rowAnimations.delete(row);
-
         const prevTop = prevTops.get(item.id);
         if (prevTop !== undefined && typeof row.getBoundingClientRect === 'function') {
           const deltaY = prevTop - row.getBoundingClientRect().top;
           if (Math.abs(deltaY) >= 1 && Math.abs(deltaY) <= 180) {
-            const anim = row.animate(
-              [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
-              { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
-            );
-            rowAnimations.set(row, anim);
+            pendingAnims.push({ row, deltaY });
           }
         } else if (!prevIds.has(item.id)) {
-          const anim = row.animate(
-            [
-              { opacity: 0, transform: 'translateY(10px)' },
-              { opacity: 1, transform: 'translateY(0)' },
-            ],
-            { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
-          );
-          rowAnimations.set(row, anim);
+          pendingAnims.push({ row, deltaY: null });
         }
+      }
+      // Phase 3 (pure writes): trigger FLIP animations without triggering interleaved reflows.
+      for (let i = 0; i < pendingAnims.length; i += 1) {
+        const { row, deltaY } = pendingAnims[i];
+        const anim =
+          deltaY !== null
+            ? row.animate(
+                [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+                { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
+              )
+            : row.animate(
+                [
+                  { opacity: 0, transform: 'translateY(10px)' },
+                  { opacity: 1, transform: 'translateY(0)' },
+                ],
+                { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
+              );
+        rowAnimations.set(row, anim);
       }
     }
 
@@ -1596,6 +1644,11 @@ export function mountOverviewProgress(
     syncTickLifecycle(snapshot.isActive);
   };
 
+  let lastExtractedRawState: unknown = Symbol('uninitialized');
+  let lastExtractedLiveSig = '';
+  let lastExtractedAtMs = 0;
+  let lastExtractedSnapshot: TurnProgressSnapshot | null = null;
+
   const renderCurrentSnapshot = () => {
     if (isStale() || !enabled) return;
     if (!currentPanel?.isConnected || !currentScrollContainer?.isConnected || !currentProvider) {
@@ -1620,11 +1673,28 @@ export function mountOverviewProgress(
       }
     }
 
-    const snapshot = extractTurnProgressSnapshot(rawState, Date.now(), {
-      locale,
-      translator,
-      liveSummary,
-    });
+    const nowMs = Date.now();
+    const liveSig = liveSummary
+      ? `${liveSummary.status ?? ''}|${liveSummary.notFullyIdle ? 1 : 0}|${liveSummary.killed ? 1 : 0}|${liveSummary.hasRunningSubagents ? 1 : 0}|${liveSummary.hasActiveSubagents ? 1 : 0}|${liveSummary.waitingSteps ?? ''}|${liveSummary.backgroundTaskCount ?? ''}|${liveSummary.lastUserInputTime ?? ''}|${liveSummary.interrupted ? 1 : 0}`
+      : '';
+    let snapshot: TurnProgressSnapshot | null;
+    if (
+      rawState === lastExtractedRawState &&
+      liveSig === lastExtractedLiveSig &&
+      (!lastExtractedSnapshot?.isActive || nowMs - lastExtractedAtMs < 120)
+    ) {
+      snapshot = lastExtractedSnapshot;
+    } else {
+      snapshot = extractTurnProgressSnapshot(rawState, nowMs, {
+        locale,
+        translator: resolveTranslator(),
+        liveSummary,
+      });
+      lastExtractedRawState = rawState;
+      lastExtractedLiveSig = liveSig;
+      lastExtractedAtMs = nowMs;
+      lastExtractedSnapshot = snapshot;
+    }
     if (!snapshot) {
       detachRootNode();
       syncTickLifecycle(false);
@@ -1668,6 +1738,10 @@ export function mountOverviewProgress(
       programmaticScrollTop = null;
       lastStepCount = 0;
       lastTailStepId = '';
+      lastExtractedRawState = Symbol('uninitialized');
+      lastExtractedLiveSig = '';
+      lastExtractedAtMs = 0;
+      lastExtractedSnapshot = null;
       displayedPct = null;
       targetPct = null;
     }
@@ -1679,7 +1753,7 @@ export function mountOverviewProgress(
     if (nextProvider && typeof nextProvider.onDidChange === 'function') {
       try {
         const sub = nextProvider.onDidChange(() => {
-          scheduleSync();
+          scheduleProviderSync();
         });
         if (typeof sub === 'function') {
           unsubProvider = sub;

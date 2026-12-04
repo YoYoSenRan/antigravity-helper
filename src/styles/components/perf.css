@@ -25,7 +25,7 @@
   border: 0;
   border-radius: var(--agt-perf-nav-radius, 8px);
   background: transparent;
-  color: var(--secondary-foreground, var(--agt-muted));
+  color: var(--foreground, var(--agt-text));
   font-family: inherit;
   font-size: var(--text-base, 1em);
   font-weight: var(--agt-perf-nav-weight, 400);
@@ -410,23 +410,39 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-perf-drawe
   border-color: var(--agt-perf-border-strong);
 }
 
-/* Optional large-surface backdrop-blur removal (default OFF; preserves all GPU pulse/shimmer/spinner effects) */
+/* Optional large-surface backdrop-blur & wallpaper filter removal (default OFF; preserves all GPU pulse/shimmer/spinner effects) */
 html[data-agt-perf-relief='true'] .surface-glass,
 html[data-agt-perf-relief='true'] .agy-overlay,
 html[data-agt-perf-relief='true'] .agt-mon-card,
 html[data-agt-perf-relief='true'] .agt-mon-kpi,
 html[data-agt-perf-relief='true'] .agt-mon-drop-banner,
 html[data-agt-perf-relief='true'] .agt-mon-drawer,
+html[data-agt-perf-relief='true'] .agt-mon-drawer-mask,
 html[data-agt-perf-relief='true'] .agt-perf-card,
 html[data-agt-perf-relief='true'] .agt-perf-kpi,
 html[data-agt-perf-relief='true'] .agt-perf-drawer,
+html[data-agt-perf-relief='true'] .agt-perf-drawer-mask,
 html[data-agt-perf-relief='true'] #agt-pet-stage .agt-pet-bubble,
 html[data-agt-perf-relief='true'] #agt-pet-stage .agt-pet-toast,
 html[data-agt-perf-relief='true'] #agt-pet-stage .agt-pet-capsule,
 html[data-agt-perf-relief='true'] #agt-pet-ctx-menu,
-html[data-agt-perf-relief='true'] [class*='backdrop-blur'] {
+html[data-agt-perf-relief='true'] [data-testid='agent-response'],
+html[data-agt-perf-relief='true'] [data-testid='agent-loading'],
+html[data-agt-perf-relief='true'] .backdrop-blur,
+html[data-agt-perf-relief='true'] .backdrop-blur-xs,
+html[data-agt-perf-relief='true'] .backdrop-blur-sm,
+html[data-agt-perf-relief='true'] .backdrop-blur-md,
+html[data-agt-perf-relief='true'] .backdrop-blur-lg,
+html[data-agt-perf-relief='true'] .backdrop-blur-xl,
+html[data-agt-perf-relief='true'] .backdrop-blur-2xl,
+html[data-agt-perf-relief='true'] .backdrop-blur-3xl {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+html[data-agt-perf-relief='true'] #agt-wallpaper-root .agt-wp-media,
+html[data-agt-perf-relief='true'] #agt-wallpaper-root .agt-wp-tile {
+  filter: none !important;
 }
 
 html[data-agt-perf-relief='true'] .surface-glass,

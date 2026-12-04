@@ -476,6 +476,7 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
       dispose();
       return;
     }
+    if (document.hidden) return;
     const hasList = ensureListAttached();
     const hasStore = ensureStoreAttached();
     if (!hasStore && hasList) {

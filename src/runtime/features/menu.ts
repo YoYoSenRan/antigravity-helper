@@ -568,7 +568,6 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     menuEl.id = MENU_ELEMENT_ID;
     menuEl.className = 'agt-menu';
     menuEl.setAttribute('data-agt-i18n-ignore', 'true');
-    menuEl.setAttribute('role', 'menu');
     menuEl.setAttribute('aria-label', strings.ariaLabel);
     menuEl.setAttribute('aria-hidden', 'true');
     menuEl.setAttribute('data-open', 'false');
@@ -870,6 +869,7 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     const menuEl = document.getElementById(MENU_ELEMENT_ID) as HTMLDivElement | null;
     if (menuEl) {
       menuEl.inert = true;
+      menuEl.removeAttribute('role');
       menuEl.setAttribute('aria-hidden', 'true');
       menuEl.setAttribute('data-open', 'false');
     }
@@ -879,6 +879,7 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     menuEl.style.left = '-9999px';
     menuEl.style.top = '-9999px';
     menuEl.inert = false;
+    menuEl.setAttribute('role', 'menu');
     menuEl.setAttribute('aria-hidden', 'false');
     menuEl.setAttribute('data-open', 'true');
 

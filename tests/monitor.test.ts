@@ -16,7 +16,10 @@ import {
   computeCacheHitRate,
   computeSafeMonitorTps,
   detectCacheDrop,
+  detectMonitorModelBrand,
+  extractMonitorModelSubLabel,
   formatMonitorCost,
+  formatMonitorRelativeTime,
   formatMonitorTokens,
   getMonitorStrings,
   mergeMonitorActiveSec,
@@ -322,8 +325,10 @@ test('aggregateMonitorOverview computes 84-day heatmap, model shares, delta, and
 test('createMonitorDataReader parses SQLite DBs incrementally, persists disk cache, and exposes RPC', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-monitor-test-'));
   const convDir = path.join(tmpDir, 'conversations');
-  const cacheFile = path.join(tmpDir, 'monitor-cache.json');
+  const legacyJsonFile = path.join(tmpDir, 'monitor-cache.json');
+  const cacheDbFile = path.join(tmpDir, 'usage-cache.db');
   fs.mkdirSync(convDir, { recursive: true });
+  fs.writeFileSync(legacyJsonFile, JSON.stringify({ schemaVersion: 2, records: {} }), 'utf8');
 
   const cid = '12345678-1234-4234-8234-123456789abc';
   const dbPath = path.join(convDir, `${cid}.db`);
@@ -381,18 +386,19 @@ test('createMonitorDataReader parses SQLite DBs incrementally, persists disk cac
 
   try {
     const reader = createMonitorDataReader();
-    const res1 = await reader.queryRequests({ force: true }, convDir, cacheFile, baseMs + 60_000);
+    const res1 = await reader.queryRequests({ force: true }, convDir, legacyJsonFile, baseMs + 60_000);
     assert.equal(res1.ok, true);
     assert.ok(res1.snapshot);
     assert.equal(res1.snapshot.rows.length, 2);
     assert.equal(res1.snapshot.totalDropCountAll, 1);
     assert.equal(res1.snapshot.rows[0].cacheDrop, true);
     assert.equal(res1.snapshot.rows[0].fallbackTitle, '帮我优化一下用量监控性能');
-    assert.equal(fs.existsSync(cacheFile), true);
+    assert.equal(fs.existsSync(cacheDbFile), true);
+    assert.equal(fs.existsSync(legacyJsonFile), false);
 
-    // Reloading into a fresh reader hits disk cache cleanly
+    // Reloading into a fresh reader hits SQLite disk cache cleanly
     const reader2 = createMonitorDataReader();
-    const ov = await reader2.getOverview({ range: 'all', force: true }, convDir, cacheFile, baseMs + 60_000);
+    const ov = await reader2.getOverview({ range: 'all', force: true }, convDir, cacheDbFile, baseMs + 60_000);
     assert.equal(ov.ok, true);
     assert.equal(ov.snapshot?.summary.calls, 2);
     assert.equal(ov.snapshot?.summary.dropCount, 1);
@@ -406,13 +412,15 @@ test('createMonitorDataReader parses SQLite DBs incrementally, persists disk cac
     const handlers = createDaemonRpcHandlers({
       distDir: tmpDir,
       getConfig: () => DEFAULT_CONFIG,
-      getPaths: () => ({ ...paths, conversationsDir: convDir, monitorCacheFile: cacheFile }),
+      getPaths: () => ({ ...paths, conversationsDir: convDir, usageCacheDbFile: cacheDbFile }),
       onConfigUpdated: () => {},
       monitorDataReader: reader2,
     });
     const rpcRes = await handlers['monitor.queryRequests']({ dropOnly: true });
     assert.equal(rpcRes.ok, true);
     assert.equal(rpcRes.snapshot?.rows.length, 1);
+    reader.clear();
+    reader2.clear();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -458,7 +466,49 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.equal(enMonitor.navLabel, 'Session Call Logs');
   assert.equal(enMonitor.pageTitle, 'Session Call Logs');
   assert.doesNotMatch(
-    `${enMonitor.navLabel} ${enMonitor.pageTitle} ${enMonitor.clearSearch} ${enMonitor.colSpeed}`,
+    `${enMonitor.navLabel} ${enMonitor.pageTitle} ${enMonitor.clearSearch} ${enMonitor.colTotalTokens} ${enMonitor.colCacheHit} ${enMonitor.colOutput} ${enMonitor.colSpeed} ${enMonitor.colTtft} ${enMonitor.colCost} ${enMonitor.colStatus} ${enMonitor.statusOk} ${enMonitor.statusDrop} ${enMonitor.statusErr}`,
     /[\u4e00-\u9fff]/
+  );
+
+  // Compact table formatting helpers (relative time, model brand & sub-label)
+  const sampleNow = new Date(2026, 11, 4, 15, 30, 0).getTime();
+  assert.equal(formatMonitorRelativeTime(sampleNow - 15_000, sampleNow, zhMonitor), '刚刚');
+  assert.equal(formatMonitorRelativeTime(sampleNow - 180_000, sampleNow, zhMonitor), '3 分钟前');
+  assert.equal(formatMonitorRelativeTime(sampleNow - 7_200_000, sampleNow, enMonitor), '2h ago');
+  assert.equal(
+    formatMonitorRelativeTime(new Date(2026, 11, 2, 10, 0, 0).getTime(), sampleNow, zhMonitor),
+    '12/02'
+  );
+  assert.equal(detectMonitorModelBrand('Gemini 4 Neon'), 'gemini');
+  assert.equal(detectMonitorModelBrand('Claude Opus 4.6'), 'claude');
+  assert.equal(detectMonitorModelBrand('GPT-5 Codex'), 'openai');
+  assert.equal(detectMonitorModelBrand('Custom Local Model'), 'other');
+  assert.equal(
+    extractMonitorModelSubLabel(
+      { modelId: 'gemini-4-neon-xhigh', isSubagent: false, thinkingOutputTokens: 0, longContext: false },
+      zhMonitor
+    ),
+    'XHigh'
+  );
+  assert.equal(
+    extractMonitorModelSubLabel(
+      { modelId: 'claude-opus-4-6', isSubagent: true, thinkingOutputTokens: 200, longContext: false },
+      zhMonitor
+    ),
+    '子代理'
+  );
+  assert.equal(
+    extractMonitorModelSubLabel(
+      { modelId: 'gemini-4-neon', isSubagent: false, thinkingOutputTokens: 120, longContext: false },
+      zhMonitor
+    ),
+    'Thinking'
+  );
+  assert.equal(
+    extractMonitorModelSubLabel(
+      { modelId: 'gemini-4-neon', isSubagent: false, thinkingOutputTokens: 0, longContext: false },
+      enMonitor
+    ),
+    'Main'
   );
 });

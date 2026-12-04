@@ -391,7 +391,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
-  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val">42\.00%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val"[^>]*>42\.00%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
   assert.match(cardHtml, /Latest 152\.9 tok\/s · Recent avg 128\.4 tok\/s · TTFT 5\.4s · Last 12 outputs/);
   assert.match(cardHtml, /Cache hit 42\.00% · Hit 42K \/ Input 100K · New 58K · Last 15 reqs/);
   assert.match(cardHtml, /agt-ctx-perf-item" data-perf-kind="cache" data-warn="true"/);
@@ -540,7 +540,7 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
   );
   assert.match(cardHtml, /Compacted ×3/);
   assert.match(cardHtml, /29\.17%/);
-  assert.match(cardHtml, /agt-ctx-leg-pct">21\.7%/);
+  assert.match(cardHtml, /agt-ctx-leg-pct"[^>]*>21\.7%/);
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.match(cardHtml, /Session Cache Hit.*12 reqs/);
   assert.match(cardHtml, /Latest request.*92\.85% · \+20\.5K/);
@@ -680,7 +680,7 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     [],
     new Map()
   );
-  assert.match(cardZh, /缓存<\/span><b class="agt-ctx-perf-val">98\.01%<\/b>/);
+  assert.match(cardZh, /缓存<\/span><b class="agt-ctx-perf-val"[^>]*>98\.01%<\/b>/);
   assert.match(cardZh, /缓存命中 98\.01% · 命中 31\.9M \/ 总输入 32\.6M · 新增 647K · 共 134 次请求/);
   assert.match(cardZh, /最近 137\.5 tok\/s · 会话均速 138\.0 tok\/s · 首字 8\.6s · 共 92 次有效输出/);
 
@@ -829,7 +829,10 @@ test('detectCompactedSinceLastCall mirrors host checkpoint scan and skips stale 
     [],
     new Map()
   );
-  assert.match(cardZh, /agt-ctx-pending-note">自上次回复后已压缩，下一次回复后更新计数。/);
+  assert.match(
+    cardZh,
+    /agt-ctx-pending-note"><span class="agt-ctx-pending-dot" aria-hidden="true"><\/span><span>自上次回复后已压缩，下一次回复后更新计数。<\/span><\/div>/
+  );
 
   const cardEn = renderCardHtml(
     null,
@@ -846,6 +849,6 @@ test('detectCompactedSinceLastCall mirrors host checkpoint scan and skips stale 
   );
   assert.match(
     cardEn,
-    /agt-ctx-pending-note">Compacted since the last response; counts update after the next one\./
+    /agt-ctx-pending-note"><span class="agt-ctx-pending-dot" aria-hidden="true"><\/span><span>Compacted since the last response; counts update after the next one\.<\/span><\/div>/
   );
 });

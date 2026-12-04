@@ -546,3 +546,296 @@ test('computeCoreReloadSignature excludes hot-synced ambient, pet, theme, privac
   });
   assert.notEqual(structuralSig, baseSig, 'structural feature toggles must still trigger reload');
 });
+
+test('mountAmbient hides stage when chat split pane is overlaid and ignores aux-pane floating composer', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevMO = globalThis.MutationObserver;
+  const prevRO = globalThis.ResizeObserver;
+  const prevIO = globalThis.IntersectionObserver;
+
+  const grad = { addColorStop() {} };
+  const makeCtx = () => ({
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    shadowColor: '',
+    shadowBlur: 0,
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    ellipse() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    fill() {},
+    stroke() {},
+    fillRect() {},
+    strokeRect() {},
+    drawImage() {},
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+  });
+
+  class MiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    width = 0;
+    height = 0;
+    parentElement: MiniEl | null = null;
+    children: MiniEl[] = [];
+    attrs = new Map<string, string>();
+    style: { setProperty: (k: string, v: string) => void; [k: string]: unknown } = {
+      setProperty() {},
+    };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur === body || cur === docElem) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get previousElementSibling(): MiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    append(...nodes: MiniEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(child: MiniEl): MiniEl {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+    matches(sel: string): boolean {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (s === '.surface-composer') return this.className.includes('surface-composer');
+        if (s === '[data-testid="agent-input-box"]') return this.getAttribute('data-testid') === 'agent-input-box';
+        if (s === '[data-split-overlaid="true"]') return this.getAttribute('data-split-overlaid') === 'true';
+        if (s === '[data-split-root="true"]') return this.getAttribute('data-split-root') === 'true';
+        return false;
+      });
+    }
+    closest(sel: string): MiniEl | null {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): MiniEl | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): MiniEl[] {
+      const out: MiniEl[] = [];
+      const visit = (node: MiniEl) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          visit(ch);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      return { left: 100, top: 600, right: 820, bottom: 684, width: 720, height: 84 };
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    getContext() {
+      return makeCtx();
+    }
+  }
+
+  const body = new MiniEl('body');
+  const docElem = new MiniEl('html');
+  docElem.setAttribute('data-agt-theme', 'dark');
+
+  const splitRoot = new MiniEl('div');
+  splitRoot.setAttribute('data-split-root', 'true');
+  const chatPane = new MiniEl('div');
+  const box = new MiniEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  const surface = new MiniEl('div');
+  surface.className = 'surface-composer';
+  box.append(surface);
+  chatPane.append(box);
+  splitRoot.append(chatPane);
+
+  const floatingHost = new MiniEl('div');
+  floatingHost.setAttribute('data-testid', 'aux-pane-floating-composer-host');
+  const floatingPill = new MiniEl('div');
+  floatingPill.setAttribute('data-testid', 'aux-pane-floating-composer');
+  floatingPill.className = 'agy-floating-composer-pill surface-composer';
+  floatingHost.append(floatingPill);
+  body.append(splitRoot, floatingHost);
+
+  const observedCallbacks: Array<{
+    cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void;
+    targets: Set<MiniEl>;
+  }> = [];
+  class FakeMO {
+    private entry: { cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void; targets: Set<MiniEl> };
+    constructor(cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void) {
+      this.entry = { cb, targets: new Set() };
+      observedCallbacks.push(this.entry);
+    }
+    observe(target: MiniEl) {
+      this.entry.targets.add(target);
+    }
+    disconnect() {
+      this.entry.targets.clear();
+    }
+  }
+
+  const emitAttr = (target: MiniEl, attributeName: string) => {
+    for (const entry of observedCallbacks) {
+      if (entry.targets.has(target)) {
+        entry.cb([{ attributeName, target }]);
+      }
+    }
+  };
+
+  const findById = (root: MiniEl, id: string): MiniEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const fakeWin = {
+    devicePixelRatio: 2,
+    innerWidth: 1440,
+    innerHeight: 900,
+    setTimeout(fn: () => void, ms: number) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+      return id as unknown as number;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id as unknown as ReturnType<typeof setTimeout>);
+      clearTimeout(id);
+    },
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle() {
+      return {
+        display: 'flex',
+        visibility: 'visible',
+        opacity: '1',
+        borderTopLeftRadius: '18px',
+        borderTopWidth: '1px',
+        backgroundColor: 'rgb(36, 39, 58)',
+        getPropertyValue: () => '#c6a0f6',
+      };
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = MiniEl;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      body,
+      documentElement: docElem,
+      hidden: false,
+      activeElement: null,
+      createElement: (tag: string) => new MiniEl(tag),
+      getElementById: (id: string) => findById(body, id),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    const handle = mountAmbient(normalizeConfig({ ambient: { enabled: true, theme: 'lantern' } }));
+    const stage = findById(body, AMBIENT_STAGE_ID);
+    assert.ok(stage);
+    assert.equal(stage.getAttribute('data-anchored'), 'true');
+
+    // Maximizing auxiliary pane sets data-split-overlaid="true" -> ambient hides immediately
+    chatPane.setAttribute('data-split-overlaid', 'true');
+    emitAttr(chatPane, 'data-split-overlaid');
+    assert.equal(
+      stage.getAttribute('data-anchored'),
+      'false',
+      'ambient stage must hide immediately when chat split pane is overlaid (never jump to floating pill)'
+    );
+
+    // Restoring split view removes data-split-overlaid -> ambient re-anchors immediately
+    chatPane.removeAttribute('data-split-overlaid');
+    emitAttr(chatPane, 'data-split-overlaid');
+    assert.equal(stage.getAttribute('data-anchored'), 'true');
+
+    // Cold-start while already overlaid does not mount/anchor until unmaximized
+    handle.dispose();
+    chatPane.setAttribute('data-split-overlaid', 'true');
+    const coldHandle = mountAmbient(normalizeConfig({ ambient: { enabled: true, theme: 'lantern' } }));
+    assert.equal(findById(body, AMBIENT_STAGE_ID), null);
+    chatPane.removeAttribute('data-split-overlaid');
+    emitAttr(chatPane, 'data-split-overlaid');
+    const coldStage = findById(body, AMBIENT_STAGE_ID);
+    assert.ok(coldStage);
+    assert.equal(coldStage.getAttribute('data-anchored'), 'true');
+    coldHandle.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
+  }
+});

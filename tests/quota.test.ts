@@ -121,8 +121,8 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
     ],
   });
   const triggerHtml = renderTriggerHtml(triggerGroups[0], null, false, 'zh');
-  assert.match(triggerHtml, /5h<\/span><span class="agt-toolbar-val">87\.45%<\/span>/);
-  assert.match(triggerHtml, /7d<\/span><span class="agt-toolbar-val">60\.0%<\/span>/);
+  assert.match(triggerHtml, /5h<\/span><span class="agt-toolbar-val"[^>]*>87\.45%<\/span>/);
+  assert.match(triggerHtml, /7d<\/span><span class="agt-toolbar-val"[^>]*>60\.0%<\/span>/);
   assert.equal(
     formatTriggerAriaLabel(triggerGroups[0], null, null, 'zh'),
     'Gemini 额度 5h 87.45%，7d 60.0%'
@@ -447,8 +447,8 @@ test('quota pool classification, window derivation, and budget projection enforc
       updatedAtMs: now,
     }
   );
-  assert.match(html, /Used <b class="agt-quota-budget-val">≈\$94\.60<\/b>.*170M/);
-  assert.match(html, /Full <b class="agt-quota-budget-val">≈\$946\.0<\/b>/);
+  assert.match(html, /Used <b class="agt-quota-budget-val"[^>]*>≈\$94\.60<\/b>.*170M/);
+  assert.match(html, /Full <b class="agt-quota-budget-val"[^>]*>≈\$946\.0<\/b>/);
   assert.match(html, /Used &lt;5%, full not projected/);
   assert.match(html, /No usage in window/);
   assert.match(html, /Est\. full \/ left/);
@@ -616,4 +616,90 @@ test('createQuotaPoller backs off on errors, deduplicates wake bursts, and caps 
     if (prevStorageClass === undefined) delete g.Storage;
     else g.Storage = prevStorageClass;
   }
+});
+
+test('renderCardHtml emits active pool, pace status, imminent reset, cache quality, and compaction dot markers', () => {
+  const HOUR = 3600_000;
+  const DAY = 24 * HOUR;
+  const now = 1_764_700_000_000;
+  const groups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          {
+            window: '5h',
+            remaining: { case: 'remainingFraction', value: 0.75 },
+            resetTime: { seconds: Math.floor((now + 12 * 60_000) / 1000) }, // 12m -> imminent
+          },
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.43 },
+            resetTime: { seconds: Math.floor((now + 6 * DAY + 2 * HOUR) / 1000) }, // exhaust pace
+          },
+        ],
+      },
+      {
+        displayName: 'Claude Models',
+        buckets: [
+          { window: '5h', remaining: { case: 'remainingFraction', value: 1 } },
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.85 },
+            resetTime: { seconds: Math.floor((now + 4 * DAY) / 1000) }, // ok pace
+          },
+        ],
+      },
+    ],
+  });
+
+  const html = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    {
+      usedTokens: 34_800,
+      maxTokens: 512_000,
+      remainingTokens: 477_200,
+      pct: 7,
+      pctExact: 6.79,
+      level: 'ok',
+      compacted: true,
+      compactionCount: 10,
+      compactedSinceLastCall: true,
+      categories: [
+        { key: 'chat', label: '对话', tokens: 7_100, items: [] },
+        { key: 'tools', label: '工具/MCP', tokens: 12_800, items: [] },
+      ],
+      perf: {
+        scope: 'session',
+        latestTps: 127,
+        avgTps: 131,
+        avgTtftSec: 9.6,
+        rateSamples: 12,
+        cacheHitRate: 0.9743,
+        cacheReadTokens: 97_430,
+        totalInputTokens: 100_000,
+        uncachedInputTokens: 2_570,
+        cacheWriteTokens: 0,
+        cacheRequests: 12,
+        cacheWarn: false,
+      },
+    },
+    DEFAULT_CONFIG,
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+
+  assert.match(html, /agt-quota-col agt-quota-col-left" data-active="true"/);
+  assert.match(html, /agt-quota-col agt-quota-col-right" data-active="false"/);
+  assert.match(html, /agt-quota-pace-mark" data-pace="exhaust"/);
+  assert.match(html, /agt-quota-pace-mark" data-pace="ok"/);
+  assert.match(html, /agt-quota-meter-meta" data-imminent="true">12m/);
+  assert.match(html, /data-perf-kind="cache" data-good="true"/);
+  assert.match(html, /agt-ctx-pending-note"><span class="agt-ctx-pending-dot"/);
 });

@@ -35,9 +35,11 @@ import {
   findAgentStateManager,
   findComposerEditor,
   findHostReduxStore,
+  findSplitOverlayTargets,
   getActiveConversationId,
   isComposerCompacting,
   isComposerRunning,
+  isComposerSurfaceVisible,
   isDynamicUpperSlotObstructing,
   readContextFromProvider,
   readEditorPlainText,
@@ -46,7 +48,12 @@ import {
   type AgentStateProvider,
   type HostReduxStore,
 } from '../host/adapter.ts';
-import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import {
+  createSharedSplitOverlayWatcher,
+  subscribeBodyChildList,
+  subscribeRootAttributes,
+  type SplitOverlayWatcher,
+} from '../host/dom-bus.ts';
 import { executeQuickAction } from '../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../host/rpc.ts';
 import {
@@ -59,7 +66,7 @@ export const PET_STAGE_ID = 'agt-pet-stage';
 export const PET_MENU_ID = 'agt-pet-ctx-menu';
 
 const DISCOVER_DEBOUNCE_MS = 180;
-const STATE_DEBOUNCE_MS = 70;
+const STATE_DEBOUNCE_MS = 200;
 const HOVER_CAPSULE_DELAY_MS = 360;
 const TOAST_DEFAULT_MS = 2_800;
 // Balanced activity cadence: silent body micro-social runs every 6-12s inside renderer;
@@ -224,7 +231,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let unsubStore: () => void = () => {};
 
   let unsubBodyDom: (() => void) | null = null;
-  let themeObserver: MutationObserver | null = null;
+  let unsubRootAttrs: (() => void) | null = null;
+  let splitOverlayWatcher: SplitOverlayWatcher | null = null;
   let surfaceResizeObserver: ResizeObserver | null = null;
   let slotResizeObserver: ResizeObserver | null = null;
   let intersectionObserver: IntersectionObserver | null = null;
@@ -298,6 +306,22 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
+  const lastOverlayPos = new WeakMap<HTMLElement, { left: string; bottom: string }>();
+
+  const setOverlayStyleIfChanged = (el: HTMLElement, left: string, bottom?: string) => {
+    const prev = lastOverlayPos.get(el);
+    if (!prev || prev.left !== left) {
+      el.style.left = left;
+    }
+    if (bottom !== undefined && (!prev || prev.bottom !== bottom)) {
+      el.style.bottom = bottom;
+    }
+    lastOverlayPos.set(el, {
+      left,
+      bottom: bottom ?? prev?.bottom ?? '',
+    });
+  };
+
   const estimateHalfW = (el: HTMLElement, minHalf = 52): number => {
     const measured = typeof el.offsetWidth === 'number' && el.offsetWidth > 0 ? el.offsetWidth : 0;
     if (measured > 0) return Math.max(minHalf, Math.ceil(measured / 2) + 6);
@@ -308,41 +332,66 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   const positionOverlayAtActor = (el: HTMLElement, actor: 0 | 1 | 2, minHalf = 68): number => {
     const pad = estimateHalfW(el, minHalf);
     const left = clampBubbleLeft(actorPositions[actor], cachedTrackW, pad);
-    el.style.left = `${left}px`;
+    setOverlayStyleIfChanged(el, `${left}px`);
     return left;
   };
 
   const layoutVisibleBubbles = () => {
     if (!stageRefs) return;
+
+    // Phase 1 (DOM reads only): measure all visible overlays before any style writes to avoid layout thrashing.
+    const compactVisible = stageRefs.compactBtn.getAttribute('data-visible') === 'true';
+    const toastVisible = stageRefs.toastEl.getAttribute('data-visible') === 'true';
+    const capsuleVisible = stageRefs.capsuleEl.getAttribute('data-visible') === 'true';
+    const bubbleVisible: [boolean, boolean, boolean] = [
+      stageRefs.bubbles[0].getAttribute('data-visible') === 'true',
+      stageRefs.bubbles[1].getAttribute('data-visible') === 'true',
+      stageRefs.bubbles[2].getAttribute('data-visible') === 'true',
+    ];
+    if (
+      !compactVisible &&
+      !toastVisible &&
+      !capsuleVisible &&
+      !bubbleVisible[0] &&
+      !bubbleVisible[1] &&
+      !bubbleVisible[2]
+    ) {
+      return;
+    }
+
+    const compactHalfW = compactVisible ? estimateHalfW(stageRefs.compactBtn, 76) : 0;
+    const toastHalfW = toastVisible ? estimateHalfW(stageRefs.toastEl, 64) : 0;
+    const bubbleHalfW: [number, number, number] = [
+      bubbleVisible[0] ? estimateHalfW(stageRefs.bubbles[0], 48) : 0,
+      bubbleVisible[1] ? estimateHalfW(stageRefs.bubbles[1], 48) : 0,
+      bubbleVisible[2] ? estimateHalfW(stageRefs.bubbles[2], 48) : 0,
+    ];
+    const capsuleHalfW = capsuleVisible ? estimateHalfW(stageRefs.capsuleEl, 76) : 0;
+
+    // Phase 2 (pure layout math + DOM writes only): resolve overlaps and write changed styles.
     const placed: Array<{ x: number; halfW: number; bottom: number }> = [];
 
-    // 1. Reserve compactBtn & toastEl space first so dialogue bubbles & hover capsule never overlap them
-    if (stageRefs.compactBtn.getAttribute('data-visible') === 'true') {
-      const halfW = estimateHalfW(stageRefs.compactBtn, 76);
-      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, halfW);
-      stageRefs.compactBtn.style.left = `${x}px`;
-      stageRefs.compactBtn.style.bottom = '52px';
-      placed.push({ x, halfW, bottom: 52 });
+    if (compactVisible) {
+      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, compactHalfW);
+      setOverlayStyleIfChanged(stageRefs.compactBtn, `${x}px`, '52px');
+      placed.push({ x, halfW: compactHalfW, bottom: 52 });
     }
-    if (stageRefs.toastEl.getAttribute('data-visible') === 'true') {
-      const halfW = estimateHalfW(stageRefs.toastEl, 64);
-      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, halfW);
+    if (toastVisible) {
+      const x = clampBubbleLeft(actorPositions[0], cachedTrackW, toastHalfW);
       let bottom = 52;
       for (const p of placed) {
-        if (Math.abs(p.x - x) < p.halfW + halfW + 6 && Math.abs(p.bottom - bottom) < 24) {
+        if (Math.abs(p.x - x) < p.halfW + toastHalfW + 6 && Math.abs(p.bottom - bottom) < 24) {
           bottom = p.bottom + 26;
         }
       }
-      stageRefs.toastEl.style.left = `${x}px`;
-      stageRefs.toastEl.style.bottom = `${bottom}px`;
-      placed.push({ x, halfW, bottom });
+      setOverlayStyleIfChanged(stageRefs.toastEl, `${x}px`, `${bottom}px`);
+      placed.push({ x, halfW: toastHalfW, bottom });
     }
 
-    // 2. Place visible per-actor bubbles using real measured widths and vertical lift above airborne actors
     for (let i = 0; i < 3; i += 1) {
+      if (!bubbleVisible[i]) continue;
       const b = stageRefs.bubbles[i];
-      if (b.getAttribute('data-visible') !== 'true') continue;
-      const halfW = estimateHalfW(b, 48);
+      const halfW = bubbleHalfW[i];
       const x = clampBubbleLeft(actorPositions[i], cachedTrackW, halfW);
       const liftY = actorHeights[i] > 6 ? Math.round(actorHeights[i]) : 0;
       let bottom = (i === 0 ? 48 : 44) + liftY;
@@ -351,25 +400,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           bottom = p.bottom + 26;
         }
       }
-      b.style.left = `${x}px`;
-      b.style.bottom = `${bottom}px`;
+      setOverlayStyleIfChanged(b, `${x}px`, `${bottom}px`);
       placed.push({ x, halfW, bottom });
     }
 
-    // 3. Place hover capsule cleanly above any bubble on the same actor so text never overlaps
-    if (stageRefs.capsuleEl.getAttribute('data-visible') === 'true') {
+    if (capsuleVisible) {
       const targetActor = hoveringActor ?? 0;
-      const halfW = estimateHalfW(stageRefs.capsuleEl, 76);
-      const x = clampBubbleLeft(actorPositions[targetActor], cachedTrackW, halfW);
+      const x = clampBubbleLeft(actorPositions[targetActor], cachedTrackW, capsuleHalfW);
       const liftY = actorHeights[targetActor] > 6 ? Math.round(actorHeights[targetActor]) : 0;
       let bottom = 54 + liftY;
       for (const p of placed) {
-        if (Math.abs(p.x - x) < p.halfW + halfW + 6 && Math.abs(p.bottom - bottom) < 26) {
+        if (Math.abs(p.x - x) < p.halfW + capsuleHalfW + 6 && Math.abs(p.bottom - bottom) < 26) {
           bottom = p.bottom + 28;
         }
       }
-      stageRefs.capsuleEl.style.left = `${x}px`;
-      stageRefs.capsuleEl.style.bottom = `${bottom}px`;
+      setOverlayStyleIfChanged(stageRefs.capsuleEl, `${x}px`, `${bottom}px`);
     }
   };
 
@@ -771,9 +816,26 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     scheduleStateSync();
   };
 
+  let pointerRafId: number | null = null;
+  let pendingPointerX = 0;
+  let pendingPointerY = 0;
+
+  const getCachedStageBounds = () =>
+    stageAnchored && lastStageW > 0
+      ? { left: lastStageLeft, top: lastStageTop, width: lastStageW }
+      : undefined;
+
   const onPointerMove = (e: PointerEvent) => {
     if (!activeRunning || !petConfig.interact) return;
-    renderer?.setPointerPos(e.clientX, e.clientY);
+    pendingPointerX = e.clientX;
+    pendingPointerY = e.clientY;
+    if (pointerRafId !== null) return;
+    pointerRafId = window.requestAnimationFrame(() => {
+      pointerRafId = null;
+      if (!isStale() && activeRunning && petConfig.interact) {
+        renderer?.setPointerPos(pendingPointerX, pendingPointerY, getCachedStageBounds());
+      }
+    });
   };
 
   const matchesAnySelector = (el: Element | null, selectors: readonly string[]): boolean => {
@@ -842,7 +904,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (isStale() || !activeRunning || !hasDragFiles(e)) return;
     const wasActive = fileDragActive;
     fileDragActive = true;
-    renderer?.setFileDragging(true, e.clientX);
+    renderer?.setFileDragging(true, e.clientX, getCachedStageBounds());
     if (!wasActive) {
       fireUserReaction('file_drag', { urgent: true, durationMs: 2_600 });
     }
@@ -940,8 +1002,24 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     scheduleRectSync();
   };
 
-  const onDocTransitionEnd = () => {
+  const LAYOUT_TRANSITION_PROPS = new Set([
+    'width',
+    'height',
+    'transform',
+    'left',
+    'right',
+    'top',
+    'bottom',
+    'margin-left',
+    'margin-right',
+    'padding-left',
+    'padding-right',
+    'flex-basis',
+  ]);
+
+  const onDocTransitionEnd = (e: TransitionEvent) => {
     if (!activeRunning) return;
+    if (e.propertyName && !LAYOUT_TRANSITION_PROPS.has(e.propertyName)) return;
     scheduleRectSync();
   };
 
@@ -996,6 +1074,10 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
+  let lastParsedRawState: unknown = Symbol('uninitialized');
+  let lastParsedProgress: ReturnType<typeof extractTurnProgressSnapshot> = null;
+  let lastParsedSignals: ReturnType<typeof extractAgentPetSignals> | null = null;
+
   const syncLiveState = () => {
     if (isStale() || !activeRunning || !stageRefs || !renderer) return;
 
@@ -1045,8 +1127,13 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
 
     const rawState = subscribedProvider?.getState?.() ?? null;
-    const progress = extractTurnProgressSnapshot(rawState, nowMs);
-    const agentSignals = extractAgentPetSignals(rawState);
+    if (rawState !== lastParsedRawState) {
+      lastParsedRawState = rawState;
+      lastParsedProgress = extractTurnProgressSnapshot(rawState, nowMs);
+      lastParsedSignals = extractAgentPetSignals(rawState);
+    }
+    const progress = lastParsedProgress;
+    const agentSignals = lastParsedSignals ?? extractAgentPetSignals(rawState);
     const ctxSnap = subscribedProvider ? readContextFromProvider(subscribedProvider, locale) : null;
     const composerRunning = isComposerRunning(currentComposerBox);
     const compacting = isComposerCompacting(currentComposerBox, subscribedProvider);
@@ -1209,17 +1296,25 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       stageRefs.capsuleEl.setAttribute('data-visible', 'false');
       stageRefs.compactBtn.setAttribute('data-visible', 'false');
       stageRefs.toastEl.setAttribute('data-visible', 'false');
+      menuEl?.setAttribute('data-open', 'false');
       renderer?.setVisible(false);
     } else {
       renderer?.setVisible(surfaceInViewport && !document.hidden);
     }
   };
 
+  const syncSplitOverlayWatch = (surfaceEl: HTMLElement | null) => {
+    if (!splitOverlayWatcher) return;
+    splitOverlayWatcher.syncTargets(findSplitOverlayTargets(surfaceEl));
+  };
+
   const syncStageRect = () => {
     if (isStale() || !activeRunning || !stageRefs || !renderer) return;
     const el = currentSurfaceEl;
-    if (!el || !el.isConnected) {
+    if (!isComposerSurfaceVisible(el)) {
       if (stageAnchored) setStageAnchored(false);
+      syncSplitOverlayWatch(el);
+      scheduleDiscover();
       return;
     }
 
@@ -1346,6 +1441,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       }
     }
 
+    syncSplitOverlayWatch(surfaceEl);
     syncStageRect();
 
     const editor = findComposerEditor(composerBox ?? surfaceEl);
@@ -1371,6 +1467,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         currentComposerBox = null;
         detachEditorListeners();
         setStageAnchored(false);
+        syncSplitOverlayWatch(null);
         return;
       }
       bindComposerSurface(found.composerBox, found.surfaceEl);
@@ -1754,8 +1851,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         });
       }
 
-      themeObserver = new MutationObserver(() => {
-        if (!isStale() && activeRunning) {
+      unsubRootAttrs = subscribeRootAttributes(
+        () => {
+          if (isStale() || !activeRunning) return;
           const nextMode = resolveThemeMode();
           renderer?.setThemeMode(nextMode);
           if (nextMode !== lastThemeMode) {
@@ -1764,20 +1862,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
               durationMs: 2_800,
             });
           }
+        },
+        {
+          htmlAttributes: ['data-agt-theme', 'class', 'style'],
+          bodyAttributes: ['class'],
+        }
+      );
+
+      splitOverlayWatcher = createSharedSplitOverlayWatcher(() => {
+        if (isStale() || !activeRunning) return;
+        if (!currentSurfaceEl || !currentSurfaceEl.isConnected || !stageAnchored) {
+          ensureMounted();
+        } else {
+          syncStageRect();
         }
       });
-      if (document.documentElement) {
-        themeObserver.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ['data-agt-theme', 'class', 'style'],
-        });
-      }
-      if (document.body) {
-        themeObserver.observe(document.body, {
-          attributes: true,
-          attributeFilter: ['class'],
-        });
-      }
     }
 
     ensureMounted();
@@ -1801,6 +1900,13 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       window.cancelAnimationFrame(rectSyncRafId);
       rectSyncRafId = null;
     }
+    if (pointerRafId !== null) {
+      window.cancelAnimationFrame(pointerRafId);
+      pointerRafId = null;
+    }
+    lastParsedRawState = Symbol('uninitialized');
+    lastParsedProgress = null;
+    lastParsedSignals = null;
     fileDragActive = false;
     stageAnchored = false;
     lastStageLeft = -999;
@@ -1810,8 +1916,10 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
     unsubBodyDom?.();
     unsubBodyDom = null;
-    themeObserver?.disconnect();
-    themeObserver = null;
+    unsubRootAttrs?.();
+    unsubRootAttrs = null;
+    splitOverlayWatcher?.dispose();
+    splitOverlayWatcher = null;
     surfaceResizeObserver?.disconnect();
     surfaceResizeObserver = null;
     slotResizeObserver?.disconnect();

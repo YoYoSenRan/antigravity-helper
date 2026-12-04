@@ -564,7 +564,8 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
       ],
     });
 
-    // Seed a stale schemaVersion=1 cache file and verify reader discards and rebuilds it cleanly.
+    // Seed a legacy JSON cache file and verify migration builds usage-cache.db and cleans up the legacy JSON.
+    const dbCacheFile = path.join(path.dirname(cacheFile), 'usage-cache.db');
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     fs.writeFileSync(
       cacheFile,
@@ -589,15 +590,18 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     assert.ok(carbon);
     assert.equal(carbon.errors, 1);
     assert.deepEqual(carbon.recentOutcomes, ['ok', 'err']);
-    assert.equal(fs.existsSync(cacheFile), true);
-    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).schemaVersion, 2);
+    assert.equal(fs.existsSync(dbCacheFile), true);
+    assert.equal(fs.existsSync(cacheFile), false);
+    const verifyDb = new DatabaseSync(dbCacheFile, { readOnly: true });
+    assert.equal(verifyDb.prepare('PRAGMA user_version').get()?.user_version, 1);
+    verifyDb.close();
 
-    // Fresh reader loads directly from disk cache
+    // Fresh reader loads directly from SQLite disk cache
     const reader2 = createHomeAnalyticsReader();
     const res2 = await reader2.getHome(
       { range: '7d', projectId: 'all' },
       convDir,
-      cacheFile,
+      dbCacheFile,
       nowSec * 1000
     );
     assert.equal(res2.ok, true);
@@ -609,13 +613,15 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     const res3 = await reader2.getHome(
       { range: '7d', projectId: 'all' },
       convDir,
-      cacheFile,
+      dbCacheFile,
       nowSec * 1000
     );
     assert.equal(res3.ok, true);
     assert.equal(res3.snapshot?.summary.tokens, 30_000);
     assert.equal(res3.snapshot?.summary.calls, 3);
     assert.equal(res3.snapshot?.summary.errors, 1);
+    reader.clear();
+    reader2.clear();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

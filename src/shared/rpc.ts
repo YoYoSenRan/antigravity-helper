@@ -21,6 +21,7 @@ import type {
 } from './monitor.ts';
 import type { PerfBackendSnapshot, PerfGcResult } from './perf.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from './quota.ts';
+import type { RuntimeSliceName } from './runtime-slices.ts';
 import type { ConversationTelemetrySnapshot } from './telemetry.ts';
 import type {
   WallpaperConfig,
@@ -32,6 +33,7 @@ import type {
 export const RPC_SEND_BINDING = '__AGT_BRIDGE_SEND__';
 export const RPC_RECV_CALLBACK = '__AGT_BRIDGE_RECV__';
 export const RPC_UPDATE_EVENT_CALLBACK = '__AGT_UPDATE_RECV__';
+export const RPC_UPDATE_PROGRESS_EVENT_CALLBACK = '__AGT_UPDATE_PROGRESS_RECV__';
 export const RPC_WALLPAPER_EVENT_CALLBACK = '__AGT_WALLPAPER_RECV__';
 export const RPC_PERF_EVENT_CALLBACK = '__AGT_PERF_RECV__';
 export const RPC_LIVE_CONFIG_EVENT_CALLBACK = '__AGT_LIVE_CONFIG_RECV__';
@@ -118,6 +120,86 @@ export function shouldShowToolbarUpdateNotice(
   if (!status || !hasPendingUpdate(status)) return false;
   if (status.latestVersion && status.dismissedVersion === status.latestVersion) return false;
   return true;
+}
+
+export type UpdateProgressStage =
+  | 'manifest'
+  | 'downloading'
+  | 'verifying'
+  | 'deploying'
+  | 'done'
+  | 'error';
+
+export interface UpdateProgressSnapshot {
+  stage: UpdateProgressStage;
+  stepIndex: 0 | 1 | 2 | 3 | 4;
+  targetVersion: string | null;
+  assetName: string | null;
+  barPct: number | null;
+  downloadPct: number | null;
+  receivedBytes: number;
+  totalBytes: number | null;
+  error?: string;
+  updatedAt: number;
+}
+
+export function formatUpdateBytes(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+  if (safe >= 1024 * 1024) {
+    return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  if (safe >= 1024) {
+    return `${Math.round(safe / 1024)} KB`;
+  }
+  return `${safe} B`;
+}
+
+export type UpdateErrorStage = 'check' | 'apply' | 'rollback';
+
+const RE_UPDATE_TIMEOUT_ERR =
+  /aborted due to timeout|timed out|timeouterror|daemon rpc timeout/i;
+const RE_UPDATE_NETWORK_ERR =
+  /fetch failed|enotfound|eai_again|econnreset|econnrefused|etimedout|socket hang up/i;
+
+/**
+ * Translates raw fetch/AbortSignal/RPC timeout and network errors into clear user-facing copy,
+ * while preserving specific actionable failures (HTTP status, SHA-256 mismatch, Node version).
+ */
+export function formatUpdateErrorMessage(
+  rawError: string | null | undefined,
+  locale: 'zh' | 'en',
+  stage: UpdateErrorStage = 'apply'
+): string {
+  const msg = String(rawError || '').trim();
+  const isZh = locale === 'zh';
+
+  if (msg && RE_UPDATE_TIMEOUT_ERR.test(msg)) {
+    if (stage === 'check') {
+      return isZh
+        ? '检查更新超时，请检查网络连接或代理设置后重试。'
+        : 'Update check timed out. Check your network or proxy settings and try again.';
+    }
+    if (stage === 'rollback') {
+      return isZh
+        ? '回滚版本超时，请稍后重试。'
+        : 'Rollback timed out. Please try again.';
+    }
+    return isZh
+      ? '下载更新包超时，请检查网络连接或代理设置后重试。'
+      : 'Downloading update package timed out. Check your network or proxy settings and try again.';
+  }
+
+  if (msg && RE_UPDATE_NETWORK_ERR.test(msg)) {
+    return isZh
+      ? '无法连接到 GitHub Releases，请检查网络或代理设置后重试。'
+      : 'Unable to reach GitHub Releases. Check your network or proxy settings and try again.';
+  }
+
+  if (msg) return msg;
+
+  if (stage === 'check') return isZh ? '检查更新失败。' : 'Update check failed.';
+  if (stage === 'rollback') return isZh ? '回滚版本失败。' : 'Rollback failed.';
+  return isZh ? '更新失败，请稍后重试。' : 'Update failed. Please try again.';
 }
 
 export interface RpcUpdateCheckSummary {
@@ -290,6 +372,10 @@ export interface RpcContract {
     req: undefined;
     res: PerfGcResult;
   };
+  'runtime.loadSlice': {
+    req: { name: RuntimeSliceName };
+    res: { ok: boolean; loaded: boolean; error?: string };
+  };
   'file.listEditors': {
     req: { force?: boolean } | undefined;
     res: EditorDiscoveryResult;
@@ -338,6 +424,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'perf.snapshot',
   'perf.stop',
   'perf.gc',
+  'runtime.loadSlice',
   'file.listEditors',
   'file.inspect',
   'file.openInEditor',
@@ -354,8 +441,8 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'wallpaper.upload': 15_000,
   'wallpaper.clear': 5_000,
   'wallpaper.getMedia': 15_000,
-  'update.check': 15_000,
-  'update.apply': 30_000,
+  'update.check': 20_000,
+  'update.apply': 90_000,
   'update.rollback': 10_000,
   'update.dismiss': 5_000,
   'telemetry.get': 5_000,
@@ -366,6 +453,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'perf.snapshot': 6_000,
   'perf.stop': 3_000,
   'perf.gc': 8_000,
+  'runtime.loadSlice': 6_000,
   'file.listEditors': 6_000,
   'file.inspect': 3_000,
   'file.openInEditor': 6_000,

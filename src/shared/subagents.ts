@@ -4,10 +4,7 @@ import {
   type ContextLevel,
 } from './context.ts';
 import { cleanModelLabel } from './quota.ts';
-import {
-  buildTelemetryFromMemorySteps,
-  type ConversationTelemetrySnapshot,
-} from './telemetry.ts';
+import type { ConversationTelemetrySnapshot } from './telemetry.ts';
 
 export interface SubagentRowStats {
   contextPctText: string;
@@ -52,9 +49,22 @@ function extractModelFromStepsOrState(
   state: Record<string, unknown>,
   steps: readonly unknown[]
 ): { modelLabel: string; modelId: string } {
-  const mem = buildTelemetryFromMemorySteps('', steps);
-  if (mem && (mem.modelLabel || mem.modelId)) {
-    return { modelLabel: mem.modelLabel, modelId: mem.modelId };
+  let stepModelLabel = '';
+  let stepModelId = '';
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (!isRecord(step) || !isRecord(step.metadata) || !isRecord(step.metadata.modelUsage)) continue;
+    const meta = step.metadata;
+    if (!stepModelLabel && typeof meta.modelLabel === 'string' && meta.modelLabel.trim()) {
+      stepModelLabel = meta.modelLabel.trim();
+    }
+    if (!stepModelId && typeof meta.generatorModel === 'string' && meta.generatorModel.trim()) {
+      stepModelId = meta.generatorModel.trim();
+    }
+    if (stepModelLabel && stepModelId) break;
+  }
+  if (stepModelLabel || stepModelId) {
+    return { modelLabel: stepModelLabel, modelId: stepModelId };
   }
 
   const direct =

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import {
   buildManifestFromDir,
   deployFromDirectory,
@@ -15,10 +17,12 @@ import {
 import { resolvePaths } from '../src/node/paths.ts';
 import {
   applyReleaseUpdate,
+  buildReleaseArchiveFileName,
   buildReleaseAssetUrl,
   checkForUpdate,
   computeNextAutoCheckDelayMs,
   createUpdateCoordinator,
+  extractBundleFilesFromTarGz,
   extractReleaseTagVersionFromLocation,
   readUpdateState,
   toUpdateStatusSnapshot,
@@ -28,7 +32,20 @@ import {
 } from '../src/node/updater.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import { APP_BUNDLE_FILES, type AppBundleFileName } from '../src/shared/meta.ts';
-import type { UpdateStatusSnapshot } from '../src/shared/rpc.ts';
+import {
+  formatUpdateBytes,
+  formatUpdateErrorMessage,
+  RPC_DEFAULT_TIMEOUT_MS,
+  RPC_UPDATE_PROGRESS_EVENT_CALLBACK,
+  type UpdateProgressSnapshot,
+  type UpdateStatusSnapshot,
+} from '../src/shared/rpc.ts';
+import {
+  getLatestUpdateProgress,
+  mountRpc,
+  subscribeUpdateProgress,
+} from '../src/runtime/host/rpc.ts';
+import { renderCardHtml } from '../src/runtime/toolbar/render.ts';
 
 function toArrayBuffer(buf: Buffer): ArrayBuffer {
   const copy = new Uint8Array(buf.byteLength);
@@ -116,8 +133,10 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
     assert.equal(readManifest(paths.runtimeDir)?.version, '0.2.0');
     assert.equal(readManifest(paths.backupDir)?.version, '0.1.0');
     // Assets must be pinned to the manifest's exact version tag to prevent /latest/ race drift.
+    // Archive is tried first; HTTP 404 falls back cleanly to individual bundle files.
     const assetUrls = fetchedUrls.filter((u) => !u.endsWith('/manifest.json'));
-    assert.equal(assetUrls.length, APP_BUNDLE_FILES.length);
+    assert.equal(assetUrls.length, 1 + APP_BUNDLE_FILES.length);
+    assert.match(assetUrls[0], /\/releases\/download\/v0\.2\.0\/antigravity-helper-v0\.2\.0\.tar\.gz$/);
     for (const u of assetUrls) {
       assert.match(u, /\/releases\/download\/v0\.2\.0\//);
     }
@@ -141,7 +160,10 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
           arrayBuffer: async () => new ArrayBuffer(0),
         };
       }
-      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`))!;
+      const fileName = APP_BUNDLE_FILES.find((f) => url.endsWith(`/${f}`));
+      if (!fileName) {
+        return { ok: false, status: 404, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+      }
       const buf =
         fileName === 'runtime.bundle.js'
           ? Buffer.from('// corrupted-same-or-diff-bytes', 'utf8')
@@ -604,6 +626,344 @@ test('createUpdateCoordinator enforces silent 60s cooldown across modes and atta
     } finally {
       coord.stop();
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function buildUstarTarGz(entries: Array<{ name: string; content: Buffer }>): Buffer {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(512, 0);
+    header.write(entry.name, 0, Math.min(entry.name.length, 100), 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${entry.content.byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+
+    let checksum = 0;
+    for (let i = 0; i < 512; i += 1) checksum += header[i];
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+
+    chunks.push(header);
+    chunks.push(entry.content);
+    const rem = entry.content.byteLength % 512;
+    if (rem !== 0) {
+      chunks.push(Buffer.alloc(512 - rem, 0));
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+test('applyReleaseUpdate prefers single tar.gz archive, verifies SHA-256, and fails fast on timeout', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-updater-archive-test-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-helper');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.1.0', 'v1');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    // Real system tar -czf archive compatibility (mirrors scripts/pack.mjs)
+    const srcV2 = path.join(root, 'src-v2');
+    const v2Manifest = createFakeBundleDir(srcV2, '0.2.0', 'v2-archive');
+    const archivePath = path.join(root, buildReleaseArchiveFileName(v2Manifest));
+    execFileSync('tar', ['-czf', archivePath, '-C', srcV2, 'manifest.json', ...APP_BUNDLE_FILES]);
+    const v2TarGz = fs.readFileSync(archivePath);
+
+    const fetchedUrls: string[] = [];
+    const mockFetchArchive: FetchLike = async (input) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith('/manifest.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => v2Manifest,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith('/antigravity-helper-v0.2.0.tar.gz')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => toArrayBuffer(v2TarGz),
+        };
+      }
+      throw new Error(`Unexpected fallback fetch when archive succeeded: ${url}`);
+    };
+
+    const res = await applyReleaseUpdate({
+      paths,
+      fetchImpl: mockFetchArchive,
+      nodeVersion: '22.13.0',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.applied, true);
+    assert.equal(res.version, '0.2.0');
+    assert.equal(fetchedUrls.length, 2);
+    assert.equal(readManifest(paths.runtimeDir)?.version, '0.2.0');
+    assert.equal(verifyDirectoryIntegrity(paths.runtimeDir).ok, true);
+
+    // Tampered file (same byte length, altered content) inside tar.gz must be rejected by SHA-256 check
+    const v3 = makeFakePayload('0.3.0', 'v3-good');
+    const tamperedRuntime = Buffer.from(v3.buffers['runtime.bundle.js']);
+    tamperedRuntime[0] = tamperedRuntime[0] === 0x2f ? 0x58 : 0x2f;
+    const tamperedTarGz = buildUstarTarGz([
+      ...APP_BUNDLE_FILES.map((name) => ({
+        name: `./${name}`,
+        content: name === 'runtime.bundle.js' ? tamperedRuntime : v3.buffers[name],
+      })),
+      { name: '../evil.txt', content: Buffer.from('ignored', 'utf8') },
+    ]);
+    const tamperedRes = await applyReleaseUpdate({
+      paths,
+      nodeVersion: '22.13.0',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/manifest.json')) {
+          return { ok: true, status: 200, json: async () => v3.manifest, arrayBuffer: async () => new ArrayBuffer(0) };
+        }
+        return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => toArrayBuffer(tamperedTarGz) };
+      },
+    });
+    assert.equal(tamperedRes.ok, false);
+    assert.match(tamperedRes.error || '', /SHA-256 mismatch/i);
+    assert.equal(readManifest(paths.runtimeDir)?.version, '0.2.0');
+
+    // Missing required file inside tar.gz throws clearly
+    const incompleteTarGz = buildUstarTarGz([{ name: 'cli.mjs', content: Buffer.from('only-cli') }]);
+    assert.throws(() => extractBundleFilesFromTarGz(incompleteTarGz), /missing required file/i);
+
+    // Timeout on archive download fails fast with actionable message and does not fall back to 4 files
+    let timeoutFetches = 0;
+    const timeoutRes = await applyReleaseUpdate({
+      paths,
+      nodeVersion: '22.13.0',
+      timeoutMs: 60_000,
+      fetchImpl: async (input) => {
+        timeoutFetches += 1;
+        const url = String(input);
+        if (url.endsWith('/manifest.json')) {
+          return { ok: true, status: 200, json: async () => v3.manifest, arrayBuffer: async () => new ArrayBuffer(0) };
+        }
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      },
+    });
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutFetches, 2);
+    assert.match(timeoutRes.error || '', /timed out after 60s while downloading antigravity-helper-v0\.3\.0\.tar\.gz/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('formatUpdateErrorMessage translates timeout and network errors cleanly while preserving specific failures', () => {
+  assert.ok(RPC_DEFAULT_TIMEOUT_MS['update.apply'] >= 90_000);
+  assert.ok(RPC_DEFAULT_TIMEOUT_MS['update.check'] >= 20_000);
+
+  assert.match(
+    formatUpdateErrorMessage('The operation was aborted due to timeout', 'zh', 'apply'),
+    /下载更新包超时/
+  );
+  assert.match(
+    formatUpdateErrorMessage('Request timed out after 60s while downloading antigravity-helper-v0.10.1.tar.gz.', 'zh', 'apply'),
+    /下载更新包超时/
+  );
+  assert.match(
+    formatUpdateErrorMessage('Daemon RPC timeout (90000ms): update.apply', 'en', 'apply'),
+    /Downloading update package timed out/
+  );
+  assert.match(
+    formatUpdateErrorMessage('The operation was aborted due to timeout', 'zh', 'check'),
+    /检查更新超时/
+  );
+  assert.match(
+    formatUpdateErrorMessage('fetch failed', 'zh', 'apply'),
+    /无法连接到 GitHub Releases/
+  );
+  assert.equal(
+    formatUpdateErrorMessage('SHA-256 mismatch for runtime.bundle.js', 'zh', 'apply'),
+    'SHA-256 mismatch for runtime.bundle.js'
+  );
+  assert.equal(formatUpdateBytes(512), '512 B');
+  assert.equal(formatUpdateBytes(648_192), '633 KB');
+  assert.equal(formatUpdateBytes(1_572_864), '1.50 MB');
+});
+
+test('applyReleaseUpdate streams tar.gz download progress, maps verify/timeout errors, and renders toolbar progress bar', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-updater-progress-test-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-helper');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.1.0', 'v1');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    const v2 = makeFakePayload('0.2.0', 'v2-stream-progress');
+    const v2TarGz = buildUstarTarGz(
+      APP_BUNDLE_FILES.map((name) => ({ name, content: v2.buffers[name] }))
+    );
+
+    // Split archive into 3 chunks to exercise ReadableStream byte-level progress
+    const split1 = Math.floor(v2TarGz.byteLength / 3);
+    const split2 = Math.floor((v2TarGz.byteLength * 2) / 3);
+    const parts = [
+      v2TarGz.subarray(0, split1),
+      v2TarGz.subarray(split1, split2),
+      v2TarGz.subarray(split2),
+    ];
+
+    const events: UpdateProgressSnapshot[] = [];
+    const streamRes = await applyReleaseUpdate({
+      paths,
+      nodeVersion: '22.13.0',
+      onProgress: (p) => events.push({ ...p }),
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/manifest.json')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => v2.manifest,
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const part of parts) {
+              controller.enqueue(new Uint8Array(part));
+            }
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (k) => (k.toLowerCase() === 'content-length' ? String(v2TarGz.byteLength) : null),
+          },
+          body: stream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      },
+    });
+    assert.equal(streamRes.ok, true);
+    assert.equal(streamRes.applied, true);
+
+    const stages = events.map((e) => e.stage);
+    assert.equal(stages[0], 'manifest');
+    assert.ok(stages.includes('downloading'));
+    assert.ok(stages.includes('verifying'));
+    assert.ok(stages.includes('deploying'));
+    assert.equal(stages.at(-1), 'done');
+
+    const finalDownload = [...events].reverse().find((e) => e.stage === 'downloading');
+    assert.ok(finalDownload);
+    assert.equal(finalDownload.receivedBytes, v2TarGz.byteLength);
+    assert.equal(finalDownload.totalBytes, v2TarGz.byteLength);
+    assert.equal(finalDownload.downloadPct, 100);
+    assert.equal(finalDownload.assetName, 'antigravity-helper-v0.2.0.tar.gz');
+
+    // Verify tampered archive reports error on stepIndex 2 (Extract & verify)
+    const v3 = makeFakePayload('0.3.0', 'v3-verify-err');
+    const badRuntime = Buffer.from(v3.buffers['runtime.bundle.js']);
+    badRuntime[0] = badRuntime[0] === 0x2f ? 0x58 : 0x2f;
+    const badTarGz = buildUstarTarGz(
+      APP_BUNDLE_FILES.map((name) => ({
+        name,
+        content: name === 'runtime.bundle.js' ? badRuntime : v3.buffers[name],
+      }))
+    );
+    const errEvents: UpdateProgressSnapshot[] = [];
+    const badRes = await applyReleaseUpdate({
+      paths,
+      nodeVersion: '22.13.0',
+      onProgress: (p) => errEvents.push({ ...p }),
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/manifest.json')) {
+          return { ok: true, status: 200, json: async () => v3.manifest, arrayBuffer: async () => new ArrayBuffer(0) };
+        }
+        return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => toArrayBuffer(badTarGz) };
+      },
+    });
+    assert.equal(badRes.ok, false);
+    const lastErrEvent = errEvents.at(-1);
+    assert.equal(lastErrEvent?.stage, 'error');
+    assert.equal(lastErrEvent?.stepIndex, 2);
+
+    // Verify RPC progress event broadcast -> subscribeUpdateProgress client state
+    const disposeRpc = mountRpc();
+    try {
+      const received: Array<UpdateProgressSnapshot | null> = [];
+      const unsub = subscribeUpdateProgress((p) => received.push(p));
+      const pushFn = (globalThis as Record<string, unknown>)[
+        RPC_UPDATE_PROGRESS_EVENT_CALLBACK
+      ] as ((p: UpdateProgressSnapshot | null) => void) | undefined;
+      assert.equal(typeof pushFn, 'function');
+      pushFn?.(finalDownload);
+      assert.equal(received.length, 1);
+      assert.equal(getLatestUpdateProgress()?.downloadPct, 100);
+      unsub();
+    } finally {
+      disposeRpc();
+      assert.equal(getLatestUpdateProgress(), null);
+    }
+
+    // Verify toolbar card renders bottom 2px progress line & localized download readout
+    const pendingStatus: UpdateStatusSnapshot = {
+      currentVersion: '0.9.4',
+      latestVersion: '0.10.2',
+      updateAvailable: true,
+      hashChanged: true,
+      releaseUrl: 'https://github.com/YoYoSenRan/antigravity-helper/releases/tag/v0.10.2',
+      checkedAt: Date.now(),
+      dismissedVersion: null,
+    };
+    const downloadingCard = renderCardHtml(
+      [],
+      0,
+      '',
+      null,
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      0,
+      Date.now(),
+      'idle',
+      [],
+      [],
+      new Map(),
+      pendingStatus,
+      {
+        phase: 'applying',
+        progress: {
+          stage: 'downloading',
+          stepIndex: 1,
+          targetVersion: '0.10.2',
+          assetName: 'antigravity-helper-v0.10.2.tar.gz',
+          barPct: 57,
+          downloadPct: 68,
+          receivedBytes: 428 * 1024,
+          totalBytes: 633 * 1024,
+          updatedAt: Date.now(),
+        },
+      },
+      true
+    );
+    assert.match(downloadingCard, /data-agt-toolbar-update-progress="true"/);
+    assert.match(downloadingCard, /下载 v0\.10\.2 · 68%/);
+    assert.match(downloadingCard, /428 KB \/ 633 KB/);
+    assert.match(downloadingCard, /width:57%/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

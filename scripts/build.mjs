@@ -7,6 +7,7 @@ import {
   MAX_MANIFEST_CHANGELOG_RELEASES,
   parseChangelogMarkdown,
 } from '../src/shared/changelog.ts';
+import { buildIndexedRuntimeBundle } from './runtime-bundler.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
@@ -16,22 +17,18 @@ const bundleFiles = ['cli.mjs', 'daemon.mjs', 'runtime.bundle.js', 'styles.bundl
 
 fs.mkdirSync(distDir, { recursive: true });
 
-await Promise.all([
-  esbuild.build({
-    entryPoints: [path.join(rootDir, 'src', 'runtime', 'index.ts')],
+const [runtimeReport] = await Promise.all([
+  buildIndexedRuntimeBundle({
+    rootDir,
     outfile: path.join(distDir, 'runtime.bundle.js'),
-    bundle: true,
-    format: 'iife',
-    platform: 'browser',
-    target: 'es2022',
-    minify: false,
-    logLevel: 'info',
+    minify: true,
+    logLevel: 'warning',
   }),
   esbuild.build({
     entryPoints: [path.join(rootDir, 'src', 'styles', 'index.css')],
     outfile: path.join(distDir, 'styles.bundle.css'),
     bundle: true,
-    minify: false,
+    minify: true,
     logLevel: 'info',
   }),
   esbuild.build({
@@ -58,6 +55,14 @@ await Promise.all([
     logLevel: 'info',
   }),
 ]);
+
+const sliceSummary = Object.entries(runtimeReport.sliceBytes)
+  .map(([k, b]) => `${k}=${(b / 1024).toFixed(1)}kb`)
+  .join(', ');
+console.log(
+  `\n  dist/runtime.bundle.js  ${(runtimeReport.totalBytes / 1024).toFixed(1)}kb ` +
+    `(core=${(runtimeReport.coreBytes / 1024).toFixed(1)}kb; ${sliceSummary})\n`
+);
 
 const cliPath = path.join(distDir, 'cli.mjs');
 if (process.platform !== 'win32' && fs.existsSync(cliPath)) {

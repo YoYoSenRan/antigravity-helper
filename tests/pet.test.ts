@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import {
+  clampPetWorkAnchor,
   classifyPromptReaction,
   classifyToolMood,
   DEFAULT_PET_CONFIG,
@@ -22,12 +23,13 @@ import {
   pickPetReactionLine,
   pickPetSlangLine,
   pickRandomPetSkit,
+  resolvePetWorkFormation,
   type PetSignalInput,
   type PetUserReactionKind,
 } from '../src/shared/pet.ts';
 import { mergeConfigPatch } from '../src/shared/rpc.ts';
 import { mountPet, PET_MENU_ID, PET_STAGE_ID } from '../src/runtime/features/pet.ts';
-import { buildPetPresetThumbSvg } from '../src/runtime/features/pet-renderer.ts';
+import { buildPetPresetThumbSvg, createPetRenderer } from '../src/runtime/features/pet-renderer.ts';
 
 function baseSignalInput(overrides: Partial<PetSignalInput> = {}): PetSignalInput {
   return {
@@ -639,6 +641,571 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     assert.equal(fallbackStage.getAttribute('data-anchored'), 'true');
 
     handle.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as unknown as Record<string, unknown>).cancelAnimationFrame = prevCaf;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
+  }
+});
+
+test('resolvePetWorkFormation gathers locally around current positions and mirrors near edges', () => {
+  // Left-side trio gathers on the left facing right instead of running to trackW - 60
+  const leftTrio = resolvePetWorkFormation([75, 130, 185], 680, -1);
+  assert.equal(leftTrio.dir, 1);
+  assert.equal(leftTrio.anchorX, 90);
+
+  // Far-left edge clamps safely so lead sprite & back props never clip
+  const farLeft = resolvePetWorkFormation([35, 50, 70], 680, -1);
+  assert.equal(farLeft.dir, 1);
+  assert.equal(farLeft.anchorX, 40);
+
+  // Center trio stays near center and picks direction matching sidekicks to avoid crossover
+  const centerLeftSidekicks = resolvePetWorkFormation([360, 310, 270], 680, 1);
+  assert.equal(centerLeftSidekicks.dir, -1);
+  assert.ok(centerLeftSidekicks.anchorX >= 340 && centerLeftSidekicks.anchorX <= 370);
+
+  const centerRightSidekicks = resolvePetWorkFormation([300, 350, 390], 680, -1);
+  assert.equal(centerRightSidekicks.dir, 1);
+  assert.ok(centerRightSidekicks.anchorX >= 290 && centerRightSidekicks.anchorX <= 320);
+
+  // Docked right-side trio remains on the right facing left
+  const rightDock = resolvePetWorkFormation([628, 572, 516], 680, -1);
+  assert.equal(rightDock.dir, -1);
+  assert.equal(rightDock.anchorX, 612);
+
+  // Solo pet stays in place inside safe zone and flips near left/right edge
+  assert.deepEqual(resolvePetWorkFormation([210], 680, 1), { anchorX: 210, dir: 1 });
+  assert.deepEqual(resolvePetWorkFormation([210], 680, -1), { anchorX: 210, dir: -1 });
+  assert.deepEqual(resolvePetWorkFormation([30], 680, -1), { anchorX: 32, dir: 1 });
+  assert.deepEqual(resolvePetWorkFormation([652], 680, 1), { anchorX: 648, dir: -1 });
+
+  // Duo and narrow track clamping remain within safe canvas margins
+  const leftDuo = resolvePetWorkFormation([40, 80], 680, -1);
+  assert.equal(leftDuo.dir, 1);
+  assert.equal(leftDuo.anchorX, 34);
+
+  const narrowLeft = clampPetWorkAnchor(20, 1, 3, 160);
+  const narrowRight = clampPetWorkAnchor(150, -1, 3, 160);
+  assert.ok(narrowLeft >= 28 && narrowLeft <= 132);
+  assert.ok(narrowRight >= 28 && narrowRight <= 132);
+});
+
+test('createPetRenderer gathers locally when work starts instead of sprinting to the right edge', () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+
+  let nextRafId = 1;
+  const rafQueue = new Map<number, (ts: number) => void>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const makeMockEl = (width = 720) => ({
+    clientWidth: width,
+    width: 0,
+    height: 0,
+    attrs: new Map<string, string>(),
+    style: {
+      display: '',
+      transform: '',
+      width: '',
+      height: '',
+      setProperty() {},
+    },
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 600, width, height: 80 };
+    },
+    getContext() {
+      return {
+        setTransform() {},
+        clearRect() {},
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        fillRect() {},
+        strokeRect() {},
+        fillText() {},
+        beginPath() {},
+        arc() {},
+        ellipse() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        closePath() {},
+        fill() {},
+        stroke() {},
+        rotate() {},
+        createRadialGradient() {
+          return { addColorStop() {} };
+        },
+        imageSmoothingEnabled: false,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+        font: '',
+      };
+    },
+  });
+
+  let simNow = performance.now();
+  let nextTimerId = 1;
+  const virtualTimers = new Map<number, { dueAt: number; fn: () => void }>();
+
+  const fakeWin = {
+    devicePixelRatio: 1,
+    setTimeout(fn: () => void, ms: number) {
+      const id = nextTimerId;
+      nextTimerId += 1;
+      virtualTimers.set(id, { dueAt: simNow + Math.max(0, ms), fn });
+      return id;
+    },
+    clearTimeout(id: number) {
+      virtualTimers.delete(id);
+    },
+    requestAnimationFrame(cb: (ts: number) => void) {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  const stepFrames = (count: number, dtMs = 40) => {
+    for (let i = 0; i < count; i += 1) {
+      simNow += dtMs;
+      for (const [id, entry] of Array.from(virtualTimers.entries())) {
+        if (entry.dueAt <= simNow) {
+          virtualTimers.delete(id);
+          entry.fn();
+        }
+      }
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) {
+        cb(simNow);
+      }
+    }
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).document = { hidden: false };
+
+    const stageEl = makeMockEl(720);
+    const trackEl = makeMockEl(720);
+    const canvas = makeMockEl(720);
+    const hitboxes = [makeMockEl(42), makeMockEl(42), makeMockEl(42)] as const;
+
+    const walkCfg = { ...DEFAULT_PET_CONFIG, enabled: true, motion: 'walk' as const, companions: 'trio' as const };
+    const idleState = derivePetState(baseSignalInput({ config: walkCfg }));
+    const renderer = createPetRenderer(
+      {
+        stageEl: stageEl as unknown as HTMLElement,
+        trackEl: trackEl as unknown as HTMLElement,
+        hitboxes: hitboxes as unknown as readonly [HTMLElement, HTMLElement, HTMLElement],
+        canvas: canvas as unknown as HTMLCanvasElement,
+      },
+      walkCfg,
+      'dark',
+      idleState
+    );
+
+    // Move all three pets to the left side via drag-and-drop while idle
+    for (const [id, targetX] of [
+      [0, 95],
+      [1, 145],
+      [2, 195],
+    ] as const) {
+      const startX = renderer.getActorX(id);
+      renderer.startDrag(id, startX, 580);
+      renderer.moveDrag(targetX, 580);
+      renderer.endDrag();
+      stepFrames(35, 32);
+    }
+
+    assert.ok(renderer.getActorX(0) < 220, 'lead pet should start on the left side');
+
+    // Enter thinking -> tool_edit -> streaming: squad should stay gathered on the left, never run to right edge
+    const thinkingState = derivePetState(
+      baseSignalInput({ config: walkCfg, isComposerRunning: true })
+    );
+    renderer.setDerivedState(thinkingState, null);
+    stepFrames(60, 40);
+
+    for (const id of [0, 1, 2] as const) {
+      assert.ok(
+        renderer.getActorX(id) < 300,
+        `actor ${id} should work locally on the left, got x=${renderer.getActorX(id)}`
+      );
+    }
+
+    const editState = derivePetState(
+      baseSignalInput({
+        config: walkCfg,
+        isComposerRunning: true,
+        agentSignals: {
+          activeToolMood: 'tool_edit',
+          activeToolName: 'edit_file',
+          plannerStreamingText: false,
+          hasWaitingStep: false,
+          hasActiveStep: true,
+          backgroundTasks: 0,
+        },
+      })
+    );
+    renderer.setDerivedState(editState, null);
+    stepFrames(60, 40);
+
+    for (const id of [0, 1, 2] as const) {
+      assert.ok(
+        renderer.getActorX(id) < 320,
+        `actor ${id} should remain on the left during tool_edit, got x=${renderer.getActorX(id)}`
+      );
+    }
+
+    // Dragging the lead pet toward the center during active work re-anchors teammates around its landing spot
+    const leadBefore = renderer.getActorX(0);
+    renderer.startDrag(0, leadBefore, 580);
+    renderer.moveDrag(360, 580);
+    renderer.endDrag();
+    stepFrames(150, 40);
+
+    const leadAfter = renderer.getActorX(0);
+    assert.ok(
+      leadAfter > 320 && leadAfter < 520,
+      `lead pet should settle near its new dropped spot rather than snapping back left or to right edge, got ${leadAfter}`
+    );
+    assert.ok(
+      Math.abs(renderer.getActorX(1) - leadAfter) < 120,
+      `sidekick 1 should relocate near lead (${leadAfter}), got ${renderer.getActorX(1)}`
+    );
+    assert.ok(
+      Math.abs(renderer.getActorX(2) - leadAfter) < 120,
+      `sidekick 2 should relocate near lead (${leadAfter}), got ${renderer.getActorX(2)}`
+    );
+
+    // Transitioning to streaming keeps the same local workstation instead of drifting to trackW - 60
+    const streamingState = derivePetState(
+      baseSignalInput({
+        config: walkCfg,
+        isComposerRunning: true,
+        agentSignals: {
+          activeToolMood: null,
+          activeToolName: '',
+          plannerStreamingText: true,
+          hasWaitingStep: false,
+          hasActiveStep: true,
+          backgroundTasks: 0,
+        },
+      })
+    );
+    renderer.setDerivedState(streamingState, 90);
+    stepFrames(60, 40);
+    assert.ok(
+      Math.abs(renderer.getActorX(0) - leadAfter) < 60,
+      `lead pet should stay in its local formation during streaming, got ${renderer.getActorX(0)} vs ${leadAfter}`
+    );
+
+    renderer.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('mountPet hides stage when chat split pane is overlaid and ignores aux-pane floating composer', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  const prevMO = globalThis.MutationObserver;
+  const prevRO = globalThis.ResizeObserver;
+  const prevIO = globalThis.IntersectionObserver;
+
+  class MiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    width = 0;
+    height = 0;
+    parentElement: MiniEl | null = null;
+    children: MiniEl[] = [];
+    attrs = new Map<string, string>();
+    style: { setProperty: (k: string, v: string) => void; [key: string]: unknown } = {
+      setProperty() {},
+    };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur === body || cur === docElem) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get previousElementSibling(): MiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    append(...nodes: MiniEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(child: MiniEl): MiniEl {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+    matches(sel: string): boolean {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (s === '.surface-composer') return this.className.includes('surface-composer');
+        if (s === '[data-testid="agent-input-box"]') return this.getAttribute('data-testid') === 'agent-input-box';
+        if (s === '[data-split-overlaid="true"]') return this.getAttribute('data-split-overlaid') === 'true';
+        if (s === '[data-split-root="true"]') return this.getAttribute('data-split-root') === 'true';
+        return false;
+      });
+    }
+    closest(sel: string): MiniEl | null {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): MiniEl | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): MiniEl[] {
+      const out: MiniEl[] = [];
+      const visit = (node: MiniEl) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          visit(ch);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      return { left: 100, top: 600, right: 820, bottom: 684, width: 720, height: 84 };
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    getContext() {
+      const grad = { addColorStop() {} };
+      return {
+        globalAlpha: 1,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        shadowColor: '',
+        shadowBlur: 0,
+        setTransform() {},
+        clearRect() {},
+        save() {},
+        restore() {},
+        translate() {},
+        rotate() {},
+        scale() {},
+        beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        arc() {},
+        ellipse() {},
+        roundRect() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        fill() {},
+        stroke() {},
+        fillRect() {},
+        strokeRect() {},
+        drawImage() {},
+        createLinearGradient: () => grad,
+        createRadialGradient: () => grad,
+      };
+    }
+  }
+
+  const body = new MiniEl('body');
+  const docElem = new MiniEl('html');
+  docElem.setAttribute('data-agt-theme', 'dark');
+
+  const splitRoot = new MiniEl('div');
+  splitRoot.setAttribute('data-split-root', 'true');
+  const chatPane = new MiniEl('div');
+  const box = new MiniEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  const surface = new MiniEl('div');
+  surface.className = 'surface-composer';
+  box.append(surface);
+  chatPane.append(box);
+  splitRoot.append(chatPane);
+
+  // Floating mini composer rendered inside maximized auxiliary preview panel
+  const floatingHost = new MiniEl('div');
+  floatingHost.setAttribute('data-testid', 'aux-pane-floating-composer-host');
+  const floatingPill = new MiniEl('div');
+  floatingPill.setAttribute('data-testid', 'aux-pane-floating-composer');
+  floatingPill.className = 'agy-floating-composer-pill surface-composer';
+  floatingHost.append(floatingPill);
+  body.append(splitRoot, floatingHost);
+
+  const observedCallbacks: Array<{
+    cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void;
+    targets: Set<MiniEl>;
+  }> = [];
+  class FakeMO {
+    private entry: { cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void; targets: Set<MiniEl> };
+    constructor(cb: (records: Array<{ attributeName: string; target: MiniEl }>) => void) {
+      this.entry = { cb, targets: new Set() };
+      observedCallbacks.push(this.entry);
+    }
+    observe(target: MiniEl) {
+      this.entry.targets.add(target);
+    }
+    disconnect() {
+      this.entry.targets.clear();
+    }
+  }
+
+  const emitAttr = (target: MiniEl, attributeName: string) => {
+    for (const entry of observedCallbacks) {
+      if (entry.targets.has(target)) {
+        entry.cb([{ attributeName, target }]);
+      }
+    }
+  };
+
+  const findById = (root: MiniEl, id: string): MiniEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const fakeWin = {
+    devicePixelRatio: 2,
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: { pathname: '/' },
+    setTimeout(fn: () => void, ms: number) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+      return id as unknown as number;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id as unknown as ReturnType<typeof setTimeout>);
+      clearTimeout(id);
+    },
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle() {
+      return { display: 'flex', visibility: 'visible', opacity: '1' };
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = MiniEl;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      body,
+      documentElement: docElem,
+      hidden: false,
+      activeElement: null,
+      createElement: (tag: string) => new MiniEl(tag),
+      getElementById: (id: string) => findById(body, id),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    const handle = mountPet(normalizeConfig({ pet: { enabled: true } }));
+    const stage = findById(body, PET_STAGE_ID);
+    assert.ok(stage);
+    assert.equal(stage.getAttribute('data-anchored'), 'true');
+
+    // Maximizing auxiliary pane sets data-split-overlaid="true" on chat pane
+    chatPane.setAttribute('data-split-overlaid', 'true');
+    emitAttr(chatPane, 'data-split-overlaid');
+    assert.equal(
+      stage.getAttribute('data-anchored'),
+      'false',
+      'pet stage must hide immediately when chat split pane is overlaid (never jump to floating pill)'
+    );
+
+    // Restoring split view removes data-split-overlaid -> pet stage re-anchors immediately
+    chatPane.removeAttribute('data-split-overlaid');
+    emitAttr(chatPane, 'data-split-overlaid');
+    assert.equal(stage.getAttribute('data-anchored'), 'true');
+
+    // Cold-start while already overlaid does not mount/anchor until unmaximized
+    handle.dispose();
+    chatPane.setAttribute('data-split-overlaid', 'true');
+    const coldHandle = mountPet(normalizeConfig({ pet: { enabled: true } }));
+    assert.equal(findById(body, PET_STAGE_ID), null);
+    chatPane.removeAttribute('data-split-overlaid');
+    emitAttr(chatPane, 'data-split-overlaid');
+    const coldStage = findById(body, PET_STAGE_ID);
+    assert.ok(coldStage);
+    assert.equal(coldStage.getAttribute('data-anchored'), 'true');
+    coldHandle.dispose();
   } finally {
     for (const id of timers) clearTimeout(id);
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;

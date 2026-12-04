@@ -11,6 +11,7 @@ export type MonitorTab = 'requests' | 'overview';
 export type MonitorLocale = 'en' | 'zh';
 
 export const MONITOR_RANGES: readonly MonitorRange[] = ['today', '7d', '30d', 'all'];
+export const MONITOR_NAV_BTN_ID = 'agt-monitor-nav-btn';
 export const MONITOR_DEFAULT_PAGE_SIZE = 50;
 export const MONITOR_MAX_PAGE_SIZE = 100;
 export const MONITOR_MAX_SESSION_FACETS = 60;
@@ -837,6 +838,57 @@ export function formatMonitorTime(ms: number): string {
   return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
+export function formatMonitorRelativeTime(
+  ms: number,
+  nowMs: number,
+  strings: Pick<MonitorStrings, 'relJustNow' | 'relMinutesAgo' | 'relHoursAgo'>
+): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  const diffMs = nowMs - ms;
+  if (diffMs > -60_000 && diffMs < 60_000) return strings.relJustNow;
+  if (diffMs >= 60_000 && diffMs < 3_600_000) {
+    return strings.relMinutesAgo(Math.floor(diffMs / 60_000));
+  }
+  if (diffMs >= 3_600_000 && diffMs < DAY_MS) {
+    return strings.relHoursAgo(Math.floor(diffMs / 3_600_000));
+  }
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const md = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+  return d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}/${md}`;
+}
+
+export type MonitorModelBrand = 'gemini' | 'claude' | 'openai' | 'other';
+
+export function detectMonitorModelBrand(model: string, modelId = ''): MonitorModelBrand {
+  const key = `${modelId || ''} ${model || ''}`.toLowerCase();
+  if (/claude|opus|sonnet|haiku|anthropic/.test(key)) return 'claude';
+  if (/gpt|openai|codex|\bo[134]\b/.test(key)) return 'openai';
+  if (/gemini|neon|hydrogen|carbon|flash/.test(key)) return 'gemini';
+  return 'other';
+}
+
+export function extractMonitorModelSubLabel(
+  row: Pick<MonitorRequestRow, 'modelId' | 'isSubagent' | 'thinkingOutputTokens' | 'longContext'>,
+  strings: Pick<MonitorStrings, 'subagentLabel' | 'mainSessionLabel'>
+): string {
+  const raw = row.modelId || '';
+  let tier = '';
+  if (/(?:extra[\s_-]*high|x[\s_-]*high)/i.test(raw)) tier = 'XHigh';
+  else if (/\bthinking\b/i.test(raw)) tier = 'Thinking';
+  else if (/(?:^|[\s(_-])high(?:$|[\s)_-])/i.test(raw)) tier = 'High';
+  else if (/(?:^|[\s(_-])medium(?:$|[\s)_-])/i.test(raw)) tier = 'Medium';
+  else if (/(?:^|[\s(_-])low(?:$|[\s)_-])/i.test(raw)) tier = 'Low';
+
+  if (row.isSubagent) {
+    return tier ? `${strings.subagentLabel} · ${tier}` : strings.subagentLabel;
+  }
+  if (tier) return tier;
+  if (row.thinkingOutputTokens > 0) return 'Thinking';
+  if (row.longContext) return '200K+';
+  return strings.mainSessionLabel;
+}
+
 export function formatMonitorDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0m';
   const totalMin = Math.round(sec / 60);
@@ -861,16 +913,23 @@ export interface MonitorStrings {
   colTime: string;
   colModel: string;
   colSession: string;
-  colSpeed: string;
-  colTtft: string;
-  burstSpeedHint: string;
-  colInput: string;
-  colCacheRead: string;
+  colTotalTokens: string;
   colCacheHit: string;
   colOutput: string;
+  colSpeed: string;
+  colTtft: string;
   colCost: string;
+  colStatus: string;
+  burstSpeedHint: string;
+  statusOk: string;
+  statusDrop: string;
+  statusErr: string;
+  subagentLabel: string;
+  mainSessionLabel: string;
+  relJustNow: string;
+  relMinutesAgo: (m: number) => string;
+  relHoursAgo: (h: number) => string;
   dropTag: string;
-  errorTag: string;
   emptyTitle: string;
   resetFilters: string;
   loadingText: string;
@@ -942,17 +1001,24 @@ const ZH_STRINGS: MonitorStrings = {
   dropOnlyLabel: '缓存骤降',
   colTime: '时间',
   colModel: '模型',
-  colSession: '所属会话',
-  colSpeed: '速度',
-  colTtft: '首字延迟',
-  burstSpeedHint: '流式耗时不足 1 秒（单包或短突发），不计入输出速率统计',
-  colInput: '输入',
-  colCacheRead: '缓存读取',
+  colSession: '会话',
+  colTotalTokens: '总 Token',
   colCacheHit: '缓存命中',
   colOutput: '输出',
-  colCost: '估算费用',
+  colSpeed: '速度',
+  colTtft: '首字',
+  colCost: '费用',
+  colStatus: '状态',
+  burstSpeedHint: '流式耗时不足 1 秒（单包或短突发），不计入输出速率统计',
+  statusOk: '成功',
+  statusDrop: '掉缓存',
+  statusErr: '失败',
+  subagentLabel: '子代理',
+  mainSessionLabel: '主会话',
+  relJustNow: '刚刚',
+  relMinutesAgo: (m) => `${m} 分钟前`,
+  relHoursAgo: (h) => `${h} 小时前`,
   dropTag: '骤降',
-  errorTag: '异常',
   emptyTitle: '没有匹配的请求记录',
   resetFilters: '重置筛选',
   loadingText: '正在读取本地会话记录…',
@@ -1032,16 +1098,23 @@ const EN_STRINGS: MonitorStrings = {
   colTime: 'Time',
   colModel: 'Model',
   colSession: 'Session',
+  colTotalTokens: 'Tokens',
+  colCacheHit: 'Cache',
+  colOutput: 'Output',
   colSpeed: 'Speed',
   colTtft: 'TTFT',
+  colCost: 'Cost',
+  colStatus: 'Status',
   burstSpeedHint: 'Streaming duration under 1s (single-chunk burst); excluded from throughput stats',
-  colInput: 'Input',
-  colCacheRead: 'Cache Read',
-  colCacheHit: 'Cache Hit',
-  colOutput: 'Output',
-  colCost: 'Est. Cost',
+  statusOk: 'OK',
+  statusDrop: 'Drop',
+  statusErr: 'Error',
+  subagentLabel: 'Subagent',
+  mainSessionLabel: 'Main',
+  relJustNow: 'Just now',
+  relMinutesAgo: (m) => `${m}m ago`,
+  relHoursAgo: (h) => `${h}h ago`,
   dropTag: 'Drop',
-  errorTag: 'Err',
   emptyTitle: 'No matching request records',
   resetFilters: 'Reset filters',
   loadingText: 'Reading local session records…',

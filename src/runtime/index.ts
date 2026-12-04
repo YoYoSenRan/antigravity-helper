@@ -1,25 +1,43 @@
+import * as sharedAmbient from '../shared/ambient.ts';
 import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
-import type { I18nDict } from '../shared/i18n.ts';
+import * as sharedContext from '../shared/context.ts';
+import * as sharedCurrency from '../shared/currency.ts';
+import * as sharedDigitRoll from '../shared/digit-roll.ts';
+import type { I18nDict, TextTranslator } from '../shared/i18n.ts';
+import * as sharedMeta from '../shared/meta.ts';
+import * as sharedProgress from '../shared/progress.ts';
 import { extractLiveConfigSnapshot, type UpdateStatusSnapshot } from '../shared/rpc.ts';
+import {
+  getActiveRuntimeSlices,
+  ON_DEMAND_RUNTIME_SLICE_NAMES,
+  RUNTIME_SLICE_NAMES,
+  type RuntimeSliceName,
+} from '../shared/runtime-slices.ts';
+import * as sharedSidebar from '../shared/sidebar.ts';
+import * as sharedWallpaper from '../shared/wallpaper.ts';
 import type { WallpaperMeta } from '../shared/wallpaper.ts';
-import { mountAmbient } from './features/ambient.ts';
-import { mountHomePanel } from './features/home.ts';
-import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
-import { mountUsageMonitor, type MonitorHandle } from './features/monitor.ts';
-import { mountAppPerf, mountPerfAccelerators, type AppPerfHandle } from './features/perf.ts';
 import { mountOverviewMenu } from './features/overview-menu.ts';
-import { mountPet } from './features/pet.ts';
 import { mountOverviewProgress } from './features/progress.ts';
 import { mountSessionStats } from './features/session-stats.ts';
-import { mountSettings } from './features/settings.ts';
+import { mountSettingsLoader } from './features/settings-loader.ts';
 import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/sidebar.ts';
 import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
-import { clearWallpaperBlobCache, mountWallpaper } from './features/wallpaper.ts';
-import { resetOverlayBus } from './host/overlay-bus.ts';
-import { mountRpc } from './host/rpc.ts';
+import * as hostAdapter from './host/adapter.ts';
+import * as hostDomBus from './host/dom-bus.ts';
+import * as hostExecutor from './host/executor.ts';
+import * as hostOverlayBus from './host/overlay-bus.ts';
+import * as hostPerfAccelerators from './host/perf-accelerators.ts';
+import * as hostRpc from './host/rpc.ts';
 import { resetSharedTelemetryStore } from './host/telemetry-store.ts';
+import * as hostWallpaperCache from './host/wallpaper-cache.ts';
+import type {
+  RuntimeShellApi,
+  RuntimeSliceFactory,
+  RuntimeSliceHandleMap,
+  RuntimeSliceMountContext,
+} from './shell-registry.ts';
 import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
 
 export interface BootPayload {
@@ -35,9 +53,39 @@ declare global {
   var __AGT_BOOT__: BootPayload | undefined;
   var __AGT_CLEANUP__: (() => void) | undefined;
   var __AGT_GEN__: number | undefined;
+  var __AGT_HOST_MODS__:
+    | {
+        adapter: typeof hostAdapter;
+        domBus: typeof hostDomBus;
+        executor: typeof hostExecutor;
+        overlayBus: typeof hostOverlayBus;
+        perfAccelerators: typeof hostPerfAccelerators;
+        rpc: typeof hostRpc;
+        wallpaperCache: typeof hostWallpaperCache;
+        sharedAmbient: typeof sharedAmbient;
+        sharedContext: typeof sharedContext;
+        sharedCurrency: typeof sharedCurrency;
+        sharedDigitRoll: typeof sharedDigitRoll;
+        sharedMeta: typeof sharedMeta;
+        sharedProgress: typeof sharedProgress;
+        sharedSidebar: typeof sharedSidebar;
+        sharedWallpaper: typeof sharedWallpaper;
+      }
+    | undefined;
 }
 
-function main(): void {
+const SLICE_UNMOUNT_ORDER: readonly RuntimeSliceName[] = [
+  'settings',
+  'perf',
+  'monitor',
+  'home',
+  'ambient',
+  'pet',
+  'wallpaper',
+  'i18n',
+];
+
+function createRuntimeShell(): void {
   // Tear down previous instance BEFORE advancing generation so its dispose() cleans up its own DOM nodes.
   try {
     globalThis.__AGT_CLEANUP__?.();
@@ -45,6 +93,8 @@ function main(): void {
     // Ignore cleanup failures from stale instances.
   }
   globalThis.__AGT_CLEANUP__ = undefined;
+  globalThis.__AGT_SHELL__ = undefined;
+  globalThis.__AGT_HOST_MODS__ = undefined;
 
   const gen = (globalThis.__AGT_GEN__ ?? 0) + 1;
   globalThis.__AGT_GEN__ = gen;
@@ -52,28 +102,41 @@ function main(): void {
   const boot = globalThis.__AGT_BOOT__;
   if (!boot) return;
 
-  const config = normalizeConfig(boot.config);
-  if (!config.enabled) {
-    clearWallpaperBlobCache();
+  let activeConfig = normalizeConfig(boot.config);
+  if (!activeConfig.enabled) {
+    hostWallpaperCache.clearWallpaperBlobCache();
     resetSharedTelemetryStore();
-    resetOverlayBus();
+    hostOverlayBus.resetOverlayBus();
     return;
   }
 
-  const cleanups: Array<() => void> = [];
-  const runCleanups = () => {
-    for (let i = cleanups.length - 1; i >= 0; i--) {
-      try {
-        cleanups[i]();
-      } catch {
-        // Ensure all remaining cleanups run.
-      }
-    }
-    cleanups.length = 0;
-    if (globalThis.__AGT_GEN__ === gen) {
-      globalThis.__AGT_CLEANUP__ = undefined;
-    }
+  globalThis.__AGT_HOST_MODS__ = {
+    adapter: hostAdapter,
+    domBus: hostDomBus,
+    executor: hostExecutor,
+    overlayBus: hostOverlayBus,
+    perfAccelerators: hostPerfAccelerators,
+    rpc: hostRpc,
+    wallpaperCache: hostWallpaperCache,
+    sharedAmbient,
+    sharedContext,
+    sharedCurrency,
+    sharedDigitRoll,
+    sharedMeta,
+    sharedProgress,
+    sharedSidebar,
+    sharedWallpaper,
   };
+
+  let activeWallpaperMedia: WallpaperMeta | null = boot.wallpaperMedia ?? null;
+  let activeI18nTranslator: TextTranslator | null = null;
+  let booted = false;
+  let disposed = false;
+
+  const cleanups: Array<() => void> = [];
+  const factories = new Map<RuntimeSliceName, RuntimeSliceFactory<RuntimeSliceName>>();
+  const handles: Partial<RuntimeSliceHandleMap> = {};
+  const sliceChangeListeners = new Set<(name: RuntimeSliceName, mounted: boolean) => void>();
 
   const safeMount = <T>(fn: () => T): T | null => {
     try {
@@ -84,163 +147,274 @@ function main(): void {
     }
   };
 
-  // Register cleanup immediately so partial failures never orphan earlier modules.
-  globalThis.__AGT_CLEANUP__ = runCleanups;
-  const initialWallpaperMedia = boot.wallpaperMedia ?? null;
-  const rpcDispose = safeMount(() =>
-    mountRpc(
-      boot.updateStatus ?? null,
-      {
-        config: config.wallpaper,
-        media: initialWallpaperMedia,
-      },
-      boot.rpcAvailable,
-      {
+  const notifySliceChange = (name: RuntimeSliceName, mounted: boolean) => {
+    for (const listener of Array.from(sliceChangeListeners)) {
+      try {
+        listener(name, mounted);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  };
+
+  const getSliceHandle = <K extends RuntimeSliceName>(name: K): RuntimeSliceHandleMap[K] | null =>
+    (handles[name] as RuntimeSliceHandleMap[K] | undefined) ?? null;
+
+  const makeSliceContext = (): RuntimeSliceMountContext => ({
+    config: activeConfig,
+    generation: gen,
+    i18nOverrides: boot.i18nOverrides,
+    initialWallpaperMedia: activeWallpaperMedia,
+    getHandle: getSliceHandle,
+    onSliceChange: (listener) => {
+      sliceChangeListeners.add(listener);
+      return () => {
+        sliceChangeListeners.delete(listener);
+      };
+    },
+    setI18nTranslator: (translator) => {
+      activeI18nTranslator = translator;
+    },
+  });
+
+  const unmountSlice = (name: RuntimeSliceName): void => {
+    const existing = handles[name];
+    if (!existing) return;
+    delete handles[name];
+    if (name === 'i18n') {
+      activeI18nTranslator = null;
+    }
+    try {
+      existing.dispose();
+    } catch {
+      // Isolate individual slice teardown errors.
+    }
+    notifySliceChange(name, false);
+  };
+
+  const mountSlice = (
+    name: RuntimeSliceName,
+    nextConfig?: ThemeConfig,
+    wallpaperMedia?: WallpaperMeta | null
+  ): boolean => {
+    if (disposed) return false;
+    if (nextConfig) {
+      activeConfig = normalizeConfig(nextConfig);
+    }
+    if (wallpaperMedia !== undefined) {
+      activeWallpaperMedia = wallpaperMedia;
+    }
+    if (handles[name]) return true;
+    const factory = factories.get(name);
+    if (!factory) return false;
+    const mounted = safeMount(() => factory(makeSliceContext()));
+    if (!mounted) return false;
+    (handles as Record<RuntimeSliceName, unknown>)[name] = mounted;
+    notifySliceChange(name, true);
+    return true;
+  };
+
+  const syncSlices = (nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null): void => {
+    if (disposed) return;
+    activeConfig = normalizeConfig(nextConfig);
+    if (wallpaperMedia !== undefined) {
+      activeWallpaperMedia = wallpaperMedia;
+    }
+    const desired = new Set<RuntimeSliceName>(getActiveRuntimeSlices(activeConfig));
+    for (const name of SLICE_UNMOUNT_ORDER) {
+      if (!ON_DEMAND_RUNTIME_SLICE_NAMES.has(name) && !desired.has(name) && handles[name]) {
+        unmountSlice(name);
+      }
+    }
+    for (const name of RUNTIME_SLICE_NAMES) {
+      if (desired.has(name) && !handles[name] && factories.has(name)) {
+        mountSlice(name);
+      }
+    }
+  };
+
+  const runCleanups = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const name of SLICE_UNMOUNT_ORDER) {
+      unmountSlice(name);
+    }
+    sliceChangeListeners.clear();
+    factories.clear();
+    activeI18nTranslator = null;
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        cleanups[i]();
+      } catch {
+        // Ensure all remaining cleanups run.
+      }
+    }
+    cleanups.length = 0;
+    if (globalThis.__AGT_GEN__ === gen) {
+      globalThis.__AGT_CLEANUP__ = undefined;
+      globalThis.__AGT_SHELL__ = undefined;
+      globalThis.__AGT_HOST_MODS__ = undefined;
+    }
+  };
+
+  const bootShell = () => {
+    if (booted || disposed) return;
+    booted = true;
+
+    // Register cleanup immediately so partial failures never orphan earlier modules.
+    globalThis.__AGT_CLEANUP__ = runCleanups;
+    const config = activeConfig;
+    const rpcDispose = safeMount(() =>
+      hostRpc.mountRpc(
+        boot.updateStatus ?? null,
+        {
+          config: config.wallpaper,
+          media: activeWallpaperMedia,
+        },
+        boot.rpcAvailable,
+        {
+          reduceVisualEffects: config.perf.reduceVisualEffects,
+          idleAutoGc: config.perf.idleAutoGc,
+        },
+        extractLiveConfigSnapshot(config)
+      )
+    );
+    if (rpcDispose) cleanups.push(rpcDispose);
+    resetSharedTelemetryStore();
+    cleanups.push(resetSharedTelemetryStore);
+    hostOverlayBus.resetOverlayBus();
+    cleanups.push(hostOverlayBus.resetOverlayBus);
+
+    const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
+    if (themeDispose) cleanups.push(themeDispose);
+
+    if (config.wallpaper.enabled) mountSlice('wallpaper');
+    if (config.pet.enabled) mountSlice('pet');
+    if (config.ambient.enabled) mountSlice('ambient');
+    if (config.i18n.enabled) mountSlice('i18n');
+
+    const settingsLoaderDispose = safeMount(() =>
+      mountSettingsLoader({
+        generation: gen,
+        hasSettingsSlice: () => factories.has('settings'),
+        isSettingsMounted: () => Boolean(handles.settings),
+        mountSettingsSlice: () => mountSlice('settings'),
+      })
+    );
+    if (settingsLoaderDispose) cleanups.push(settingsLoaderDispose);
+
+    let toolbarHandle: ToolbarHandle | null = null;
+    if (
+      config.toolbar.enabled &&
+      (config.toolbar.context || config.toolbar.quota || config.toolbar.actions)
+    ) {
+      toolbarHandle = safeMount(() => mountToolbar(config, gen));
+      if (toolbarHandle) cleanups.push(toolbarHandle.dispose);
+    }
+    if (config.menu.enabled) {
+      const menuDispose = safeMount(() =>
+        mountMenu(config, {
+          generation: gen,
+          onBeforeOpen: () => toolbarHandle?.closeCard(),
+        })
+      );
+      if (menuDispose) cleanups.push(menuDispose);
+    }
+    const maskDispose = safeMount(() =>
+      mountPrivacyMask({
+        maskProjectNames: config.sidebar.maskProjectNames,
+        maskConversationTitles: config.sidebar.maskConversationTitles,
+      })
+    );
+    if (maskDispose) cleanups.push(maskDispose);
+    const perfAcceleratorsDispose = safeMount(() =>
+      hostPerfAccelerators.mountPerfAccelerators({
         reduceVisualEffects: config.perf.reduceVisualEffects,
         idleAutoGc: config.perf.idleAutoGc,
-      },
-      extractLiveConfigSnapshot(config)
-    )
-  );
-  if (rpcDispose) cleanups.push(rpcDispose);
-  resetSharedTelemetryStore();
-  cleanups.push(resetSharedTelemetryStore);
-  resetOverlayBus();
-  cleanups.push(resetOverlayBus);
-
-  const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
-  if (themeDispose) cleanups.push(themeDispose);
-
-  const wallpaperHandle = safeMount(() =>
-    mountWallpaper(config, {
-      generation: gen,
-      initialMedia: initialWallpaperMedia,
-    })
-  );
-  if (wallpaperHandle) cleanups.push(wallpaperHandle.dispose);
-
-  const petHandle = safeMount(() => mountPet(config, { generation: gen }));
-  if (petHandle) cleanups.push(petHandle.dispose);
-
-  const ambientHandle = safeMount(() =>
-    mountAmbient(config, { generation: gen, pet: petHandle })
-  );
-  if (ambientHandle) cleanups.push(ambientHandle.dispose);
-
-  if (config.i18n.enabled) {
-    const i18nDispose = safeMount(() => mountI18n({ overrides: boot.i18nOverrides }));
-    if (i18nDispose) cleanups.push(i18nDispose);
-  }
-
-  const settingsDispose = safeMount(() =>
-    mountSettings(config, {
-      generation: gen,
-      wallpaper: wallpaperHandle,
-      ambient: ambientHandle,
-      pet: petHandle,
-    })
-  );
-  if (settingsDispose) cleanups.push(settingsDispose);
-
-  let toolbarHandle: ToolbarHandle | null = null;
-  if (
-    config.toolbar.enabled &&
-    (config.toolbar.context || config.toolbar.quota || config.toolbar.actions)
-  ) {
-    toolbarHandle = safeMount(() => mountToolbar(config, gen));
-    if (toolbarHandle) cleanups.push(toolbarHandle.dispose);
-  }
-  if (config.menu.enabled) {
-    const menuDispose = safeMount(() =>
-      mountMenu(config, {
-        generation: gen,
-        onBeforeOpen: () => toolbarHandle?.closeCard(),
       })
     );
-    if (menuDispose) cleanups.push(menuDispose);
-  }
-  const maskDispose = safeMount(() =>
-    mountPrivacyMask({
-      maskProjectNames: config.sidebar.maskProjectNames,
-      maskConversationTitles: config.sidebar.maskConversationTitles,
-    })
-  );
-  if (maskDispose) cleanups.push(maskDispose);
-  const perfAcceleratorsDispose = safeMount(() =>
-    mountPerfAccelerators({
-      reduceVisualEffects: config.perf.reduceVisualEffects,
-      idleAutoGc: config.perf.idleAutoGc,
-    })
-  );
-  if (perfAcceleratorsDispose) cleanups.push(perfAcceleratorsDispose);
+    if (perfAcceleratorsDispose) cleanups.push(perfAcceleratorsDispose);
 
-  let sidebarHandle: SidebarHandle | null = null;
-  if (config.sidebar.enabled) {
-    sidebarHandle = safeMount(() => mountSidebar(config, { generation: gen }));
-    if (sidebarHandle) cleanups.push(sidebarHandle.dispose);
-  }
-  const sessionStatsHandle = safeMount(() =>
-    mountSessionStats(config, {
-      generation: gen,
-      getSidebarTiming: sidebarHandle?.getTiming,
-    })
-  );
-  if (sessionStatsHandle) cleanups.push(sessionStatsHandle.dispose);
-
-  const overviewProgressHandle = safeMount(() =>
-    mountOverviewProgress(config, {
-      generation: gen,
-      i18nOverrides: boot.i18nOverrides,
-    })
-  );
-  if (overviewProgressHandle) cleanups.push(overviewProgressHandle.dispose);
-
-  const subagentsDispose = safeMount(() => mountOverviewSubagents(config, { generation: gen }));
-  if (subagentsDispose) cleanups.push(subagentsDispose);
-
-  if (overviewProgressHandle || sessionStatsHandle) {
-    const overviewMenuDispose = safeMount(() =>
-      mountOverviewMenu(config, {
+    let sidebarHandle: SidebarHandle | null = null;
+    if (config.sidebar.enabled) {
+      sidebarHandle = safeMount(() => mountSidebar(config, { generation: gen }));
+      if (sidebarHandle) cleanups.push(sidebarHandle.dispose);
+    }
+    const sessionStatsHandle = safeMount(() =>
+      mountSessionStats(config, {
         generation: gen,
-        getSectionEnabled: (key) =>
-          key === 'progress'
-            ? (overviewProgressHandle?.isEnabled() ?? false)
-            : (sessionStatsHandle?.isOverviewEnabled() ?? false),
-        onToggleSection: (key, enabled) => {
-          if (key === 'progress') {
-            overviewProgressHandle?.setEnabled(enabled);
-          } else {
-            sessionStatsHandle?.setOverviewEnabled(enabled);
-          }
-        },
+        getSidebarTiming: sidebarHandle?.getTiming,
       })
     );
-    if (overviewMenuDispose) cleanups.push(overviewMenuDispose);
-  }
-  if (config.home.enabled) {
-    const homeDispose = safeMount(() => mountHomePanel(config, { generation: gen }));
-    if (homeDispose) cleanups.push(homeDispose);
-  }
-  let monitorHandle: MonitorHandle | null = null;
-  let perfHandle: AppPerfHandle | null = null;
-  if (config.monitor.enabled) {
-    monitorHandle = safeMount(() =>
-      mountUsageMonitor(config, {
+    if (sessionStatsHandle) cleanups.push(sessionStatsHandle.dispose);
+
+    const overviewProgressHandle = safeMount(() =>
+      mountOverviewProgress(config, {
         generation: gen,
-        onBeforeOpen: () => perfHandle?.close(),
+        i18nOverrides: boot.i18nOverrides,
+        getTranslator: () => activeI18nTranslator,
       })
     );
-    if (monitorHandle) cleanups.push(monitorHandle.dispose);
-  }
-  if (config.perf.enabled) {
-    perfHandle = safeMount(() =>
-      mountAppPerf(config, {
-        generation: gen,
-        onBeforeOpen: () => monitorHandle?.close(),
-      })
-    );
-    if (perfHandle) cleanups.push(perfHandle.dispose);
-  }
+    if (overviewProgressHandle) cleanups.push(overviewProgressHandle.dispose);
+
+    const subagentsDispose = safeMount(() => mountOverviewSubagents(config, { generation: gen }));
+    if (subagentsDispose) cleanups.push(subagentsDispose);
+
+    if (overviewProgressHandle || sessionStatsHandle) {
+      const overviewMenuDispose = safeMount(() =>
+        mountOverviewMenu(config, {
+          generation: gen,
+          getSectionEnabled: (key) =>
+            key === 'progress'
+              ? (overviewProgressHandle?.isEnabled() ?? false)
+              : (sessionStatsHandle?.isOverviewEnabled() ?? false),
+          onToggleSection: (key, enabled) => {
+            if (key === 'progress') {
+              overviewProgressHandle?.setEnabled(enabled);
+            } else {
+              sessionStatsHandle?.setOverviewEnabled(enabled);
+            }
+          },
+        })
+      );
+      if (overviewMenuDispose) cleanups.push(overviewMenuDispose);
+    }
+
+    if (config.home.enabled) mountSlice('home');
+    if (config.monitor.enabled) mountSlice('monitor');
+    if (config.perf.enabled) mountSlice('perf');
+  };
+
+  const shell: RuntimeShellApi = {
+    generation: gen,
+    registerSlice(name, factory) {
+      if (disposed) return;
+      factories.set(name, factory as RuntimeSliceFactory<RuntimeSliceName>);
+    },
+    hasSlice(name) {
+      return factories.has(name);
+    },
+    isSliceMounted(name) {
+      return Boolean(handles[name]);
+    },
+    getSliceHandle,
+    getI18nTranslator() {
+      return activeI18nTranslator;
+    },
+    mountSlice,
+    unmountSlice,
+    syncSlices,
+    onSliceChange(listener) {
+      sliceChangeListeners.add(listener);
+      return () => {
+        sliceChangeListeners.delete(listener);
+      };
+    },
+    boot: bootShell,
+  };
+
+  globalThis.__AGT_SHELL__ = shell;
+  globalThis.__AGT_CLEANUP__ = runCleanups;
 }
 
-main();
+createRuntimeShell();

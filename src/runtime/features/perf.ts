@@ -1,8 +1,7 @@
 import type { PerfReliefOptions, ThemeConfig } from '../../shared/config.ts';
 import { resolveUiLocale } from '../../shared/i18n.ts';
 import { APP_META } from '../../shared/meta.ts';
-import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
-import { findHostReduxStore, findToolbarMount, isComposerRunning, SELECTORS } from '../host/adapter.ts';
+import { MONITOR_NAV_BTN_ID } from '../../shared/monitor.ts';
 import {
   buildSanitizedPerfReport,
   classifyLoafEvent,
@@ -16,9 +15,7 @@ import {
   formatPerfMs,
   formatPerfUptime,
   getPerfStrings,
-  PERF_AUTO_GC_COOLDOWN_MS,
   PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
-  PERF_AUTO_GC_IDLE_MS,
   PERF_FD_ERR_TOTAL,
   PERF_INTERACTION_THRESHOLD_MS,
   PERF_LOAF_THRESHOLD_MS,
@@ -28,7 +25,6 @@ import {
   PERF_POLL_INTERVAL_MS,
   PERF_SEVERE_BLOCKING_MS,
   PERF_SEVERE_INTERACTION_MS,
-  shouldTriggerIdleAutoGc,
   type PerfAttribution,
   type PerfBackendSnapshot,
   type PerfEventFilter,
@@ -45,205 +41,25 @@ import {
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import {
+  applyPerfRootAttrs,
+  countActiveHostSessions,
+  mountPerfAccelerators,
+  mountPerfRelief,
+  PERF_RELIEF_ATTR,
+  readLocalJsHeap,
+} from '../host/perf-accelerators.ts';
+import {
   callDaemon,
   emitLocalPerfReliefOptions,
   isDaemonRpcAvailable,
   subscribePerfReliefOptions,
 } from '../host/rpc.ts';
-import { MONITOR_NAV_BTN_ID } from './monitor.ts';
 
+export { mountPerfAccelerators, mountPerfRelief, PERF_RELIEF_ATTR };
 export const PERF_NAV_BTN_ID = 'agt-perf-nav-btn';
 export const PERF_PANE_ID = 'agt-perf-pane';
 export const PERF_ACTIVE_ATTR = 'data-agt-perf-active';
 export const PERF_NAV_ACTIVE_ATTR = 'data-agt-perf-nav-active';
-export const PERF_RELIEF_ATTR = 'data-agt-perf-relief';
-const LEGACY_PERF_OFFSCREEN_ATTR = 'data-agt-perf-offscreen';
-
-const AUTO_GC_STORAGE_KEY = 'agt:perf-last-auto-gc:v1';
-const AUTO_GC_CHECK_INTERVAL_MS = 60_000;
-
-function readCrossTabAutoGcTs(): number {
-  try {
-    const raw = Storage.prototype.getItem.call(localStorage, AUTO_GC_STORAGE_KEY);
-    const val = Number(raw);
-    return Number.isFinite(val) && val > 0 ? val : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function writeCrossTabAutoGcTs(ts: number): void {
-  try {
-    Storage.prototype.setItem.call(localStorage, AUTO_GC_STORAGE_KEY, String(ts));
-  } catch {
-    // Ignore restricted storage errors.
-  }
-}
-
-function applyPerfRootAttrs(options: PerfReliefOptions): void {
-  const root = typeof document !== 'undefined' ? document.documentElement : null;
-  if (!root) return;
-  root.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
-  if (options.reduceVisualEffects) {
-    root.setAttribute(PERF_RELIEF_ATTR, 'true');
-  } else {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  }
-}
-
-/**
- * Synchronizes the root attribute disabling large-surface backdrop-blur layers (preserves GPU animations).
- */
-export function mountPerfRelief(enabled: boolean): () => void {
-  const root = document.documentElement;
-  if (!root) return () => {};
-  if (enabled) {
-    root.setAttribute(PERF_RELIEF_ATTR, 'true');
-  } else {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  }
-  return () => {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  };
-}
-
-/**
- * Mounts optional host performance accelerators (large-blur removal and idle auto-GC)
- * with zero-reload live synchronization across windows.
- */
-export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
-  let disposed = false;
-  let current: PerfReliefOptions = {
-    reduceVisualEffects: Boolean(initial.reduceVisualEffects),
-    idleAutoGc: Boolean(initial.idleAutoGc),
-  };
-
-  let lastUserActivityMs = Date.now();
-  let lastLocalAutoGcMs = 0;
-  let gcInFlight = false;
-  let idleTimer: number | null = null;
-  let activityListenersAttached = false;
-
-  const onUserActivity = () => {
-    lastUserActivityMs = Date.now();
-  };
-
-  const stopIdleGcWatcher = () => {
-    if (idleTimer !== null) {
-      window.clearInterval(idleTimer);
-      idleTimer = null;
-    }
-    if (activityListenersAttached) {
-      activityListenersAttached = false;
-      try {
-        document.removeEventListener('pointerdown', onUserActivity, true);
-        document.removeEventListener('keydown', onUserActivity, true);
-      } catch {
-        // Ignore teardown failures in mocked environments.
-      }
-    }
-  };
-
-  const runIdleGcCheck = () => {
-    if (disposed || gcInFlight || !current.idleAutoGc) return;
-    const nowMs = Date.now();
-    const heap = readLocalJsHeap();
-    const lastAutoGcMs = Math.max(lastLocalAutoGcMs, readCrossTabAutoGcTs());
-    if (
-      !shouldTriggerIdleAutoGc({
-        enabled: current.idleAutoGc,
-        rpcAvailable: isDaemonRpcAvailable(),
-        nowMs,
-        lastUserActivityMs,
-        lastAutoGcMs,
-        usedJsHeapBytes: heap?.usedBytes ?? null,
-        activeHostSessions: countActiveHostSessions(),
-        idleMs: PERF_AUTO_GC_IDLE_MS,
-        heapThresholdBytes: PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
-        cooldownMs: PERF_AUTO_GC_COOLDOWN_MS,
-      })
-    ) {
-      return;
-    }
-    gcInFlight = true;
-    lastLocalAutoGcMs = nowMs;
-    writeCrossTabAutoGcTs(nowMs);
-    void callDaemon('perf.gc', undefined, 8_000)
-      .catch(() => {})
-      .finally(() => {
-        gcInFlight = false;
-      });
-  };
-
-  const syncIdleGcWatcher = () => {
-    if (disposed || !current.idleAutoGc) {
-      stopIdleGcWatcher();
-      return;
-    }
-    if (!activityListenersAttached && typeof document !== 'undefined') {
-      activityListenersAttached = true;
-      lastUserActivityMs = Date.now();
-      try {
-        document.addEventListener('pointerdown', onUserActivity, { capture: true, passive: true });
-        document.addEventListener('keydown', onUserActivity, { capture: true, passive: true });
-      } catch {
-        // Ignore in mocked test environments.
-      }
-    }
-    if (idleTimer === null && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
-      idleTimer = window.setInterval(runIdleGcCheck, AUTO_GC_CHECK_INTERVAL_MS);
-    }
-  };
-
-  const applyOptions = (next: PerfReliefOptions) => {
-    if (disposed) return;
-    current = {
-      reduceVisualEffects: Boolean(next.reduceVisualEffects),
-      idleAutoGc: Boolean(next.idleAutoGc),
-    };
-    applyPerfRootAttrs(current);
-    syncIdleGcWatcher();
-  };
-
-  applyOptions(current);
-  const unsub = subscribePerfReliefOptions((next) => {
-    applyOptions(next);
-  });
-
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    unsub();
-    stopIdleGcWatcher();
-    const root = typeof document !== 'undefined' ? document.documentElement : null;
-    root?.removeAttribute(PERF_RELIEF_ATTR);
-    root?.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
-  };
-}
-
-function countActiveHostSessions(): number {
-  let active = 0;
-  try {
-    const store = findHostReduxStore();
-    if (store) {
-      const running = extractRunningFromStoreState(store.getState());
-      active = Math.max(active, running.size);
-    }
-  } catch {
-    // Ignore transient store lookup errors.
-  }
-  try {
-    const spinners = document.querySelectorAll(SELECTORS.sidebarSpinner).length;
-    active = Math.max(active, spinners);
-    const mount = findToolbarMount();
-    if (mount?.composerBox && isComposerRunning(mount.composerBox)) {
-      active = Math.max(active, 1);
-    }
-  } catch {
-    // Ignore transient DOM errors.
-  }
-  return active;
-}
 
 const SIDEBAR_NAV_SELECTOR = '[data-testid="sidebar-navigation-items"]';
 const MAIN_BODY_SELECTOR = '[data-main-content-body="true"]';
@@ -377,19 +193,6 @@ function escapeHtml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function readLocalJsHeap(): { usedBytes: number; totalBytes: number } | null {
-  try {
-    const mem = (performance as unknown as { memory?: BrowserPerfMemory }).memory;
-    if (!mem || typeof mem.usedJSHeapSize !== 'number') return null;
-    return {
-      usedBytes: mem.usedJSHeapSize,
-      totalBytes: typeof mem.totalJSHeapSize === 'number' ? mem.totalJSHeapSize : mem.usedJSHeapSize,
-    };
-  } catch {
-    return null;
-  }
 }
 
 function readVisibleDomNodeCount(): number {
@@ -720,6 +523,23 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     }
 
     if (isOpen && !isPaused) {
+      scheduleEventUiRefresh();
+    }
+  };
+
+  let eventUiRefreshTimer: number | null = null;
+  const clearEventUiRefreshTimer = (): void => {
+    if (eventUiRefreshTimer !== null) {
+      window.clearTimeout(eventUiRefreshTimer);
+      eventUiRefreshTimer = null;
+    }
+  };
+
+  const scheduleEventUiRefresh = (): void => {
+    if (eventUiRefreshTimer !== null || disposed || !isOpen || isPaused) return;
+    eventUiRefreshTimer = window.setTimeout(() => {
+      eventUiRefreshTimer = null;
+      if (isStale() || !isOpen || isPaused) return;
       renderHeaderAndKpis();
       renderFilterCounts();
       if (isTableHovered || selectedEventId !== null) {
@@ -728,7 +548,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       } else {
         renderEventsTable();
       }
-    }
+    }, 220);
   };
 
   const startPassiveObservers = (): void => {
@@ -2198,6 +2018,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (!isOpen && !activeBodyHost && !activeSidebarHost) return;
     isOpen = false;
     sampleSeq += 1;
+    clearEventUiRefreshTimer();
     clearManualSpin();
     stopBackendSampling();
     closeDrawer();

@@ -1,8 +1,11 @@
 import type { PetAmbientLinkState, PetLiveActorSnapshot } from '../../shared/ambient.ts';
 import {
+  buildPetPresetThumbSvg,
+  clampPetWorkAnchor,
   getPetPresetMeta,
   PET_ACTOR_PROFILES,
   PET_SPRITES,
+  resolvePetWorkFormation,
   type PetActorExpr,
   type PetActorProp,
   type PetConfig,
@@ -11,6 +14,7 @@ import {
   type PetSpriteKey,
   type PetToyKind,
   type PetUserReactionKind,
+  type PetWorkFormation,
   type PixelSpriteDef,
 } from '../../shared/pet.ts';
 
@@ -108,41 +112,7 @@ export type PetRendererEvent =
   | { type: 'food_win'; winner: 0 | 1 | 2; runnerUp: (0 | 1 | 2) | null }
   | { type: 'tease_pounce'; actor: 0 | 1 | 2 };
 
-/**
- * Generates a crisp static inline SVG thumbnail for a pixel sprite (used in Settings cards).
- */
-export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boolean): string {
-  const sp = PET_SPRITES[spriteKey];
-  const rows = sp.frames[0];
-  const palette = lightMode ? sp.lightPalette : sp.darkPalette;
-  const rects: string[] = [];
-
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r];
-    for (let c = 0; c < row.length; c += 1) {
-      const ch = row[c];
-      if (ch === '.') continue;
-      const fill = palette[ch];
-      if (!fill) continue;
-      rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="${fill}"/>`);
-    }
-  }
-
-  if (sp.eyePos) {
-    const eyeFill = sp.visorEyeColor ?? (lightMode ? '#222633' : '#181c26');
-    const ew = sp.eyeWidth ?? 1;
-    const shineFill = sp.visorEyeColor ? '#d9f4fa' : 'rgba(255,255,255,0.72)';
-    for (const [ex, ey] of sp.eyePos) {
-      rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="2" fill="${eyeFill}"/>`);
-      rects.push(`<rect x="${ex}" y="${ey}" width="1" height="1" fill="${shineFill}"/>`);
-    }
-  }
-
-  return (
-    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -1 ${sp.w + 2} ${sp.h + 1}" ` +
-    `shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`
-  );
-}
+export { buildPetPresetThumbSvg };
 
 export interface PetRendererRefs {
   stageEl: HTMLElement;
@@ -159,13 +129,19 @@ export interface PetRendererRefs {
 
 export type PetSpeechCallback = (actor: 0 | 1 | 2, text: string, durationMs: number) => void;
 
+export interface PetStageBounds {
+  left: number;
+  top: number;
+  width: number;
+}
+
 export interface PetRenderer {
   setConfig: (config: PetConfig) => void;
   setThemeMode: (mode: 'light' | 'dark') => void;
   setDerivedState: (derived: PetDerivedState, latestTps: number | null) => void;
   setObstructed: (obstructed: boolean) => void;
   setVisible: (visible: boolean) => void;
-  setPointerPos: (clientX: number, clientY: number) => void;
+  setPointerPos: (clientX: number, clientY: number, stageBounds?: PetStageBounds) => void;
   syncTrackWidth: (widthHint?: number) => void;
   getActorX: (actor: 0 | 1 | 2) => number;
   getTrackWidth: () => number;
@@ -180,7 +156,7 @@ export interface PetRenderer {
   triggerSendPlane: () => void;
   triggerSlashAlert: () => void;
   triggerBgDoneFlag: () => void;
-  setFileDragging: (active: boolean, clientX?: number) => void;
+  setFileDragging: (active: boolean, clientX?: number, stageBounds?: PetStageBounds) => void;
   triggerReaction: (kind: PetUserReactionKind, opts?: { dir?: 1 | -1 }) => void;
   spawnToy: (kind: PetToyKind, dropX?: number) => boolean;
   hasActiveToy: () => boolean;
@@ -203,6 +179,88 @@ interface DrawSpriteOpts {
   lookY?: number;
   shadowY?: number;
   liftAmount?: number;
+}
+
+const SPRITE_FRAME_CACHE = new WeakMap<PixelSpriteDef, Map<string, HTMLCanvasElement | null>>();
+
+function getCachedSpriteFrameCanvas(
+  sprite: PixelSpriteDef,
+  rows: readonly string[],
+  palette: Readonly<Record<string, string>>,
+  lightMode: boolean,
+  pixel: number,
+  frameKey: string
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  let map = SPRITE_FRAME_CACHE.get(sprite);
+  if (!map) {
+    map = new Map<string, HTMLCanvasElement | null>();
+    SPRITE_FRAME_CACHE.set(sprite, map);
+  }
+  const key = `${lightMode ? 1 : 0}:${pixel}:${frameKey}`;
+  const hit = map.get(key);
+  if (hit !== undefined) return hit;
+  try {
+    const c = document.createElement('canvas');
+    const wPx = sprite.w * pixel;
+    const hPx = sprite.h * pixel;
+    c.width = wPx;
+    c.height = hPx;
+    const bctx = c.getContext?.('2d');
+    if (!bctx || typeof bctx.fillRect !== 'function') {
+      map.set(key, null);
+      return null;
+    }
+    for (let r = 0; r < rows.length; r += 1) {
+      const row = rows[r];
+      for (let col = 0; col < row.length; col += 1) {
+        const ch = row[col];
+        if (ch === '.') continue;
+        bctx.fillStyle = palette[ch] ?? '#cccccc';
+        bctx.fillRect(col * pixel, r * pixel, pixel, pixel);
+      }
+    }
+    map.set(key, c);
+    return c;
+  } catch {
+    map.set(key, null);
+    return null;
+  }
+}
+
+let cachedPetLanternGlow: HTMLCanvasElement | null | undefined;
+
+function getPetLanternGlowSprite(): HTMLCanvasElement | null {
+  if (cachedPetLanternGlow !== undefined) return cachedPetLanternGlow;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    cachedPetLanternGlow = null;
+    return null;
+  }
+  try {
+    const c = document.createElement('canvas');
+    c.width = 48;
+    c.height = 48;
+    const gctx = c.getContext?.('2d');
+    if (!gctx || typeof gctx.createRadialGradient !== 'function') {
+      cachedPetLanternGlow = null;
+      return null;
+    }
+    gctx.scale(2, 2);
+    const lg = gctx.createRadialGradient(12, 12, 0.5, 12, 12, 12);
+    lg.addColorStop(0, 'rgba(254,240,138,0.72)');
+    lg.addColorStop(1, 'rgba(251,146,60,0)');
+    gctx.fillStyle = lg;
+    gctx.beginPath();
+    gctx.arc(12, 12, 12, 0, Math.PI * 2);
+    gctx.fill();
+    cachedPetLanternGlow = c;
+    return c;
+  } catch {
+    cachedPetLanternGlow = null;
+    return null;
+  }
 }
 
 function drawSprite(
@@ -256,13 +314,22 @@ function drawSprite(
     ctx.translate(-Math.round(cx), -Math.round(bottomY));
   }
 
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r];
-    for (let c = 0; c < row.length; c += 1) {
-      const ch = row[c];
-      if (ch === '.') continue;
-      ctx.fillStyle = palette[ch] ?? '#cccccc';
-      ctx.fillRect(ox + c * pixel, oy + r * pixel, pixel, pixel);
+  const frameKey = useSleepPose ? 'sleep' : String(frameIdx % sprite.frames.length);
+  const cachedFrame =
+    typeof ctx.drawImage === 'function'
+      ? getCachedSpriteFrameCanvas(sprite, rows, palette, lightMode, pixel, frameKey)
+      : null;
+  if (cachedFrame) {
+    ctx.drawImage(cachedFrame, ox, oy, wPx, hPx);
+  } else {
+    for (let r = 0; r < rows.length; r += 1) {
+      const row = rows[r];
+      for (let c = 0; c < row.length; c += 1) {
+        const ch = row[c];
+        if (ch === '.') continue;
+        ctx.fillStyle = palette[ch] ?? '#cccccc';
+        ctx.fillRect(ox + c * pixel, oy + r * pixel, pixel, pixel);
+      }
     }
   }
 
@@ -475,10 +542,15 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
       c.fillStyle = lightMode ? '#6b85b8' : '#8ea8db';
       c.fillRect(Math.round(tr.x), Math.round(tr.y), 2, 2);
     }
-    // Crisp pixel paper plane pointing up-left
+    // Crisp pixel paper plane pointing along flight direction (default up-left, mirrored for up-right)
     c.globalAlpha = fade;
     const px = Math.round(pl.x);
     const py = Math.round(pl.y);
+    if (pl.vx > 0) {
+      c.translate(px, 0);
+      c.scale(-1, 1);
+      c.translate(-px, 0);
+    }
     c.fillStyle = lightMode ? '#4a5d82' : '#d6e0f2';
     c.fillRect(px - 4, py, 8, 2);
     c.fillRect(px - 2, py - 2, 8, 2);
@@ -551,13 +623,18 @@ function drawAmbientActorProps(
 
     c.translate(tipX, tipY);
     c.rotate(sway);
-    const lg = c.createRadialGradient(0, 6, 0.5, 0, 6, 12);
-    lg.addColorStop(0, 'rgba(254,240,138,0.72)');
-    lg.addColorStop(1, 'rgba(251,146,60,0)');
-    c.fillStyle = lg;
-    c.beginPath();
-    c.arc(0, 6, 12, 0, Math.PI * 2);
-    c.fill();
+    const lanternGlow = typeof c.drawImage === 'function' ? getPetLanternGlowSprite() : null;
+    if (lanternGlow) {
+      c.drawImage(lanternGlow, -12, -6, 24, 24);
+    } else {
+      const lg = c.createRadialGradient(0, 6, 0.5, 0, 6, 12);
+      lg.addColorStop(0, 'rgba(254,240,138,0.72)');
+      lg.addColorStop(1, 'rgba(251,146,60,0)');
+      c.fillStyle = lg;
+      c.beginPath();
+      c.arc(0, 6, 12, 0, Math.PI * 2);
+      c.fill();
+    }
 
     c.strokeStyle = '#fcd34d';
     c.lineWidth = 0.7;
@@ -748,18 +825,49 @@ export function createPetRenderer(
   let skitTimers: number[] = [];
   let nextSocialAtMs = nowInit + 5_500 + Math.random() * 4_500;
   let workAnimNextBeat = nowInit + 2_200;
+  let workFormation: PetWorkFormation | null = null;
+  let reanchorWorkOnLeadLand = false;
 
   // Render loop & hibernation
   let rafId: number | null = null;
+  let paceTimer: number | null = null;
   let wakeTimer: number | null = null;
   let lastFrameMs = nowInit;
   let lastDrawMs = 0;
   let activeUntilMs = nowInit + 2_200;
   const lastReportedPos: [number, number, number] = [-999, -999, -999];
   const lastReportedY: [number, number, number] = [-999, -999, -999];
+  const lastHitboxDisplay: [string, string, string] = ['', '', ''];
+  const lastHitboxTransform: [string, string, string] = ['', '', ''];
 
   const isReducedMotion = (): boolean => Boolean(reducedMotionQuery?.matches);
+  const isPerfReliefActive = (): boolean =>
+    document.documentElement?.getAttribute('data-agt-perf-relief') === 'true';
   const activeActorCount = (): number => Math.min(3, 1 + derived.sidekickCount);
+
+  const ensureWorkFormation = (): PetWorkFormation => {
+    if (workFormation) return workFormation;
+    const count = activeActorCount();
+    const xs = actors.slice(0, count).map((a) => a.x);
+    workFormation = resolvePetWorkFormation(xs, trackW, actors[0].facing);
+    return workFormation;
+  };
+
+  const anchorLeadWorkHere = () => {
+    const count = activeActorCount();
+    const leadX = actors[0].x;
+    const dir: 1 | -1 =
+      leadX < trackW * 0.35 ? 1 : leadX > trackW * 0.65 ? -1 : actors[0].facing;
+    workFormation = {
+      anchorX: clampPetWorkAnchor(leadX, dir, count, trackW),
+      dir,
+    };
+  };
+
+  const getLeadPropDir = (): 1 | -1 => {
+    if (workFormation) return workFormation.dir;
+    return actors[0].x < 48 ? 1 : -1;
+  };
 
   const getPlayBounds = (): { minX: number; maxX: number } => {
     const maxX = Math.max(40, trackW - 28);
@@ -797,10 +905,22 @@ export function createPetRenderer(
       actors[1].x = Math.max(28, trackW - 108);
       actors[2].x = Math.max(28, trackW - 164);
       for (const a of actors) a.targetX = a.x;
+      workFormation = null;
     } else {
       for (const a of actors) {
         a.x = Math.max(28, Math.min(trackW - 28, a.x));
         a.targetX = Math.max(28, Math.min(trackW - 28, a.targetX));
+      }
+      if (workFormation) {
+        workFormation = {
+          anchorX: clampPetWorkAnchor(
+            workFormation.anchorX,
+            workFormation.dir,
+            activeActorCount(),
+            trackW
+          ),
+          dir: workFormation.dir,
+        };
       }
     }
   };
@@ -818,14 +938,24 @@ export function createPetRenderer(
     for (let i = 0; i < 3; i += 1) {
       const hb = hitboxes[i];
       if (i >= count || obstructed) {
-        hb.style.display = 'none';
+        if (lastHitboxDisplay[i] !== 'none') {
+          lastHitboxDisplay[i] = 'none';
+          hb.style.display = 'none';
+        }
         continue;
       }
-      hb.style.display = 'block';
+      if (lastHitboxDisplay[i] !== 'block') {
+        lastHitboxDisplay[i] = 'block';
+        hb.style.display = 'block';
+      }
       const a = actors[i];
       const tx = Math.round(a.x - PET_HITBOX_W / 2);
       const ty = Math.round(-a.y);
-      hb.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      const nextTransform = `translate3d(${tx}px, ${ty}px, 0)`;
+      if (lastHitboxTransform[i] !== nextTransform) {
+        lastHitboxTransform[i] = nextTransform;
+        hb.style.transform = nextTransform;
+      }
     }
 
     if (posChanged && onActorPositions) {
@@ -847,6 +977,10 @@ export function createPetRenderer(
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
+    }
+    if (paceTimer !== null) {
+      window.clearTimeout(paceTimer);
+      paceTimer = null;
     }
     if (wakeTimer !== null) {
       window.clearTimeout(wakeTimer);
@@ -1021,7 +1155,7 @@ export function createPetRenderer(
       if (derived.mood === 'sleep') {
         spawnParticles('zzz', 1, actors[0].x + 12, PET_CANVAS_H - 38);
         if (derived.nightCoffee) {
-          spawnParticles('steam', 1, actors[0].x - 22, PET_CANVAS_H - 22);
+          spawnParticles('steam', 1, actors[0].x + getLeadPropDir() * 22, PET_CANVAS_H - 22);
         }
       }
       wakeActive(900);
@@ -1150,68 +1284,79 @@ export function createPetRenderer(
   const updateWorkChoreography = (dt: number, nowMs: number) => {
     const count = activeActorCount();
     const mood = derived.mood;
-    const anchor = Math.max(118, Math.min(trackW - 44, trackW - 60));
+    const { anchorX: anchor, dir: workDir } = ensureWorkFormation();
+    const faceLead: 1 | -1 = workDir === 1 ? -1 : 1;
 
-    // Smoothly steer non-dragged / non-tossed actors into collaborative work formation
+    // Smoothly steer non-dragged / non-tossed actors into a local collaborative work formation
     for (let i = 0; i < count; i += 1) {
       const a = actors[i];
       if (a.behavior === 'dragged' || a.behavior === 'tossed') continue;
       a.behavior = 'work';
 
       let desiredX = anchor;
-      let desiredFace: 1 | -1 = -1;
+      let desiredFace: 1 | -1 = workDir;
 
       if (mood === 'thinking') {
-        desiredX = i === 0 ? anchor : i === 1 ? anchor - 34 : anchor - 68;
-        desiredFace = i === 0 ? -1 : 1;
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 34 : anchor + workDir * 68;
+        desiredFace = i === 0 ? workDir : faceLead;
       } else if (mood === 'tool_read') {
         if (i === 0) {
           desiredX = anchor;
-          desiredFace = -1;
+          desiredFace = workDir;
         } else if (i === 1) {
-          // Cat scouts back and forth on the left searching for clues
-          desiredX = anchor - 74 + Math.sin(nowMs / 1_100) * 34;
+          // Cat scouts back and forth on the work side searching for clues
+          desiredX = anchor + workDir * 74 + Math.sin(nowMs / 1_100) * 34;
           desiredFace = Math.cos(nowMs / 1_100) >= 0 ? 1 : -1;
         } else {
-          desiredX = anchor - 36;
-          desiredFace = 1;
+          desiredX = anchor + workDir * 36;
+          desiredFace = faceLead;
         }
       } else if (mood === 'tool_edit') {
         if (i === 0) {
           desiredX = anchor;
-          desiredFace = -1;
+          desiredFace = workDir;
         } else if (i === 1) {
           // Cat shuttles code blocks toward the lead pet
           const shuttle = Math.sin(nowMs / 850);
-          desiredX = anchor - 60 + shuttle * 26;
+          desiredX = anchor + workDir * 60 + shuttle * 26;
           desiredFace = Math.cos(nowMs / 850) >= 0 ? 1 : -1;
         } else {
-          desiredX = anchor - 98;
-          desiredFace = 1;
+          desiredX = anchor + workDir * 98;
+          desiredFace = faceLead;
           a.prop = 'flag';
           a.propUntil = nowMs + 400;
         }
       } else if (mood === 'tool_cmd') {
-        // Gather around the mini terminal at anchor - 30
-        desiredX = i === 0 ? anchor : i === 1 ? anchor - 58 : anchor - 92;
-        desiredFace = i === 0 ? -1 : 1;
+        // Gather around the mini terminal at anchor + workDir * 30
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 58 : anchor + workDir * 92;
+        desiredFace = i === 0 ? workDir : faceLead;
       } else if (mood === 'streaming' || mood === 'celebrate') {
-        desiredX = i === 0 ? anchor - 34 : i === 1 ? anchor - 78 : anchor + 10;
-        desiredFace = i === 1 ? 1 : -1;
+        if (count <= 2) {
+          desiredX = i === 0 ? anchor : anchor + workDir * 44;
+          desiredFace = i === 0 ? workDir : faceLead;
+        } else {
+          desiredX =
+            i === 0
+              ? anchor + workDir * 34
+              : i === 1
+                ? anchor + workDir * 78
+                : anchor - workDir * 10;
+          desiredFace = i === 1 ? faceLead : workDir;
+        }
         if (i > 0) {
           a.prop = mood === 'celebrate' ? 'heart' : 'flag';
           a.propUntil = nowMs + 400;
         }
       } else if (mood === 'error') {
-        desiredX = i === 0 ? anchor : i === 1 ? anchor - 30 : anchor - 72;
-        desiredFace = i === 0 ? -1 : 1;
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 30 : anchor + workDir * 72;
+        desiredFace = i === 0 ? workDir : faceLead;
         if (i === 1) {
           a.prop = 'sweat';
           a.propUntil = nowMs + 400;
         }
       } else {
-        desiredX = anchor - i * 44;
-        desiredFace = -1;
+        desiredX = anchor + workDir * (i * 44);
+        desiredFace = i === 0 ? workDir : faceLead;
       }
 
       desiredX = Math.max(28, Math.min(trackW - 28, desiredX));
@@ -1269,6 +1414,7 @@ export function createPetRenderer(
     if (!toy) return;
     if (nowMs >= toy.expiresAt) {
       activeToy = null;
+      workFormation = null;
       for (const a of actors) {
         if (a.behavior === 'chase_ball' || a.behavior === 'chase_food') {
           a.behavior = 'stand';
@@ -1353,6 +1499,7 @@ export function createPetRenderer(
         } else {
           // Snack eaten by the fastest sprinter!
           activeToy = null;
+          workFormation = null;
           a.expr = 'happy';
           a.exprUntil = nowMs + 2_200;
           a.prop = 'heart';
@@ -1395,13 +1542,14 @@ export function createPetRenderer(
     topY: number,
     floorY: number,
     tSec: number,
-    nowMs: number
+    nowMs: number,
+    dir: 1 | -1
   ) => {
     const p = 2;
     const mood = derived.mood;
 
     if (nowMs < lightbulbUntil) {
-      const lx = Math.round(cx + 18);
+      const lx = Math.round(dir < 0 ? cx + 18 : cx - 22);
       const ly = Math.round(topY - 9 + Math.sin(tSec * 12) * 1.5);
       c.fillStyle = '#d9c37a';
       c.fillRect(lx, ly, p * 2, p * 2);
@@ -1412,7 +1560,7 @@ export function createPetRenderer(
     }
 
     if (nowMs < slashAlertUntil) {
-      const ax = Math.round(cx - 22);
+      const ax = Math.round(dir < 0 ? cx - 22 : cx + 18);
       const ay = Math.round(topY - 4);
       c.fillStyle = '#7c96d6';
       c.fillRect(ax, ay, p, p * 2.5);
@@ -1420,7 +1568,7 @@ export function createPetRenderer(
     }
 
     if (derived.ctxHeavy) {
-      const bx = Math.round(cx + 18);
+      const bx = Math.round(dir < 0 ? cx + 18 : cx - 23);
       const by = Math.round(floorY - 14);
       c.fillStyle = derived.ctxNeedsCompact ? '#c77777' : '#c7a063';
       c.fillRect(bx, by, p * 2.5, p * 3);
@@ -1428,12 +1576,17 @@ export function createPetRenderer(
       c.fillRect(bx + p * 0.75, by + p, p, p);
       if (Math.sin(tSec * 5) > 0) {
         c.fillStyle = '#7ea8c7';
-        c.fillRect(Math.round(cx + 16), Math.round(topY + 3 + ((tSec * 7) % 5)), p, p * 1.3);
+        c.fillRect(
+          Math.round(dir < 0 ? cx + 16 : cx - 18),
+          Math.round(topY + 3 + ((tSec * 7) % 5)),
+          p,
+          p * 1.3
+        );
       }
     }
 
     if (derived.highCache) {
-      const sx = Math.round(cx + 22);
+      const sx = Math.round(dir < 0 ? cx + 22 : cx - 24);
       const sy = Math.round(topY - 2 + Math.sin(tSec * 5) * 2);
       c.fillStyle = '#c9b87a';
       c.fillRect(sx, sy - p, p, p * 3);
@@ -1441,14 +1594,14 @@ export function createPetRenderer(
     }
 
     if (derived.nightCoffee) {
-      const hx = Math.round(cx - 24);
+      const hx = Math.round(dir < 0 ? cx - 24 : cx + 19);
       const hy = Math.round(floorY - 10);
       c.fillStyle = lightMode ? '#c7cedb' : '#bcc5d6';
       c.fillRect(hx, hy, p * 2.5, p * 2.5);
       c.fillStyle = '#7d5a42';
       c.fillRect(hx + 1, hy, p * 2, p * 0.8);
       c.fillStyle = '#8b95a8';
-      c.fillRect(hx + p * 2.5, hy + p * 0.5, p * 0.8, p);
+      c.fillRect(dir < 0 ? hx + p * 2.5 : hx - p * 0.8, hy + p * 0.5, p * 0.8, p);
     }
 
     if (mood === 'thinking') {
@@ -1460,19 +1613,24 @@ export function createPetRenderer(
     }
 
     if (mood === 'tool_read') {
-      const mx = Math.round(cx - 24 + Math.sin(tSec * 4.5) * 3);
+      const mx = Math.round((dir < 0 ? cx - 24 : cx + 19) + Math.sin(tSec * 4.5) * 3);
       const my = Math.round(floorY - 16 + Math.cos(tSec * 4.5) * 1.5);
       c.fillStyle = '#73a6c7';
       c.fillRect(mx, my, p * 2.5, p * 2.5);
       c.fillStyle = lightMode ? '#eef5fb' : '#cadbe8';
       c.fillRect(mx + p * 0.75, my + p * 0.75, p, p);
       c.fillStyle = '#808b9e';
-      c.fillRect(mx + p * 2.5, my + p * 2.5, p, p);
-      c.fillRect(mx + p * 3.3, my + p * 3.3, p, p);
+      if (dir < 0) {
+        c.fillRect(mx + p * 2.5, my + p * 2.5, p, p);
+        c.fillRect(mx + p * 3.3, my + p * 3.3, p, p);
+      } else {
+        c.fillRect(mx - p, my + p * 2.5, p, p);
+        c.fillRect(mx - p * 1.8, my + p * 3.3, p, p);
+      }
     }
 
     if (mood === 'tool_edit') {
-      const kx = Math.round(cx - 26);
+      const kx = Math.round(dir < 0 ? cx - 26 : cx + 15);
       const ky = Math.round(floorY - 8);
       c.fillStyle = lightMode ? '#5d687d' : '#3a4354';
       c.fillRect(kx, ky, p * 5.5, p * 1.8);
@@ -1483,7 +1641,7 @@ export function createPetRenderer(
     }
 
     if (mood === 'tool_cmd') {
-      const tx = Math.round(cx - 34);
+      const tx = Math.round(dir < 0 ? cx - 34 : cx + 22);
       const ty = Math.round(floorY - 18);
       c.fillStyle = '#181e29';
       c.fillRect(tx, ty, p * 6, p * 4.2);
@@ -1499,7 +1657,7 @@ export function createPetRenderer(
 
     if (mood === 'tool_web') {
       const phase = Math.floor(tSec * 5) % 3;
-      const rx = Math.round(cx - 22);
+      const rx = Math.round(dir < 0 ? cx - 22 : cx + 20);
       const ry = Math.round(topY - 2);
       c.fillStyle = '#7c96d6';
       c.fillRect(rx, ry + p, p, p * 2.5);
@@ -1512,7 +1670,7 @@ export function createPetRenderer(
 
     if (mood === 'waiting') {
       const by = Math.round(topY - 11 + Math.abs(Math.sin(tSec * 5)) * -3);
-      const bx = Math.round(cx - 20);
+      const bx = Math.round(dir < 0 ? cx - 20 : cx + 15);
       c.fillStyle = '#d4a65a';
       c.fillRect(bx, by, p * 2.5, p * 3.5);
       c.fillStyle = '#1b1d24';
@@ -1524,7 +1682,7 @@ export function createPetRenderer(
       const sq = 0.6 + Math.abs(Math.sin(tSec * 6)) * 0.4;
       const bw = Math.round(p * 5 * sq);
       const bh = Math.round(p * 4 * (1.3 - sq * 0.45));
-      const bx = Math.round(cx - 24 - bw / 2);
+      const bx = Math.round(cx + dir * 24 - bw / 2);
       const by = Math.round(floorY - bh - 3);
       c.fillStyle = '#9a86ba';
       c.fillRect(bx, by, bw, bh);
@@ -1533,12 +1691,12 @@ export function createPetRenderer(
     }
 
     if (nowMs < bgDoneFlagUntil) {
-      const fx = Math.round(cx + 20);
+      const fx = Math.round(dir < 0 ? cx + 20 : cx - 22);
       const fy = Math.round(floorY - 20 + Math.sin(tSec * 9) * 1.5);
       c.fillStyle = '#9aa4b8';
       c.fillRect(fx, fy, 1.5, p * 4.5);
       c.fillStyle = '#5fb896';
-      c.fillRect(fx + 1.5, fy, p * 2.5, p * 1.8);
+      c.fillRect(dir < 0 ? fx + 1.5 : fx - p * 2.5, fy, p * 2.5, p * 1.8);
     }
   };
 
@@ -1681,7 +1839,7 @@ export function createPetRenderer(
       }
 
       if (id === 0) {
-        drawMoodProps(ctx, drawX, box.topY, drawY, isReducedMotion() ? 0 : tSec, nowMs);
+        drawMoodProps(ctx, drawX, box.topY, drawY, isReducedMotion() ? 0 : tSec, nowMs, getLeadPropDir());
       }
 
       if (ambientLink?.theme) {
@@ -1854,6 +2012,12 @@ export function createPetRenderer(
           a.vx = 0;
           a.behavior = 'stand';
           a.behaviorUntil = nowMs + 1_400 + Math.random() * 1_600;
+          if (a.id === 0 && reanchorWorkOnLeadLand) {
+            reanchorWorkOnLeadLand = false;
+            if (isWorkMood()) {
+              anchorLeadWorkHere();
+            }
+          }
         }
         continue;
       }
@@ -2015,19 +2179,20 @@ export function createPetRenderer(
       pl.x += pl.vx * dt;
       pl.y += pl.vy * dt;
       pl.vy -= 42 * dt; // Gentle swoop upward
-      pl.trail.push({ x: pl.x + 5, y: pl.y + 1 });
+      pl.trail.push({ x: pl.x + (pl.vx >= 0 ? -5 : 5), y: pl.y + 1 });
       if (pl.trail.length > 10) pl.trail.shift();
     }
 
     // 6. Passive ambient mood particles
     if (!isReducedMotion()) {
       const leadX = actors[0].x;
+      const propDir = getLeadPropDir();
       if (derived.mood === 'streaming' && Math.random() < dt * (derived.overclock ? 3.2 : 1.7)) {
         spawnParticles('spark', 1, leadX, PET_CANVAS_H - 38);
       } else if (derived.mood === 'tool_edit' && Math.random() < dt * 2.4) {
-        spawnParticles('code', 1, leadX - 20, PET_CANVAS_H - 22);
+        spawnParticles('code', 1, leadX + propDir * 20, PET_CANVAS_H - 22);
       } else if (derived.mood === 'compacting' && Math.random() < dt * 2.4) {
-        spawnParticles('star', 1, leadX - 22, PET_CANVAS_H - 22);
+        spawnParticles('star', 1, leadX + propDir * 22, PET_CANVAS_H - 22);
       }
     }
 
@@ -2055,9 +2220,6 @@ export function createPetRenderer(
       return;
     }
 
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
-    lastFrameMs = nowMs;
-
     const highPhysics =
       dragActor !== null ||
       activeToy !== null ||
@@ -2069,17 +2231,32 @@ export function createPetRenderer(
           a.y > 0.5 ||
           Math.abs(a.squash) > 0.025
       );
-    const frameInterval = highPhysics ? 24 : 70;
+    const frameInterval = isPerfReliefActive() ? (highPhysics ? 48 : 140) : highPhysics ? 24 : 70;
+    const sinceDraw = lastDrawMs > 0 ? nowMs - lastDrawMs : frameInterval;
 
-    updatePhysics(dt, nowMs);
-
-    if (nowMs - lastDrawMs >= frameInterval) {
+    if (sinceDraw >= frameInterval) {
+      const maxDt = highPhysics ? 0.05 : 0.1;
+      const dt = Math.min(maxDt, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
       lastDrawMs = nowMs;
+      updatePhysics(dt, nowMs);
       drawScene(nowMs);
     }
 
     if (needsContinuousLoop(nowMs)) {
-      rafId = window.requestAnimationFrame(loop);
+      const remainingMs =
+        lastDrawMs > 0 ? Math.max(0, frameInterval - (nowMs - lastDrawMs)) : frameInterval;
+      if (!highPhysics && remainingMs >= 20 && typeof window.setTimeout === 'function') {
+        if (paceTimer === null) {
+          paceTimer = window.setTimeout(() => {
+            paceTimer = null;
+            if (disposed || !config.enabled || !visible || document.hidden || rafId !== null) return;
+            rafId = window.requestAnimationFrame(loop);
+          }, Math.max(12, remainingMs - 8));
+        }
+      } else {
+        rafId = window.requestAnimationFrame(loop);
+      }
     } else {
       scheduleNextWake();
     }
@@ -2097,6 +2274,10 @@ export function createPetRenderer(
     if (wakeTimer !== null) {
       window.clearTimeout(wakeTimer);
       wakeTimer = null;
+    }
+    if (paceTimer !== null) {
+      window.clearTimeout(paceTimer);
+      paceTimer = null;
     }
     if (rafId === null && visible && !document.hidden) {
       lastFrameMs = performance.now();
@@ -2123,6 +2304,22 @@ export function createPetRenderer(
             a.behaviorUntil = performance.now() + 5_000;
           }
         }
+        if (workFormation && workFormation.anchorX < minX) {
+          workFormation = {
+            anchorX: clampPetWorkAnchor(Math.max(minX, trackW - 60), -1, activeActorCount(), trackW),
+            dir: -1,
+          };
+        }
+      } else if (workFormation) {
+        workFormation = {
+          anchorX: clampPetWorkAnchor(
+            workFormation.anchorX,
+            workFormation.dir,
+            activeActorCount(),
+            trackW
+          ),
+          dir: workFormation.dir,
+        };
       }
       if (!config.enabled) {
         stopSkit();
@@ -2143,8 +2340,29 @@ export function createPetRenderer(
 
     setDerivedState(next: PetDerivedState, tps: number | null) {
       const prevMood = derived.mood;
+      const wasWorking = isWorkMood(prevMood);
       derived = { ...next };
       latestTps = tps;
+      const nowWorking = isWorkMood(derived.mood);
+      if (!nowWorking) {
+        workFormation = null;
+        reanchorWorkOnLeadLand = false;
+      } else if (!wasWorking || !workFormation) {
+        workFormation = null;
+        if (!activeToy) {
+          ensureWorkFormation();
+        }
+      } else {
+        workFormation = {
+          anchorX: clampPetWorkAnchor(
+            workFormation.anchorX,
+            workFormation.dir,
+            activeActorCount(),
+            trackW
+          ),
+          dir: workFormation.dir,
+        };
+      }
       if (derived.mood !== 'idle' && skitActive) {
         stopSkit();
       }
@@ -2152,6 +2370,7 @@ export function createPetRenderer(
 
       if (prevMood !== derived.mood) {
         const count = activeActorCount();
+        const propDir = getLeadPropDir();
         if (prevMood === 'thinking' && derived.mood === 'streaming') {
           lightbulbUntil = performance.now() + 1_300;
           spawnParticles('star', 4, actors[0].x, PET_CANVAS_H - 44);
@@ -2165,10 +2384,10 @@ export function createPetRenderer(
           spawnParticles('burst', 8, actors[0].x, PET_CANVAS_H - 42);
         } else if (derived.mood === 'compacting') {
           triggerActorSquash(actors[0], 0.24);
-          spawnParticles('star', 3, actors[0].x - 18, PET_CANVAS_H - 32);
+          spawnParticles('star', 3, actors[0].x + propDir * 18, PET_CANVAS_H - 32);
         } else if (derived.mood === 'error') {
           triggerActorSquash(actors[0], 0.2);
-          spawnParticles('sweat', 2, actors[0].x + 12, PET_CANVAS_H - 36);
+          spawnParticles('sweat', 2, actors[0].x - propDir * 12, PET_CANVAS_H - 36);
         }
       }
       drawScene(performance.now());
@@ -2198,9 +2417,12 @@ export function createPetRenderer(
       }
     },
 
-    setPointerPos(clientX: number, clientY: number) {
+    setPointerPos(clientX: number, clientY: number, stageBounds?: PetStageBounds) {
       if (!config.interact || !visible || document.hidden || isReducedMotion()) return;
-      const r = stageEl.getBoundingClientRect();
+      const r =
+        stageBounds && stageBounds.width > 0
+          ? stageBounds
+          : stageEl.getBoundingClientRect();
       if (r.width === 0) return;
 
       const localX = clientX - r.left;
@@ -2293,6 +2515,7 @@ export function createPetRenderer(
 
     startDrag(actor: 0 | 1 | 2, clientX: number, clientY: number) {
       stopSkit();
+      if (actor === 0) reanchorWorkOnLeadLand = false;
       dragActor = actor;
       dragMoved = false;
       dragStartClientX = clientX;
@@ -2346,6 +2569,9 @@ export function createPetRenderer(
 
       if (dragMoved) {
         a.behavior = 'tossed';
+        if (hit === 0 && isWorkMood()) {
+          reanchorWorkOnLeadLand = true;
+        }
         const recent = performance.now() - dragLastSampleMs < 90;
         a.vx = recent ? dragVelX : 0;
         a.vy = recent ? Math.max(30, dragVelY * 0.7) : 20;
@@ -2425,10 +2651,11 @@ export function createPetRenderer(
     triggerSendPlane() {
       if (isReducedMotion()) return;
       const lead = actors[0];
+      const planeDir: 1 | -1 = lead.x < trackW * 0.35 ? 1 : -1;
       planes.push({
-        x: lead.x - 10,
+        x: lead.x + planeDir * 10,
         y: PET_CANVAS_H - 36,
-        vx: -135 - Math.random() * 45,
+        vx: planeDir * (135 + Math.random() * 45),
         vy: -32,
         life: 0,
         maxLife: 1.15,
@@ -2438,9 +2665,9 @@ export function createPetRenderer(
       for (let i = 0; i < count; i += 1) {
         actors[i].vy = 95;
         actors[i].y = Math.max(actors[i].y, 1);
-        actors[i].facing = -1;
+        actors[i].facing = planeDir;
       }
-      spawnParticles('spark', 3, lead.x - 12, PET_CANVAS_H - 38);
+      spawnParticles('spark', 3, lead.x + planeDir * 12, PET_CANVAS_H - 38);
       wakeActive(1_600);
     },
 
@@ -2456,7 +2683,7 @@ export function createPetRenderer(
       wakeActive(2_400);
     },
 
-    setFileDragging(active: boolean, clientX?: number) {
+    setFileDragging(active: boolean, clientX?: number, stageBounds?: PetStageBounds) {
       if (disposed || !config.enabled || obstructed) {
         fileDragActive = false;
         return;
@@ -2464,7 +2691,10 @@ export function createPetRenderer(
       fileDragActive = active;
       if (active) {
         if (clientX !== undefined) {
-          const r = stageEl.getBoundingClientRect();
+          const r =
+            stageBounds && stageBounds.width > 0
+              ? stageBounds
+              : stageEl.getBoundingClientRect();
           if (r.width > 0) {
             fileDragX = Math.max(28, Math.min(trackW - 28, clientX - r.left));
           }
@@ -2556,6 +2786,7 @@ export function createPetRenderer(
         }
       } else if (kind === 'prompt_summon') {
         const leadX = actors[0].x;
+        const summonDir: 1 | -1 = leadX < trackW * 0.35 ? 1 : -1;
         for (let i = 0; i < count; i += 1) {
           const a = actors[i];
           if (a.behavior === 'dragged') continue;
@@ -2565,7 +2796,7 @@ export function createPetRenderer(
           a.propUntil = now + 1_800;
           if (i > 0) {
             a.behavior = 'wander';
-            a.targetX = Math.max(28, Math.min(trackW - 28, leadX - i * 32));
+            a.targetX = Math.max(28, Math.min(trackW - 28, leadX + summonDir * i * 32));
             a.behaviorUntil = now + 2_400;
           }
           if (!reduced) {
@@ -2730,6 +2961,8 @@ export function createPetRenderer(
     spawnToy(kind: PetToyKind, dropX?: number): boolean {
       if (disposed || !config.enabled || obstructed) return false;
       stopSkit();
+      workFormation = null;
+      reanchorWorkOnLeadLand = false;
       const now = performance.now();
       const { minX, maxX } = getPlayBounds();
       const spawnX =

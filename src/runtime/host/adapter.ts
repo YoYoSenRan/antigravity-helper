@@ -113,6 +113,7 @@ export function findToolbarMount(): ToolbarMount | null {
         candidate.closest<HTMLElement>(SELECTORS.composerFooter);
 
       let score = visible ? 10 : 0;
+      if (visible && !isComposerSurfaceOccluded(candidate)) score += 30;
       if (activeEl && box && box.contains(activeEl)) score += 100;
       if (urlCid) {
         const cid = box?.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')?.trim().toLowerCase();
@@ -932,8 +933,20 @@ export function findComposerDirectSlashSubmitter(
   return null;
 }
 
+interface CachedProviderContextEntry {
+  stepsRef: unknown;
+  stepsLen: number;
+  cwuRef: unknown;
+  compactedLen: number;
+  locale: UiLocale;
+  snapshot: ContextSnapshot | null;
+}
+
+const providerContextCache = new WeakMap<object, CachedProviderContextEntry>();
+
 /**
  * Reads the current conversation's ContextSnapshot synchronously from an in-memory AgentStateProvider.
+ * Shares parsed snapshots across toolbar, pet, and menu subscribers via WeakMap keyed on raw state object.
  */
 export function readContextFromProvider(
   provider: AgentStateProvider,
@@ -945,6 +958,22 @@ export function readContextFromProvider(
 
     const trajSlice = state.trajectorySlice as Record<string, unknown> | undefined;
     const steps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : [];
+    const compactionCount = Array.isArray(state.compactedAtStepIndices)
+      ? state.compactedAtStepIndices.length
+      : 0;
+
+    const cached = providerContextCache.get(state);
+    if (
+      cached &&
+      cached.stepsRef === steps &&
+      cached.stepsLen === steps.length &&
+      cached.cwuRef === state.contextWindowUsage &&
+      cached.compactedLen === compactionCount &&
+      cached.locale === locale
+    ) {
+      return cached.snapshot;
+    }
+
     let latestUsage: unknown = undefined;
     for (let i = steps.length - 1; i >= 0; i--) {
       const step = steps[i] as { metadata?: { modelUsage?: unknown } } | null | undefined;
@@ -955,15 +984,12 @@ export function readContextFromProvider(
     }
 
     const perf = parseSessionPerfSnapshot(steps);
-    const compactionCount = Array.isArray(state.compactedAtStepIndices)
-      ? state.compactedAtStepIndices.length
-      : 0;
     const rawCwu =
       state.contextWindowUsage && typeof state.contextWindowUsage === 'object'
         ? (state.contextWindowUsage as Record<string, unknown>)
         : null;
     const compactedSinceLastCall = detectCompactedSinceLastCall(steps, rawCwu?.lastStepIndex);
-    return parseContextSnapshot(
+    const snapshot = parseContextSnapshot(
       state.contextWindowUsage,
       latestUsage,
       perf,
@@ -971,6 +997,15 @@ export function readContextFromProvider(
       locale,
       compactedSinceLastCall
     );
+    providerContextCache.set(state, {
+      stepsRef: steps,
+      stepsLen: steps.length,
+      cwuRef: state.contextWindowUsage,
+      compactedLen: compactionCount,
+      locale,
+      snapshot,
+    });
+    return snapshot;
   } catch {
     return null;
   }
@@ -1400,10 +1435,109 @@ export function getConversationWorkspaceUris(target?: Node | null): string[] {
   return result;
 }
 
-function isVisibleElement(el: HTMLElement | null): el is HTMLElement {
+/**
+ * Checks whether an element lies inside an overlaid split pane, inert/hidden subtree,
+ * or the auxiliary-pane floating composer (where Antigravity disables seasonal/composer overlays).
+ */
+export function isComposerSurfaceOccluded(el: Element | null | undefined): boolean {
+  let cur: Element | null | undefined = el;
+  while (cur) {
+    if (typeof cur.getAttribute === 'function') {
+      if (
+        cur.getAttribute('data-split-overlaid') === 'true' ||
+        cur.getAttribute('aria-hidden') === 'true' ||
+        cur.getAttribute('inert') !== null
+      ) {
+        return true;
+      }
+      const testId = cur.getAttribute('data-testid');
+      if (
+        testId === 'aux-pane-floating-composer-host' ||
+        testId === 'aux-pane-floating-composer'
+      ) {
+        return true;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/**
+ * Checks whether a composer surface element is connected, unoccluded, visually shown,
+ * and has a non-empty layout box.
+ */
+export function isComposerSurfaceVisible(el: HTMLElement | null | undefined): el is HTMLElement {
   if (!el || !el.isConnected) return false;
+  if (isComposerSurfaceOccluded(el)) return false;
   const r = el.getBoundingClientRect();
-  return r.width > 0 && r.height > 0;
+  if (r.width <= 0 || r.height <= 0) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (
+        cs &&
+        (cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          cs.visibility === 'collapse' ||
+          cs.opacity === '0')
+      ) {
+        return false;
+      }
+    } catch {
+      // Ignore transient style errors.
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns split-pane wrapper elements whose `data-split-overlaid` / `inert` / `aria-hidden`
+ * attributes can cover or restore the composer without unmounting or resizing it.
+ */
+export function findSplitOverlayTargets(el?: HTMLElement | null): HTMLElement[] {
+  const seen = new Set<HTMLElement>();
+  const docBody = typeof document !== 'undefined' ? document.body : null;
+  const docElem = typeof document !== 'undefined' ? document.documentElement : null;
+  const push = (node: HTMLElement | null | undefined) => {
+    if (node && node !== docBody && node !== docElem) {
+      seen.add(node);
+    }
+  };
+
+  let cur: HTMLElement | null = el?.parentElement ?? null;
+  while (cur && cur !== docBody && cur !== docElem) {
+    const parent = cur.parentElement;
+    if (
+      cur.getAttribute?.('data-split-overlaid') !== null ||
+      parent?.getAttribute?.('data-split-root') === 'true'
+    ) {
+      push(cur);
+    }
+    cur = parent;
+  }
+
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    try {
+      for (const node of Array.from(
+        document.querySelectorAll<HTMLElement>('[data-split-overlaid="true"], [data-split-root="true"]')
+      )) {
+        if (node.getAttribute?.('data-split-overlaid') === 'true') {
+          push(node);
+        }
+        if (node.getAttribute?.('data-split-root') === 'true') {
+          for (const ch of Array.from(node.children)) {
+            if (ch instanceof HTMLElement && ch.getAttribute?.('data-split-sash') !== 'true') {
+              push(ch);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore selector errors in minimal DOM environments.
+    }
+  }
+  return Array.from(seen);
 }
 
 function hasComposerFrame(el: HTMLElement): boolean {
@@ -1438,10 +1572,10 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
         ? mount.composerBox
         : (mount.composerBox.querySelector<HTMLElement>(SELECTORS.composerSurface) ??
           mount.composerBox.closest<HTMLElement>(SELECTORS.composerSurface));
-      if (surface && isVisibleElement(surface)) {
+      if (surface && isComposerSurfaceVisible(surface)) {
         return { composerBox: mount.composerBox, surfaceEl: surface };
       }
-      if (isVisibleElement(mount.composerBox) && hasComposerFrame(mount.composerBox)) {
+      if (isComposerSurfaceVisible(mount.composerBox) && hasComposerFrame(mount.composerBox)) {
         return { composerBox: mount.composerBox, surfaceEl: mount.composerBox };
       }
     }
@@ -1452,7 +1586,7 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
   try {
     const surfaces = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerSurface));
     for (const surface of surfaces) {
-      if (isVisibleElement(surface)) {
+      if (isComposerSurfaceVisible(surface)) {
         const box = surface.closest<HTMLElement>(SELECTORS.composerBox) ?? surface;
         return { composerBox: box, surfaceEl: surface };
       }
@@ -1464,7 +1598,7 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
   try {
     const boxes = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerBox));
     for (const box of boxes) {
-      if (isVisibleElement(box)) {
+      if (isComposerSurfaceVisible(box)) {
         return { composerBox: box, surfaceEl: box };
       }
     }
@@ -1477,7 +1611,7 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
     const candidates: HTMLElement[] = [];
     for (const sel of SELECTORS.composerEditors) {
       for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
-        if (!isVisibleElement(el)) continue;
+        if (!isComposerSurfaceVisible(el)) continue;
         if (el.closest('#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu, #agt-ambient-stage')) {
           continue;
         }
@@ -1491,7 +1625,7 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
     for (const editor of candidates) {
       let cur: HTMLElement | null = editor;
       for (let depth = 0; depth < 6 && cur && cur !== document.body; depth += 1) {
-        if (hasComposerFrame(cur)) {
+        if (isComposerSurfaceVisible(cur) && hasComposerFrame(cur)) {
           const box = cur.closest<HTMLElement>(SELECTORS.composerBox) ?? cur;
           return { composerBox: box, surfaceEl: cur };
         }

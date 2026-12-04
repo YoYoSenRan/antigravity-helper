@@ -42,11 +42,15 @@ export interface AppPerfCollector {
 }
 
 const PROCESS_CACHE_TTL_MS = 1_500;
+const FD_CACHE_TTL_MS = 6_000;
 const AUTO_DISABLE_IDLE_MS = 10_000;
 const PS_TIMEOUT_MS = 2_500;
 const FD_TIMEOUT_MS = 2_500;
 
 let cachedDarwinFdLimit: number | null | undefined;
+let cachedFdKey = '';
+let cachedFdAtMs = 0;
+let cachedFdSample: { fdByPid: Map<number, PidFdSample> | null; fdLimit: number | null } | null = null;
 
 function runExecFile(
   cmd: string,
@@ -163,14 +167,24 @@ async function sampleOsProcessTree(platform: NodeJS.Platform): Promise<PerfProce
         return parsePosixProcessList(stdout, { pluginPid: process.pid });
       }
 
-      const { fdByPid, fdLimit } =
-        platform === 'darwin'
-          ? await sampleDarwinFdCounts(pids)
-          : await sampleLinuxFdCounts(pids);
+      const pidKey = `${platform}:${pids.slice().sort((a, b) => a - b).join(',')}`;
+      const nowMs = Date.now();
+      let fdResult: { fdByPid: Map<number, PidFdSample> | null; fdLimit: number | null };
+      if (cachedFdSample && cachedFdKey === pidKey && nowMs - cachedFdAtMs < FD_CACHE_TTL_MS) {
+        fdResult = cachedFdSample;
+      } else {
+        fdResult =
+          platform === 'darwin'
+            ? await sampleDarwinFdCounts(pids)
+            : await sampleLinuxFdCounts(pids);
+        cachedFdKey = pidKey;
+        cachedFdAtMs = Date.now();
+        cachedFdSample = fdResult;
+      }
       return parsePosixProcessList(stdout, {
         pluginPid: process.pid,
-        fdByPid,
-        fdLimit,
+        fdByPid: fdResult.fdByPid,
+        fdLimit: fdResult.fdLimit,
       });
     } catch {
       return aggregateProcessRows([], false);
