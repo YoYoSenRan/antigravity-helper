@@ -31,21 +31,24 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   const zh = getSettingsStrings('zh');
 
   assert.equal(en.navGroupTitle, 'Helper');
-  assert.equal(en.sections.theme.navLabel, 'Theme & Wallpaper');
+  assert.equal(en.sections.theme.navLabel, 'General & Appearance');
+  assert.equal(en.sections.pet.navLabel, 'Ambient & Companion');
   assert.equal(en.sections.toolbar.navLabel, 'Toolbar & Menu');
-  assert.equal(en.sections.panels.navLabel, 'Panels & Logs');
-  assert.equal(en.sections.pet.navLabel, 'Companion');
-  assert.equal(en.sections.privacy.navLabel, 'Privacy & Security');
+  assert.equal(en.sections.panels.navLabel, 'Panels & Analytics');
+  assert.equal(en.sections.privacy.navLabel, 'Performance & Privacy');
   assert.equal(en.sections.updates.navLabel, 'About & Updates');
   assert.equal(en.languageLabel, 'Interface language');
   assert.equal(en.languages.zh, '简体中文');
   assert.equal(en.languages.en, 'English');
   assert.ok(en.secThemeLanguage.length > 0);
   assert.ok(en.secWallpaper.length > 0);
+  assert.ok(en.secAmbient.length > 0);
+  assert.ok(en.secPet.length > 0);
   assert.ok(en.secToolbarBar.length > 0);
   assert.ok(en.secToolbarMenu.length > 0);
   assert.ok(en.secPanelsWorkspace.length > 0);
   assert.ok(en.secPanelsAnalytics.length > 0);
+  assert.ok(en.secPanelsHostPerf.length > 0);
   assert.ok(en.secPrivacyMasking.length > 0);
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(isSettingsSectionId(id), true);
@@ -63,8 +66,10 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(en.wallpaperFits.fill, 'Stretch');
   assert.equal(en.wallpaperFits.tile, 'Tile');
   assert.equal(en.wallpaperFits.none, 'Original');
+  assert.equal(en.wallpaperReplyCardLabel, 'AI reply cards');
   assert.ok(en.wallpaperErrors['unsupported-format'].length > 0);
-  assert.equal(en.updateCheckIntervals['24h'], 'Daily');
+  assert.equal(en.updateCheckModes.auto, 'Auto');
+  assert.equal(en.updateCheckModes.manual, 'Manual');
   assert.ok(en.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(en.statusUpToDate('0.2.0').includes('0.2.0'));
   assert.ok(en.statusUpdateAvailable('0.3.0').includes('0.3.0'));
@@ -76,21 +81,24 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.ok(en.sidebarMaskConversationTitlesDesc.length > 0);
 
   assert.equal(zh.navGroupTitle, '助手');
-  assert.equal(zh.sections.theme.navLabel, '主题与背景');
+  assert.equal(zh.sections.theme.navLabel, '通用与外观');
+  assert.equal(zh.sections.pet.navLabel, '氛围与伙伴');
   assert.equal(zh.sections.toolbar.navLabel, '工具条与菜单');
-  assert.equal(zh.sections.panels.navLabel, '面板与日志');
-  assert.equal(zh.sections.pet.navLabel, '像素伙伴');
-  assert.equal(zh.sections.privacy.navLabel, '隐私与安全');
+  assert.equal(zh.sections.panels.navLabel, '面板与统计');
+  assert.equal(zh.sections.privacy.navLabel, '性能与隐私');
   assert.equal(zh.sections.updates.navLabel, '关于与更新');
   assert.equal(zh.languageLabel, '界面语言');
   assert.equal(zh.languages.zh, '简体中文');
   assert.equal(zh.languages.en, 'English');
-  assert.equal(zh.secThemeLanguage, '语言与配色');
-  assert.equal(zh.secWallpaper, '背景图');
+  assert.equal(zh.secThemeLanguage, '基础设置');
+  assert.equal(zh.secWallpaper, '主题与背景');
+  assert.equal(zh.secAmbient, '氛围点缀');
+  assert.equal(zh.secPet, '像素伙伴');
   assert.equal(zh.secToolbarBar, '输入框底栏');
   assert.equal(zh.secToolbarMenu, '快捷菜单');
   assert.equal(zh.secPanelsWorkspace, '侧边栏与概览');
-  assert.equal(zh.secPanelsAnalytics, '统计与日志');
+  assert.equal(zh.secPanelsAnalytics, '首页与日志');
+  assert.equal(zh.secPanelsHostPerf, '性能与诊断');
   assert.equal(zh.secPrivacyMasking, '隐私打码');
   for (const id of SETTINGS_SECTIONS) {
     assert.equal(zh.sections[id].title, zh.sections[id].navLabel);
@@ -102,8 +110,10 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.wallpaperFits.fill, '拉伸');
   assert.equal(zh.wallpaperFits.tile, '平铺');
   assert.equal(zh.wallpaperFits.none, '原寸');
+  assert.equal(zh.wallpaperReplyCardLabel, 'AI 回复卡片');
   assert.ok(zh.wallpaperErrors['unsupported-format'].length > 0);
-  assert.equal(zh.updateCheckIntervals['24h'], '每天');
+  assert.equal(zh.updateCheckModes.auto, '自动');
+  assert.equal(zh.updateCheckModes.manual, '手动');
   assert.ok(zh.updateAvailableBadge('0.4.0').includes('0.4.0'));
   assert.ok(zh.statusUpToDate('0.2.0').includes('0.2.0'));
   assert.ok(zh.statusUpdateAvailable('0.3.0').includes('0.3.0'));
@@ -466,6 +476,7 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.doesNotMatch(pane.innerHTML, /id="agt-s-cny-rate"/);
     assert.match(pane.innerHTML, /简体中文/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="i18n\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="ambient\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
 
     // Clicking currency trigger opens USD/CNY dropdown
@@ -524,13 +535,22 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       'selecting English should dispatch i18n.enabled=false'
     );
 
-    // Scroll down then switch to toolbar -> scrollTop resets and renders Composer Toolbar + Quick Menu cards in English
+    // Scroll down then switch to pet (Ambient & Companion) -> scrollTop resets and renders ambient + companion cards together
     pane.scrollTop = 240;
     navBtns[1].btn.click();
     assert.equal(pane.scrollTop, 0);
-    assert.equal(pane.getAttribute('data-agt-section'), 'toolbar');
+    assert.equal(pane.getAttribute('data-agt-section'), 'pet');
     assert.equal(navBtns[0].btn.getAttribute('data-active'), 'false');
     assert.equal(navBtns[1].btn.getAttribute('data-active'), 'true');
+    assert.match(pane.innerHTML, /Ambient Effects/);
+    assert.match(pane.innerHTML, /Pixel Companion/);
+    assert.match(pane.innerHTML, /data-agt-toggle="ambient\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="wallpaper\.enabled"/);
+
+    // Switch to toolbar -> renders Composer Toolbar + Quick Menu cards in English
+    navBtns[2].btn.click();
+    assert.equal(pane.getAttribute('data-agt-section'), 'toolbar');
     assert.match(pane.innerHTML, /Composer Toolbar/);
     assert.match(pane.innerHTML, /Quick Menu/);
     assert.match(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
@@ -538,36 +558,46 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="theme\.enabled"/);
 
-    // Switch to panels -> renders Sidebar & Overview + Analytics & Logs cards
-    navBtns[2].btn.click();
+    // Switch to panels -> renders Sidebar & Overview + Home & Logs cards (without performance items)
+    navBtns[3].btn.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'panels');
     assert.match(pane.innerHTML, /Sidebar &amp; Overview/);
-    assert.match(pane.innerHTML, /Analytics &amp; Logs/);
+    assert.match(pane.innerHTML, /Home &amp; Logs/);
     assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.enabled"/);
     assert.match(pane.innerHTML, /data-agt-toggle="overview\.progress"/);
     assert.match(pane.innerHTML, /data-agt-toggle="home\.enabled"/);
     assert.match(pane.innerHTML, /data-agt-toggle="monitor\.enabled"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="perf\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="toolbar\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
 
-    // Switch to pet -> renders companion section
-    navBtns[3].btn.click();
-    assert.equal(pane.getAttribute('data-agt-section'), 'pet');
-    assert.match(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
-
-    // Switch to privacy -> renders privacy masking toggles independently
+    // Switch to privacy (Performance & Privacy) -> renders performance diagnostics/accelerators + privacy masking cards
     navBtns[4].btn.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'privacy');
+    assert.match(pane.innerHTML, /Performance &amp; Diagnostics/);
     assert.match(pane.innerHTML, /Privacy Masking/);
+    assert.match(pane.innerHTML, /data-agt-toggle="perf\.enabled"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="perf\.reduceVisualEffects"/);
+    assert.match(pane.innerHTML, /data-agt-toggle="perf\.idleAutoGc"/);
     assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
     assert.match(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
 
-    // Switch to updates -> renders version & advanced toggle only
+    // Switch to updates -> renders version, auto/manual mode, and advanced toggle
     navBtns[5].btn.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'updates');
     assert.match(pane.innerHTML, /data-agt-cmd="update\.check"/);
+    assert.match(pane.innerHTML, /data-agt-update-mode="auto"/);
+    assert.match(pane.innerHTML, /data-agt-update-mode="manual"/);
     assert.match(pane.innerHTML, /data-agt-cmd="toggle-advanced"/);
+    assert.ok(
+      sentRpcPayloads.some(
+        (p) =>
+          p.method === 'update.check' &&
+          JSON.stringify(p.params) === JSON.stringify({ silent: true })
+      ),
+      'opening Settings modal should trigger a silent update.check RPC'
+    );
 
     // Clicking a native sidebar button deactivates helper settings pane
     const nativeBtn = new MiniEl('BUTTON');

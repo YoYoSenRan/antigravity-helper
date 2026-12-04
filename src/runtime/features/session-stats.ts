@@ -1,4 +1,5 @@
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import { formatCacheHitPct, formatDurationSec, formatTps } from '../../shared/context.ts';
 import {
@@ -9,6 +10,11 @@ import {
 } from '../../shared/currency.ts';
 import { formatElapsedClock } from '../../shared/sidebar.ts';
 import {
+  buildSpeedSparklineHtml,
+  handleSparklinePointer,
+  resetSparklinePointer,
+} from '../../shared/sparkline.ts';
+import {
   extractLiveConversationStatus,
   formatClockHms,
   formatCompactDurationSec,
@@ -18,7 +24,6 @@ import {
   resolveModelPricing,
   type ConversationTelemetrySnapshot,
   type LiveConversationStatus,
-  type SpeedSample,
 } from '../../shared/telemetry.ts';
 import {
   findCascadeIdFromElement,
@@ -35,11 +40,12 @@ import {
 import { classifyTelemetryRpcError, sharedTelemetryStore } from '../host/telemetry-store.ts';
 import type { SidebarTiming } from './sidebar.ts';
 
-export { classifyTelemetryRpcError };
+export { buildSpeedSparklineHtml, classifyTelemetryRpcError };
 
 export const OVERVIEW_STATS_ATTR = 'data-agt-overview-stats';
 export const HOVER_STATS_ATTR = 'data-agt-hover-stats';
 export const HOVER_SCROLL_ATTR = 'data-agt-hc-scroll';
+export const HOVER_SUPPRESSED_ATTR = 'data-agt-hc-suppressed';
 const OVERVIEW_STATS_SELECTOR = `[${OVERVIEW_STATS_ATTR}="true"]`;
 const HOVER_STATS_SELECTOR = `[${HOVER_STATS_ATTR}="true"]`;
 
@@ -148,6 +154,8 @@ interface HoverPopupBinding {
   resizeObserver: ResizeObserver | null;
   positionerObserver: MutationObserver | null;
   onAnimationEnd: () => void;
+  onPointerMove: (e: MouseEvent) => void;
+  onMouseLeave: () => void;
 }
 
 interface UiLabels {
@@ -545,109 +553,6 @@ function buildGridHtml(
   );
 }
 
-let sparkUidSeq = 0;
-
-function formatSparkMeta(sample: SpeedSample): string {
-  const parts: string[] = [];
-  if (sample.modelId) parts.push(sample.modelId);
-  if (sample.timestampMs !== null && sample.timestampMs > 0) {
-    const hms = formatClockHms(sample.timestampMs);
-    if (hms) parts.push(hms);
-  }
-  return parts.join(' ');
-}
-
-function formatSparkVal(sample: SpeedSample): string {
-  return `#${sample.seq} · ${sample.tps.toFixed(1)} tok/s`;
-}
-
-/**
- * Renders a lightweight interactive inline SVG sparkline of per-step output throughput.
- * Returns empty string when fewer than 2 valid samples exist.
- */
-export function buildSpeedSparklineHtml(
-  samples: readonly SpeedSample[] | undefined,
-  gradSuffix?: string
-): string {
-  if (!samples || samples.length < 2) return '';
-  const W = 240;
-  const H = 52;
-  const padX = 6;
-  const padTop = 8;
-  const padBottom = 6;
-
-  let minV = samples[0].tps;
-  let maxV = samples[0].tps;
-  for (let i = 1; i < samples.length; i += 1) {
-    if (samples[i].tps < minV) minV = samples[i].tps;
-    if (samples[i].tps > maxV) maxV = samples[i].tps;
-  }
-  const low = minV * 0.86;
-  const high = maxV * 1.08;
-  const span = Math.max(1, high - low);
-
-  const pts = samples.map((s, i) => {
-    const x = padX + (i / (samples.length - 1)) * (W - padX * 2);
-    const y = padTop + (1 - (s.tps - low) / span) * (H - padTop - padBottom);
-    return { x, y, sample: s };
-  });
-
-  let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i += 1) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = Math.max(2, Math.min(H - 2, p1.y + (p2.y - p0.y) / 6));
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = Math.max(2, Math.min(H - 2, p2.y - (p3.y - p1.y) / 6));
-    lineD += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-  }
-
-  const lastPt = pts[pts.length - 1];
-  const areaD = `${lineD} L ${lastPt.x.toFixed(1)} ${H} L ${pts[0].x.toFixed(1)} ${H} Z`;
-  const gradId = `agt-spark-grad-${gradSuffix ?? ++sparkUidSeq}`;
-  const defaultVal = formatSparkVal(lastPt.sample);
-  const defaultMeta = formatSparkMeta(lastPt.sample);
-  const segW = (W - padX * 2) / (pts.length - 1);
-
-  const hitRects = pts
-    .map((p, idx) => {
-      const rx = Math.max(0, p.x - segW / 2);
-      const rw = Math.min(W - rx, segW);
-      return (
-        `<rect class="agt-stats-spark-hit" x="${rx.toFixed(1)}" y="0" width="${rw.toFixed(1)}" height="${H}" ` +
-        `data-agt-spark-idx="${idx}" data-x="${p.x.toFixed(1)}" data-y="${p.y.toFixed(1)}" ` +
-        `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(formatSparkMeta(p.sample))}" />`
-      );
-    })
-    .join('');
-
-  return (
-    `<div class="agt-stats-spark" data-def-x="${lastPt.x.toFixed(1)}" data-def-y="${lastPt.y.toFixed(1)}" ` +
-    `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}">` +
-    `<div class="agt-stats-spark-head">` +
-    `<span class="agt-stats-spark-val">${escHtml(defaultVal)}</span>` +
-    `<span class="agt-stats-spark-meta" title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
-    `</div>` +
-    `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">` +
-    `<defs>` +
-    `<linearGradient id="${escHtml(gradId)}" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.18" />` +
-    `<stop offset="100%" stop-color="var(--primary, var(--agt-accent))" stop-opacity="0.01" />` +
-    `</linearGradient>` +
-    `</defs>` +
-    `<path class="agt-stats-spark-area" d="${areaD}" fill="url(#${escHtml(gradId)})" />` +
-    `<path class="agt-stats-spark-line" d="${lineD}" />` +
-    `<line class="agt-stats-spark-guide" x1="${lastPt.x.toFixed(1)}" y1="${padTop - 2}" x2="${lastPt.x.toFixed(1)}" y2="${H - padBottom}" />` +
-    `<circle class="agt-stats-spark-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="2.3" />` +
-    hitRects +
-    `</svg>` +
-    `</div>`
-  );
-}
-
 /**
  * Renders the 3-column model time / tool time / TTFT breakdown strip for Overview.
  */
@@ -681,32 +586,6 @@ export function buildDurationStripHtml(
     `</div>` +
     `</div>`
   );
-}
-
-function applySparklinePoint(
-  sparkEl: HTMLElement,
-  x: string,
-  y: string,
-  val: string,
-  meta: string
-): void {
-  const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
-  const metaEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-meta');
-  const guideEl = sparkEl.querySelector<SVGLineElement>('.agt-stats-spark-guide');
-  const dotEl = sparkEl.querySelector<SVGCircleElement>('.agt-stats-spark-dot');
-  if (valEl && valEl.textContent !== val) valEl.textContent = val;
-  if (metaEl && metaEl.textContent !== meta) {
-    metaEl.textContent = meta;
-    metaEl.title = meta;
-  }
-  if (guideEl) {
-    guideEl.setAttribute('x1', x);
-    guideEl.setAttribute('x2', x);
-  }
-  if (dotEl) {
-    dotEl.setAttribute('cx', x);
-    dotEl.setAttribute('cy', y);
-  }
 }
 
 function buildOutputBreakdownText(snap: ConversationTelemetrySnapshot, labels: UiLabels): string {
@@ -1095,6 +974,8 @@ export function mountSessionStats(
       snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
       snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
       snap?.longContextRequests ?? 0,
+      snap?.speedHistory?.length ?? 0,
+      snap?.speedHistory?.[snap.speedHistory.length - 1]?.seq ?? 0,
       loading ? 1 : 0,
       live.kind,
       live.waitingCount,
@@ -1153,6 +1034,11 @@ export function mountSessionStats(
 
     if (snap && snap.requestCount > 0) {
       parts.push(buildGridHtml(snap, labels, true, isZh, config.currency));
+
+      const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, { compact: true });
+      if (sparkHtml) {
+        parts.push(sparkHtml);
+      }
 
       const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'hover' });
       if (metaHtml) {
@@ -1304,30 +1190,8 @@ export function mountSessionStats(
       if (!binding) {
         const scrollContainer = findOverviewScrollContainer(panelEl);
         const dom = createOverviewSectionDom(labels.cardTitle);
-        const onBodyPointerMove = (e: MouseEvent) => {
-          const hit = (e.target as Element | null)?.closest<SVGElement>('[data-agt-spark-idx]');
-          if (!hit) return;
-          const sparkEl = hit.closest<HTMLElement>('.agt-stats-spark');
-          if (!sparkEl) return;
-          const x = hit.getAttribute('data-x');
-          const y = hit.getAttribute('data-y');
-          const val = hit.getAttribute('data-val');
-          const meta = hit.getAttribute('data-meta') ?? '';
-          if (x && y && val) {
-            applySparklinePoint(sparkEl, x, y, val, meta);
-          }
-        };
-        const onBodyMouseLeave = () => {
-          const sparkEl = dom.bodyEl.querySelector<HTMLElement>('.agt-stats-spark');
-          if (!sparkEl) return;
-          const x = sparkEl.getAttribute('data-def-x');
-          const y = sparkEl.getAttribute('data-def-y');
-          const val = sparkEl.getAttribute('data-def-val');
-          const meta = sparkEl.getAttribute('data-def-meta') ?? '';
-          if (x && y && val) {
-            applySparklinePoint(sparkEl, x, y, val, meta);
-          }
-        };
+        const onBodyPointerMove = (e: MouseEvent) => handleSparklinePointer(e);
+        const onBodyMouseLeave = () => resetSparklinePointer(dom.bodyEl);
         const nextBinding: OverviewPanelBinding = {
           panelEl,
           scrollContainer,
@@ -1466,11 +1330,15 @@ export function mountSessionStats(
 
   const teardownHoverPopupBinding = (binding: HoverPopupBinding, removeSection: boolean) => {
     resetHoverPopupViewportFit(binding);
+    binding.popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
     binding.resizeObserver?.disconnect();
     binding.resizeObserver = null;
     binding.positionerObserver?.disconnect();
     binding.positionerObserver = null;
     binding.popupEl.removeEventListener('animationend', binding.onAnimationEnd);
+    binding.sectionEl.removeEventListener('mousemove', binding.onPointerMove);
+    binding.sectionEl.removeEventListener('click', binding.onPointerMove);
+    binding.sectionEl.removeEventListener('mouseleave', binding.onMouseLeave);
     if (removeSection) {
       binding.sectionEl.remove();
     }
@@ -1488,9 +1356,13 @@ export function mountSessionStats(
       } else {
         popupEl.querySelector<HTMLDivElement>(HOVER_STATS_SELECTOR)?.remove();
         popupEl.removeAttribute(HOVER_SCROLL_ATTR);
+        popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
       }
       return;
     }
+
+    popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+    notifyOverlayOpen('hover-card');
 
     const existing = hoverPopups.get(popupEl);
     if (existing && existing.sectionEl.isConnected) {
@@ -1516,6 +1388,9 @@ export function mountSessionStats(
       popupEl.appendChild(sectionEl);
     }
 
+    const onPointerMove = (e: MouseEvent) => handleSparklinePointer(e);
+    const onMouseLeave = () => resetSparklinePointer(sectionEl);
+
     const binding: HoverPopupBinding = {
       popupEl,
       sectionEl,
@@ -1528,10 +1403,15 @@ export function mountSessionStats(
       resizeObserver: null,
       positionerObserver: null,
       onAnimationEnd: () => scheduleHoverPopupViewportFit(binding),
+      onPointerMove,
+      onMouseLeave,
     };
 
     // Re-measure cleanly after entrance animations (e.g. animate-slideIn) settle.
     popupEl.addEventListener('animationend', binding.onAnimationEnd);
+    sectionEl.addEventListener('mousemove', onPointerMove);
+    sectionEl.addEventListener('click', onPointerMove);
+    sectionEl.addEventListener('mouseleave', onMouseLeave);
 
     if (typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(() => {
@@ -1812,10 +1692,23 @@ export function mountSessionStats(
     }
   };
 
+  let unsubHoverOverlay: (() => void) | null = null;
+  if (enableHover) {
+    unsubHoverOverlay = registerOverlay('hover-card', () => {
+      for (const popupEl of hoverPopups.keys()) {
+        if (popupEl.isConnected) {
+          popupEl.setAttribute(HOVER_SUPPRESSED_ATTR, 'true');
+        }
+      }
+    });
+  }
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     overviewEnabled = false;
+    unsubHoverOverlay?.();
+    unsubHoverOverlay = null;
     stopDiscoverTimer();
     stopTickTimer();
     clearHoverWarmTimer();

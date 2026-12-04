@@ -285,7 +285,7 @@ test('updater propagates, persists, and reconciles releaseNotes across check and
       ['0.9.0', '0.8.0']
     );
 
-    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { checkInterval: '24h' } });
+    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { mode: 'auto' } });
     const coord = createUpdateCoordinator({
       getConfig: () => cfg,
       getPaths: () => paths,

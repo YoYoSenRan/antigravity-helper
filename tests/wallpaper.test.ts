@@ -7,6 +7,11 @@ import { resolvePaths } from '../src/node/paths.ts';
 import { computeCoreReloadSignature, createDaemonRpcHandlers } from '../src/node/runner.ts';
 import { ensureConfigFile, loadConfig } from '../src/node/store.ts';
 import { createWallpaperStore } from '../src/node/wallpaper.ts';
+import {
+  computeWallpaperSurfaceTokens,
+  isOpaqueCssBg,
+  isOpaqueLinearGradient,
+} from '../src/runtime/features/wallpaper.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/shared/config.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
@@ -62,6 +67,8 @@ test('normalizeWallpaperConfig clamps bounds and rejects invalid values', () => 
     opacity: 0.625,
     blurPx: 11.6,
     scrim: 0.3,
+    replyCard: false,
+    surfaceOpacity: 0.444,
   });
   assert.deepEqual(valid, {
     enabled: true,
@@ -70,11 +77,17 @@ test('normalizeWallpaperConfig clamps bounds and rejects invalid values', () => 
     opacity: 0.63,
     blurPx: 12,
     scrim: 0.3,
+    replyCard: false,
+    surfaceOpacity: 0.44,
   });
 
   assert.equal(normalizeWallpaperConfig({ fit: 'FILL' }).fit, 'fill');
   assert.equal(normalizeWallpaperConfig({ fit: 'tile' }).fit, 'tile');
   assert.equal(normalizeWallpaperConfig({ fit: 'none' }).fit, 'none');
+  // Legacy surfaceMode migration
+  assert.equal(normalizeWallpaperConfig({ surfaceMode: 'none' }).replyCard, false);
+  assert.equal(normalizeWallpaperConfig({ surfaceMode: 'card' }).replyCard, true);
+  assert.equal(normalizeWallpaperConfig({ surfaceMode: 'column' }).replyCard, true);
 
   const clamped = normalizeWallpaperConfig({
     enabled: 'yes',
@@ -83,6 +96,8 @@ test('normalizeWallpaperConfig clamps bounds and rejects invalid values', () => 
     opacity: 99,
     blurPx: -8,
     scrim: 2,
+    replyCard: 'bogus',
+    surfaceOpacity: -0.5,
   });
   assert.deepEqual(clamped, {
     enabled: false,
@@ -91,6 +106,8 @@ test('normalizeWallpaperConfig clamps bounds and rejects invalid values', () => 
     opacity: 0.85,
     blurPx: 0,
     scrim: 0.85,
+    replyCard: true,
+    surfaceOpacity: 0,
   });
 
   assert.equal(isDefaultWallpaperVisualParams(DEFAULT_WALLPAPER_CONFIG), true);
@@ -334,4 +351,80 @@ test('computeCoreReloadSignature ignores wallpaper tweaks while RPC wallpaper ac
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('wallpaper backdrop detectors handle opaque colors, percentage alphas, and split-pane linear gradients', () => {
+  assert.equal(isOpaqueCssBg(''), false);
+  assert.equal(isOpaqueCssBg('transparent'), false);
+  assert.equal(isOpaqueCssBg('rgba(0, 0, 0, 0)'), false);
+  assert.equal(isOpaqueCssBg('rgba(36, 39, 58, 0.01)'), false);
+  assert.equal(isOpaqueCssBg('rgb(36 39 58 / 1%)'), false);
+  assert.equal(isOpaqueCssBg('oklab(0.3 0 0 / 0)'), false);
+  assert.equal(isOpaqueCssBg('rgb(36, 39, 58)'), true);
+  assert.equal(isOpaqueCssBg('color(srgb 0.17 0.18 0.25)'), true);
+  assert.equal(isOpaqueCssBg('rgba(36, 39, 58, 0.7)'), true);
+
+  assert.equal(isOpaqueLinearGradient('none'), false);
+  assert.equal(
+    isOpaqueLinearGradient('radial-gradient(62% 38% at 50% 0%, rgba(198, 160, 246, 0.11) 0%, transparent 100%)'),
+    false
+  );
+  assert.equal(
+    isOpaqueLinearGradient('linear-gradient(rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.05) 100%)'),
+    false
+  );
+  assert.equal(
+    isOpaqueLinearGradient('linear-gradient(rgba(0, 0, 0, 0) 40px, rgb(36, 39, 58) 40px)'),
+    true
+  );
+  assert.equal(
+    isOpaqueLinearGradient('linear-gradient(transparent 40px, #24273a 40px)'),
+    true
+  );
+});
+
+test('computeWallpaperSurfaceTokens maintains surface opacity hierarchy and crisp 0%/100% endpoints', () => {
+  const clear = computeWallpaperSurfaceTokens(0, 'dark');
+  assert.equal(clear.panel, '0%');
+  assert.equal(clear.card, '0%');
+  assert.equal(clear.chrome, '0%');
+  assert.equal(clear.blurVal, 'none');
+
+  const solid = computeWallpaperSurfaceTokens(1, 'light');
+  assert.equal(solid.panel, '100%');
+  assert.equal(solid.card, '100%');
+  assert.equal(solid.chrome, '100%');
+  assert.equal(solid.blurVal, 'none');
+
+  const midDark = computeWallpaperSurfaceTokens(0.68, 'dark');
+  const midLight = computeWallpaperSurfaceTokens(0.68, 'light');
+  const num = (v: string) => Number.parseInt(v, 10);
+  assert.ok(num(midDark.elevated) > num(midDark.panel));
+  assert.ok(num(midDark.panel) > num(midDark.chrome));
+  assert.ok(num(midDark.chrome) > num(midDark.card));
+  assert.ok(num(midDark.card) > num(midDark.frame));
+  assert.ok(num(midLight.panel) > num(midDark.panel));
+  assert.notEqual(midDark.blurVal, 'none');
+});
+
+test('wallpaper.css uses scoped host token indirection without destructive shell geometry overrides', () => {
+  const css = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/styles/components/wallpaper.css'),
+    'utf8'
+  );
+  // Snapshots host tokens on <body> and scopes translucent card tokens to #root / chat host (protecting portals)
+  assert.match(css, /> body \{[\s\S]*--agt-host-card:/);
+  assert.match(css, /> #root \{[\s\S]*--card:[\s\S]*--color-card: var\(--card\)/);
+  assert.match(css, /\[data-agt-wp-host='1'\]/);
+  // Must not reintroduce brittle layout geometry overrides, per-panel hardcoding, or host portal coupling
+  assert.doesNotMatch(css, /--card-gap:\s*0/);
+  assert.doesNotMatch(css, /--card-radius:\s*0/);
+  assert.doesNotMatch(css, /overview-panel-host-gutter/);
+  assert.doesNotMatch(css, /user-message-bubble/);
+  assert.doesNotMatch(css, /data-hover-card-popup/);
+  // Helper's own floating portals track the unified elevated surface token
+  assert.match(css, /\.agt-op-popover/);
+  assert.match(css, /\.agt-sub-tooltip/);
+  assert.match(css, /\.agt-home-popover/);
+  assert.match(css, /\.agt-home-tip/);
 });

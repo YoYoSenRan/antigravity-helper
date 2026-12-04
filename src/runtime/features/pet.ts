@@ -1,3 +1,8 @@
+import type {
+  AmbientActivityState,
+  PetAmbientLinkState,
+  PetLiveSnapshot,
+} from '../../shared/ambient.ts';
 import type { ThemeConfig } from '../../shared/config.ts';
 import {
   classifyPromptReaction,
@@ -26,13 +31,14 @@ import { extractTurnProgressSnapshot } from '../../shared/progress.ts';
 import { extractRunningFromStoreState } from '../../shared/sidebar.ts';
 import {
   detectHostThemeMode,
+  findActiveComposerSurface,
   findAgentStateManager,
   findComposerEditor,
   findHostReduxStore,
-  findToolbarMount,
   getActiveConversationId,
   isComposerCompacting,
   isComposerRunning,
+  isDynamicUpperSlotObstructing,
   readContextFromProvider,
   readEditorPlainText,
   SELECTORS,
@@ -70,6 +76,8 @@ export interface MountPetOptions {
 export interface PetHandle {
   dispose: () => void;
   setConfig: (next: PetConfig) => void;
+  getLiveSnapshot: () => PetLiveSnapshot | null;
+  setAmbientLink: (link: PetAmbientLinkState | null) => void;
 }
 
 function resolveThemeMode(): 'light' | 'dark' {
@@ -83,129 +91,6 @@ function safeRun<T>(fn: () => T): T | undefined {
     return fn();
   } catch {
     return undefined;
-  }
-}
-
-function isVisibleEl(el: HTMLElement | null): el is HTMLElement {
-  if (!el || !el.isConnected) return false;
-  const r = el.getBoundingClientRect();
-  return r.width > 0 && r.height > 0;
-}
-
-function hasComposerBoxFrame(el: HTMLElement): boolean {
-  const r = el.getBoundingClientRect();
-  if (r.width < 220 || r.height < 36 || r.height > 360) return false;
-  if (typeof window.getComputedStyle !== 'function') return true;
-  try {
-    const cs = window.getComputedStyle(el);
-    const radius = parseFloat(cs.borderTopLeftRadius || '0');
-    const borderTop = parseFloat(cs.borderTopWidth || '0');
-    const bg = cs.backgroundColor || '';
-    const hasBg = bg !== '' && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)';
-    return radius >= 6 || borderTop >= 0.5 || hasBg;
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Multi-tier resilient composer anchor discovery that degrades gracefully across host updates:
- * 1) Active toolbar mount's `.surface-composer`
- * 2) Visible `.surface-composer`
- * 3) Visible `[data-testid="agent-input-box"]`
- * 4) Semantic editor fallback (`[role="combobox"][contenteditable="true"]` / `textarea`) walking up to its outer frame
- */
-function findActiveComposerSurface(): {
-  composerBox: HTMLElement | null;
-  surfaceEl: HTMLElement;
-} | null {
-  const mount = safeRun(() => findToolbarMount());
-  if (mount?.composerBox && mount.composerBox.isConnected) {
-    const surface = mount.composerBox.matches(SELECTORS.composerSurface)
-      ? mount.composerBox
-      : (mount.composerBox.querySelector<HTMLElement>(SELECTORS.composerSurface) ??
-        mount.composerBox.closest<HTMLElement>(SELECTORS.composerSurface));
-    if (surface && isVisibleEl(surface)) {
-      return { composerBox: mount.composerBox, surfaceEl: surface };
-    }
-    if (isVisibleEl(mount.composerBox) && hasComposerBoxFrame(mount.composerBox)) {
-      return { composerBox: mount.composerBox, surfaceEl: mount.composerBox };
-    }
-  }
-
-  // Tier 2: Any visible `.surface-composer`
-  try {
-    const surfaces = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerSurface));
-    for (const surface of surfaces) {
-      if (isVisibleEl(surface)) {
-        const box = surface.closest<HTMLElement>(SELECTORS.composerBox) ?? surface;
-        return { composerBox: box, surfaceEl: surface };
-      }
-    }
-  } catch {
-    // Ignore transient DOM states.
-  }
-
-  // Tier 3: Visible `[data-testid="agent-input-box"]` even if `.surface-composer` class was renamed
-  try {
-    const boxes = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerBox));
-    for (const box of boxes) {
-      if (isVisibleEl(box)) {
-        return { composerBox: box, surfaceEl: box };
-      }
-    }
-  } catch {
-    // Ignore transient DOM states.
-  }
-
-  // Tier 4: Pure semantic fallback via active/visible composer editor
-  try {
-    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const candidates: HTMLElement[] = [];
-    for (const sel of SELECTORS.composerEditors) {
-      for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
-        if (!isVisibleEl(el)) continue;
-        if (el.closest('#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu')) continue;
-        if (activeEl && (el === activeEl || el.contains(activeEl))) {
-          candidates.unshift(el);
-        } else {
-          candidates.push(el);
-        }
-      }
-    }
-    for (const editor of candidates) {
-      let cur: HTMLElement | null = editor;
-      for (let depth = 0; depth < 6 && cur && cur !== document.body; depth += 1) {
-        if (hasComposerBoxFrame(cur)) {
-          const box = cur.closest<HTMLElement>(SELECTORS.composerBox) ?? cur;
-          return { composerBox: box, surfaceEl: cur };
-        }
-        cur = cur.parentElement;
-      }
-    }
-  } catch {
-    // Ignore transient DOM states.
-  }
-
-  return null;
-}
-
-function isDynamicUpperSlotObstructing(el: HTMLElement | null, baselineHeight: number): boolean {
-  if (!el || !el.isConnected) return false;
-  const h = el.getBoundingClientRect().height;
-  const cls = typeof el.className === 'string' ? el.className : '';
-  // Native Antigravity collapsible approval / queue slot
-  if (cls.includes('hidden-if-empty')) {
-    return h > 4;
-  }
-  // Future-proof fallback: only duck when a sibling dynamically expands significantly above its initial baseline
-  if (h <= Math.max(24, baselineHeight + 20) || h > 420) {
-    return false;
-  }
-  try {
-    return Boolean(el.querySelector('button, [role="alert"], [role="status"]'));
-  } catch {
-    return false;
   }
 }
 
@@ -327,6 +212,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let lastStageLeft = -999;
   let lastStageTop = -999;
   let lastStageW = -999;
+  let lastTrackInset = 18;
+  let pendingAmbientLink: PetAmbientLinkState | null = null;
   let rectSyncRafId: number | null = null;
 
   let cachedAgentMgr: AgentStateManager | null = null;
@@ -1352,6 +1239,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
 
     const inset = r.width >= 260 ? 18 : 8;
+    lastTrackInset = inset;
     const nextLeft = Math.round(r.left + inset);
     const nextTop = Math.round(r.top);
     const nextW = Math.max(120, Math.round(r.width - inset * 2));
@@ -1613,6 +1501,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       resolveThemeMode(),
       initDerived
     );
+    if (pendingAmbientLink) {
+      renderer.setAmbientLink(pendingAmbientLink);
+    }
 
     menuEl = document.createElement('div');
     menuEl.id = PET_MENU_ID;
@@ -1994,6 +1885,38 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         stageRefs.compactBtn.setAttribute('data-visible', 'false');
       }
       scheduleStateSync();
+    },
+
+    getLiveSnapshot(): PetLiveSnapshot | null {
+      if (isStale() || !activeRunning || !stageAnchored || !renderer) return null;
+      const actors = renderer.getLiveActors();
+      const activity: AmbientActivityState =
+        lastMood === 'thinking'
+          ? 'thinking'
+          : lastMood === 'streaming' ||
+              lastMood === 'tool_read' ||
+              lastMood === 'tool_edit' ||
+              lastMood === 'tool_cmd' ||
+              lastMood === 'tool_web' ||
+              lastMood === 'compacting'
+            ? 'streaming'
+            : lastMood === 'waiting'
+              ? 'waiting'
+              : lastMood === 'celebrate'
+                ? 'celebrate'
+                : 'idle';
+      return {
+        active: true,
+        count: actors.length,
+        trackInset: lastTrackInset,
+        actors,
+        activity,
+      };
+    },
+
+    setAmbientLink(link: PetAmbientLinkState | null) {
+      pendingAmbientLink = link;
+      renderer?.setAmbientLink(link);
     },
 
     dispose() {

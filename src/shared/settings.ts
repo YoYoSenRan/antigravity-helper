@@ -1,4 +1,5 @@
-import type { DisplayCurrency, ThemeConfig, ThemeMode, UpdateCheckInterval } from './config.ts';
+import type { AmbientGroupId } from './ambient.ts';
+import type { DisplayCurrency, ThemeConfig, ThemeMode, UpdateCheckMode } from './config.ts';
 import { resolveUiLocale, type UiLocale } from './i18n.ts';
 import type { PetCompanionMode, PetMotionMode } from './pet.ts';
 import type { WallpaperErrorCode, WallpaperFit, WallpaperScope } from './wallpaper.ts';
@@ -9,9 +10,9 @@ export const SETTINGS_LOCALES: readonly SettingsLocale[] = ['zh', 'en'];
 
 export const SETTINGS_SECTIONS = [
   'theme',
+  'pet',
   'toolbar',
   'panels',
-  'pet',
   'privacy',
   'updates',
 ] as const;
@@ -40,6 +41,8 @@ export interface SettingsStrings {
 
   secThemeLanguage: string;
   secWallpaper: string;
+  secAmbient: string;
+  secPet: string;
   themeEnabledLabel: string;
   themeEnabledDesc: string;
   themeModeLabel: string;
@@ -79,13 +82,31 @@ export interface SettingsStrings {
   wallpaperFitLabel: string;
   wallpaperFits: Record<WallpaperFit, string>;
   wallpaperFitDescs: Record<WallpaperFit, string>;
+  wallpaperReplyCardLabel: string;
+  wallpaperReplyCardDesc: string;
   wallpaperOpacityLabel: string;
   wallpaperBlurLabel: string;
   wallpaperScrimLabel: string;
+  wallpaperSurfaceOpacityLabel: string;
   wallpaperSliderHint: string;
   wallpaperResetBtn: string;
   wallpaperPreviewingHint: string;
   wallpaperErrors: Record<WallpaperErrorCode, string>;
+
+  ambientEnabledLabel: string;
+  ambientEnabledDesc: string;
+  ambientThemeLabel: string;
+  ambientThemeDesc: string;
+  ambientAutoLabel: string;
+  ambientAutoDesc: (resolvedName: string) => string;
+  ambientGroupAll: string;
+  ambientGroups: Record<AmbientGroupId, string>;
+  ambientCornersLabel: string;
+  ambientCornersDesc: string;
+  ambientPetLinkLabel: string;
+  ambientPetLinkDesc: string;
+  ambientHideNativeLabel: string;
+  ambientHideNativeDesc: string;
 
   petEnabledLabel: string;
   petEnabledDesc: string;
@@ -169,9 +190,9 @@ export interface SettingsStrings {
   noBackup: string;
   lastCheckedPrefix: string;
   neverChecked: string;
-  updateCheckIntervalLabel: string;
-  updateCheckIntervals: Record<UpdateCheckInterval, string>;
-  updateCheckIntervalDescs: Record<UpdateCheckInterval, string>;
+  updateCheckModeLabel: string;
+  updateCheckModes: Record<UpdateCheckMode, string>;
+  updateCheckModeDescs: Record<UpdateCheckMode, string>;
   updateAvailableBadge: (latest: string) => string;
   upToDateBadge: string;
   dismissedToolbarNote: string;
@@ -213,9 +234,14 @@ const EN_STRINGS: SettingsStrings = {
   navGroupTitle: 'Helper',
   sections: {
     theme: {
-      navLabel: 'Theme & Wallpaper',
-      title: 'Theme & Wallpaper',
-      subtitle: 'Configure display language, theme colors, and custom background images.',
+      navLabel: 'General & Appearance',
+      title: 'General & Appearance',
+      subtitle: 'Configure interface language, display currency, color mode, and custom wallpaper.',
+    },
+    pet: {
+      navLabel: 'Ambient & Companion',
+      title: 'Ambient & Companion',
+      subtitle: 'Customize composer edge ambient effects, pixel companions, and their linkage.',
     },
     toolbar: {
       navLabel: 'Toolbar & Menu',
@@ -223,19 +249,14 @@ const EN_STRINGS: SettingsStrings = {
       subtitle: 'Manage the composer status bar, hover details card, and right-click menu.',
     },
     panels: {
-      navLabel: 'Panels & Logs',
-      title: 'Panels & Logs',
-      subtitle: 'Toggle sidebar, overview, home screen, and session call log enhancements.',
-    },
-    pet: {
-      navLabel: 'Companion',
-      title: 'Companion',
-      subtitle: 'Customize the pixel companion on the composer border and its interactions.',
+      navLabel: 'Panels & Analytics',
+      title: 'Panels & Analytics',
+      subtitle: 'Toggle sidebar, overview, home screen heatmap, and session call log views.',
     },
     privacy: {
-      navLabel: 'Privacy & Security',
-      title: 'Privacy & Security',
-      subtitle: 'Manage on-screen privacy masking and data protection options.',
+      navLabel: 'Performance & Privacy',
+      title: 'Performance & Privacy',
+      subtitle: 'Manage host performance accelerators, diagnostics, and on-screen privacy masking.',
     },
     updates: {
       navLabel: 'About & Updates',
@@ -248,8 +269,10 @@ const EN_STRINGS: SettingsStrings = {
   savingHint: 'Saving…',
   savedHint: 'Saved',
 
-  secThemeLanguage: 'Language & Theme',
-  secWallpaper: 'Wallpaper',
+  secThemeLanguage: 'General',
+  secWallpaper: 'Theme & Wallpaper',
+  secAmbient: 'Ambient Effects',
+  secPet: 'Pixel Companion',
   themeEnabledLabel: 'Theme sync',
   themeEnabledDesc: 'Follow Antigravity and system light/dark colors automatically.',
   themeModeLabel: 'Color mode',
@@ -300,8 +323,8 @@ const EN_STRINGS: SettingsStrings = {
     window: 'Full window',
   },
   wallpaperScopeDescs: {
-    chat: 'Show only inside the conversation pane while keeping the sidebar solid.',
-    window: 'Span the full window with a translucent sidebar.',
+    chat: 'Show only inside the conversation pane while keeping side panels solid.',
+    window: 'Span the full window with unified translucent panels.',
   },
   wallpaperFitLabel: 'Image fit',
   wallpaperFits: {
@@ -318,9 +341,13 @@ const EN_STRINGS: SettingsStrings = {
     tile: 'Repeat at original size across the area.',
     none: 'Center at original pixel size without scaling.',
   },
+  wallpaperReplyCardLabel: 'AI reply cards',
+  wallpaperReplyCardDesc:
+    'Place each AI reply on a light translucent card for readability while keeping margins clear.',
   wallpaperOpacityLabel: 'Opacity',
   wallpaperBlurLabel: 'Blur',
   wallpaperScrimLabel: 'Readability scrim',
+  wallpaperSurfaceOpacityLabel: 'Panel opacity',
   wallpaperSliderHint: 'Updates live while dragging; saves on release.',
   wallpaperResetBtn: 'Reset',
   wallpaperPreviewingHint: 'Previewing',
@@ -335,6 +362,30 @@ const EN_STRINGS: SettingsStrings = {
     'no-media': 'No wallpaper is currently saved.',
     'symlink-blocked': 'Symbolic links are not allowed for wallpaper files.',
   },
+
+  ambientEnabledLabel: 'Composer ambient effects',
+  ambientEnabledDesc:
+    'Add refined edge sculptures, corner micro-art, and calm particles anchored to the composer border.',
+  ambientThemeLabel: 'Style',
+  ambientThemeDesc: 'Pick a seasonal, minimalist, cozy, or festival look that fits your workspace.',
+  ambientAutoLabel: 'Auto by season & festival',
+  ambientAutoDesc: (resolvedName) => `Switches automatically · Now: ${resolvedName}`,
+  ambientGroupAll: 'All',
+  ambientGroups: {
+    season: 'Seasons',
+    minimal: 'Minimal',
+    cozy: 'Cozy',
+    festival: 'Festivals',
+  },
+  ambientCornersLabel: 'Corner micro-art',
+  ambientCornersDesc:
+    'Render detailed frost ferns, glass droplets, ink branches, or PCB traces in the corners; melts smoothly while typing.',
+  ambientPetLinkLabel: 'Pixel companion linkage',
+  ambientPetLinkDesc:
+    'Give companions umbrellas, handheld lanterns, snow footprints, leaf kicks, head petals, and firefly gaze tracking.',
+  ambientHideNativeLabel: 'Hide native winter snow',
+  ambientHideNativeDesc:
+    'Automatically hide Antigravity’s built-in holiday snow and frost overlay while this effect is enabled.',
 
   petEnabledLabel: 'Enable companion',
   petEnabledDesc: 'Show a quiet pixel companion on the composer border reflecting live AI state.',
@@ -372,8 +423,8 @@ const EN_STRINGS: SettingsStrings = {
   secToolbarBar: 'Composer Toolbar',
   secToolbarMenu: 'Quick Menu',
   secPanelsWorkspace: 'Sidebar & Overview',
-  secPanelsAnalytics: 'Analytics & Logs',
-  secPanelsHostPerf: 'Host Performance',
+  secPanelsAnalytics: 'Home & Logs',
+  secPanelsHostPerf: 'Performance & Diagnostics',
   secPrivacyMasking: 'Privacy Masking',
   toolbarEnabledLabel: 'Composer toolbar',
   toolbarEnabledDesc: 'Show the status capsule and hover details card beside the composer.',
@@ -440,18 +491,14 @@ const EN_STRINGS: SettingsStrings = {
   noBackup: 'No backup',
   lastCheckedPrefix: 'Last checked',
   neverChecked: 'Never',
-  updateCheckIntervalLabel: 'Auto-check interval',
-  updateCheckIntervals: {
-    off: 'Off',
-    '6h': '6h',
-    '24h': 'Daily',
-    '7d': 'Weekly',
+  updateCheckModeLabel: 'Check for updates',
+  updateCheckModes: {
+    auto: 'Auto',
+    manual: 'Manual',
   },
-  updateCheckIntervalDescs: {
-    off: 'Only check for updates manually.',
-    '6h': 'Check every 6 hours and notify only.',
-    '24h': 'Check every 24 hours and notify only.',
-    '7d': 'Check once a week and notify only.',
+  updateCheckModeDescs: {
+    auto: 'Check silently on launch and every 30 minutes, notifying only.',
+    manual: 'Disable background auto-checks; check when opening Settings or manually.',
   },
   updateAvailableBadge: (latest) => `v${latest} available`,
   upToDateBadge: 'Up to date',
@@ -498,9 +545,14 @@ const ZH_STRINGS: SettingsStrings = {
   navGroupTitle: '助手',
   sections: {
     theme: {
-      navLabel: '主题与背景',
-      title: '主题与背景',
-      subtitle: '设置界面语言、深浅配色与自定义背景图。',
+      navLabel: '通用与外观',
+      title: '通用与外观',
+      subtitle: '设置界面语言、费用币种、深浅配色与自定义背景图。',
+    },
+    pet: {
+      navLabel: '氛围与伙伴',
+      title: '氛围与伙伴',
+      subtitle: '自定义输入框边缘的氛围点缀、像素伙伴及双向互动效果。',
     },
     toolbar: {
       navLabel: '工具条与菜单',
@@ -508,19 +560,14 @@ const ZH_STRINGS: SettingsStrings = {
       subtitle: '管理输入框底栏胶囊、悬浮详情卡与右键快捷菜单。',
     },
     panels: {
-      navLabel: '面板与日志',
-      title: '面板与日志',
-      subtitle: '控制侧边栏、概览面板、首页强度与会话调用日志入口。',
-    },
-    pet: {
-      navLabel: '像素伙伴',
-      title: '像素伙伴',
-      subtitle: '自定义输入框顶边的像素伙伴外观、活动方式与互动效果。',
+      navLabel: '面板与统计',
+      title: '面板与统计',
+      subtitle: '控制侧边栏、概览面板、首页工作强度与会话调用日志入口。',
     },
     privacy: {
-      navLabel: '隐私与安全',
-      title: '隐私与安全',
-      subtitle: '管理界面内容打码与其他隐私保护选项。',
+      navLabel: '性能与隐私',
+      title: '性能与隐私',
+      subtitle: '管理原应用性能加速、诊断工具与界面隐私打码选项。',
     },
     updates: {
       navLabel: '关于与更新',
@@ -532,8 +579,10 @@ const ZH_STRINGS: SettingsStrings = {
   savingHint: '正在保存…',
   savedHint: '已保存',
 
-  secThemeLanguage: '语言与配色',
-  secWallpaper: '背景图',
+  secThemeLanguage: '基础设置',
+  secWallpaper: '主题与背景',
+  secAmbient: '氛围点缀',
+  secPet: '像素伙伴',
   themeEnabledLabel: '主题同步',
   themeEnabledDesc: '跟随客户端与系统自动切换深浅配色。',
   themeModeLabel: '配色模式',
@@ -583,8 +632,8 @@ const ZH_STRINGS: SettingsStrings = {
     window: '全窗口',
   },
   wallpaperScopeDescs: {
-    chat: '仅显示在右侧会话区内，左侧栏保持纯色。',
-    window: '铺满整个窗口，左侧栏自动叠加半透明底色。',
+    chat: '仅显示在会话区内，侧边栏与辅面板保持纯色。',
+    window: '铺满整个窗口，侧边栏与辅面板随面板浓度联动半透明。',
   },
   wallpaperFitLabel: '填充方式',
   wallpaperFits: {
@@ -601,9 +650,12 @@ const ZH_STRINGS: SettingsStrings = {
     tile: '按原图尺寸重复平铺，适合纹理图案。',
     none: '不做缩放，按原尺寸居中显示。',
   },
+  wallpaperReplyCardLabel: 'AI 回复卡片',
+  wallpaperReplyCardDesc: '为每条 AI 回复叠加轻透卡片底板，提升正文可读性并保留四周原图。',
   wallpaperOpacityLabel: '图片透明度',
   wallpaperBlurLabel: '背景模糊',
   wallpaperScrimLabel: '护眼遮罩',
+  wallpaperSurfaceOpacityLabel: '面板浓度',
   wallpaperSliderHint: '拖动实时预览，松手自动保存。',
   wallpaperResetBtn: '恢复默认',
   wallpaperPreviewingHint: '实时预览中',
@@ -617,6 +669,26 @@ const ZH_STRINGS: SettingsStrings = {
     'no-media': '当前未保存背景图。',
     'symlink-blocked': '出于安全限制，不允许使用符号链接图片。',
   },
+
+  ambientEnabledLabel: '输入框氛围点缀',
+  ambientEnabledDesc: '在输入框边缘与四角呈现贴边高精微景与缓动微粒，不影响正文阅读。',
+  ambientThemeLabel: '点缀风格',
+  ambientThemeDesc: '支持四季、极客、治愈与东方节日共 12 套风格，亦可跟随节气自动切换。',
+  ambientAutoLabel: '跟随季节与节日自动切换',
+  ambientAutoDesc: (resolvedName) => `春节/中秋自动切换节日款 · 当前：${resolvedName}`,
+  ambientGroupAll: '全部',
+  ambientGroups: {
+    season: '四季微景',
+    minimal: '质感极客',
+    cozy: '治愈日常',
+    festival: '东方节日',
+  },
+  ambientCornersLabel: '四角微景画',
+  ambientCornersDesc: '在输入框四角绘制分形冰蕨、折射水珠、墨枝樱花或微距 PCB，打字时平滑退让。',
+  ambientPetLinkLabel: '像素伙伴联动',
+  ambientPetLinkDesc: '联动雨夜撑伞弹雨、新春提灯投光、踩雪留脚印、踢起银杏叶、花瓣落顶与追萤目光。',
+  ambientHideNativeLabel: '隐藏原生冬日特效',
+  ambientHideNativeDesc: '开启本功能时自动隐藏客户端原生雪花与冰霜层，避免双层叠加。',
 
   petEnabledLabel: '启用像素伙伴',
   petEnabledDesc: '在输入框顶边显示低饱和像素伙伴，实时反馈运行状态。',
@@ -654,8 +726,8 @@ const ZH_STRINGS: SettingsStrings = {
   secToolbarBar: '输入框底栏',
   secToolbarMenu: '快捷菜单',
   secPanelsWorkspace: '侧边栏与概览',
-  secPanelsAnalytics: '统计与日志',
-  secPanelsHostPerf: '原应用性能加速',
+  secPanelsAnalytics: '首页与日志',
+  secPanelsHostPerf: '性能与诊断',
   secPrivacyMasking: '隐私打码',
   toolbarEnabledLabel: '底栏工具条',
   toolbarEnabledDesc: '在输入框底栏展示紧凑摘要胶囊与悬浮详情卡。',
@@ -717,18 +789,14 @@ const ZH_STRINGS: SettingsStrings = {
   noBackup: '暂无备份',
   lastCheckedPrefix: '上次检查',
   neverChecked: '尚未检查',
-  updateCheckIntervalLabel: '自动检查更新',
-  updateCheckIntervals: {
-    off: '关闭',
-    '6h': '6小时',
-    '24h': '每天',
-    '7d': '每周',
+  updateCheckModeLabel: '检查更新方式',
+  updateCheckModes: {
+    auto: '自动',
+    manual: '手动',
   },
-  updateCheckIntervalDescs: {
-    off: '仅在手动点击时联网检查更新。',
-    '6h': '每 6 小时静默检查一次，仅提示不自动安装。',
-    '24h': '每 24 小时静默检查一次，仅提示不自动安装。',
-    '7d': '每 7 天静默检查一次，仅提示不自动安装。',
+  updateCheckModeDescs: {
+    auto: '启动时及每 30 分钟后台静默检查，仅提示不自动安装。',
+    manual: '关闭后台自动提醒，仅在打开设置或手动点击时检查。',
   },
   updateAvailableBadge: (latest) => `发现 v${latest}`,
   upToDateBadge: '已是最新',

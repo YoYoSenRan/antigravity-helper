@@ -20,6 +20,12 @@ import {
   placeOverviewSection,
 } from '../src/runtime/host/adapter.ts';
 import { createTelemetryStore } from '../src/runtime/host/telemetry-store.ts';
+import {
+  notifyOverlayOpen,
+  registerOverlay,
+  resetOverlayBus,
+} from '../src/runtime/host/overlay-bus.ts';
+import { renderCardHtml } from '../src/runtime/toolbar/render.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import type { ConfigPatch } from '../src/shared/rpc.ts';
 import type {
@@ -796,4 +802,147 @@ test('findSidebarHoverCardCascadeId matches only sidebar conversation hover card
     { childTestIds: ['running-items-card'] }
   );
   assert.equal(findSidebarHoverCardCascadeId(runningItemsPopup), null);
+});
+
+test('compact speed sparkline renders inside toolbar card while preserving stacked 5h/7d quota meters', () => {
+  const samples = [
+    { seq: 1, tps: 118.4, modelId: 'gemini-4-neon', timestampMs: 1_796_201_000_000 },
+    { seq: 2, tps: 159.0, modelId: 'gemini-4-neon', timestampMs: 1_796_201_060_000 },
+  ];
+  const compactSpark = buildSpeedSparklineHtml(samples, {
+    compact: true,
+    title: '近期吞吐走势',
+    summaryMeta: '均 139 · 峰 159',
+    className: 'agt-toolbar-spark',
+  });
+  assert.ok(compactSpark.includes('agt-stats-spark-compact'));
+  assert.ok(compactSpark.includes('agt-toolbar-spark'));
+  assert.ok(compactSpark.includes('近期吞吐走势'));
+  assert.ok(compactSpark.includes('#2 · 159.0 tok/s'));
+  assert.equal(buildSpeedSparklineHtml(samples.slice(0, 1), { compact: true }), '');
+
+  const html = renderCardHtml(
+    [
+      {
+        displayName: 'Gemini',
+        shortLabel: 'Gemini',
+        description: 'Gemini models',
+        models: ['Gemini 4 Neon'],
+        fiveHour: {
+          window: '5h',
+          pct: 97,
+          remainingFraction: 0.97,
+          resetMs: Date.now() + 4 * 3600_000,
+          disabled: false,
+        },
+        weekly: {
+          window: 'weekly',
+          pct: 85,
+          remainingFraction: 0.85,
+          resetMs: Date.now() + 5 * 86_400_000,
+          disabled: false,
+        },
+      },
+    ],
+    0,
+    'Gemini 4 Neon',
+    {
+      usedTokens: 201_000,
+      maxTokens: 512_000,
+      remainingTokens: 311_000,
+      pct: 39,
+      pctExact: 39.3,
+      level: 'ok',
+      compacted: false,
+      categories: [],
+    },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
+    Date.now(),
+    Date.now(),
+    'idle',
+    [],
+    [],
+    new Map(),
+    null,
+    undefined,
+    true,
+    null,
+    {
+      cascadeId: 'c1',
+      source: 'sqlite',
+      updatedAtMs: Date.now(),
+      requestCount: 2,
+      totalTokens: 500_000,
+      inputTokens: 120_000,
+      outputTokens: 12_000,
+      thinkingOutputTokens: 4_000,
+      responseOutputTokens: 8_000,
+      cacheReadTokens: 368_000,
+      cacheWriteTokens: 0,
+      cacheHitRate: 0.95,
+      cacheWarn: false,
+      longContextRequests: 0,
+      maxGenIdx: 2,
+      estimatedCostUsd: 1.2,
+      costEstimated: true,
+      avgTps: 138.7,
+      latestTps: 159.0,
+      peakTps: 159.0,
+      avgTtftSec: 6.6,
+      modelTimeSec: 120,
+      toolTimeSec: 30,
+      speedHistory: samples,
+      startedAtMs: null,
+      lastUserInputMs: null,
+      modelId: 'gemini-4-neon',
+      modelLabel: 'Gemini 4 Neon',
+      lastUserMessage: '',
+    }
+  );
+  assert.ok(html.includes('agt-toolbar-spark'));
+  assert.ok(html.includes('近期吞吐走势'));
+  // 5h & 7d stacked full-width meters preserved intact
+  assert.ok(html.includes('5h 窗口'));
+  assert.ok(html.includes('7d 窗口'));
+  assert.equal((html.match(/class="agt-quota-meter"/g) ?? []).length, 2);
+});
+
+test('overlay-bus enforces mutual exclusion across floating cards and side drawers without reentrancy', () => {
+  resetOverlayBus();
+  const closed: string[] = [];
+  const uToolbar = registerOverlay('toolbar-card', () => closed.push('toolbar-card'));
+  const uHover = registerOverlay('hover-card', () => closed.push('hover-card'));
+  const uPerf = registerOverlay('perf-drawer', () => closed.push('perf-drawer'));
+  const uMonitor = registerOverlay('monitor-drawer', () => closed.push('monitor-drawer'));
+  const uMenu = registerOverlay('menu', () => closed.push('menu'));
+
+  // Opening a side drawer dismisses toolbar card, hover card, menu, and the other drawer
+  notifyOverlayOpen('perf-drawer');
+  assert.deepEqual(closed.sort(), ['hover-card', 'menu', 'monitor-drawer', 'toolbar-card']);
+
+  // Opening toolbar card dismisses hover card, drawers, and menu (but never itself)
+  closed.length = 0;
+  notifyOverlayOpen('toolbar-card');
+  assert.deepEqual(closed.sort(), ['hover-card', 'menu', 'monitor-drawer', 'perf-drawer']);
+
+  // Opening hover card dismisses toolbar card and drawers
+  closed.length = 0;
+  notifyOverlayOpen('hover-card');
+  assert.deepEqual(closed.sort(), ['menu', 'monitor-drawer', 'perf-drawer', 'toolbar-card']);
+
+  // Opening full-pane view dismisses floating cards and menu
+  closed.length = 0;
+  notifyOverlayOpen('full-pane');
+  assert.deepEqual(closed.sort(), ['hover-card', 'menu', 'toolbar-card']);
+
+  // Cleanup removes handlers cleanly
+  uToolbar();
+  uHover();
+  uPerf();
+  uMonitor();
+  uMenu();
+  closed.length = 0;
+  notifyOverlayOpen('toolbar-card');
+  assert.equal(closed.length, 0);
+  resetOverlayBus();
 });

@@ -195,7 +195,7 @@ export interface RpcContract {
     res: RpcWallpaperGetMediaResult;
   };
   'update.check': {
-    req: { tag?: string } | undefined;
+    req: { tag?: string; silent?: boolean } | undefined;
     res: RpcUpdateCheckSummary;
   };
   'update.apply': {

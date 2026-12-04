@@ -99,6 +99,19 @@ const OVERVIEW_SECTION_LABELS: Readonly<Record<string, string>> = {
 };
 const OVERVIEW_ITEM_ROW_SELECTOR =
   '[data-testid="artifact-row"], [data-testid="changed-file-row"], [data-testid^="accumulated-item-"], [data-testid^="overview-panel-row-"]';
+const OVERVIEW_CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块)$/i;
+
+const THINKING_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  Minimal: '极简',
+  Low: '低',
+  Medium: '中',
+  High: '高',
+  Extra: '极高',
+  'Extra High': '极高',
+  Max: '最高',
+};
+const SIDEBAR_NOW_ROW_SELECTOR =
+  '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid="inbox-row"], time';
 
 const ATTR_NAMES = ['title', 'placeholder', 'aria-label'] as const;
 type TranslatableAttr = (typeof ATTR_NAMES)[number];
@@ -206,6 +219,33 @@ function shouldSkipByEntityContext(
   return false;
 }
 
+function isOverviewCustomizeMenuItem(el: Element): boolean {
+  if (!el.closest('[role="menuitemcheckbox"]')) return false;
+  const group = el.closest('[role="group"]');
+  if (!group || typeof group.querySelector !== 'function') return false;
+  const heading = group.querySelector('[role="presentation"]')?.textContent?.trim() ?? '';
+  return OVERVIEW_CUSTOMIZE_HEADING_RE.test(heading);
+}
+
+function isModelEffortElement(el: Element): boolean {
+  if (el.closest('[data-testid="model-selector-trigger"], [data-testid="model-selector-effort-option"]')) {
+    return true;
+  }
+  const prev = el.previousElementSibling;
+  if (prev && typeof prev.getAttribute === 'function') {
+    return prev.getAttribute('data-testid') === 'model-selector-effort-group';
+  }
+  return false;
+}
+
+function isAutomationScheduleSentence(el: Element): boolean {
+  return (
+    el.tagName === 'P' &&
+    typeof el.querySelector === 'function' &&
+    Boolean(el.querySelector('[data-testid="automation-schedule-value"]'))
+  );
+}
+
 function resolveContextualTranslation(
   raw: string,
   el: Element | null,
@@ -217,14 +257,23 @@ function resolveContextualTranslation(
   if (shouldSkipByEntityContext(trimmed, el, isAttr)) return null;
 
   if (el && typeof el.closest === 'function') {
-    if (trimmed === 'Plan' && el.closest('[role="dialog"]')) {
-      return raw.replace(trimmed, () => '方案套餐');
+    if (!isAttr) {
+      const effortLabel = THINKING_EFFORT_LABELS[trimmed];
+      if (effortLabel && isModelEffortElement(el)) {
+        return raw.replace(trimmed, () => effortLabel);
+      }
+      if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
+        return raw.replace(trimmed, () => '刚刚');
+      }
+      if (trimmed === 'Runs' && isAutomationScheduleSentence(el)) {
+        return raw.replace(trimmed, () => '运行于');
+      }
+      if (trimmed === 'in' && isAutomationScheduleSentence(el)) {
+        return raw.replace(trimmed, () => '位于');
+      }
     }
-    if (trimmed === 'Pin' && el.closest('[data-testid="conversation-pin-menu-item"]')) {
-      return raw.replace(trimmed, () => '置顶');
-    }
-    if (trimmed === 'Unpin' && el.closest('[data-testid="conversation-pin-menu-item"]')) {
-      return raw.replace(trimmed, () => '取消置顶');
+    if (trimmed === 'Plan' && el.closest('[role="dialog"], .settings-modal-container')) {
+      return raw.replace(trimmed, () => '订阅方案');
     }
     if (trimmed === 'Default' && el.closest('[data-testid="permissions-default-tag"]')) {
       return raw.replace(trimmed, () => '全局默认');
@@ -253,8 +302,8 @@ function resolveContextualTranslation(
     const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
     if (
       overviewLabel &&
-      el.closest('[data-testid="overview-panel"]') &&
-      !el.closest(OVERVIEW_ITEM_ROW_SELECTOR)
+      ((el.closest('[data-testid="overview-panel"]') && !el.closest(OVERVIEW_ITEM_ROW_SELECTOR)) ||
+        isOverviewCustomizeMenuItem(el))
     ) {
       return raw.replace(trimmed, () => overviewLabel);
     }
@@ -399,27 +448,20 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       return;
     }
 
-    const origVal = savedOrig !== null && savedLast === cur ? savedOrig : cur;
-    const nextVal = resolveContextualTranslation(origVal, el, translator, true);
+    const nextVal = resolveContextualTranslation(cur, el, translator, true);
     if (nextVal !== null && nextVal !== cur) {
       if (!allowNodeMutation(el)) return;
       isMutatingDom = true;
       try {
-        if (savedOrig !== origVal) el.setAttribute(origAttr, origVal);
+        if (savedOrig !== cur) el.setAttribute(origAttr, cur);
         if (savedLast !== nextVal) el.setAttribute(lastAttr, nextVal);
         el.setAttribute(attrName, nextVal);
       } finally {
         isMutatingDom = false;
       }
-    } else if (nextVal === null && savedOrig !== null && savedLast === cur) {
-      isMutatingDom = true;
-      try {
-        el.setAttribute(attrName, savedOrig);
-        el.removeAttribute(origAttr);
-        el.removeAttribute(lastAttr);
-      } finally {
-        isMutatingDom = false;
-      }
+    } else if (nextVal === null && (savedOrig !== null || savedLast !== null)) {
+      el.removeAttribute(origAttr);
+      el.removeAttribute(lastAttr);
     }
   };
 
@@ -435,29 +477,22 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     const rec = origTextMap.get(node);
     if (rec && rec.lastVal === cur) return;
 
-    const origRaw = rec && rec.lastVal === cur ? rec.origRaw : cur;
-    const nextVal = resolveContextualTranslation(origRaw, node.parentElement, translator, false);
+    const nextVal = resolveContextualTranslation(cur, node.parentElement, translator, false);
     if (nextVal !== null) {
       if (node.nodeValue !== nextVal) {
         if (!allowNodeMutation(node)) return;
         isMutatingDom = true;
         try {
-          origTextMap.set(node, { origRaw, lastVal: nextVal });
+          origTextMap.set(node, { origRaw: cur, lastVal: nextVal });
           node.nodeValue = nextVal;
         } finally {
           isMutatingDom = false;
         }
       } else {
-        origTextMap.set(node, { origRaw, lastVal: nextVal });
+        origTextMap.set(node, { origRaw: cur, lastVal: nextVal });
       }
-    } else if (rec && rec.lastVal === cur) {
-      isMutatingDom = true;
-      try {
-        node.nodeValue = rec.origRaw;
-        origTextMap.delete(node);
-      } finally {
-        isMutatingDom = false;
-      }
+    } else if (rec) {
+      origTextMap.delete(node);
     }
   };
 

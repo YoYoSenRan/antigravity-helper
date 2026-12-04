@@ -19,6 +19,7 @@ import {
 } from '../../shared/monitor.ts';
 import { findHostReduxStore, type HostReduxStore } from '../host/adapter.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 
 export const MONITOR_NAV_BTN_ID = 'agt-monitor-nav-btn';
@@ -1201,6 +1202,7 @@ export function mountUsageMonitor(
   };
 
   const openDrawer = (row: MonitorRequestRow): void => {
+    notifyOverlayOpen('monitor-drawer');
     selectedRow = row;
     renderRequestsView();
 
@@ -1458,6 +1460,7 @@ export function mountUsageMonitor(
 
   const openMonitor = (): void => {
     if (isStale()) return;
+    notifyOverlayOpen('full-pane');
     options?.onBeforeOpen?.();
     const bodyHost = findMainBodyHost();
     if (!bodyHost) return;
@@ -1580,9 +1583,14 @@ export function mountUsageMonitor(
   window.addEventListener('popstate', onHistoryNavigate);
   window.addEventListener('hashchange', onHistoryNavigate);
 
+  const unsubMonitorDrawerOverlay = registerOverlay('monitor-drawer', () => {
+    if (selectedRow) closeDrawer();
+  });
+
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    unsubMonitorDrawerOverlay();
     closeMonitor();
     clearManualSpin();
     if (observerTimer !== null) {

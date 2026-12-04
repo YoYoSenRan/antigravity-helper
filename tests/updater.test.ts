@@ -16,8 +16,10 @@ import { resolvePaths } from '../src/node/paths.ts';
 import {
   applyReleaseUpdate,
   buildReleaseAssetUrl,
+  checkForUpdate,
   computeNextAutoCheckDelayMs,
   createUpdateCoordinator,
+  extractReleaseTagVersionFromLocation,
   readUpdateState,
   toUpdateStatusSnapshot,
   writeUpdateState,
@@ -183,18 +185,18 @@ test('applyReleaseUpdate verifies SHA-256, backs up old runtime, and aborts on t
   }
 });
 
-test('computeNextAutoCheckDelayMs respects interval, startup delay, and error backoff', () => {
+test('computeNextAutoCheckDelayMs respects auto/manual mode, 30m cadence, startup delay, and error backoff', () => {
   const now = 1_700_000_000_000;
 
   assert.equal(
-    computeNextAutoCheckDelayMs({ interval: 'off', state: null, nowMs: now }),
+    computeNextAutoCheckDelayMs({ mode: 'manual', state: null, nowMs: now }),
     null
   );
 
   // First run waits startupDelayMs
   assert.equal(
     computeNextAutoCheckDelayMs({
-      interval: '24h',
+      mode: 'auto',
       state: null,
       nowMs: now,
       isInitialSchedule: true,
@@ -203,10 +205,10 @@ test('computeNextAutoCheckDelayMs respects interval, startup delay, and error ba
     20_000
   );
 
-  // Checked 2h ago on 6h interval -> 4h remaining
+  // Checked 10m ago on default 30m cadence -> 20m remaining
   const recentState: PersistedUpdateState = {
-    lastCheckedAt: now - 2 * 3600_000,
-    lastAttemptAt: now - 2 * 3600_000,
+    lastCheckedAt: now - 10 * 60_000,
+    lastAttemptAt: now - 10 * 60_000,
     currentVersion: '0.3.0',
     latestVersion: '0.3.0',
     updateAvailable: false,
@@ -215,11 +217,11 @@ test('computeNextAutoCheckDelayMs respects interval, startup delay, and error ba
     dismissedVersion: null,
   };
   assert.equal(
-    computeNextAutoCheckDelayMs({ interval: '6h', state: recentState, nowMs: now }),
-    4 * 3600_000
+    computeNextAutoCheckDelayMs({ mode: 'auto', state: recentState, nowMs: now }),
+    20 * 60_000
   );
 
-  // Failed attempt 10m ago with overdue lastCheckedAt -> backs off for remaining 50m (1h floor)
+  // Failed attempt 10m ago with overdue lastCheckedAt -> backs off for remaining 20m (30m floor)
   const failedState: PersistedUpdateState = {
     ...recentState,
     lastCheckedAt: now - 48 * 3600_000,
@@ -227,13 +229,110 @@ test('computeNextAutoCheckDelayMs respects interval, startup delay, and error ba
   };
   assert.equal(
     computeNextAutoCheckDelayMs({
-      interval: '24h',
+      mode: 'auto',
       state: failedState,
       nowMs: now,
-      errorBackoffMs: 60 * 60_000,
     }),
-    50 * 60_000
+    20 * 60_000
   );
+});
+
+test('checkForUpdate lightweight HEAD preflight skips GET when up-to-date and falls through on newer releases', async () => {
+  assert.equal(
+    extractReleaseTagVersionFromLocation(
+      'https://github.com/YoYoSenRan/antigravity-helper/releases/download/v0.9.4/manifest.json'
+    ),
+    '0.9.4'
+  );
+  assert.equal(
+    extractReleaseTagVersionFromLocation(
+      'https://github.com/YoYoSenRan/antigravity-helper/releases/tag/v1.2.3-beta.1'
+    ),
+    '1.2.3-beta.1'
+  );
+  assert.equal(extractReleaseTagVersionFromLocation('https://example.com/latest'), null);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-head-test-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-helper');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.3.0', 'v3');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    const methods: string[] = [];
+    let headLocation = 'https://github.com/org/repo/releases/download/v0.3.0/manifest.json';
+    let headStatus = 302;
+    const mockFetch: FetchLike = async (_input, init) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      methods.push(method);
+      if (method === 'HEAD') {
+        return {
+          ok: false,
+          status: headStatus,
+          headers: { get: (k) => (k.toLowerCase() === 'location' ? headLocation : null) },
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      const release = makeFakePayload('0.4.0', 'v4');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => release.manifest,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    // 1. Up-to-date via HEAD redirect -> single HEAD call, zero GET
+    const upToDate = await checkForUpdate({
+      paths,
+      preferLightweight: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(upToDate.ok, true);
+    assert.equal(upToDate.updateAvailable, false);
+    assert.equal(upToDate.latestVersion, '0.3.0');
+    assert.deepEqual(methods, ['HEAD']);
+
+    // 2. Newer tag in HEAD Location -> falls through to full GET manifest.json
+    methods.length = 0;
+    headLocation = 'https://github.com/org/repo/releases/download/v0.4.0/manifest.json';
+    const hasUpdate = await checkForUpdate({
+      paths,
+      preferLightweight: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(hasUpdate.ok, true);
+    assert.equal(hasUpdate.updateAvailable, true);
+    assert.equal(hasUpdate.latestVersion, '0.4.0');
+    assert.deepEqual(methods, ['HEAD', 'GET']);
+
+    // 3. Server rejects HEAD (405) -> falls back to GET cleanly
+    methods.length = 0;
+    headStatus = 405;
+    const fallback = await checkForUpdate({
+      paths,
+      preferLightweight: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(fallback.ok, true);
+    assert.equal(fallback.latestVersion, '0.4.0');
+    assert.deepEqual(methods, ['HEAD', 'GET']);
+
+    // 4. Rate limit / server error on HEAD (429) -> stops without sending GET
+    methods.length = 0;
+    headStatus = 429;
+    const limited = await checkForUpdate({
+      paths,
+      preferLightweight: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(limited.ok, false);
+    assert.deepEqual(methods, ['HEAD']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('toUpdateStatusSnapshot reconciles stale persisted cache after external CLI upgrade', () => {
@@ -285,7 +384,7 @@ test('createUpdateCoordinator dedupes concurrent checks, persists dismiss per ve
 
     let nowMs = 1_700_000_000_000;
     const notifications: Array<UpdateStatusSnapshot | null> = [];
-    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { checkInterval: '24h' } });
+    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { mode: 'auto' } });
 
     const coord = createUpdateCoordinator({
       getConfig: () => cfg,
@@ -375,7 +474,7 @@ test('createUpdateCoordinator avoids infinite polling when update-state.json is 
       };
     };
 
-    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { checkInterval: '6h' } });
+    const cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { mode: 'auto' } });
     const coord = createUpdateCoordinator({
       getConfig: () => cfg,
       getPaths: () => paths,
@@ -391,6 +490,117 @@ test('createUpdateCoordinator avoids infinite polling when update-state.json is 
       assert.equal(fetchCalls, 1);
       // No leftover .tmp file should remain after failed writeUpdateState.
       assert.equal(fs.existsSync(`${paths.updateStateFile}.tmp`), false);
+    } finally {
+      coord.stop();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createUpdateCoordinator enforces silent 60s cooldown across modes and attach trigger in auto mode only', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-coord-silent-'));
+  try {
+    const baseDir = path.join(root, '.antigravity-helper');
+    const paths = resolvePaths(undefined, { homeDir: root, baseDir, platform: 'darwin' });
+
+    const srcV1 = path.join(root, 'src-v1');
+    createFakeBundleDir(srcV1, '0.3.0', 'v3');
+    deployFromDirectory(srcV1, paths.runtimeDir, paths.backupDir);
+
+    let fetchCalls = 0;
+    const methods: string[] = [];
+    let remoteTag = '0.3.0';
+    const mockFetch: FetchLike = async (_input, init) => {
+      fetchCalls += 1;
+      const method = (init?.method || 'GET').toUpperCase();
+      methods.push(method);
+      if (method === 'HEAD') {
+        return {
+          ok: false,
+          status: 302,
+          headers: {
+            get: (k) =>
+              k.toLowerCase() === 'location'
+                ? `https://github.com/org/repo/releases/download/v${remoteTag}/manifest.json`
+                : null,
+          },
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      const release = makeFakePayload(remoteTag, remoteTag === '0.3.0' ? 'v3' : `m-${remoteTag}`);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => release.manifest,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    let nowMs = 1_700_000_000_000;
+    let cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { mode: 'manual' } });
+    const coord = createUpdateCoordinator({
+      getConfig: () => cfg,
+      getPaths: () => paths,
+      fetchImpl: mockFetch,
+      now: () => nowMs,
+      silentCooldownMs: 60_000,
+      attachCooldownMs: 300_000,
+      attachDelayMs: 15,
+    });
+
+    try {
+      coord.start();
+
+      // In manual mode, notifyClientAttached must NOT trigger any network call
+      coord.notifyClientAttached();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(fetchCalls, 0);
+
+      // In manual mode, opening Settings silent check STILL checks once (lightweight HEAD)
+      const s1 = await coord.checkNow({ source: 'silent' });
+      assert.equal(s1.ok, true);
+      assert.equal(s1.updateAvailable, false);
+      assert.equal(fetchCalls, 1);
+      assert.deepEqual(methods, ['HEAD']);
+
+      // Re-opening Settings 10s later hits 60s cooldown (zero extra network requests)
+      nowMs += 10_000;
+      const s2 = await coord.checkNow({ source: 'silent' });
+      assert.equal(s2.ok, true);
+      assert.equal(fetchCalls, 1);
+
+      // Explicit manual click bypasses 60s cooldown and runs full GET
+      const m1 = await coord.checkNow({ source: 'manual' });
+      assert.equal(m1.ok, true);
+      assert.equal(fetchCalls, 2);
+      assert.equal(methods[methods.length - 1], 'GET');
+
+      // After 61s, silent check runs again and picks up newly published release
+      remoteTag = '0.4.0';
+      nowMs += 61_000;
+      const s3 = await coord.checkNow({ source: 'silent' });
+      assert.equal(s3.ok, true);
+      assert.equal(s3.updateAvailable, true);
+      assert.equal(s3.latestVersion, '0.4.0');
+      assert.equal(fetchCalls, 4); // HEAD -> GET
+
+      // Switch to auto mode: notifyClientAttached respects 5m cooldown
+      cfg = normalizeConfig({ ...DEFAULT_CONFIG, updates: { mode: 'auto' } });
+      coord.reschedule();
+      nowMs += 60_000; // only 1m since last check (< 5m)
+      coord.notifyClientAttached();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(fetchCalls, 4);
+
+      // Advance past 5m cooldown -> notifyClientAttached triggers auto check after settle delay
+      nowMs += 250_000;
+      remoteTag = '0.5.0';
+      coord.notifyClientAttached();
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(coord.getSnapshot()?.latestVersion, '0.5.0');
+      assert.ok(fetchCalls >= 6);
     } finally {
       coord.stop();
     }

@@ -223,7 +223,7 @@ async function runDoctor(sourceDistDir: string, ui: CliReporter): Promise<void> 
     ],
     [
       isZh ? '配置文件:' : 'Config file:',
-      `${paths.configFile} ${s.gray(`(${configExists ? (isZh ? '存在' : 'exists') : isZh ? '默认配置' : 'using defaults'}, i18n=${config.i18n.enabled}, updates=${config.updates.checkInterval}, autoRelaunch=${config.cdp.autoRelaunch})`)}`,
+      `${paths.configFile} ${s.gray(`(${configExists ? (isZh ? '存在' : 'exists') : isZh ? '默认配置' : 'using defaults'}, i18n=${config.i18n.enabled}, updates=${config.updates.mode}, autoRelaunch=${config.cdp.autoRelaunch})`)}`,
     ],
     [
       isZh ? '汉化覆写:' : 'i18n overrides:',

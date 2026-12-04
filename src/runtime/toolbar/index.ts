@@ -15,6 +15,8 @@ import {
   type QuotaUsageSnapshot,
 } from '../../shared/quota.ts';
 import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
+import { handleSparklinePointer, resetSparklinePointer } from '../../shared/sparkline.ts';
+import type { ConversationTelemetrySnapshot } from '../../shared/telemetry.ts';
 import {
   findAgentStateManager,
   findCommandsService,
@@ -34,6 +36,7 @@ import {
 } from '../host/adapter.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import { executeQuickAction } from '../host/executor.ts';
+import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import {
   callDaemon,
   emitLocalUpdateStatus,
@@ -86,9 +89,14 @@ function readProviderStepCount(provider: AgentStateProvider | null): number {
 function contextSignature(
   cid: string | null,
   ctx: ContextSnapshot | null,
-  compacting: boolean
+  compacting: boolean,
+  telemetry: ConversationTelemetrySnapshot | null = null
 ): string {
-  if (!ctx) return `${cid ?? ''}|none|${compacting ? 1 : 0}`;
+  const sparkSig =
+    telemetry?.speedHistory && telemetry.speedHistory.length >= 2
+      ? `${telemetry.speedHistory.length}:${telemetry.speedHistory[telemetry.speedHistory.length - 1]?.seq ?? 0}`
+      : '0';
+  if (!ctx) return `${cid ?? ''}|none|${compacting ? 1 : 0}|${sparkSig}`;
   const cats = ctx.categories.map((c) => `${c.key}:${c.tokens}`).join(',');
   const perf = ctx.perf
     ? `${ctx.perf.scope ?? 'recent'}:${ctx.perf.rateSamples}:${ctx.perf.avgTps !== null ? Math.round(ctx.perf.avgTps * 10) : '-'}:${ctx.perf.latestTps !== null ? Math.round(ctx.perf.latestTps * 10) : '-'}:${ctx.perf.cacheRequests}:${ctx.perf.cacheReadTokens}/${ctx.perf.totalInputTokens}:${ctx.perf.cacheWriteTokens}`
@@ -96,7 +104,7 @@ function contextSignature(
   const latestCache = ctx.latestInputCache
     ? `${ctx.latestInputCache.cacheReadTokens}/${ctx.latestInputCache.freshInputTokens}`
     : 'none';
-  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}:${ctx.compactionCount ?? 0}|${compacting ? 1 : 0}|${cats}|${latestCache}|${perf}`;
+  return `${cid ?? ''}|${ctx.usedTokens}/${ctx.maxTokens}|${ctx.compacted ? 1 : 0}:${ctx.compactionCount ?? 0}|${compacting ? 1 : 0}|${cats}|${latestCache}|${perf}|${sparkSig}`;
 }
 
 export interface ToolbarHandle {
@@ -123,6 +131,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let updateErrTimer: number | null = null;
   let lastActionEnvSig = '';
   let lastContext: ContextSnapshot | null = null;
+  let lastTelemetry: ConversationTelemetrySnapshot | null = null;
   let lastContextSig = '';
   let lastModelLabel = '';
   let lastQuotaUsage: QuotaUsageSnapshot | null = null;
@@ -263,6 +272,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (!config.toolbar.context) {
       activeCid = '';
       clearTelemetryRetryTimer();
+      lastTelemetry = null;
       if (lastContext !== null) {
         detachContextProvider();
         lastContext = null;
@@ -277,7 +287,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       activeCid = '';
       clearTelemetryRetryTimer();
       detachContextProvider();
-      const nextSig = contextSignature(null, null, false);
+      lastTelemetry = null;
+      const nextSig = contextSignature(null, null, false, null);
       if (nextSig !== lastContextSig) {
         lastContextSig = nextSig;
         lastContext = null;
@@ -368,12 +379,14 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     scheduleTelemetryRetryIfNeeded(normalizedCid, running, liveStepCount);
 
     const nextCompacting = isComposerCompacting(composerBox, provider);
-    const nextSig = contextSignature(cid, nextCtx, nextCompacting);
+    const nextSig = contextSignature(cid, nextCtx, nextCompacting, telemetrySnap);
     if (nextSig !== lastContextSig) {
       lastContextSig = nextSig;
       lastContext = nextCtx;
+      lastTelemetry = telemetrySnap;
       return true;
     }
+    lastTelemetry = telemetrySnap;
     return false;
   };
 
@@ -555,6 +568,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     if (disposed) return;
     isOpen = next;
     if (next) {
+      notifyOverlayOpen('toolbar-card');
       const ctxChanged = syncContextFromHost(currentComposerBox);
       if (cardDirty || ctxChanged || config.toolbar.actions) {
         render();
@@ -874,7 +888,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         const actionId = actionBtn?.getAttribute('data-agt-quick-action');
         if (actionId) {
           void handleQuickActionClick(actionId);
+          return;
         }
+        handleSparklinePointer(e);
+      });
+      cardEl.addEventListener('mousemove', (e) => {
+        handleSparklinePointer(e);
       });
       cardEl.addEventListener('mouseover', (e) => {
         const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-cat-row]');
@@ -891,6 +910,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       });
       cardEl.addEventListener('mouseleave', () => {
         cardEl?.querySelector<HTMLElement>('.agt-ctx')?.removeAttribute('data-active-cat');
+        resetSparklinePointer(cardEl);
       });
       document.body.appendChild(cardEl);
     }
@@ -974,7 +994,8 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
           updateStatus,
           updateUi,
           isDaemonRpcAvailable(),
-          lastQuotaUsage
+          lastQuotaUsage,
+          lastTelemetry
         );
       }
     }
@@ -1148,9 +1169,19 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       })
     : () => {};
 
+  const closeCardNow = () => {
+    if (disposed || (!isOpen && !isPinned)) return;
+    isPinned = false;
+    hover.clearAll();
+    setOpen(false);
+  };
+
+  const unsubToolbarOverlay = registerOverlay('toolbar-card', closeCardNow);
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    unsubToolbarOverlay();
     unsubscribeUpdate();
     unsubscribeTelemetry();
     poller?.dispose();
@@ -1228,11 +1259,6 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
 
   return {
     dispose,
-    closeCard() {
-      if (disposed) return;
-      isPinned = false;
-      hover.clearAll();
-      setOpen(false);
-    },
+    closeCard: closeCardNow,
   };
 }

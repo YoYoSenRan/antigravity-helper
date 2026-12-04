@@ -1399,3 +1399,131 @@ export function getConversationWorkspaceUris(target?: Node | null): string[] {
   }
   return result;
 }
+
+function isVisibleElement(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+function hasComposerFrame(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.width < 220 || r.height < 36 || r.height > 360) return false;
+  if (typeof window.getComputedStyle !== 'function') return true;
+  try {
+    const cs = window.getComputedStyle(el);
+    const radius = parseFloat(cs.borderTopLeftRadius || '0');
+    const borderTop = parseFloat(cs.borderTopWidth || '0');
+    const bg = cs.backgroundColor || '';
+    const hasBg = bg !== '' && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)';
+    return radius >= 6 || borderTop >= 0.5 || hasBg;
+  } catch {
+    return true;
+  }
+}
+
+export interface ActiveComposerSurface {
+  composerBox: HTMLElement | null;
+  surfaceEl: HTMLElement;
+}
+
+/**
+ * Multi-tier resilient composer anchor discovery shared across composer-attached visual modules.
+ */
+export function findActiveComposerSurface(): ActiveComposerSurface | null {
+  try {
+    const mount = findToolbarMount();
+    if (mount?.composerBox && mount.composerBox.isConnected) {
+      const surface = mount.composerBox.matches(SELECTORS.composerSurface)
+        ? mount.composerBox
+        : (mount.composerBox.querySelector<HTMLElement>(SELECTORS.composerSurface) ??
+          mount.composerBox.closest<HTMLElement>(SELECTORS.composerSurface));
+      if (surface && isVisibleElement(surface)) {
+        return { composerBox: mount.composerBox, surfaceEl: surface };
+      }
+      if (isVisibleElement(mount.composerBox) && hasComposerFrame(mount.composerBox)) {
+        return { composerBox: mount.composerBox, surfaceEl: mount.composerBox };
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
+  try {
+    const surfaces = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerSurface));
+    for (const surface of surfaces) {
+      if (isVisibleElement(surface)) {
+        const box = surface.closest<HTMLElement>(SELECTORS.composerBox) ?? surface;
+        return { composerBox: box, surfaceEl: surface };
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
+  try {
+    const boxes = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.composerBox));
+    for (const box of boxes) {
+      if (isVisibleElement(box)) {
+        return { composerBox: box, surfaceEl: box };
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
+  try {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const candidates: HTMLElement[] = [];
+    for (const sel of SELECTORS.composerEditors) {
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+        if (!isVisibleElement(el)) continue;
+        if (el.closest('#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu, #agt-ambient-stage')) {
+          continue;
+        }
+        if (activeEl && (el === activeEl || el.contains(activeEl))) {
+          candidates.unshift(el);
+        } else {
+          candidates.push(el);
+        }
+      }
+    }
+    for (const editor of candidates) {
+      let cur: HTMLElement | null = editor;
+      for (let depth = 0; depth < 6 && cur && cur !== document.body; depth += 1) {
+        if (hasComposerFrame(cur)) {
+          const box = cur.closest<HTMLElement>(SELECTORS.composerBox) ?? cur;
+          return { composerBox: box, surfaceEl: cur };
+        }
+        cur = cur.parentElement;
+      }
+    }
+  } catch {
+    // Ignore transient DOM states.
+  }
+
+  return null;
+}
+
+/**
+ * Checks whether the collapsible approval / queue slot directly above the composer is expanded.
+ */
+export function isDynamicUpperSlotObstructing(
+  el: HTMLElement | null,
+  baselineHeight: number
+): boolean {
+  if (!el || !el.isConnected) return false;
+  const h = el.getBoundingClientRect().height;
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (cls.includes('hidden-if-empty')) {
+    return h > 4;
+  }
+  if (h <= Math.max(24, baselineHeight + 20) || h > 420) {
+    return false;
+  }
+  try {
+    return Boolean(el.querySelector('button, [role="alert"], [role="status"]'));
+  } catch {
+    return false;
+  }
+}

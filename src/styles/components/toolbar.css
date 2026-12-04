@@ -1887,3 +1887,12 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   outline: 2px solid var(--primary, var(--agt-accent));
   outline-offset: 1px;
 }
+
+/* Compact session throughput sparkline inside toolbar card */
+.agt-toolbar-card .agt-toolbar-spark {
+  margin-top: 8px;
+}
+
+.agt-toolbar-card .agt-toolbar-spark .agt-stats-spark-svg {
+  max-height: 36px;
+}

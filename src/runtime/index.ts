@@ -2,6 +2,7 @@ import { normalizeConfig, type ThemeConfig } from '../shared/config.ts';
 import type { I18nDict } from '../shared/i18n.ts';
 import type { UpdateStatusSnapshot } from '../shared/rpc.ts';
 import type { WallpaperMeta } from '../shared/wallpaper.ts';
+import { mountAmbient } from './features/ambient.ts';
 import { mountHomePanel } from './features/home.ts';
 import { mountI18n } from './features/i18n.ts';
 import { mountMenu } from './features/menu.ts';
@@ -16,6 +17,7 @@ import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/s
 import { mountOverviewSubagents } from './features/subagents.ts';
 import { mountTheme } from './features/theme.ts';
 import { clearWallpaperBlobCache, mountWallpaper } from './features/wallpaper.ts';
+import { resetOverlayBus } from './host/overlay-bus.ts';
 import { mountRpc } from './host/rpc.ts';
 import { resetSharedTelemetryStore } from './host/telemetry-store.ts';
 import { mountToolbar, type ToolbarHandle } from './toolbar/index.ts';
@@ -54,6 +56,7 @@ function main(): void {
   if (!config.enabled) {
     clearWallpaperBlobCache();
     resetSharedTelemetryStore();
+    resetOverlayBus();
     return;
   }
 
@@ -101,6 +104,8 @@ function main(): void {
   if (rpcDispose) cleanups.push(rpcDispose);
   resetSharedTelemetryStore();
   cleanups.push(resetSharedTelemetryStore);
+  resetOverlayBus();
+  cleanups.push(resetOverlayBus);
 
   const themeDispose = safeMount(() => mountTheme(config, boot.cssText || ''));
   if (themeDispose) cleanups.push(themeDispose);
@@ -116,13 +121,23 @@ function main(): void {
   const petHandle = safeMount(() => mountPet(config, { generation: gen }));
   if (petHandle) cleanups.push(petHandle.dispose);
 
+  const ambientHandle = safeMount(() =>
+    mountAmbient(config, { generation: gen, pet: petHandle })
+  );
+  if (ambientHandle) cleanups.push(ambientHandle.dispose);
+
   if (config.i18n.enabled) {
     const i18nDispose = safeMount(() => mountI18n({ overrides: boot.i18nOverrides }));
     if (i18nDispose) cleanups.push(i18nDispose);
   }
 
   const settingsDispose = safeMount(() =>
-    mountSettings(config, { generation: gen, wallpaper: wallpaperHandle, pet: petHandle })
+    mountSettings(config, {
+      generation: gen,
+      wallpaper: wallpaperHandle,
+      ambient: ambientHandle,
+      pet: petHandle,
+    })
   );
   if (settingsDispose) cleanups.push(settingsDispose);
 

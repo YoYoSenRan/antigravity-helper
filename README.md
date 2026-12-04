@@ -174,7 +174,9 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
     "fit": "cover",
     "opacity": 0.28,
     "blurPx": 2,
-    "scrim": 0.45
+    "scrim": 0.45,
+    "replyCard": true,
+    "surfaceOpacity": 0.68
   },
   "pet": {
     "enabled": true,
@@ -226,7 +228,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
     "reduceVisualEffects": false
   },
   "updates": {
-    "checkInterval": "24h"
+    "mode": "auto"
   },
   "cdp": {
     "portFile": "",
@@ -238,7 +240,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 
 1. `enabled`：总开关，设为 `false` 时停止注入并清理页面。
 2. `theme`：明暗主题同步与模式（`auto` / `light` / `dark`）。
-3. `wallpaper`：背景壁纸范围（`chat` / `window`）、填充方式（`cover` / `contain` / `fill` / `tile` / `none`）、透明度、模糊与遮罩。
+3. `wallpaper`：背景壁纸范围（`chat` / `window`）、填充方式（`cover` / `contain` / `fill` / `tile` / `none`）、透明度、模糊、遮罩、AI 回复卡片开关（`replyCard`）与面板浓度（`surfaceOpacity`）。
 4. `pet`：电子宠物开关、配色（`clay` / `oat` / `mist` / `slate`）、移动方式（`dock` / `walk`）、小队人数（`solo` / `duo` / `trio`）及微光、播报、互动与深夜彩蛋开关。
 5. `i18n.enabled`：中文界面开关；自定义覆写文件为 `~/.antigravity-helper/i18n.override.json`（格式 `{ "English": "中文" }`）。
 6. `currency`：费用展示币种（`usd` / `cny`）、汇率值与同步模式（`auto` / `manual`）。
@@ -248,7 +250,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 10. `overview.progress`：右侧概览「任务进度」开关。
 11. `home.enabled` / `monitor.enabled`：首页工作强度面板与「会话调用日志」视图开关。
 12. `perf`：「应用性能」诊断视图开关 `enabled` 与「轻量渲染减负」开关 `reduceVisualEffects`。
-13. `updates.checkInterval`：后台更新检测频率（`off` / `6h` / `24h` / `7d`）。
+13. `updates.mode`：检查更新方式（`auto` 自动 / `manual` 手动）。
 14. `cdp`：自定义 `DevToolsActivePort` 路径、备用端口与冷启动自动补参开关。
 
 </details>

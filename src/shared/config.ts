@@ -1,4 +1,9 @@
 import {
+  DEFAULT_AMBIENT_CONFIG,
+  normalizeAmbientConfig,
+  type AmbientConfig,
+} from './ambient.ts';
+import {
   DEFAULT_CURRENCY_CONFIG,
   normalizeCurrencyConfig,
   type CurrencyConfig,
@@ -17,20 +22,14 @@ import {
   type WallpaperConfig,
 } from './wallpaper.ts';
 
-export type { CurrencyConfig, DisplayCurrency, MenuConfig, MenuEditorPreference };
+export type { AmbientConfig, CurrencyConfig, DisplayCurrency, MenuConfig, MenuEditorPreference };
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
-export type UpdateCheckInterval = 'off' | '6h' | '24h' | '7d';
+export type UpdateCheckMode = 'auto' | 'manual';
 
-export const UPDATE_CHECK_INTERVALS: readonly UpdateCheckInterval[] = ['off', '6h', '24h', '7d'];
+export const UPDATE_CHECK_MODES: readonly UpdateCheckMode[] = ['auto', 'manual'];
 
-export const UPDATE_CHECK_INTERVAL_MS: Readonly<
-  Record<Exclude<UpdateCheckInterval, 'off'>, number>
-> = {
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-};
+export const AUTO_UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 export interface PerfReliefOptions {
   reduceVisualEffects: boolean;
@@ -44,6 +43,7 @@ export interface ThemeConfig {
     mode: ThemeMode;
   };
   wallpaper: WallpaperConfig;
+  ambient: AmbientConfig;
   pet: PetConfig;
   i18n: {
     enabled: boolean;
@@ -77,7 +77,7 @@ export interface ThemeConfig {
     enabled: boolean;
   };
   updates: {
-    checkInterval: UpdateCheckInterval;
+    mode: UpdateCheckMode;
   };
   cdp: {
     portFile: string;
@@ -93,6 +93,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     mode: 'auto',
   },
   wallpaper: { ...DEFAULT_WALLPAPER_CONFIG },
+  ambient: { ...DEFAULT_AMBIENT_CONFIG },
   pet: { ...DEFAULT_PET_CONFIG },
   i18n: {
     enabled: true,
@@ -128,7 +129,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     idleAutoGc: false,
   },
   updates: {
-    checkInterval: '24h',
+    mode: 'auto',
   },
   cdp: {
     portFile: '',
@@ -162,15 +163,19 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawMode = typeof rawTheme.mode === 'string' ? rawTheme.mode.trim().toLowerCase() : '';
   const mode: ThemeMode = VALID_THEME_MODES.has(rawMode) ? (rawMode as ThemeMode) : DEFAULT_CONFIG.theme.mode;
 
-  const rawInterval =
-    typeof rawUpdates.checkInterval === 'string'
-      ? rawUpdates.checkInterval.trim().toLowerCase()
-      : '';
-  const checkInterval: UpdateCheckInterval = (
-    UPDATE_CHECK_INTERVALS as readonly string[]
-  ).includes(rawInterval)
-    ? (rawInterval as UpdateCheckInterval)
-    : DEFAULT_CONFIG.updates.checkInterval;
+  const rawUpdateMode =
+    typeof rawUpdates.mode === 'string' ? rawUpdates.mode.trim().toLowerCase() : '';
+  let updateMode: UpdateCheckMode = DEFAULT_CONFIG.updates.mode;
+  if (rawUpdateMode === 'auto' || rawUpdateMode === 'manual') {
+    updateMode = rawUpdateMode;
+  } else if (rawUpdates.mode === undefined && typeof rawUpdates.checkInterval === 'string') {
+    const legacyInterval = rawUpdates.checkInterval.trim().toLowerCase();
+    if (legacyInterval === 'off') {
+      updateMode = 'manual';
+    } else if (legacyInterval === '6h' || legacyInterval === '24h' || legacyInterval === '7d') {
+      updateMode = 'auto';
+    }
+  }
 
   const rawPort = Number(rawCdp.fallbackPort);
   const fallbackPort =
@@ -188,6 +193,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
       mode,
     },
     wallpaper: normalizeWallpaperConfig(obj.wallpaper),
+    ambient: normalizeAmbientConfig(obj.ambient),
     pet: normalizePetConfig(obj.pet),
     i18n: {
       enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
@@ -265,7 +271,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
           : DEFAULT_CONFIG.perf.idleAutoGc,
     },
     updates: {
-      checkInterval,
+      mode: updateMode,
     },
     cdp: {
       portFile,

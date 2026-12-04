@@ -1,3 +1,4 @@
+import type { PetAmbientLinkState, PetLiveActorSnapshot } from '../../shared/ambient.ts';
 import {
   getPetPresetMeta,
   PET_ACTOR_PROFILES,
@@ -168,6 +169,8 @@ export interface PetRenderer {
   syncTrackWidth: (widthHint?: number) => void;
   getActorX: (actor: 0 | 1 | 2) => number;
   getTrackWidth: () => number;
+  getLiveActors: () => readonly PetLiveActorSnapshot[];
+  setAmbientLink: (link: PetAmbientLinkState | null) => void;
   startDrag: (actor: 0 | 1 | 2, clientX: number, clientY: number) => void;
   moveDrag: (clientX: number, clientY: number) => boolean;
   endDrag: () => { dragged: boolean; comboTriggered: boolean; actor: 0 | 1 | 2 };
@@ -486,6 +489,156 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
   }
 }
 
+function drawAmbientActorProps(
+  c: CanvasRenderingContext2D,
+  id: 0 | 1 | 2,
+  cx: number,
+  topY: number,
+  floorY: number,
+  dir: 1 | -1,
+  tSec: number,
+  nowMs: number,
+  lightMode: boolean,
+  link: PetAmbientLinkState,
+  hasNightCoffee: boolean,
+  isIdle: boolean
+): void {
+  const theme = link.theme;
+  if (!theme) return;
+
+  // RAIN: Main pet holds a translucent dome umbrella with fine handle & crisp specular arc
+  if (id === 0 && theme === 'rain') {
+    const ux = Math.round(cx + dir * 4);
+    const domeY = Math.round(topY - 6);
+    c.save();
+    c.fillStyle = lightMode ? '#64748b' : '#94a3b8';
+    c.fillRect(ux + dir * 2, domeY - 2, 2, Math.max(10, Math.round(floorY - domeY - 4)));
+    c.fillStyle = lightMode ? '#475569' : '#64748b';
+    c.fillRect(ux + dir * 2 - (dir > 0 ? 2 : 0), Math.round(floorY - 7), 4, 2);
+
+    c.fillStyle = lightMode ? 'rgba(56,158,218,0.2)' : 'rgba(186,230,253,0.18)';
+    c.strokeStyle = lightMode ? 'rgba(36,138,198,0.74)' : 'rgba(214,238,255,0.8)';
+    c.lineWidth = 1.3;
+    c.beginPath();
+    c.arc(ux, domeY, 16, Math.PI, 0);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    c.strokeStyle = 'rgba(255,255,255,0.72)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.arc(ux, domeY, 13, Math.PI * 1.14, Math.PI * 1.44);
+    c.stroke();
+    c.restore();
+    return;
+  }
+
+  // LANTERN: Main pet carries a miniature glowing red-gold festival lantern on a little stick
+  if (id === 0 && theme === 'lantern') {
+    const handX = Math.round(cx + dir * 9);
+    const handY = Math.round(floorY - 12);
+    const tipX = Math.round(cx + dir * 20);
+    const tipY = Math.round(floorY - 19);
+    const sway = Math.sin(tSec * 2.5) * 0.08;
+    c.save();
+    c.strokeStyle = lightMode ? '#b45309' : '#f59e0b';
+    c.lineWidth = 1.1;
+    c.beginPath();
+    c.moveTo(handX, handY);
+    c.lineTo(tipX, tipY);
+    c.stroke();
+
+    c.translate(tipX, tipY);
+    c.rotate(sway);
+    const lg = c.createRadialGradient(0, 6, 0.5, 0, 6, 12);
+    lg.addColorStop(0, 'rgba(254,240,138,0.72)');
+    lg.addColorStop(1, 'rgba(251,146,60,0)');
+    c.fillStyle = lg;
+    c.beginPath();
+    c.arc(0, 6, 12, 0, Math.PI * 2);
+    c.fill();
+
+    c.strokeStyle = '#fcd34d';
+    c.lineWidth = 0.7;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(0, 2.5);
+    c.stroke();
+    c.fillStyle = '#dc2626';
+    c.beginPath();
+    c.ellipse(0, 6, 3.6, 3.3, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fef08a';
+    c.beginPath();
+    c.arc(0, 6, 1.4, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fcd34d';
+    c.fillRect(-2, 2.5, 4, 1);
+    c.fillRect(-1.6, 9, 3.2, 1);
+    c.restore();
+    return;
+  }
+
+  // COFFEE: Cozy ceramic mug with tiny warm wisp while idle
+  if (id === 0 && theme === 'coffee' && isIdle && !hasNightCoffee) {
+    const mx = Math.round(cx + dir * 13);
+    const my = Math.round(floorY - 9);
+    c.save();
+    c.fillStyle = '#f5f0e6';
+    c.fillRect(mx, my, 8, 7);
+    c.fillStyle = '#d4cbc0';
+    c.fillRect(mx + 8, my + 2, 2, 4);
+    c.fillStyle = '#784421';
+    c.fillRect(mx + 1, my, 6, 2);
+    c.strokeStyle = lightMode ? 'rgba(146,72,22,0.44)' : 'rgba(254,243,199,0.54)';
+    c.lineWidth = 0.9;
+    const sw = Math.sin(tSec * 2.6) * 1.8;
+    c.beginPath();
+    c.moveTo(mx + 4, my - 2);
+    c.quadraticCurveTo(mx + 4 + sw, my - 6, mx + 3 - sw, my - 11);
+    c.stroke();
+    c.restore();
+    return;
+  }
+
+  // SAKURA / OSMANTHUS: Crisp blossom caught on any actor's head
+  const petalUntil = link.headPetalUntil[id] ?? 0;
+  if ((theme === 'sakura' || theme === 'osmanthus') && nowMs < petalUntil) {
+    const fade = Math.min(1, (petalUntil - nowMs) / 700);
+    c.save();
+    c.globalAlpha = fade;
+    c.translate(Math.round(cx + 1), Math.round(topY - 2));
+    if (theme === 'sakura') {
+      c.rotate(0.25);
+      c.fillStyle = lightMode ? '#f472b6' : '#fbcfe8';
+      c.beginPath();
+      c.moveTo(0, 3.4);
+      c.bezierCurveTo(3.4, 1.5, 3.6, -2.4, 1, -3.5);
+      c.lineTo(0, -2.1);
+      c.lineTo(-1, -3.5);
+      c.bezierCurveTo(-3.6, -2.4, -3.4, 1.5, 0, 3.4);
+      c.closePath();
+      c.fill();
+    } else {
+      c.fillStyle = lightMode ? '#d98a14' : '#fcd34d';
+      for (let i = 0; i < 4; i += 1) {
+        c.save();
+        c.rotate((i * Math.PI) / 2);
+        c.beginPath();
+        c.ellipse(0, -2.1, 1.3, 2.0, 0, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+      c.fillStyle = lightMode ? '#f59e0b' : '#fef9c3';
+      c.beginPath();
+      c.arc(0, 0, 0.9, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+  }
+}
+
 /**
  * Full-width independent-actor pixel companion renderer with autonomous micro-social life,
  * live AI work choreography, single-actor drag/toss/collision physics, cursor teasing, and toys.
@@ -586,6 +739,7 @@ export function createPetRenderer(
   let fileDragX = trackW * 0.5;
   let typingTapCursor = 0;
   let activeToy: ToyEntity | null = null;
+  let ambientLink: PetAmbientLinkState | null = null;
   const planes: PaperPlane[] = [];
   const particles: PetParticle[] = [];
 
@@ -1461,6 +1615,11 @@ export function createPetRenderer(
           const dy = mouseLocalY - (baseFloorY - a.y - 16);
           lookX = Math.abs(dx) > 14 ? Math.sign(dx) : 0;
           lookY = Math.abs(dy) > 18 ? Math.sign(dy) : 0;
+        } else if (ambientLink?.theme === 'fireflies' && ambientLink.fireflyTarget) {
+          const dx = ambientLink.fireflyTarget.x - a.x;
+          const dy = baseFloorY - ambientLink.fireflyTarget.y - (baseFloorY - a.y - 16);
+          lookX = Math.abs(dx) > 12 ? Math.sign(dx) : 0;
+          lookY = Math.abs(dy) > 14 ? Math.sign(dy) : 0;
         }
       }
 
@@ -1523,6 +1682,23 @@ export function createPetRenderer(
 
       if (id === 0) {
         drawMoodProps(ctx, drawX, box.topY, drawY, isReducedMotion() ? 0 : tSec, nowMs);
+      }
+
+      if (ambientLink?.theme) {
+        drawAmbientActorProps(
+          ctx,
+          id,
+          drawX,
+          box.topY,
+          drawY,
+          flip ? -1 : 1,
+          isReducedMotion() ? 0 : tSec,
+          nowMs,
+          lightMode,
+          ambientLink,
+          derived.nightCoffee,
+          derived.mood === 'idle'
+        );
       }
     }
 
@@ -2083,6 +2259,36 @@ export function createPetRenderer(
 
     getTrackWidth(): number {
       return trackW;
+    },
+
+    getLiveActors(): readonly PetLiveActorSnapshot[] {
+      const count = activeActorCount();
+      const out: PetLiveActorSnapshot[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const a = actors[i];
+        out.push({
+          id: a.id,
+          x: a.x,
+          y: a.y,
+          vx: a.vx,
+          facing: a.facing,
+        });
+      }
+      return out;
+    },
+
+    setAmbientLink(link: PetAmbientLinkState | null) {
+      const prevTheme = ambientLink?.theme ?? null;
+      const prevPetalSig = ambientLink ? ambientLink.headPetalUntil.join(',') : '';
+      const nextPetalSig = link ? link.headPetalUntil.join(',') : '';
+      ambientLink = link;
+      if (disposed || !config.enabled || !visible) return;
+      if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
+        drawScene(performance.now());
+        wakeActive(700);
+      } else if (link?.theme === 'fireflies') {
+        drawScene(performance.now());
+      }
     },
 
     startDrag(actor: 0 | 1 | 2, clientX: number, clientY: number) {

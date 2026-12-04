@@ -1048,7 +1048,11 @@ html[data-agt-theme='light'] .agt-s-select-menu {
   padding: 2px 8px;
   border-radius: 8px;
   border: 1px solid var(--card-border, var(--agt-border));
-  background: var(--card, var(--agt-surface));
+  background: color-mix(
+    in srgb,
+    var(--card, var(--agt-surface)) var(--agt-wp-preview-surface, 68%),
+    transparent
+  );
   color: var(--foreground, var(--agt-text));
   font-size: 0.8571em;
   line-height: 1.35;
@@ -1063,11 +1067,26 @@ html[data-agt-theme='light'] .agt-s-select-menu {
   white-space: nowrap;
 }
 
+.agt-s-wp-preview[data-card='1'] .agt-s-wp-mock-prose {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--foreground, var(--agt-text)) 8%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--background, var(--agt-bg)) calc(var(--agt-wp-preview-surface, 68%) * 0.85),
+    transparent
+  );
+}
+
 .agt-s-wp-mock-code {
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--card-border, var(--agt-border));
-  background: color-mix(in srgb, var(--background, var(--agt-bg)) 74%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--background, var(--agt-bg)) var(--agt-wp-preview-surface, 68%),
+    transparent
+  );
   color: var(--code-foreground, var(--foreground, var(--agt-text)));
   font-family: var(--editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.8571em;
@@ -1078,7 +1097,11 @@ html[data-agt-theme='light'] .agt-s-select-menu {
 }
 
 .agt-s-wp-preview[data-tone='light'] .agt-s-wp-mock-code {
-  background: color-mix(in srgb, var(--background, #ffffff) 78%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--background, #ffffff) var(--agt-wp-preview-surface, 74%),
+    transparent
+  );
 }
 
 .agt-s-wp-filebar {
@@ -1205,6 +1228,156 @@ html[data-agt-theme='light'] .agt-s-select-menu {
   gap: 10px;
   flex-wrap: wrap;
   padding-top: 2px;
+}
+
+/* Composer Ambient Effects Settings Picker */
+.agt-s-amb-body {
+  border-top: 1px solid var(--border, var(--agt-border));
+}
+
+.agt-s-amb-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.agt-s-amb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agt-s-amb-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agt-s-amb-tab {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border, var(--agt-border));
+  background: transparent;
+  color: var(--muted-foreground, var(--agt-muted));
+  font-size: 0.7857em;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.agt-s-amb-tab:hover:not(:disabled) {
+  color: var(--foreground, var(--agt-text));
+  background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 55%, transparent);
+}
+
+.agt-s-amb-tab[data-active='true'] {
+  border-color: color-mix(in srgb, var(--primary, var(--agt-accent)) 55%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 14%, transparent);
+  color: var(--primary, var(--agt-accent));
+}
+
+.agt-s-amb-radiogroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agt-s-amb-auto-btn,
+.agt-s-amb-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border, var(--agt-border));
+  background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 24%, transparent);
+  color: var(--foreground, var(--agt-text));
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.agt-s-amb-auto-btn:hover:not(:disabled),
+.agt-s-amb-card:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground, var(--agt-text)) 22%, transparent);
+  background: color-mix(in srgb, var(--secondary, var(--agt-surface)) 42%, transparent);
+}
+
+.agt-s-amb-auto-btn[aria-checked='true'],
+.agt-s-amb-card[aria-checked='true'] {
+  border-color: color-mix(in srgb, var(--primary, var(--agt-accent)) 62%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--agt-accent)) 12%, transparent);
+}
+
+.agt-s-amb-auto-btn:disabled,
+.agt-s-amb-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agt-s-amb-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+@media (max-width: 640px) {
+  .agt-s-amb-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .agt-s-amb-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.agt-s-amb-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: #0f172a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.agt-s-amb-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.agt-s-amb-name {
+  font-size: 0.9286em;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--foreground, var(--agt-text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agt-s-amb-sub {
+  font-size: 0.7857em;
+  line-height: 1.3;
+  color: var(--muted-foreground, var(--agt-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Composer Pet Settings Preset Picker */

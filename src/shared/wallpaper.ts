@@ -18,14 +18,14 @@ export const WALLPAPER_FITS: readonly WallpaperFit[] = ['cover', 'contain', 'fil
 export const WALLPAPER_LIMITS = Object.freeze({
   maxBytes: 10 * 1024 * 1024, // 10 MiB
   maxGifBytes: 8 * 1024 * 1024, // 8 MiB
-  maxStaticEdgePx: 2560,
-  maxAnimatedEdgePx: 2560,
   opacityMin: 0.05,
   opacityMax: 0.85,
   blurMin: 0,
   blurMax: 24,
   scrimMin: 0,
   scrimMax: 0.85,
+  surfaceOpacityMin: 0,
+  surfaceOpacityMax: 1,
 });
 
 export const WALLPAPER_MIME_BY_EXT: Readonly<Record<WallpaperExt, string>> = Object.freeze({
@@ -64,6 +64,8 @@ export interface WallpaperConfig {
   opacity: number;
   blurPx: number;
   scrim: number;
+  replyCard: boolean;
+  surfaceOpacity: number;
 }
 
 export const DEFAULT_WALLPAPER_CONFIG: WallpaperConfig = {
@@ -73,6 +75,8 @@ export const DEFAULT_WALLPAPER_CONFIG: WallpaperConfig = {
   opacity: 0.28,
   blurPx: 2,
   scrim: 0.45,
+  replyCard: true,
+  surfaceOpacity: 0.68,
 };
 
 export interface WallpaperMeta {
@@ -123,6 +127,15 @@ export function normalizeWallpaperConfig(raw: unknown): WallpaperConfig {
   const rawScope = typeof obj.scope === 'string' ? obj.scope.trim().toLowerCase() : '';
   const rawFit = typeof obj.fit === 'string' ? obj.fit.trim().toLowerCase() : '';
 
+  let replyCard = DEFAULT_WALLPAPER_CONFIG.replyCard;
+  if (typeof obj.replyCard === 'boolean') {
+    replyCard = obj.replyCard;
+  } else if (obj.replyCard === undefined && typeof obj.surfaceMode === 'string') {
+    const legacyMode = obj.surfaceMode.trim().toLowerCase();
+    if (legacyMode === 'none') replyCard = false;
+    else if (legacyMode === 'card' || legacyMode === 'column') replyCard = true;
+  }
+
   return {
     enabled:
       typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_WALLPAPER_CONFIG.enabled,
@@ -149,6 +162,14 @@ export function normalizeWallpaperConfig(raw: unknown): WallpaperConfig {
       WALLPAPER_LIMITS.scrimMin,
       WALLPAPER_LIMITS.scrimMax,
       DEFAULT_WALLPAPER_CONFIG.scrim,
+      2
+    ),
+    replyCard,
+    surfaceOpacity: clampNumber(
+      obj.surfaceOpacity,
+      WALLPAPER_LIMITS.surfaceOpacityMin,
+      WALLPAPER_LIMITS.surfaceOpacityMax,
+      DEFAULT_WALLPAPER_CONFIG.surfaceOpacity,
       2
     ),
   };
@@ -332,7 +353,9 @@ export function isDefaultWallpaperVisualParams(cfg: WallpaperConfig): boolean {
     cfg.fit === DEFAULT_WALLPAPER_CONFIG.fit &&
     cfg.opacity === DEFAULT_WALLPAPER_CONFIG.opacity &&
     cfg.blurPx === DEFAULT_WALLPAPER_CONFIG.blurPx &&
-    cfg.scrim === DEFAULT_WALLPAPER_CONFIG.scrim
+    cfg.scrim === DEFAULT_WALLPAPER_CONFIG.scrim &&
+    cfg.replyCard === DEFAULT_WALLPAPER_CONFIG.replyCard &&
+    cfg.surfaceOpacity === DEFAULT_WALLPAPER_CONFIG.surfaceOpacity
   );
 }
 

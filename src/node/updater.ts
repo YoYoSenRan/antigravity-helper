@@ -6,9 +6,9 @@ import {
   type ChangelogRelease,
 } from '../shared/changelog.ts';
 import {
-  UPDATE_CHECK_INTERVAL_MS,
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
   type ThemeConfig,
-  type UpdateCheckInterval,
+  type UpdateCheckMode,
 } from '../shared/config.ts';
 import {
   APP_BUNDLE_FILES,
@@ -34,6 +34,7 @@ export type FetchLike = (
 ) => Promise<{
   ok: boolean;
   status: number;
+  headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }>;
@@ -77,9 +78,29 @@ export function buildReleaseAssetUrl(
   return `${meta.releaseDownloadBaseUrl}/latest/download/${cleanFile}`;
 }
 
+const RE_RELEASE_TAG_PATH = /\/releases\/(?:download|tag)\/([^/?#]+)/i;
+const RE_SEMVER_TAG = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+export function extractReleaseTagVersionFromLocation(
+  location: string | null | undefined
+): string | null {
+  if (!location) return null;
+  const match = location.match(RE_RELEASE_TAG_PATH);
+  if (!match?.[1]) return null;
+  let decoded = match[1];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw segment if percent-encoding is malformed.
+  }
+  const normalized = decoded.trim().replace(/^v/i, '');
+  return RE_SEMVER_TAG.test(normalized) ? normalized : null;
+}
+
 export async function checkForUpdate(options: {
   paths: ResolvedPaths;
   tag?: string | null;
+  preferLightweight?: boolean;
   meta?: AppIdentity;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
@@ -97,6 +118,48 @@ export async function checkForUpdate(options: {
 
   try {
     const manifestUrl = buildReleaseAssetUrl(MANIFEST_FILE_NAME, { tag: targetTag, meta });
+
+    if (options.preferLightweight && !targetTag && currentVersion !== null) {
+      const headRes = await fetchImpl(manifestUrl, {
+        method: 'HEAD',
+        redirect: 'manual',
+        headers: { 'User-Agent': `${meta.appId}-updater` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (headRes.status >= 300 && headRes.status < 400) {
+        const remoteVersion = extractReleaseTagVersionFromLocation(
+          headRes.headers?.get('location')
+        );
+        if (remoteVersion && compareSemver(remoteVersion, currentVersion) <= 0) {
+          return {
+            ok: true,
+            currentVersion,
+            latestVersion: remoteVersion,
+            updateAvailable: false,
+            hashChanged: false,
+            targetTag: null,
+            releaseUrl,
+            remoteManifest: null,
+            releaseNotes: [],
+          };
+        }
+      } else if (headRes.status === 404 || headRes.status === 429 || headRes.status >= 500) {
+        return {
+          ok: false,
+          currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          hashChanged: false,
+          targetTag,
+          releaseUrl,
+          remoteManifest: null,
+          releaseNotes: [],
+          error: `Failed to check release redirect (${manifestUrl}): HTTP ${headRes.status}`,
+        };
+      }
+      // Fall through to full GET for higher versions, non-redirect 200 responses, or servers rejecting HEAD.
+    }
+
     const res = await fetchImpl(manifestUrl, {
       headers: { 'User-Agent': `${meta.appId}-updater` },
       signal: AbortSignal.timeout(timeoutMs),
@@ -306,7 +369,10 @@ export interface PersistedUpdateState {
 }
 
 const DEFAULT_STARTUP_CHECK_DELAY_MS = 20_000;
-const DEFAULT_ERROR_BACKOFF_MS = 60 * 60 * 1000;
+const DEFAULT_ERROR_BACKOFF_MS = AUTO_UPDATE_CHECK_INTERVAL_MS;
+const DEFAULT_SILENT_COOLDOWN_MS = 60 * 1000;
+const DEFAULT_ATTACH_COOLDOWN_MS = 5 * 60 * 1000;
+const DEFAULT_ATTACH_SETTLE_DELAY_MS = 2_000;
 const MAX_SCHEDULER_SLEEP_MS = 30 * 60 * 1000;
 
 function parseOptionalTimestamp(value: unknown): number | null {
@@ -406,20 +472,21 @@ export function toUpdateStatusSnapshot(
 }
 
 /**
- * Computes when the next automatic check is due (ms from nowMs), or null when auto-check is off.
+ * Computes when the next automatic check is due (ms from nowMs), or null when mode is manual.
  * Enforces an error backoff floor after failed attempts to prevent retry storms.
  */
 export function computeNextAutoCheckDelayMs(options: {
-  interval: UpdateCheckInterval;
+  mode: UpdateCheckMode;
   state: PersistedUpdateState | null;
   nowMs: number;
   isInitialSchedule?: boolean;
+  intervalMs?: number;
   startupDelayMs?: number;
   errorBackoffMs?: number;
 }): number | null {
-  if (options.interval === 'off') return null;
+  if (options.mode !== 'auto') return null;
 
-  const intervalMs = UPDATE_CHECK_INTERVAL_MS[options.interval];
+  const intervalMs = options.intervalMs ?? AUTO_UPDATE_CHECK_INTERVAL_MS;
   const startupDelayMs = options.startupDelayMs ?? DEFAULT_STARTUP_CHECK_DELAY_MS;
   const errorBackoffMs = Math.min(intervalMs, options.errorBackoffMs ?? DEFAULT_ERROR_BACKOFF_MS);
   const { state, nowMs } = options;
@@ -450,16 +517,23 @@ export interface UpdateCoordinatorOptions {
   fetchImpl?: FetchLike;
   meta?: AppIdentity;
   now?: () => number;
+  intervalMs?: number;
   startupDelayMs?: number;
   errorBackoffMs?: number;
+  silentCooldownMs?: number;
+  attachCooldownMs?: number;
+  attachDelayMs?: number;
   maxSleepMs?: number;
 }
 
+export type UpdateCheckSource = 'manual' | 'auto' | 'silent';
+
 export interface UpdateCoordinator {
   getSnapshot: () => UpdateStatusSnapshot | null;
-  checkNow: (opts?: { tag?: string; source?: 'manual' | 'auto' }) => Promise<
+  checkNow: (opts?: { tag?: string; source?: UpdateCheckSource }) => Promise<
     UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }
   >;
+  notifyClientAttached: () => void;
   dismiss: (version?: string) => UpdateStatusSnapshot | null;
   recordApplied: (newVersion: string | null) => UpdateStatusSnapshot | null;
   recordRolledBack: (restoredVersion: string | null) => UpdateStatusSnapshot | null;
@@ -470,16 +544,20 @@ export interface UpdateCoordinator {
 
 /**
  * Daemon-side single-flight update coordinator managing persisted state, scheduled checks,
- * version-scoped dismissal, and live change notifications.
+ * attach-triggered checks, settings-open silent checks, version-scoped dismissal, and broadcasts.
  */
 export function createUpdateCoordinator(options: UpdateCoordinatorOptions): UpdateCoordinator {
   const log = options.log ?? (() => {});
   const nowFn = options.now ?? (() => Date.now());
   const maxSleepMs = options.maxSleepMs ?? MAX_SCHEDULER_SLEEP_MS;
+  const silentCooldownMs = options.silentCooldownMs ?? DEFAULT_SILENT_COOLDOWN_MS;
+  const attachCooldownMs = options.attachCooldownMs ?? DEFAULT_ATTACH_COOLDOWN_MS;
+  const attachDelayMs = options.attachDelayMs ?? DEFAULT_ATTACH_SETTLE_DELAY_MS;
 
   let stopped = false;
   let started = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let attachTimer: ReturnType<typeof setTimeout> | null = null;
   let lastMemCheckedAt: number | null = null;
   let lastMemAttemptAt: number | null = null;
   let inFlightLatest: Promise<
@@ -516,6 +594,9 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
     };
   };
 
+  const getLastTouchAt = (state: PersistedUpdateState | null): number =>
+    Math.max(state?.lastCheckedAt ?? 0, state?.lastAttemptAt ?? 0);
+
   const getSnapshot = (): UpdateStatusSnapshot | null => {
     const paths = options.getPaths();
     return toUpdateStatusSnapshot(readUpdateState(paths.updateStateFile), readInstalledVersion(paths));
@@ -528,22 +609,33 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
     }
   };
 
+  const clearAttachTimer = () => {
+    if (attachTimer !== null) {
+      clearTimeout(attachTimer);
+      attachTimer = null;
+    }
+  };
+
   const scheduleNext = (isInitialSchedule: boolean) => {
     clearTimer();
     if (stopped || !started) return;
 
     const config = options.getConfig();
-    if (!config.enabled || config.updates.checkInterval === 'off') return;
+    if (!config.enabled || config.updates.mode !== 'auto') {
+      clearAttachTimer();
+      return;
+    }
 
     const paths = options.getPaths();
     // Only auto-check for real installed runtimes (skip un-installed local dev builds).
     if (!readInstalledVersion(paths)) return;
 
     const delay = computeNextAutoCheckDelayMs({
-      interval: config.updates.checkInterval,
+      mode: config.updates.mode,
       state: readEffectiveState(paths),
       nowMs: nowFn(),
       isInitialSchedule,
+      intervalMs: options.intervalMs,
       startupDelayMs: options.startupDelayMs,
       errorBackoffMs: options.errorBackoffMs,
     });
@@ -557,14 +649,15 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
 
       const latestCfg = options.getConfig();
       const latestPaths = options.getPaths();
-      if (!latestCfg.enabled || latestCfg.updates.checkInterval === 'off') return;
+      if (!latestCfg.enabled || latestCfg.updates.mode !== 'auto') return;
       if (!readInstalledVersion(latestPaths)) return;
 
       const dueNow = computeNextAutoCheckDelayMs({
-        interval: latestCfg.updates.checkInterval,
+        mode: latestCfg.updates.mode,
         state: readEffectiveState(latestPaths),
         nowMs: nowFn(),
         isInitialSchedule: false,
+        intervalMs: options.intervalMs,
         startupDelayMs: options.startupDelayMs,
         errorBackoffMs: options.errorBackoffMs,
       });
@@ -584,12 +677,15 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
 
   const runCheck = async (
     tag: string | undefined,
-    source: 'manual' | 'auto'
+    source: UpdateCheckSource
   ): Promise<UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null }> => {
     const paths = options.getPaths();
+    const prevBefore = readUpdateState(paths.updateStateFile);
+    const hasSameVersionHashDiff = Boolean(prevBefore?.hashChanged && !prevBefore?.updateAvailable);
     const res = await checkForUpdate({
       paths,
       tag,
+      preferLightweight: (source === 'auto' || source === 'silent') && !hasSameVersionHashDiff,
       meta: options.meta,
       fetchImpl: options.fetchImpl,
     });
@@ -626,7 +722,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       writeUpdateState(paths.updateStateFile, nextState);
       const snapshot = toUpdateStatusSnapshot(nextState, readInstalledVersion(paths));
       options.onStatusChanged?.(snapshot);
-      if (source === 'auto' && (res.updateAvailable || res.hashChanged)) {
+      if (source !== 'manual' && (res.updateAvailable || res.hashChanged)) {
         log(`Update available: v${res.latestVersion} (installed: ${res.currentVersion ?? 'none'})`);
       }
       if (started && !stopped) {
@@ -652,7 +748,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       ...(prev?.releaseNotes?.length ? { releaseNotes: prev.releaseNotes } : {}),
     };
     writeUpdateState(paths.updateStateFile, failedState);
-    if (source === 'auto') {
+    if (source !== 'manual') {
       log(`Background update check failed (will back off): ${res.error || 'unknown error'}`);
     }
     return {
@@ -662,11 +758,45 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
     };
   };
 
+  const buildCachedResult = (
+    paths: ResolvedPaths,
+    installedVersion: string | null,
+    effective: PersistedUpdateState | null
+  ): UpdateCheckResult & { checkedAt: number | null; dismissedVersion: string | null } => {
+    const disk = readUpdateState(paths.updateStateFile);
+    const snap = toUpdateStatusSnapshot(disk, installedVersion);
+    return {
+      ok: true,
+      currentVersion: snap?.currentVersion ?? installedVersion,
+      latestVersion: snap?.latestVersion ?? installedVersion,
+      updateAvailable: snap?.updateAvailable ?? false,
+      hashChanged: snap?.hashChanged ?? false,
+      targetTag: null,
+      releaseUrl: snap?.releaseUrl ?? `${(options.meta ?? APP_META).releaseDownloadBaseUrl}/latest`,
+      remoteManifest: null,
+      releaseNotes: snap?.releaseNotes ?? [],
+      checkedAt: snap?.checkedAt ?? effective?.lastCheckedAt ?? null,
+      dismissedVersion: snap?.dismissedVersion ?? null,
+    };
+  };
+
   const checkNow: UpdateCoordinator['checkNow'] = async (opts) => {
     const tag = opts?.tag?.trim() || undefined;
-    const source = opts?.source ?? 'manual';
+    const source: UpdateCheckSource = opts?.source ?? 'manual';
     if (!tag) {
       if (inFlightLatest) return inFlightLatest;
+      if (source === 'silent') {
+        const paths = options.getPaths();
+        const installedVersion = readInstalledVersion(paths);
+        const effective = readEffectiveState(paths);
+        if (!installedVersion) {
+          return buildCachedResult(paths, null, effective);
+        }
+        const lastTouch = getLastTouchAt(effective);
+        if (lastTouch > 0 && nowFn() - lastTouch < silentCooldownMs) {
+          return buildCachedResult(paths, installedVersion, effective);
+        }
+      }
       const promise = runCheck(undefined, source).finally(() => {
         if (inFlightLatest === promise) inFlightLatest = null;
       });
@@ -674,6 +804,32 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       return promise;
     }
     return runCheck(tag, source);
+  };
+
+  const notifyClientAttached: UpdateCoordinator['notifyClientAttached'] = () => {
+    if (stopped || !started || inFlightLatest || attachTimer !== null) return;
+    const config = options.getConfig();
+    if (!config.enabled || config.updates.mode !== 'auto') return;
+    const paths = options.getPaths();
+    if (!readInstalledVersion(paths)) return;
+    const lastTouch = getLastTouchAt(readEffectiveState(paths));
+    if (lastTouch > 0 && nowFn() - lastTouch < attachCooldownMs) return;
+
+    attachTimer = setTimeout(() => {
+      attachTimer = null;
+      if (stopped || !started || inFlightLatest) return;
+      const latestCfg = options.getConfig();
+      if (!latestCfg.enabled || latestCfg.updates.mode !== 'auto') return;
+      const latestPaths = options.getPaths();
+      if (!readInstalledVersion(latestPaths)) return;
+      const latestTouch = getLastTouchAt(readEffectiveState(latestPaths));
+      if (latestTouch > 0 && nowFn() - latestTouch < attachCooldownMs) return;
+      void checkNow({ source: 'auto' }).finally(() => {
+        if (!stopped && started) {
+          scheduleNext(false);
+        }
+      });
+    }, attachDelayMs);
   };
 
   const dismiss: UpdateCoordinator['dismiss'] = (version) => {
@@ -742,6 +898,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
   return {
     getSnapshot,
     checkNow,
+    notifyClientAttached,
     dismiss,
     recordApplied,
     recordRolledBack,
@@ -758,6 +915,7 @@ export function createUpdateCoordinator(options: UpdateCoordinatorOptions): Upda
       stopped = true;
       started = false;
       clearTimer();
+      clearAttachTimer();
     },
   };
 }

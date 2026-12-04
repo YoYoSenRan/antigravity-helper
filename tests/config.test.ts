@@ -14,7 +14,16 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   const cfg = normalizeConfig({
     enabled: false,
     theme: { enabled: true, mode: 'DARK' },
-    wallpaper: { enabled: true, scope: 'WINDOW', fit: 'CONTAIN', opacity: 0.6, blurPx: 6, scrim: 0.3 },
+    wallpaper: {
+      enabled: true,
+      scope: 'WINDOW',
+      fit: 'CONTAIN',
+      opacity: 0.6,
+      blurPx: 6,
+      scrim: 0.3,
+      replyCard: false,
+      surfaceOpacity: 0.55,
+    },
     i18n: { enabled: false },
     quota: { enabled: false, style: 'compact' },
     toolbar: {
@@ -34,7 +43,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     },
     overview: { progress: false },
     perf: { enabled: false, reduceVisualEffects: true },
-    updates: { checkInterval: '6H' },
+    updates: { mode: 'MANUAL' },
     cdp: { portFile: ' /tmp/port ', fallbackPort: 9333, autoRelaunch: false },
   });
 
@@ -47,6 +56,8 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     opacity: 0.6,
     blurPx: 6,
     scrim: 0.3,
+    replyCard: false,
+    surfaceOpacity: 0.55,
   });
   assert.equal(cfg.i18n.enabled, false);
   assert.equal(cfg.toolbar.enabled, false);
@@ -66,7 +77,8 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(cfg.overview.progress, false);
   assert.equal(cfg.perf.enabled, false);
   assert.equal(cfg.perf.reduceVisualEffects, true);
-  assert.equal(cfg.updates.checkInterval, '6h');
+  assert.equal(cfg.updates.mode, 'manual');
+  assert.equal('checkInterval' in cfg.updates, false);
   assert.equal('quota' in cfg, false);
   assert.equal('actions' in cfg, false);
   assert.equal(cfg.cdp.portFile, '/tmp/port');
@@ -75,7 +87,16 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
 
   const fallbackCfg = normalizeConfig({
     theme: { mode: 'neon' },
-    wallpaper: { enabled: 'yes', scope: 'bad', fit: 'stretch', opacity: 9, blurPx: -5, scrim: 'x' },
+    wallpaper: {
+      enabled: 'yes',
+      scope: 'bad',
+      fit: 'stretch',
+      opacity: 9,
+      blurPx: -5,
+      scrim: 'x',
+      replyCard: 'yes',
+      surfaceOpacity: 5,
+    },
     i18n: { enabled: 'yes' },
     toolbar: { enabled: 'yes', context: 1, quota: null, showOtherPools: 'no', actions: 0 },
     menu: { enabled: 'nope', fileMenu: 1, editor: 'invalid-ide', customEditorCommand: 123 },
@@ -88,7 +109,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     },
     overview: { progress: 'nope' },
     perf: { enabled: 'nope', reduceVisualEffects: 'yes' },
-    updates: { checkInterval: '1m' },
+    updates: { mode: 'hourly' },
     cdp: { fallbackPort: 99999, autoRelaunch: 'yes' },
   });
   assert.equal(fallbackCfg.theme.mode, 'auto');
@@ -99,6 +120,8 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     opacity: 0.85,
     blurPx: 0,
     scrim: 0.45,
+    replyCard: true,
+    surfaceOpacity: 1,
   });
   assert.equal(fallbackCfg.i18n.enabled, true);
   assert.deepEqual(fallbackCfg.toolbar, DEFAULT_CONFIG.toolbar);
@@ -114,7 +137,17 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(fallbackCfg.overview.progress, true);
   assert.equal(fallbackCfg.perf.enabled, true);
   assert.equal(fallbackCfg.perf.reduceVisualEffects, false);
-  assert.equal(fallbackCfg.updates.checkInterval, '24h');
+  assert.equal(fallbackCfg.updates.mode, 'auto');
   assert.equal(fallbackCfg.cdp.fallbackPort, 9222);
   assert.equal(fallbackCfg.cdp.autoRelaunch, true);
+
+  // Legacy config.json migration: checkInterval off -> manual; 6h/24h/7d -> auto
+  assert.equal(normalizeConfig({ updates: { checkInterval: 'off' } }).updates.mode, 'manual');
+  assert.equal(normalizeConfig({ updates: { checkInterval: '6h' } }).updates.mode, 'auto');
+  assert.equal(normalizeConfig({ updates: { checkInterval: '24h' } }).updates.mode, 'auto');
+  assert.equal(normalizeConfig({ updates: { checkInterval: '7d' } }).updates.mode, 'auto');
+  assert.equal(
+    normalizeConfig({ updates: { mode: 'invalid', checkInterval: 'off' } }).updates.mode,
+    'auto'
+  );
 });

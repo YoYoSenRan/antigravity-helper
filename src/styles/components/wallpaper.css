@@ -1,4 +1,4 @@
-/* ===== Custom Background Wallpaper (scoped, zero :has(), zero global backdrop-filter) ===== */
+/* ===== Custom Background Wallpaper (token-driven translucency, non-destructive shell) ===== */
 
 #agt-wallpaper-root.agt-wp-root {
   pointer-events: none;
@@ -92,11 +92,80 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat']:not([data-agt-wal
   position: relative !important;
 }
 
-/* Full-window mode: transparentize outer shell layers (static fast-path + dynamic probe fallback) */
+/* Dynamic panel blur token (automatically disabled under perf relief or at 0% / 100% opacity) */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) {
+  --agt-wp-surface-blur: var(--agt-wp-surface-blur-val, none);
+}
+
+html[data-agt-wallpaper='on'][data-agt-perf-relief='true'] {
+  --agt-wp-surface-blur: none;
+}
+
+/* Snapshot opaque host design tokens on <body> before scoped translucent overrides inside #root / chat host.
+   Portals, dialogs, and dropdowns live outside #root so they automatically keep opaque host tokens. */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) > body {
+  --agt-host-bg: var(--background, #141619);
+  --agt-host-card: var(--card, var(--background, #141619));
+  --agt-host-glass: var(--glass, var(--card, var(--background, #141619)));
+  --agt-host-sidebar: var(--sidebar, var(--background, #141619));
+  --agt-host-onyx-frame: var(--onyx-frame, var(--card, var(--background, #141619)));
+  --agt-host-onyx-raised: var(--onyx-raised, var(--card, var(--background, #141619)));
+}
+
+html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) > body {
+  --agt-host-bg: var(--background, #ffffff);
+  --agt-host-card: var(--card, var(--background, #ffffff));
+  --agt-host-glass: var(--glass, var(--card, var(--background, #ffffff)));
+  --agt-host-sidebar: var(--sidebar, var(--background, #ffffff));
+  --agt-host-onyx-frame: var(--onyx-frame, var(--card, var(--background, #ffffff)));
+  --agt-host-onyx-raised: var(--onyx-raised, var(--card, var(--background, #ffffff)));
+}
+
+/* Token-driven card/panel/composer/bubble translucency: automatically covers current & future bg-card/--glass UI */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-host='1'],
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  > #root {
+  --card: color-mix(in srgb, var(--agt-host-card) var(--agt-wp-surface-panel, 69%), transparent);
+  --color-card: var(--card);
+  --glass: color-mix(in srgb, var(--agt-host-glass) var(--agt-wp-surface-panel, 69%), transparent);
+  --onyx-frame: color-mix(
+    in srgb,
+    var(--agt-host-onyx-frame) var(--agt-wp-surface-frame, 48%),
+    transparent
+  );
+  --onyx-raised: color-mix(
+    in srgb,
+    var(--agt-host-onyx-raised) var(--agt-wp-surface-panel, 69%),
+    transparent
+  );
+}
+
+/* Full-window mode: non-destructive shell transparentization (preserves native host geometry, radii & splitters) */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
   > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
   background: transparent !important;
   background-color: transparent !important;
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  > #root {
+  --shell: transparent;
+  --shell-canvas: transparent;
+  --sidebar: color-mix(
+    in srgb,
+    var(--agt-host-sidebar) var(--agt-wp-surface-chrome, 62%),
+    transparent
+  );
+  --color-sidebar: var(--sidebar);
+}
+
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
+  :is(.agy-shell, .agy-inset-shell) {
+  --shell-canvas: transparent !important;
 }
 
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
@@ -111,130 +180,127 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
   background-color: transparent !important;
 }
 
+/* Dynamic fallback shells (e.g. split-pane linear-gradient backdrops) also clear opaque background images */
+html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
+  [data-agt-wp-shell='1']:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
+  background-image: none !important;
+}
+
+/* Left navigation sidebar: restore translucent --sidebar token (host wrapper rebinds --sidebar to --shell-canvas) */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
   :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1']):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
-  background-color: color-mix(in srgb, var(--sidebar, #15171e) 52%, transparent) !important;
-  box-shadow: inset -0.5px 0 0 0 var(--card-edge, rgba(255, 255, 255, 0.1));
+  --sidebar: color-mix(
+    in srgb,
+    var(--agt-host-sidebar) var(--agt-wp-surface-chrome, 62%),
+    transparent
+  );
+  --color-sidebar: var(--sidebar);
+  background-color: var(--sidebar) !important;
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
-html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
-  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1']):not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true']) {
-  background-color: color-mix(in srgb, var(--sidebar, #f4f6fa) 64%, transparent) !important;
-  box-shadow: inset -0.5px 0 0 0 var(--card-edge, rgba(0, 0, 0, 0.12));
-}
-
-/* Remove opaque inner .bg-sidebar stripes (section & project folder headers) inside translucent sidebar */
+/* Prevent nested .bg-sidebar headers inside translucent sidebar from double-stacking opacity */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
   :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1'])
   .bg-sidebar {
   background-color: transparent !important;
 }
 
-html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  :is([role='navigation'].bg-sidebar, [data-agt-wp-sidebar='1'])
-  .group\/headerbtn:hover
-  .bg-sidebar {
-  background-color: var(--muted, rgba(255, 255, 255, 0.06)) !important;
-}
-
-/* Full-window mode: flush edge-to-edge layout with top-only hairline divider (no floating rounded card frame) */
+/* Right auxiliary side panel: tint native inset card frame directly without altering host geometry */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
   > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
-  :is(.agy-shell, .agy-inset-shell) {
-  --card-gap: 0px !important;
-  --card-radius: 0px !important;
+  [data-side-panel-body='true']:not([data-has-browser-hole='true']) {
+  background-color: color-mix(
+    in srgb,
+    var(--agt-host-bg) var(--agt-wp-surface-panel, 69%),
+    transparent
+  ) !important;
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
-html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
-  :is([data-main-content-body], [data-side-panel-body]) {
-  --card-gap-left: 0px !important;
-  --card-gap-right: 0px !important;
-  margin: 0 !important;
-  border-radius: 0 !important;
-}
-
-html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
-  :is([data-main-content-body], [data-side-panel-body])::after {
-  border-radius: 0 !important;
-  box-shadow: inset 0 0.5px 0 0 var(--card-edge, rgba(255, 255, 255, 0.12)) !important;
-}
-
-html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
-  > body:not([data-has-browser-hole='true']):not([data-has-drawer-browser-hole='true']):not([data-has-three-layer-browser-hole='true'])
-  [data-testid='sidebar-split'] > [data-split-sash='true'] {
-  margin-left: -1px !important;
-}
-
-/* Unified native-token translucency for right Overview panels and bottom composer */
+/* Helper's own floating surfaces (mounted as body portals outside #root) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   :is(
-    [data-testid='overview-panel-host-gutter'],
-    [data-testid='overview-panel-host-sibling']
+    .agt-menu,
+    .agt-menu-toast,
+    .agt-toolbar-card,
+    .agt-op-popover,
+    .agt-sub-tooltip,
+    .agt-home-popover,
+    .agt-home-tip,
+    #agt-pet-ctx-menu.agt-pet-ctx-menu
   ) {
-  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 70%, transparent) !important;
+  background-color: color-mix(
+    in srgb,
+    var(--agt-host-card, var(--agt-surface, #1b1e23)) var(--agt-wp-surface-elevated, 77%),
+    transparent
+  ) !important;
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
+}
+
+/* Clean legibility shadow on floating message action bars (no heavy pill boxes) */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
+  :is(
+    [data-testid='user-message-actions'],
+    [data-testid='cascade-system-message-toolbar']
+  ) {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
   :is(
-    [data-testid='overview-panel-host-gutter'],
-    [data-testid='overview-panel-host-sibling']
+    [data-testid='user-message-actions'],
+    [data-testid='cascade-system-message-toolbar']
   ) {
-  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 78%, transparent) !important;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
 }
 
+/* Optional airy translucent card behind AI replies (only renders once a real step or turn card exists) */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']:has(
+    > [data-step-list='true'] > *,
+    > [data-testid='turn-cards-container'] > *
+  ) {
+  background-color: color-mix(
+    in srgb,
+    var(--agt-host-bg) var(--agt-wp-surface-card, 59%),
+    transparent
+  );
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
+  border-radius: 14px;
+  padding: 10px 14px;
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--foreground, #ffffff) var(--agt-wp-surface-border, 8%), transparent);
+}
+
+/* Subtle muted-text contrast boost over wallpapers (preserves shimmer gradient text) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
-  [data-testid='overview-panel-host-overlay'] {
-  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 86%, transparent) !important;
+  [data-testid='conversation-view']
+  .text-muted-foreground:not(.animate-shimmer-text) {
+  color: color-mix(in srgb, var(--foreground, #e5e7eb) 62%, var(--muted-foreground, #9ca3af));
 }
 
 html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
-  [data-testid='overview-panel-host-overlay'] {
-  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 90%, transparent) !important;
-}
-
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) :is(.agt-menu, .agt-toolbar-card) {
-  background-color: color-mix(in srgb, var(--card, var(--agt-surface, #1b1e23)) 80%, transparent) !important;
-}
-
-html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
-  :is(.agt-menu, .agt-toolbar-card) {
-  background-color: color-mix(in srgb, var(--card, var(--agt-surface, #f7f8fa)) 86%, transparent) !important;
-}
-
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .surface-composer {
-  --onyx-frame: color-mix(in srgb, var(--card, var(--background, #141619)) 48%, transparent);
-  background-color: transparent !important;
-}
-
-html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) .surface-composer {
-  --onyx-frame: color-mix(in srgb, var(--card, var(--background, #ffffff)) 58%, transparent);
-  background-color: transparent !important;
-}
-
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .surface-composer > .surface-composer-card {
-  background-color: color-mix(in srgb, var(--card, var(--background, #141619)) 74%, transparent) !important;
-}
-
-html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1'])
-  .surface-composer
-  > .surface-composer-card {
-  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 82%, transparent) !important;
+  [data-testid='conversation-view']
+  .text-muted-foreground:not(.animate-shimmer-text) {
+  color: color-mix(in srgb, var(--foreground, #111827) 72%, var(--muted-foreground, #6b7280));
 }
 
 /* Adaptive code-block legibility lift when wallpaper is active (native --muted is ~4.3% alpha) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-markdown-root] pre {
-  background-color: color-mix(in srgb, var(--background, #141619) 74%, transparent) !important;
+  background-color: color-mix(
+    in srgb,
+    var(--agt-host-bg) var(--agt-wp-surface-panel, 69%),
+    transparent
+  ) !important;
 }
 
-html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
-html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-hole='1']) [data-markdown-root] pre {
-  background-color: color-mix(in srgb, var(--background, #ffffff) 78%, transparent) !important;
-}
-
-/* Replace native opaque bottom fade strip with a transparent alpha mask so no gray band covers wallpaper */
+/* Replace native opaque bottom fade strip with a transparent alpha mask so no solid band covers wallpaper */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   [data-testid='conversation-view'] .absolute.bottom-0.pointer-events-none {
   opacity: 0 !important;

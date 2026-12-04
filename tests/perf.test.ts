@@ -22,15 +22,20 @@ import {
   classifyLoafEvent,
   classifyScriptSource,
   computeMetricsDelta,
+  evaluateFdHealth,
   evaluatePerfHealth,
+  extractAntigravityProcessPids,
   filterPerfEvents,
   formatPerfBytes,
   formatPerfMs,
   getPerfStrings,
+  mapRoleToProcessLayer,
+  parseLsofFdOutput,
   parsePosixProcessList,
   PERF_AUTO_GC_COOLDOWN_MS,
   PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
   PERF_AUTO_GC_IDLE_MS,
+  PERF_PLUGIN_HIGH_RSS_BYTES,
   PERF_RUNTIME_SOURCE_PATH,
   shouldTriggerIdleAutoGc,
   type PerfJankEvent,
@@ -127,7 +132,7 @@ test('classifyLoafEvent prioritizes extension dominance, layout reflow dominance
   );
 });
 
-test('parsePosixProcessList aggregates Antigravity roles and excludes theme daemon or unrelated procs', () => {
+test('parsePosixProcessList attributes 4 layers including helper daemon and integrates FD counts', () => {
   const samplePs = [
     '  PID  PPID  %CPU    RSS ARGS',
     '48998     1  16.1 174080 /Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=0',
@@ -137,23 +142,105 @@ test('parsePosixProcessList aggregates Antigravity roles and excludes theme daem
     '49047 48998   3.1 568320 /Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm',
     '49194 49047   0.2  33792 /Applications/Antigravity.app/Contents/Resources/sidecar/node',
     '49005 48998   0.0  39936 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app --type=utility',
-    '45660 45659   4.5  82944 node /Users/test/.antigravity-theme/runtime/daemon.mjs',
+    '45660 45659   4.5  24576 node /Users/test/.antigravity-helper/runtime/daemon.mjs',
+    '45661 45659   0.1  12000 node /Users/test/.antigravity-helper/runtime/cli.mjs doctor',
     '99999     1   1.0  50000 /usr/local/bin/some_other_language_server --stdio',
   ].join('\n');
 
-  assert.equal(classifyAntigravityProcessRole('node /Users/test/antigravity-theme/dist/daemon.mjs'), null);
-  assert.equal(classifyAntigravityProcessRole('node /Users/test/.antigravity-helper/runtime/daemon.mjs'), null);
-  const tree = parsePosixProcessList(samplePs);
+  assert.equal(classifyAntigravityProcessRole('node /Users/test/antigravity-theme/dist/daemon.mjs'), 'plugin');
+  assert.equal(classifyAntigravityProcessRole('node /Users/test/.antigravity-helper/runtime/daemon.mjs'), 'plugin');
+  assert.equal(classifyAntigravityProcessRole('node /Users/test/.antigravity-helper/runtime/cli.mjs doctor'), null);
+  assert.equal(mapRoleToProcessLayer('language_server'), 'engine');
+  assert.equal(mapRoleToProcessLayer('sidecar'), 'engine');
+  assert.equal(mapRoleToProcessLayer('renderer'), 'renderer');
+  assert.equal(mapRoleToProcessLayer('gpu'), 'main');
+  assert.equal(mapRoleToProcessLayer('plugin'), 'plugin');
+
+  const pids = extractAntigravityProcessPids(samplePs);
+  assert.equal(pids.length, 8);
+  assert.equal(pids.includes(45660), true);
+  assert.equal(pids.includes(45661), false);
+
+  const lsofSample = [
+    'p49047',
+    'fcwd',
+    'tDIR',
+    'f0',
+    'tREG',
+    'f1',
+    'tDIR',
+    'f2',
+    'tIPv4',
+    'p49052',
+    'ftxt',
+    'tREG',
+    'f10',
+    'tPIPE',
+    'f11',
+    'tCHR',
+    'p45660',
+    'f3',
+    'tREG',
+  ].join('\n');
+
+  const fdByPid = parseLsofFdOutput(lsofSample);
+  assert.deepEqual(fdByPid.get(49047), { total: 3, files: 2, sockets: 1, other: 0 });
+  assert.deepEqual(fdByPid.get(49052), { total: 2, files: 0, sockets: 1, other: 1 });
+  assert.deepEqual(fdByPid.get(45660), { total: 1, files: 1, sockets: 0, other: 0 });
+
+  const tree = parsePosixProcessList(samplePs, { fdByPid, fdLimit: 10_240 });
   assert.equal(tree.supported, true);
-  assert.equal(tree.processCount, 7);
+  assert.equal(tree.processCount, 8);
   assert.equal(tree.roles[0]?.role, 'renderer');
   assert.equal(tree.roles[0]?.count, 2);
   assert.equal(tree.roles[0]?.rssBytes, (925696 + 30720) * 1024);
-  assert.equal(tree.roles[1]?.role, 'language_server');
-  assert.equal(tree.roles.some((r) => r.role === 'gpu'), true);
-  assert.equal(tree.roles.some((r) => r.role === 'sidecar'), true);
-  assert.equal(tree.roles.some((r) => r.role === 'main'), true);
-  assert.equal(tree.roles.some((r) => r.role === 'utility'), true);
+  assert.equal(tree.roles.some((r) => r.role === 'plugin'), true);
+
+  assert.deepEqual(
+    tree.layers.map((l) => l.layer),
+    ['engine', 'renderer', 'main', 'plugin']
+  );
+  const engineLayer = tree.layers.find((l) => l.layer === 'engine')!;
+  const rendererLayer = tree.layers.find((l) => l.layer === 'renderer')!;
+  const mainLayer = tree.layers.find((l) => l.layer === 'main')!;
+  const pluginLayer = tree.layers.find((l) => l.layer === 'plugin')!;
+  assert.equal(engineLayer.count, 2);
+  assert.equal(engineLayer.rssBytes, (568320 + 33792) * 1024);
+  assert.equal(engineLayer.fdCount, 3);
+  assert.equal(rendererLayer.count, 2);
+  assert.equal(rendererLayer.fdCount, 2);
+  assert.equal(mainLayer.count, 3);
+  assert.equal(pluginLayer.count, 1);
+  assert.equal(pluginLayer.rssBytes, 24576 * 1024);
+  assert.equal(pluginLayer.fdCount, 1);
+  // Process labels must be sanitized (no user home path leaked)
+  assert.equal(pluginLayer.items[0]?.label.includes('/Users/'), false);
+
+  assert.ok(tree.fd);
+  assert.equal(tree.fd.total, 6);
+  assert.equal(tree.fd.files, 3);
+  assert.equal(tree.fd.sockets, 2);
+  assert.equal(tree.fd.other, 1);
+  assert.equal(tree.fd.maxProcFd, 3);
+  assert.equal(tree.fd.maxProcRole, 'language_server');
+  assert.equal(tree.fd.limit, 10_240);
+  assert.equal(evaluateFdHealth(tree.fd), 'ok');
+  assert.equal(
+    evaluateFdHealth({
+      ...tree.fd,
+      total: 4_500,
+      maxProcFd: 2_600,
+    }),
+    'warn'
+  );
+  assert.equal(
+    evaluateFdHealth({
+      ...tree.fd,
+      total: 8_200,
+      maxProcFd: 5_200,
+    }),
+    'err'
+  );
 });
 
 test('computeMetricsDelta computes busy rate and style/layout increments safely', () => {
@@ -246,11 +333,25 @@ test('filterPerfEvents, evaluatePerfHealth, and buildSanitizedPerfReport summari
     listeners: 9_000,
     totalRssBytes: 2 * 1024 * 1024 * 1024,
     jsHeapUsedBytes: 200 * 1024 * 1024,
+    pluginRssBytes: PERF_PLUGIN_HIGH_RSS_BYTES + 10 * 1024 * 1024,
+    fd: {
+      supported: true,
+      total: 4_400,
+      limit: 10_240,
+      maxProcFd: 2_800,
+      maxProcRole: 'language_server',
+      byLayer: { engine: 2_800, renderer: 1_200, main: 360, plugin: 40 },
+      files: 3_100,
+      sockets: 1_100,
+      other: 200,
+    },
     busyPct: 20,
     strings: getPerfStrings('zh'),
   });
   assert.equal(health.tone, 'warn');
-  assert.ok(health.hints.length >= 2);
+  assert.ok(health.hints.length >= 4);
+  assert.ok(health.hints.some((h) => h.includes('80 MB')));
+  assert.ok(health.hints.some((h) => h.includes('文件打开数')));
 
   const report = JSON.parse(
     buildSanitizedPerfReport({
@@ -327,6 +428,23 @@ test('createAppPerfCollector, RPC handlers, default config, and settings copy in
         totalCpuPct: 42.5,
         processCount: 5,
         roles: [{ role: 'renderer', count: 2, rssBytes: 900 * 1024 * 1024, cpuPct: 35 }],
+        layers: [
+          { layer: 'engine', count: 1, rssBytes: 400 * 1024 * 1024, cpuPct: 5, fdCount: 120, items: [] },
+          { layer: 'renderer', count: 2, rssBytes: 900 * 1024 * 1024, cpuPct: 35, fdCount: 80, items: [] },
+          { layer: 'main', count: 1, rssBytes: 180 * 1024 * 1024, cpuPct: 2.4, fdCount: 40, items: [] },
+          { layer: 'plugin', count: 1, rssBytes: 20 * 1024 * 1024, cpuPct: 0.1, fdCount: 12, items: [] },
+        ],
+        fd: {
+          supported: true,
+          total: 252,
+          limit: 10_240,
+          maxProcFd: 120,
+          maxProcRole: 'language_server',
+          byLayer: { engine: 120, renderer: 80, main: 40, plugin: 12 },
+          files: 160,
+          sockets: 72,
+          other: 20,
+        },
       };
     },
   });

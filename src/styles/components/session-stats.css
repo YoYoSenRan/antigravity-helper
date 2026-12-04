@@ -266,6 +266,30 @@
   min-width: 0;
 }
 
+.agt-stats-spark-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.agt-stats-spark-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary-foreground, var(--agt-muted));
+  white-space: nowrap;
+}
+
+.agt-stats-spark-compact {
+  margin-top: 0;
+  padding: 6px 8px 5px;
+}
+
+.agt-stats-spark-compact .agt-stats-spark-svg {
+  max-height: 38px;
+}
+
 .agt-stats-spark-val {
   font-weight: 600;
   color: var(--foreground, var(--agt-text));
@@ -441,6 +465,13 @@
 
 .agt-stats-model {
   color: var(--secondary-foreground, var(--agt-muted));
+}
+
+/* Mutual exclusion suppression when a conflicting drawer or floating card opens */
+[data-hover-card-popup][data-agt-hc-suppressed='true'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
 }
 
 /* Fallback viewport scroll when hover popup height exceeds a short window */

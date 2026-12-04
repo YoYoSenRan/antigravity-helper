@@ -343,22 +343,30 @@ button.agt-mon-ctrl {
   overflow: visible;
 }
 
-/* Wallpaper translucency adaptation */
+/* Wallpaper translucency adaptation (tracks unified surfaceOpacity & blur tokens) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-card,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-kpi,
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drop-banner,
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drawer {
-  background: color-mix(in srgb, var(--agt-mon-bg) 82%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drop-banner {
+  background: color-mix(
+    in srgb,
+    var(--agt-host-onyx-raised, var(--agt-mon-bg)) var(--agt-wp-surface-panel, 78%),
+    transparent
+  );
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
   border-color: var(--agt-mon-border-strong);
 }
 
-html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-card,
-html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-kpi,
-html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drop-banner,
-html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drawer {
-  background: color-mix(in srgb, var(--agt-mon-bg) 88%, transparent);
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drawer,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-dd-menu {
+  background: color-mix(
+    in srgb,
+    var(--agt-host-onyx-raised, var(--agt-mon-bg)) var(--agt-wp-surface-elevated, 82%),
+    transparent
+  );
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
+  border-color: var(--agt-mon-border-strong);
 }
 
 /* ===== Independent KPI Cards (shared by Requests & Overview) ===== */

@@ -71,18 +71,21 @@ html[data-agt-theme='dark'] .agt-home-seat {
   transition: opacity 140ms ease;
 }
 
-/* Custom wallpaper translucency adaptation (both light & dark) */
+/* Custom wallpaper translucency adaptation (tracks unified surfaceOpacity & blur tokens) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-panel {
-  background: color-mix(in srgb, var(--agt-home-bg) 78%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: color-mix(
+    in srgb,
+    var(--agt-host-card, var(--agt-home-bg)) var(--agt-wp-surface-panel, 78%),
+    transparent
+  );
+  backdrop-filter: var(--agt-wp-surface-blur, none);
+  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
   border-color: var(--agt-home-border-strong);
   box-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.36);
 }
 
 html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   .agt-home-panel {
-  background: color-mix(in srgb, var(--agt-home-bg) 84%, transparent);
   box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.14);
 }
 

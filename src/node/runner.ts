@@ -275,10 +275,11 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
     },
 
     'update.check': async (params) => {
+      const source = params?.silent ? 'silent' : 'manual';
       if (ctx.updateCoordinator) {
         const res = await ctx.updateCoordinator.checkNow({
           tag: params?.tag,
-          source: 'manual',
+          source,
         });
         return {
           ok: res.ok,
@@ -296,6 +297,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       const res = await checkForUpdate({
         paths: ctx.getPaths(),
         tag: params?.tag,
+        preferLightweight: source === 'silent',
         fetchImpl: ctx.fetchImpl,
       });
       return {
@@ -778,6 +780,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     rpcHandlers,
     onAttached: () => {
       relaunchCtrl.markCdpAttached(currentPaths.relaunchGuardFile);
+      updateCoordinator.notifyClientAttached();
     },
     onScanComplete: ({ portReachable }) => {
       if (!portReachable) {

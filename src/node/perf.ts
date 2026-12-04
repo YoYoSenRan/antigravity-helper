@@ -1,8 +1,12 @@
 import { execFile } from 'node:child_process';
+import { readdir, readFile, readlink } from 'node:fs/promises';
 import {
   aggregateProcessRows,
   classifyAntigravityProcessRole,
   computeMetricsDelta,
+  extractAntigravityProcessPids,
+  extractSanitizedProcessLabel,
+  parseLsofFdOutput,
   parsePosixProcessList,
   type ParsedProcessRow,
   type PerfBackendSnapshot,
@@ -10,6 +14,7 @@ import {
   type PerfGcResult,
   type PerfHeapUsage,
   type PerfProcessTreeSnapshot,
+  type PidFdSample,
   type RawMetricSample,
 } from '../shared/perf.ts';
 
@@ -39,13 +44,21 @@ export interface AppPerfCollector {
 const PROCESS_CACHE_TTL_MS = 1_500;
 const AUTO_DISABLE_IDLE_MS = 10_000;
 const PS_TIMEOUT_MS = 2_500;
+const FD_TIMEOUT_MS = 2_500;
 
-function runExecFile(cmd: string, args: string[], timeoutMs = PS_TIMEOUT_MS): Promise<string> {
+let cachedDarwinFdLimit: number | null | undefined;
+
+function runExecFile(
+  cmd: string,
+  args: string[],
+  timeoutMs = PS_TIMEOUT_MS,
+  maxBuffer = 4 * 1024 * 1024
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       cmd,
       args,
-      { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      { timeout: timeoutMs, maxBuffer, windowsHide: true },
       (err, stdout) => {
         if (err) {
           reject(err);
@@ -57,11 +70,108 @@ function runExecFile(cmd: string, args: string[], timeoutMs = PS_TIMEOUT_MS): Pr
   });
 }
 
+async function readDarwinFdLimit(): Promise<number | null> {
+  if (cachedDarwinFdLimit !== undefined) return cachedDarwinFdLimit;
+  try {
+    const out = await runExecFile('sysctl', ['-n', 'kern.maxfilesperproc'], 1_000, 64 * 1024);
+    const n = Number(out.trim());
+    cachedDarwinFdLimit = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+  } catch {
+    cachedDarwinFdLimit = null;
+  }
+  return cachedDarwinFdLimit;
+}
+
+async function sampleDarwinFdCounts(
+  pids: readonly number[]
+): Promise<{ fdByPid: Map<number, PidFdSample> | null; fdLimit: number | null }> {
+  if (pids.length === 0) {
+    return { fdByPid: null, fdLimit: null };
+  }
+  const [lsofResult, fdLimit] = await Promise.all([
+    runExecFile('lsof', ['-nP', '-p', pids.join(','), '-F', 'pft'], FD_TIMEOUT_MS, 16 * 1024 * 1024)
+      .then((out) => parseLsofFdOutput(out))
+      .catch(() => null),
+    readDarwinFdLimit(),
+  ]);
+  return { fdByPid: lsofResult, fdLimit };
+}
+
+async function sampleLinuxFdCounts(
+  pids: readonly number[]
+): Promise<{ fdByPid: Map<number, PidFdSample> | null; fdLimit: number | null }> {
+  if (pids.length === 0) {
+    return { fdByPid: null, fdLimit: null };
+  }
+  const fdByPid = new Map<number, PidFdSample>();
+  let fdLimit: number | null = null;
+
+  await Promise.all(
+    pids.map(async (pid) => {
+      try {
+        const entries = await readdir(`/proc/${pid}/fd`);
+        const sample: PidFdSample = { total: entries.length, files: 0, sockets: 0, other: 0 };
+        const maxInspect = Math.min(entries.length, 512);
+        await Promise.all(
+          entries.slice(0, maxInspect).map(async (entry) => {
+            try {
+              const target = await readlink(`/proc/${pid}/fd/${entry}`);
+              if (target.startsWith('socket:') || target.startsWith('pipe:') || target.startsWith('anon_inode:')) {
+                sample.sockets += 1;
+              } else if (target.startsWith('/')) {
+                sample.files += 1;
+              } else {
+                sample.other += 1;
+              }
+            } catch {
+              sample.other += 1;
+            }
+          })
+        );
+        if (entries.length > maxInspect) {
+          sample.other += entries.length - maxInspect;
+        }
+        fdByPid.set(pid, sample);
+
+        if (fdLimit === null) {
+          try {
+            const limits = await readFile(`/proc/${pid}/limits`, 'utf8');
+            const m = limits.match(/^Max open files\s+(\d+)/m);
+            if (m) {
+              const n = Number(m[1]);
+              if (Number.isFinite(n) && n > 0) fdLimit = Math.round(n);
+            }
+          } catch {
+            // Ignore unreadable limits file.
+          }
+        }
+      } catch {
+        // Process exited or lacks permission; skip cleanly.
+      }
+    })
+  );
+
+  return { fdByPid: fdByPid.size > 0 ? fdByPid : null, fdLimit };
+}
+
 async function sampleOsProcessTree(platform: NodeJS.Platform): Promise<PerfProcessTreeSnapshot> {
   if (platform === 'darwin' || platform === 'linux') {
     try {
       const stdout = await runExecFile('ps', ['-Ao', 'pid,ppid,%cpu,rss,args']);
-      return parsePosixProcessList(stdout);
+      const pids = extractAntigravityProcessPids(stdout, process.pid);
+      if (pids.length === 0) {
+        return parsePosixProcessList(stdout, { pluginPid: process.pid });
+      }
+
+      const { fdByPid, fdLimit } =
+        platform === 'darwin'
+          ? await sampleDarwinFdCounts(pids)
+          : await sampleLinuxFdCounts(pids);
+      return parsePosixProcessList(stdout, {
+        pluginPid: process.pid,
+        fdByPid,
+        fdLimit,
+      });
     } catch {
       return aggregateProcessRows([], false);
     }
@@ -69,9 +179,10 @@ async function sampleOsProcessTree(platform: NodeJS.Platform): Promise<PerfProce
 
   if (platform === 'win32') {
     try {
+      const selfPid = process.pid;
       const script =
-        'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "Antigravity|language_server" -or $_.CommandLine -match "Antigravity" } | ' +
-        'Select-Object WorkingSetSize,CommandLine | ConvertTo-Json -Compress';
+        `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq ${selfPid} -or $_.Name -match "Antigravity|language_server" -or $_.CommandLine -match "Antigravity" } | ` +
+        'Select-Object ProcessId,WorkingSetSize,HandleCount,CommandLine | ConvertTo-Json -Compress';
       const stdout = await runExecFile('powershell.exe', [
         '-NoProfile',
         '-NonInteractive',
@@ -85,15 +196,28 @@ async function sampleOsProcessTree(platform: NodeJS.Platform): Promise<PerfProce
       const rows: ParsedProcessRow[] = [];
       for (const item of list) {
         if (!item || typeof item !== 'object') continue;
-        const rec = item as { WorkingSetSize?: unknown; CommandLine?: unknown };
+        const rec = item as {
+          ProcessId?: unknown;
+          WorkingSetSize?: unknown;
+          HandleCount?: unknown;
+          CommandLine?: unknown;
+        };
+        const pid = Number(rec.ProcessId);
         const cmd = typeof rec.CommandLine === 'string' ? rec.CommandLine : '';
-        const role = classifyAntigravityProcessRole(cmd);
+        const role = classifyAntigravityProcessRole(cmd, {
+          pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
+          pluginPid: selfPid,
+        });
         if (!role) continue;
         const rss = Number(rec.WorkingSetSize);
+        const handles = Number(rec.HandleCount);
         rows.push({
+          pid: Number.isInteger(pid) && pid > 0 ? pid : null,
           role,
+          label: extractSanitizedProcessLabel(cmd, role),
           rssBytes: Number.isFinite(rss) && rss > 0 ? Math.round(rss) : 0,
           cpuPct: 0,
+          fdCount: Number.isFinite(handles) && handles >= 0 ? Math.round(handles) : null,
         });
       }
       return aggregateProcessRows(rows, true);

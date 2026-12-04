@@ -31,12 +31,33 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(BASE_ZH_CN_DICT['Auto'], '自动');
   assert.equal(BASE_ZH_CN_DICT['Strict'], '严格');
 
-  // Core overview & composer terminology alignment
+  // Core overview, navigation & composer terminology alignment
   assert.equal(BASE_ZH_CN_DICT['Review'], '审查');
   assert.equal(BASE_ZH_CN_DICT['Plugins'], '插件');
-  assert.equal(BASE_ZH_CN_DICT['Artifacts'], '生成产物');
+  assert.equal(BASE_ZH_CN_DICT['Artifacts'], '产物');
   assert.equal(BASE_ZH_CN_DICT['Modified Files'], '变更文件');
   assert.equal(BASE_ZH_CN_DICT['Skills Used'], '调用技能');
+  assert.equal(BASE_ZH_CN_DICT['Settings'], '设置');
+  assert.equal(BASE_ZH_CN_DICT['General'], '通用设置');
+  assert.equal(BASE_ZH_CN_DICT['Projects'], '项目');
+  assert.equal(BASE_ZH_CN_DICT['Conversations'], '对话');
+  assert.equal(BASE_ZH_CN_DICT['Customizations'], '自定义扩展');
+  assert.equal(BASE_ZH_CN_DICT['Browser'], '浏览器');
+  assert.equal(BASE_ZH_CN_DICT['Side Panel'], '侧边面板');
+  assert.equal(BASE_ZH_CN_DICT['Working Section'], '进行中分组');
+  assert.equal(BASE_ZH_CN_DICT['Parent thread'], '父话题');
+  assert.equal(BASE_ZH_CN_DICT['Raw'], '源码');
+  assert.equal(BASE_ZH_CN_DICT['Volume'], '音量');
+  assert.equal(BASE_ZH_CN_DICT['Voice'], '语音');
+  assert.equal(BASE_ZH_CN_DICT['Pin'], '置顶');
+  assert.equal(BASE_ZH_CN_DICT['Unpin'], '取消置顶');
+  assert.equal(BASE_ZH_CN_DICT['Pin Tab'], '固定标签页');
+  assert.equal(BASE_ZH_CN_DICT['Extra High'], '极高');
+  assert.equal(BASE_ZH_CN_DICT['Earlier'], '更早');
+  assert.equal(BASE_ZH_CN_DICT['Worked'], '已执行');
+  assert.equal(BASE_ZH_CN_DICT['Waiting on you'], '等待您处理');
+  assert.equal(BASE_ZH_CN_DICT['See all ('], '查看全部 (');
+  assert.equal(BASE_ZH_CN_DICT['No settings match “'], '没有匹配设置项 “');
   assert.equal(BASE_ZH_CN_DICT['Copy Project Name'], '复制项目名称');
   assert.equal(
     BASE_ZH_CN_DICT['Ask anything, @ to mention, / for actions'],
@@ -55,6 +76,7 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Worktree'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Hooks'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Tab'), false);
 });
 
 test('normalizeOverrideDict filters comment keys, slash commands, and non-strings', () => {
@@ -105,11 +127,13 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('Weekly limit, resets in <1m'), '每周限额，不到 1 分钟后重置');
   assert.equal(tr.translate('3 files changed'), '3 个文件变更');
   assert.equal(tr.translate('2/5 steps'), '2/5 步');
-  assert.equal(tr.translate('Thought for 42s'), '已思考 42s');
-  assert.equal(tr.translate('Thinking for 5s'), '正在思考 5s');
-  assert.equal(tr.translate('Worked for 6m'), '已执行 6m');
-  assert.equal(tr.translate('Worked for 12s · 4 updates'), '已执行 12s · 4 条进展');
-  assert.equal(tr.translate('Running for 8s'), '已运行 8s');
+  assert.equal(tr.translate('Thought for 42s'), '已思考 42 秒');
+  assert.equal(tr.translate('Thought for 1m 20s'), '已思考 1 分钟 20 秒');
+  assert.equal(tr.translate('Thinking for 5s'), '正在思考 5 秒');
+  assert.equal(tr.translate('Thinking (12s)…'), '正在思考（12 秒）…');
+  assert.equal(tr.translate('Worked for 6m'), '已执行 6 分钟');
+  assert.equal(tr.translate('Worked for 12s · 4 updates'), '已执行 12 秒 · 4 条进展');
+  assert.equal(tr.translate('Running for 8s'), '已运行 8 秒');
   assert.equal(tr.translate('See all (12)'), '查看全部 (12)');
   assert.equal(tr.translate('+3 more'), '另外 3 项');
   assert.equal(tr.translate('Show 3 more subagents'), '显示另外 3 个子 Agent');
@@ -166,6 +190,61 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
     '上下文窗口约已用 50%，自上次回复后已压缩'
   );
   assert.equal(tr.translate('50% of the context window used'), '上下文窗口已用 50%');
+  assert.equal(tr.translate('Process exited with code 1.'), '进程已退出，退出码 1。');
+  assert.equal(tr.translate('Editing app.ts'), '正在编辑 app.ts');
+  assert.equal(tr.translate('Reading README.md'), '正在读取 README.md');
+  assert.equal(tr.translate('Listing src'), '正在列出目录 src');
+  assert.equal(tr.translate('Searching i18n'), '正在搜索 i18n');
+  assert.equal(tr.translate('1 Help · 2 Side Questions'), '1 条帮助 · 2 条旁路提问');
+  assert.equal(tr.translate('2 Side Questions'), '2 条旁路提问');
+  assert.equal(tr.translate('View 2 side questions'), '查看 2 条旁路提问');
+  assert.equal(
+    tr.translate('Load older messages, showing 59 of 2753'),
+    '加载更早消息，当前显示 59/2753'
+  );
+  assert.equal(tr.translate('Project: antigravity-theme'), '项目：antigravity-theme');
+  assert.equal(tr.translate('Push 2 commits to main'), '推送 2 个提交到 main');
+  assert.equal(tr.translate('Pushed 2 commits to origin.'), '已推送 2 个提交到 origin。');
+  assert.equal(tr.translate('Committed to main.'), '已提交到 main。');
+  assert.equal(tr.translate('Amended commit on main.'), '已修正 main 上的提交。');
+  assert.equal(
+    tr.translate(
+      "You have 2 conversations in progress. Updating will cancel them and you'll need to manually restart them."
+    ),
+    '当前有 2 个进行中的对话。更新将取消这些对话，完成后需手动重启。'
+  );
+  assert.equal(tr.translate('Maximum 10 attachments reached'), '已达到最多 10 个附件上限');
+  assert.equal(tr.translate('Nothing is running on port 3000'), '端口 3000 上没有运行任何服务');
+  assert.equal(
+    tr.translate('The preview did not respond on port 3000.'),
+    '端口 3000 上的预览未响应。'
+  );
+  assert.equal(tr.translate('Preview unavailable — timeout'), '无法预览 — timeout');
+  assert.equal(tr.translate('Downloads, 50% complete'), '正在下载，已完成 50%');
+  assert.equal(tr.translate('Playback speed 1.5x'), '播放速度 1.5x');
+  assert.equal(tr.translate('Zoom 125%, reset to fit'), '缩放 125%，点击重置为适配视图');
+  assert.equal(tr.translate('Retrying transcription (attempt 2)…'), '正在重试转写（第 2 次尝试）…');
+  assert.equal(tr.translate("Typed 'hello' in Browser"), '已在浏览器中输入“hello”');
+  assert.equal(tr.translate("Typing 'hello' in Browser"), '正在浏览器中输入“hello”');
+  assert.equal(tr.translate('Plan, 2 of 5 steps done'), '计划，已完成 2/5 步');
+  assert.equal(tr.translate('Move this conversation to "Demo"?'), '将此对话移至“Demo”？');
+  assert.equal(tr.translate('No matching languages for "abc"'), '没有匹配“abc”的语言');
+  assert.equal(
+    tr.translate(
+      '2 agents working quietly in the background. Anything that needs your input will show up here.'
+    ),
+    '2 个 Agent 正在后台静默工作。需要您介入的事项会显示在这里。'
+  );
+  assert.equal(
+    tr.translate('Compare responses from 3 models side-by-side to find the best result.'),
+    '并排对比 3 个模型的回复，择优选择最佳结果。'
+  );
+  assert.equal(tr.translate('Configure GitHub'), '配置 GitHub');
+  assert.equal(tr.translate('Open in Cursor'), '在 Cursor 中打开');
+  assert.equal(tr.translate('Run task now'), '立即运行 task');
+  // Generic verb rules must not partially mangle full English prose sentences
+  assert.equal(tr.translate('Open the file and check it.'), null);
+  assert.equal(tr.translate('Reading this sentence ends cleanly.'), null);
 });
 
 test('loadI18nOverrides reads valid files and degrades safely on missing or broken JSON', () => {
@@ -195,6 +274,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     attrs: Map<string, string>;
     parentElement: MockEl | null;
     parentNode: MockEl | null;
+    previousElementSibling: MockEl | null;
     isConnected: boolean;
     textContent: string;
     matchTokens: string[];
@@ -204,6 +284,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     setAttribute: (k: string, v: string) => void;
     removeAttribute: (k: string) => void;
     hasAttribute: (k: string) => boolean;
+    querySelector: (sel: string) => MockEl | null;
     querySelectorAll: (sel: string) => MockEl[];
   }
 
@@ -217,17 +298,26 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
 
   const mkEl = (
     tagName: string,
-    opts?: { attrs?: Record<string, string>; matchTokens?: string[]; parent?: MockEl | null; textContent?: string }
+    opts?: {
+      attrs?: Record<string, string>;
+      matchTokens?: string[];
+      parent?: MockEl | null;
+      prevSibling?: MockEl | null;
+      textContent?: string;
+      queryMap?: Record<string, MockEl | null>;
+    }
   ): MockEl => {
     const attrs = new Map(Object.entries(opts?.attrs ?? {}));
     const matchTokens = opts?.matchTokens ?? [];
     const parent = opts?.parent ?? null;
+    const queryMap = opts?.queryMap ?? {};
     const el: MockEl = {
       nodeType: 1,
       tagName: tagName.toUpperCase(),
       attrs,
       parentElement: parent,
       parentNode: parent,
+      previousElementSibling: opts?.prevSibling ?? null,
       isConnected: true,
       textContent: opts?.textContent ?? '',
       matchTokens,
@@ -256,6 +346,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
       },
       hasAttribute(k: string) {
         return attrs.has(k);
+      },
+      querySelector(sel: string) {
+        return queryMap[sel] ?? null;
       },
       querySelectorAll() {
         return [];
@@ -325,6 +418,46 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const outsideOfSpan = mkEl('SPAN');
   const outsideOfText = mkText(' of', outsideOfSpan);
 
+  // Thinking effort contextual translation (inside model selector vs outside)
+  const modelTrigger = mkEl('BUTTON', { matchTokens: ['[data-testid="model-selector-trigger"]'] });
+  const effortTriggerSpan = mkEl('SPAN', { parent: modelTrigger });
+  const effortTriggerText = mkText('Extra High', effortTriggerSpan);
+  const effortOptionSpan = mkEl('SPAN', { matchTokens: ['[data-testid="model-selector-effort-option"]'] });
+  const effortOptionText = mkText('Minimal', effortOptionSpan);
+  const effortGroupSib = mkEl('SPAN', { attrs: { 'data-testid': 'model-selector-effort-group' } });
+  const effortListPillSpan = mkEl('SPAN', { prevSibling: effortGroupSib });
+  const effortListPillText = mkText('High', effortListPillSpan);
+  const outsideHighSpan = mkEl('SPAN');
+  const outsideHighText = mkText('High', outsideHighSpan);
+
+  // Sidebar "now" timestamp vs plain "now" outside
+  const sidebarRow = mkEl('DIV', { matchTokens: ['[data-testid="conversation-row-sidebar"]'] });
+  const sidebarNowSpan = mkEl('SPAN', { parent: sidebarRow });
+  const sidebarNowText = mkText('now', sidebarNowSpan);
+  const outsideNowSpan = mkEl('SPAN');
+  const outsideNowText = mkText('now', outsideNowSpan);
+
+  // Customize Sections menu consistency for Overview labels
+  const customizeHeading = mkEl('DIV', { textContent: 'Customize Sections' });
+  const customizeGroup = mkEl('DIV', {
+    matchTokens: ['[role="group"]'],
+    queryMap: { '[role="presentation"]': customizeHeading },
+  });
+  const customizeGoalsItem = mkEl('DIV', {
+    parent: customizeGroup,
+    matchTokens: ['[role="menuitemcheckbox"]'],
+  });
+  const customizeGoalsText = mkText('Goals', customizeGoalsItem);
+
+  // Automation schedule sentence "Runs" verb vs section heading "Runs"
+  const autoScheduleBtn = mkEl('BUTTON');
+  const autoSentenceP = mkEl('P', {
+    queryMap: { '[data-testid="automation-schedule-value"]': autoScheduleBtn },
+  });
+  const autoRunsText = mkText('Runs', autoSentenceP);
+  const sectionRunsSpan = mkEl('SPAN');
+  const sectionRunsText = mkText('Runs', sectionRunsSpan);
+
   const allEls = [
     normalBtn,
     dialog,
@@ -345,6 +478,18 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     ctxUsagePanel,
     ctxUsageSpan,
     outsideOfSpan,
+    modelTrigger,
+    effortTriggerSpan,
+    effortOptionSpan,
+    effortListPillSpan,
+    outsideHighSpan,
+    sidebarRow,
+    sidebarNowSpan,
+    outsideNowSpan,
+    customizeGroup,
+    customizeGoalsItem,
+    autoSentenceP,
+    sectionRunsSpan,
   ];
   const allTexts = [
     normalText,
@@ -359,6 +504,15 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     sidecarNewBtnText,
     ctxUsageOfText,
     outsideOfText,
+    effortTriggerText,
+    effortOptionText,
+    effortListPillText,
+    outsideHighText,
+    sidebarNowText,
+    outsideNowText,
+    customizeGoalsText,
+    autoRunsText,
+    sectionRunsText,
   ];
   const walkSequence: Array<MockEl | MockText> = [
     normalBtn,
@@ -388,6 +542,24 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     ctxUsageOfText,
     outsideOfSpan,
     outsideOfText,
+    effortTriggerSpan,
+    effortTriggerText,
+    effortOptionSpan,
+    effortOptionText,
+    effortListPillSpan,
+    effortListPillText,
+    outsideHighSpan,
+    outsideHighText,
+    sidebarNowSpan,
+    sidebarNowText,
+    outsideNowSpan,
+    outsideNowText,
+    customizeGoalsItem,
+    customizeGoalsText,
+    autoSentenceP,
+    autoRunsText,
+    sectionRunsSpan,
+    sectionRunsText,
   ];
 
   const bodyEl = mkEl('BODY');
@@ -458,9 +630,10 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
 
     const cleanup = mountI18n({
       baseDict: {
-        Settings: '系统设置',
+        Settings: '设置',
         Plan: '计划',
         Goals: '目标',
+        Runs: '运行记录',
         Review: '变更审阅',
         'More options': '更多选项',
         Cancel: '取消',
@@ -470,11 +643,20 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     });
 
     // Translated UI & contextual disambiguation
-    assert.equal(normalText.nodeValue, '系统设置');
-    assert.equal(planText.nodeValue, '方案套餐');
+    assert.equal(normalText.nodeValue, '设置');
+    assert.equal(planText.nodeValue, '订阅方案');
     assert.equal(overviewGoalsText.nodeValue, '任务目标');
+    assert.equal(customizeGoalsText.nodeValue, '任务目标');
     assert.equal(overviewItemGoalsText.nodeValue, '目标');
     assert.equal(outsideGoalsText.nodeValue, '目标');
+    assert.equal(effortTriggerText.nodeValue, '极高');
+    assert.equal(effortOptionText.nodeValue, '极简');
+    assert.equal(effortListPillText.nodeValue, '高');
+    assert.equal(outsideHighText.nodeValue, 'High');
+    assert.equal(sidebarNowText.nodeValue, '刚刚');
+    assert.equal(outsideNowText.nodeValue, 'now');
+    assert.equal(autoRunsText.nodeValue, '运行于');
+    assert.equal(sectionRunsText.nodeValue, '运行记录');
 
     // Exclusions & dynamic entity protection
     assert.equal(codeText.nodeValue, 'Settings');
@@ -489,7 +671,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
 
     // Attributes & protected aria-label
     assert.equal(normalAriaBtn.getAttribute('aria-label'), '更多选项');
-    assert.equal(normalAriaBtn.getAttribute('title'), '系统设置');
+    assert.equal(normalAriaBtn.getAttribute('title'), '设置');
     assert.equal(protectedCancelBtn.getAttribute('aria-label'), 'Cancel');
     assert.equal(protectedCancelBtn.getAttribute('title'), '取消');
     assert.equal(searchInput.getAttribute('placeholder'), '搜索设置');
@@ -500,6 +682,12 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(disconnected, true);
     assert.equal(normalText.nodeValue, 'Settings');
     assert.equal(planText.nodeValue, 'Plan');
+    assert.equal(effortTriggerText.nodeValue, 'Extra High');
+    assert.equal(effortOptionText.nodeValue, 'Minimal');
+    assert.equal(effortListPillText.nodeValue, 'High');
+    assert.equal(sidebarNowText.nodeValue, 'now');
+    assert.equal(customizeGoalsText.nodeValue, 'Goals');
+    assert.equal(autoRunsText.nodeValue, 'Runs');
     assert.equal(ctxUsageOfText.nodeValue, ' of');
     assert.equal(normalAriaBtn.getAttribute('aria-label'), 'More options');
     assert.equal(normalAriaBtn.getAttribute('title'), 'Settings');

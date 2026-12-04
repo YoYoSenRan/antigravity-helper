@@ -4,7 +4,7 @@ export type PerfLocale = 'en' | 'zh';
 export type PerfAttribution = 'host' | 'extension' | 'layout' | 'unknown';
 export type PerfEventKind = 'loaf' | 'interaction';
 export type PerfEventFilter = 'all' | 'severe' | 'host' | 'extension' | 'reflow';
-export type PerfTrendMode = 'memory' | 'cpu';
+export type PerfTrendMode = 'memory' | 'cpu' | 'fd';
 export type PerfHealthTone = 'ok' | 'warn' | 'err';
 export type PerfProcessRole =
   | 'renderer'
@@ -13,7 +13,16 @@ export type PerfProcessRole =
   | 'gpu'
   | 'sidecar'
   | 'utility'
+  | 'plugin'
   | 'other';
+export type PerfProcessLayerId = 'engine' | 'renderer' | 'main' | 'plugin';
+
+export const PERF_PROCESS_LAYER_ORDER: readonly PerfProcessLayerId[] = [
+  'engine',
+  'renderer',
+  'main',
+  'plugin',
+];
 
 /** Same-origin virtual path appended as sourceURL on injected runtime bundles for Chromium LoAF attribution. */
 export const PERF_RUNTIME_SOURCE_PATH = `/__${APP_META.appId}__/runtime.bundle.js`;
@@ -27,6 +36,11 @@ export const PERF_POLL_INTERVAL_MS = 2_000;
 export const PERF_AUTO_GC_IDLE_MS = 90_000;
 export const PERF_AUTO_GC_HEAP_THRESHOLD_BYTES = 512 * 1024 * 1024;
 export const PERF_AUTO_GC_COOLDOWN_MS = 15 * 60_000;
+export const PERF_PLUGIN_HIGH_RSS_BYTES = 80 * 1024 * 1024;
+export const PERF_FD_WARN_TOTAL = 4_000;
+export const PERF_FD_ERR_TOTAL = 8_000;
+export const PERF_FD_WARN_PROC = 2_500;
+export const PERF_FD_ERR_PROC = 5_000;
 
 export interface IdleAutoGcCheckInput {
   enabled: boolean;
@@ -92,12 +106,51 @@ export interface PerfProcessRoleSummary {
   cpuPct: number;
 }
 
+export interface PerfProcessItem {
+  pid: number | null;
+  role: PerfProcessRole;
+  label: string;
+  rssBytes: number;
+  cpuPct: number;
+  fdCount: number | null;
+}
+
+export interface PerfProcessLayerSummary {
+  layer: PerfProcessLayerId;
+  count: number;
+  rssBytes: number;
+  cpuPct: number;
+  fdCount: number | null;
+  items: PerfProcessItem[];
+}
+
+export interface PidFdSample {
+  total: number;
+  files: number;
+  sockets: number;
+  other: number;
+}
+
+export interface PerfFdSnapshot {
+  supported: boolean;
+  total: number;
+  limit: number | null;
+  maxProcFd: number;
+  maxProcRole: PerfProcessRole | null;
+  byLayer: Record<PerfProcessLayerId, number>;
+  files: number;
+  sockets: number;
+  other: number;
+}
+
 export interface PerfProcessTreeSnapshot {
   supported: boolean;
   totalRssBytes: number;
   totalCpuPct: number;
   processCount: number;
   roles: PerfProcessRoleSummary[];
+  layers: PerfProcessLayerSummary[];
+  fd: PerfFdSnapshot | null;
 }
 
 export interface PerfDomCounters {
@@ -144,12 +197,15 @@ export interface PerfGcResult {
 export interface PerfSamplePoint {
   timestampMs: number;
   totalRssMb: number | null;
+  engineRssMb: number | null;
+  pluginRssMb: number | null;
   jsHeapMb: number | null;
   embedderMb: number | null;
   busyPct: number | null;
   recalcPerSec: number | null;
   nodes: number | null;
   listeners: number | null;
+  fdTotal: number | null;
 }
 
 export interface PerfHealthSummary {
@@ -305,12 +361,31 @@ export function computeMetricsDelta(
 }
 
 const ANTIGRAVITY_PROC_RE = /(?:^|[/\\])antigravity(?:\.app|\.exe|\s|$|[-_])/i;
-const EXCLUDED_PROC_RE = /antigravity-(?:theme|helper)|(?:\bgrep\b|\bawk\b|\bps\s+-Ao\b)/i;
+const TRANSIENT_SHELL_PROC_RE = /(?:\bgrep\b|\bawk\b|\bps\s+-Ao\b|\blsof\b|\bnode\s+-e\b)/i;
+const PLUGIN_DAEMON_RE = /antigravity-(?:theme|helper)[^\r\n]*?(?:daemon\.mjs|dist[/\\]daemon|runtime[/\\]daemon)/i;
+const EXCLUDED_HELPER_PROC_RE = /antigravity-(?:theme|helper)/i;
 
-export function classifyAntigravityProcessRole(argsLine: string): PerfProcessRole | null {
+export function mapRoleToProcessLayer(role: PerfProcessRole): PerfProcessLayerId {
+  if (role === 'language_server' || role === 'sidecar') return 'engine';
+  if (role === 'renderer') return 'renderer';
+  if (role === 'plugin') return 'plugin';
+  return 'main';
+}
+
+export function classifyAntigravityProcessRole(
+  argsLine: string,
+  opts?: { pid?: number; pluginPid?: number }
+): PerfProcessRole | null {
   const line = String(argsLine || '').trim();
   if (!line) return null;
-  if (EXCLUDED_PROC_RE.test(line)) return null;
+  if (TRANSIENT_SHELL_PROC_RE.test(line)) return null;
+  if (opts?.pluginPid && opts?.pid && opts.pid === opts.pluginPid) {
+    return 'plugin';
+  }
+  if (PLUGIN_DAEMON_RE.test(line)) {
+    return 'plugin';
+  }
+  if (EXCLUDED_HELPER_PROC_RE.test(line)) return null;
   if (!ANTIGRAVITY_PROC_RE.test(line) && !/language_server/i.test(line)) return null;
   // Guard against unrelated IDE language servers when command does not reference Antigravity.
   if (/language_server/i.test(line) && !/antigravity/i.test(line)) return null;
@@ -325,16 +400,119 @@ export function classifyAntigravityProcessRole(argsLine: string): PerfProcessRol
   return 'main';
 }
 
+export function extractSanitizedProcessLabel(argsLine: string, role: PerfProcessRole): string {
+  const line = String(argsLine || '');
+  if (role === 'language_server') {
+    const m = line.match(/(language_server[a-z0-9_-]*)/i);
+    return m ? m[1] : 'language_server';
+  }
+  if (role === 'sidecar') return 'sidecar';
+  if (role === 'renderer') return 'Renderer';
+  if (role === 'gpu') return 'GPU Process';
+  if (role === 'utility') return 'Utility Process';
+  if (role === 'plugin') return `${APP_META.appId} daemon`;
+  if (role === 'main') return 'Antigravity Main';
+  if (/crashpad/i.test(line)) return 'Crashpad';
+  return 'Helper';
+}
+
 export interface ParsedProcessRow {
+  pid?: number | null;
   role: PerfProcessRole;
+  label?: string;
   rssBytes: number;
   cpuPct: number;
+  fdCount?: number | null;
+}
+
+export interface ParsePosixProcessOptions {
+  pluginPid?: number;
+  fdByPid?: ReadonlyMap<number, PidFdSample> | null;
+  fdLimit?: number | null;
+}
+
+const FD_FILE_TYPES = new Set(['REG', 'DIR', 'VREG', 'VDIR', 'FIFO']);
+const FD_SOCKET_TYPES = new Set(['IPV4', 'IPV6', 'UNIX', 'PIPE', 'KQUEUE', 'SYSTM', 'NPOLICY', 'SOCK']);
+
+/**
+ * Parses `lsof -nP -p <pids> -F pft` output into per-PID numeric file descriptor counts.
+ * Ignores non-numeric descriptors such as `cwd`, `txt`, and `mem` memory mappings.
+ */
+export function parseLsofFdOutput(stdout: string): Map<number, PidFdSample> {
+  const byPid = new Map<number, PidFdSample>();
+  const lines = String(stdout || '').split(/\r?\n/);
+  let curPid: number | null = null;
+  let curFdNumeric = false;
+
+  const ensureSample = (pid: number): PidFdSample => {
+    let s = byPid.get(pid);
+    if (!s) {
+      s = { total: 0, files: 0, sockets: 0, other: 0 };
+      byPid.set(pid, s);
+    }
+    return s;
+  };
+
+  for (const rawLine of lines) {
+    if (!rawLine) continue;
+    const prefix = rawLine[0];
+    const value = rawLine.slice(1).trim();
+    if (prefix === 'p') {
+      const pid = Number(value);
+      curPid = Number.isInteger(pid) && pid > 0 ? pid : null;
+      curFdNumeric = false;
+      if (curPid !== null) ensureSample(curPid);
+    } else if (prefix === 'f') {
+      curFdNumeric = /^\d+$/.test(value);
+    } else if (prefix === 't' && curPid !== null && curFdNumeric) {
+      const sample = ensureSample(curPid);
+      sample.total += 1;
+      const upper = value.toUpperCase();
+      if (FD_FILE_TYPES.has(upper)) {
+        sample.files += 1;
+      } else if (FD_SOCKET_TYPES.has(upper)) {
+        sample.sockets += 1;
+      } else {
+        sample.other += 1;
+      }
+      curFdNumeric = false;
+    }
+  }
+
+  return byPid;
 }
 
 /**
- * Parses `ps -Ao pid,ppid,%cpu,rss,args` output into aggregated Antigravity process roles.
+ * Extracts all matched Antigravity + helper daemon PIDs from `ps -Ao pid,ppid,%cpu,rss,args`
+ * without truncating per-layer display items, ensuring full FD aggregation accuracy.
  */
-export function parsePosixProcessList(stdout: string): PerfProcessTreeSnapshot {
+export function extractAntigravityProcessPids(stdout: string, pluginPid?: number): number[] {
+  const pids: number[] = [];
+  const seen = new Set<number>();
+  const lines = String(stdout || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^(\d+)\s+(\d+)\s+([0-9]+(?:\.[0-9]+)?)\s+(\d+)\s+(.+)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue;
+    const role = classifyAntigravityProcessRole(match[5], { pid, pluginPid });
+    if (!role) continue;
+    seen.add(pid);
+    pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Parses `ps -Ao pid,ppid,%cpu,rss,args` output into aggregated Antigravity process roles,
+ * four-layer attribution, and optional per-PID file descriptor telemetry.
+ */
+export function parsePosixProcessList(
+  stdout: string,
+  opts?: ParsePosixProcessOptions
+): PerfProcessTreeSnapshot {
   const rows: ParsedProcessRow[] = [];
   const lines = String(stdout || '').split(/\r?\n/);
 
@@ -343,35 +521,82 @@ export function parsePosixProcessList(stdout: string): PerfProcessTreeSnapshot {
     if (!line) continue;
     const match = line.match(/^(\d+)\s+(\d+)\s+([0-9]+(?:\.[0-9]+)?)\s+(\d+)\s+(.+)$/);
     if (!match) continue;
+    const pid = Number(match[1]);
     const cpuPct = Number(match[3]);
     const rssKb = Number(match[4]);
     const args = match[5];
     if (!Number.isFinite(cpuPct) || !Number.isFinite(rssKb)) continue;
-    const role = classifyAntigravityProcessRole(args);
+    const role = classifyAntigravityProcessRole(args, { pid, pluginPid: opts?.pluginPid });
     if (!role) continue;
+    const fdSample = opts?.fdByPid?.get(pid) ?? null;
     rows.push({
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
       role,
+      label: extractSanitizedProcessLabel(args, role),
       rssBytes: Math.max(0, Math.round(rssKb * 1024)),
       cpuPct: Math.max(0, cpuPct),
+      fdCount: fdSample ? fdSample.total : null,
     });
   }
 
-  return aggregateProcessRows(rows, true);
+  return aggregateProcessRows(rows, true, {
+    fdByPid: opts?.fdByPid ?? null,
+    fdLimit: opts?.fdLimit ?? null,
+  });
 }
+
+const MAX_LAYER_ITEMS = 6;
 
 export function aggregateProcessRows(
   rows: readonly ParsedProcessRow[],
-  supported: boolean
+  supported: boolean,
+  fdOpts?: { fdByPid?: ReadonlyMap<number, PidFdSample> | null; fdLimit?: number | null }
 ): PerfProcessTreeSnapshot {
   const byRole = new Map<PerfProcessRole, PerfProcessRoleSummary>();
+  const byLayer = new Map<PerfProcessLayerId, PerfProcessLayerSummary>();
+  for (const layerId of PERF_PROCESS_LAYER_ORDER) {
+    byLayer.set(layerId, {
+      layer: layerId,
+      count: 0,
+      rssBytes: 0,
+      cpuPct: 0,
+      fdCount: null,
+      items: [],
+    });
+  }
+
   let totalRssBytes = 0;
   let totalCpuPct = 0;
+
+  let hasAnyFd = false;
+  let fdTotal = 0;
+  let fdFiles = 0;
+  let fdSockets = 0;
+  let fdOther = 0;
+  let maxProcFd = 0;
+  let maxProcRole: PerfProcessRole | null = null;
+  const fdByLayer: Record<PerfProcessLayerId, number> = {
+    engine: 0,
+    renderer: 0,
+    main: 0,
+    plugin: 0,
+  };
 
   for (const row of rows) {
     const rss = Math.max(0, Number.isFinite(row.rssBytes) ? row.rssBytes : 0);
     const cpu = Math.max(0, Number.isFinite(row.cpuPct) ? row.cpuPct : 0);
+    const pid = typeof row.pid === 'number' && Number.isInteger(row.pid) && row.pid > 0 ? row.pid : null;
+    const pidFd = pid !== null ? (fdOpts?.fdByPid?.get(pid) ?? null) : null;
+    const rowFdCount =
+      typeof row.fdCount === 'number' && Number.isFinite(row.fdCount) && row.fdCount >= 0
+        ? Math.round(row.fdCount)
+        : pidFd
+          ? pidFd.total
+          : null;
+
     totalRssBytes += rss;
     totalCpuPct += cpu;
+
     const existing = byRole.get(row.role);
     if (existing) {
       existing.count += 1;
@@ -385,9 +610,69 @@ export function aggregateProcessRows(
         cpuPct: Math.round(cpu * 10) / 10,
       });
     }
+
+    const layerId = mapRoleToProcessLayer(row.role);
+    const layer = byLayer.get(layerId)!;
+    layer.count += 1;
+    layer.rssBytes += rss;
+    layer.cpuPct = Math.round((layer.cpuPct + cpu) * 10) / 10;
+    layer.items.push({
+      pid,
+      role: row.role,
+      label: row.label || extractSanitizedProcessLabel('', row.role),
+      rssBytes: rss,
+      cpuPct: Math.round(cpu * 10) / 10,
+      fdCount: rowFdCount,
+    });
+
+    if (rowFdCount !== null) {
+      hasAnyFd = true;
+      layer.fdCount = (layer.fdCount ?? 0) + rowFdCount;
+      fdByLayer[layerId] += rowFdCount;
+      fdTotal += rowFdCount;
+      if (pidFd) {
+        fdFiles += pidFd.files;
+        fdSockets += pidFd.sockets;
+        fdOther += pidFd.other;
+      } else {
+        fdOther += rowFdCount;
+      }
+      if (rowFdCount > maxProcFd) {
+        maxProcFd = rowFdCount;
+        maxProcRole = row.role;
+      }
+    }
   }
 
   const roles = Array.from(byRole.values()).sort((a, b) => b.rssBytes - a.rssBytes);
+  const layers = PERF_PROCESS_LAYER_ORDER.map((id) => {
+    const l = byLayer.get(id)!;
+    l.items.sort((a, b) => b.rssBytes - a.rssBytes);
+    if (l.items.length > MAX_LAYER_ITEMS) {
+      l.items = l.items.slice(0, MAX_LAYER_ITEMS);
+    }
+    return l;
+  });
+
+  const limitRaw = fdOpts?.fdLimit;
+  const fdLimit =
+    typeof limitRaw === 'number' && Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.round(limitRaw)
+      : null;
+
+  const fd: PerfFdSnapshot | null = hasAnyFd
+    ? {
+        supported: true,
+        total: fdTotal,
+        limit: fdLimit,
+        maxProcFd,
+        maxProcRole,
+        byLayer: fdByLayer,
+        files: fdFiles,
+        sockets: fdSockets,
+        other: fdOther,
+      }
+    : null;
 
   return {
     supported,
@@ -395,7 +680,21 @@ export function aggregateProcessRows(
     totalCpuPct: Math.round(totalCpuPct * 10) / 10,
     processCount: rows.length,
     roles,
+    layers,
+    fd,
   };
+}
+
+export function evaluateFdHealth(fd: PerfFdSnapshot | null | undefined): PerfHealthTone {
+  if (!fd || !fd.supported) return 'ok';
+  const ratio = fd.limit && fd.limit > 0 ? fd.maxProcFd / fd.limit : 0;
+  if (fd.total >= PERF_FD_ERR_TOTAL || fd.maxProcFd >= PERF_FD_ERR_PROC || ratio >= 0.85) {
+    return 'err';
+  }
+  if (fd.total >= PERF_FD_WARN_TOTAL || fd.maxProcFd >= PERF_FD_WARN_PROC || ratio >= 0.7) {
+    return 'warn';
+  }
+  return 'ok';
 }
 
 export function evaluatePerfHealth(input: {
@@ -406,6 +705,8 @@ export function evaluatePerfHealth(input: {
   listeners: number | null;
   totalRssBytes: number | null;
   jsHeapUsedBytes: number | null;
+  pluginRssBytes?: number | null;
+  fd?: PerfFdSnapshot | null;
   busyPct: number | null;
   strings: PerfStrings;
 }): PerfHealthSummary {
@@ -425,6 +726,17 @@ export function evaluatePerfHealth(input: {
   }
 
   const hints: string[] = [];
+  const fdTone = evaluateFdHealth(input.fd);
+  if (fdTone !== 'ok' && input.fd) {
+    hints.push(input.strings.hintHighFd(input.fd.total, input.fd.maxProcFd));
+  }
+  if (
+    input.pluginRssBytes !== null &&
+    input.pluginRssBytes !== undefined &&
+    input.pluginRssBytes >= PERF_PLUGIN_HIGH_RSS_BYTES
+  ) {
+    hints.push(input.strings.hintHighPluginRss(formatPerfBytes(input.pluginRssBytes)));
+  }
   if (
     input.domNodes !== null &&
     input.visibleDomNodes !== null &&
@@ -449,7 +761,7 @@ export function evaluatePerfHealth(input: {
 
   let tone: PerfHealthTone = 'ok';
   let statusKey: 'smooth' | 'busy' | 'janky' = 'smooth';
-  if (recentSevere >= 2 || (input.busyPct !== null && input.busyPct >= 65)) {
+  if (recentSevere >= 2 || fdTone === 'err' || (input.busyPct !== null && input.busyPct >= 65)) {
     tone = 'err';
     statusKey = 'janky';
   } else if (
@@ -566,6 +878,25 @@ export function buildSanitizedPerfReport(input: {
             rssMb: Math.round(r.rssBytes / 1048576),
             cpuPct: r.cpuPct,
           })),
+          layers: input.backend.processTree.layers.map((l) => ({
+            layer: l.layer,
+            count: l.count,
+            rssMb: Math.round(l.rssBytes / 1048576),
+            cpuPct: l.cpuPct,
+            fdCount: l.fdCount,
+          })),
+          fd: input.backend.processTree.fd
+            ? {
+                total: input.backend.processTree.fd.total,
+                limit: input.backend.processTree.fd.limit,
+                maxProcFd: input.backend.processTree.fd.maxProcFd,
+                maxProcRole: input.backend.processTree.fd.maxProcRole,
+                byLayer: input.backend.processTree.fd.byLayer,
+                files: input.backend.processTree.fd.files,
+                sockets: input.backend.processTree.fd.sockets,
+                other: input.backend.processTree.fd.other,
+              }
+            : null,
         }
       : null,
     topJankEvents: [...input.events]
@@ -617,17 +948,24 @@ export interface PerfStrings {
   kpiPeakBlockingSub: (reflowMs: number, severeCount: number) => string;
   kpiMemory: string;
   kpiMemorySub: (jsHeap: string, embedder: string) => string;
+  kpiMemoryLayersSub: (enginePct: number, rendererPct: number, pluginRss: string) => string;
   kpiMemoryJsOnlySub: (totalHeap: string) => string;
   kpiDom: string;
+  kpiDomFd: string;
   kpiDomSub: (visible: string, listeners: string) => string;
+  kpiDomFdSub: (visible: string, listeners: string, maxProcFd: string) => string;
   kpiDomLocalSub: string;
 
   trendTitle: string;
   trendMemoryTab: string;
   trendCpuTab: string;
+  trendFdTab: string;
   trendWaiting: string;
   trendMemorySummary: (rss: string, heap: string) => string;
+  trendMemoryEngineSummary: (rss: string, engineRss: string) => string;
   trendCpuSummary: (busyPct: string, recalcRate: string) => string;
+  trendFdSummary: (total: string, peak: string) => string;
+  trendFdUnavailable: string;
 
   processTitle: string;
   processMeta: (count: number, cpuPct: number) => string;
@@ -635,6 +973,16 @@ export interface PerfStrings {
   processFallbackMeta: string;
   processEmpty: string;
   roleLabels: Record<PerfProcessRole, string>;
+  layerLabels: Record<PerfProcessLayerId, string>;
+  layerSubs: Record<PerfProcessLayerId, string>;
+  pluginBadgeOk: string;
+  pluginBadgeHigh: string;
+  fdTitle: string;
+  fdStatusLabels: Record<PerfHealthTone, string>;
+  fdTotalMeta: (total: string, maxProc: string) => string;
+  fdPartsSummary: (files: string, sockets: string, other: string) => string;
+  fdLimitMeta: (limit: string) => string;
+  fdUnavailable: string;
   heapPartLabels: {
     v8Used: string;
     embedder: string;
@@ -686,6 +1034,8 @@ export interface PerfStrings {
   hintHighListeners: (listeners: number) => string;
   hintHighRss: (rss: string) => string;
   hintHighHeap: (heap: string) => string;
+  hintHighPluginRss: (rss: string) => string;
+  hintHighFd: (total: number, maxProc: number) => string;
   hintExtensionJank: (count: number) => string;
   hintForcedReflow: (count: number) => string;
   hintEnableAutoGcCta: string;
@@ -729,19 +1079,28 @@ const EN_STRINGS: PerfStrings = {
       : `Max forced reflow ${reflowMs} ms`,
   kpiMemory: 'App memory (RSS)',
   kpiMemorySub: (jsHeap, embedder) => `JS heap ${jsHeap} · Blink ${embedder}`,
+  kpiMemoryLayersSub: (enginePct, rendererPct, pluginRss) =>
+    `Engine ${enginePct}% · Renderer ${rendererPct}% · Helper ${pluginRss}`,
   kpiMemoryJsOnlySub: (totalHeap) => `V8 heap allocated ${totalHeap}`,
   kpiDom: 'DOM & listeners',
+  kpiDomFd: 'DOM & open FDs',
   kpiDomSub: (visible, listeners) => `Visible ${visible} · ${listeners} listeners`,
+  kpiDomFdSub: (visible, listeners, maxProcFd) =>
+    `Visible ${visible} · ${listeners} listeners · Peak proc ${maxProcFd} FD`,
   kpiDomLocalSub: 'Visible DOM nodes (connect daemon for detached count)',
 
   trendTitle: 'Live trend (2 min)',
   trendMemoryTab: 'Memory',
   trendCpuTab: 'Main thread',
+  trendFdTab: 'Open FDs',
   trendWaiting: 'Collecting live samples…',
   trendMemorySummary: (rss, heap) => `RSS ${rss} · JS heap ${heap}`,
+  trendMemoryEngineSummary: (rss, engineRss) => `Total ${rss} · Core engine ${engineRss}`,
   trendCpuSummary: (busyPct, recalcRate) => `Busy ${busyPct} · Style ${recalcRate}/s`,
+  trendFdSummary: (total, peak) => `Open ${total} FDs · Peak ${peak}`,
+  trendFdUnavailable: 'FD telemetry unavailable on current platform or waiting for samples…',
 
-  processTitle: 'Process breakdown',
+  processTitle: '4-layer process attribution',
   processMeta: (count, cpuPct) => `${count} procs · CPU ${cpuPct.toFixed(1)}%`,
   processFallbackTitle: 'Renderer heap breakdown',
   processFallbackMeta: 'OS process tree unavailable',
@@ -753,8 +1112,33 @@ const EN_STRINGS: PerfStrings = {
     gpu: 'GPU Process',
     sidecar: 'Sidecar',
     utility: 'Utility',
+    plugin: 'Helper Daemon',
     other: 'Other',
   },
+  layerLabels: {
+    engine: 'Core Engine',
+    renderer: 'Renderer Windows',
+    main: 'Main & GPU',
+    plugin: 'Helper Daemon',
+  },
+  layerSubs: {
+    engine: 'language_server + sidecar',
+    renderer: 'Electron UI windows & webviews',
+    main: 'Electron main, GPU & utility',
+    plugin: `${APP_META.appId} local daemon`,
+  },
+  pluginBadgeOk: 'Low overhead',
+  pluginBadgeHigh: 'High (>80 MB)',
+  fdTitle: 'Open File Descriptors (FD)',
+  fdStatusLabels: {
+    ok: 'Healthy',
+    warn: 'Elevated',
+    err: 'Critical',
+  },
+  fdTotalMeta: (total, maxProc) => `${total} total · max proc ${maxProc}`,
+  fdPartsSummary: (files, sockets, other) => `Files/DB ${files} · Sockets/Pipes ${sockets} · Other ${other}`,
+  fdLimitMeta: (limit) => `Per-proc limit ${limit}`,
+  fdUnavailable: 'Open file count unavailable',
   heapPartLabels: {
     v8Used: 'V8 JS Heap Used',
     embedder: 'Blink Embedder (DOM)',
@@ -831,6 +1215,10 @@ const EN_STRINGS: PerfStrings = {
     `Total Antigravity memory reached ${rss}; closing idle tabs or restarting may reclaim memory.`,
   hintHighHeap: (heap) =>
     `Renderer JS heap reached ${heap}; reloading the window can release retained session state.`,
+  hintHighPluginRss: (rss) =>
+    `${APP_META.displayName} daemon memory reached ${rss} (above 80 MB budget); check if a full usage scan just ran.`,
+  hintHighFd: (total, maxProc) =>
+    `Open file descriptors are elevated (${formatPerfCount(total)} total, peak single process ${formatPerfCount(maxProc)}); check for unclosed session handles.`,
   hintExtensionJank: (count) =>
     `${count} jank frames were attributed to ${APP_META.displayName}; check Settings if you notice stutter.`,
   hintForcedReflow: (count) =>
@@ -874,21 +1262,30 @@ const ZH_STRINGS: PerfStrings = {
     severe > 0
       ? `严重卡顿 ${severe} 次 · 强制重排 ${reflowMs} ms`
       : `最高强制重排 ${reflowMs} ms`,
-  kpiMemory: '整机内存 (RSS)',
+  kpiMemory: '应用内存 (RSS)',
   kpiMemorySub: (jsHeap, embedder) => `JS 堆 ${jsHeap} · Blink ${embedder}`,
+  kpiMemoryLayersSub: (enginePct, rendererPct, pluginRss) =>
+    `引擎 ${enginePct}% · 渲染 ${rendererPct}% · 插件 ${pluginRss}`,
   kpiMemoryJsOnlySub: (totalHeap) => `V8 已分配堆 ${totalHeap}`,
   kpiDom: 'DOM 与监听器',
+  kpiDomFd: 'DOM 与文件句柄',
   kpiDomSub: (visible, listeners) => `可见 ${visible} · ${listeners} 监听`,
+  kpiDomFdSub: (visible, listeners, maxProcFd) =>
+    `可见 ${visible} · ${listeners} 监听 · 单进程最高 ${maxProcFd} FD`,
   kpiDomLocalSub: '仅统计可见 DOM（连接后台后显示全量离屏节点）',
 
   trendTitle: '实时趋势（约 2 分钟）',
   trendMemoryTab: '内存',
   trendCpuTab: '主线程',
+  trendFdTab: 'FD 句柄',
   trendWaiting: '正在采集实时样本…',
   trendMemorySummary: (rss, heap) => `整机 ${rss} · JS 堆 ${heap}`,
+  trendMemoryEngineSummary: (rss, engineRss) => `总 RSS ${rss} · 核心引擎 ${engineRss}`,
   trendCpuSummary: (busyPct, recalcRate) => `忙碌 ${busyPct} · 样式重算 ${recalcRate}/s`,
+  trendFdSummary: (total, peak) => `已打开 ${total} 个句柄 · 峰值 ${peak}`,
+  trendFdUnavailable: '当前环境暂未获取到文件句柄样本，或正在采集首帧…',
 
-  processTitle: '进程资源构成',
+  processTitle: '四层进程归因',
   processMeta: (count, cpuPct) => `${count} 个进程 · CPU ${cpuPct.toFixed(1)}%`,
   processFallbackTitle: '渲染进程内存构成',
   processFallbackMeta: '当前环境未提供系统进程列表',
@@ -900,8 +1297,33 @@ const ZH_STRINGS: PerfStrings = {
     gpu: '图形进程 (GPU)',
     sidecar: 'Sidecar 进程',
     utility: '辅助进程 (Utility)',
+    plugin: '本插件守护进程',
     other: '其他进程',
   },
+  layerLabels: {
+    engine: '核心引擎',
+    renderer: '渲染窗口',
+    main: '主程序与图形',
+    plugin: '本插件守护',
+  },
+  layerSubs: {
+    engine: 'language_server + sidecar',
+    renderer: 'Electron 界面窗口与内嵌视图',
+    main: 'Electron 主程序、GPU 与辅助进程',
+    plugin: `${APP_META.appId} 本地守护进程`,
+  },
+  pluginBadgeOk: '低开销',
+  pluginBadgeHigh: '偏高 >80 MB',
+  fdTitle: '文件打开数 (FD)',
+  fdStatusLabels: {
+    ok: '正常',
+    warn: '偏高',
+    err: '告急',
+  },
+  fdTotalMeta: (total, maxProc) => `共 ${total} · 单进程最高 ${maxProc}`,
+  fdPartsSummary: (files, sockets, other) => `文件/库 ${files} · 套接字/管道 ${sockets} · 其他 ${other}`,
+  fdLimitMeta: (limit) => `系统单进程上限 ${limit}`,
+  fdUnavailable: '当前环境未提供句柄数',
   heapPartLabels: {
     v8Used: 'V8 JS 堆已用',
     embedder: 'Blink 引擎对象 (DOM)',
@@ -975,6 +1397,10 @@ const ZH_STRINGS: PerfStrings = {
     `事件监听器数量偏高（${formatPerfCount(listeners)}），若体感变慢建议重载窗口释放。`,
   hintHighRss: (rss) => `Antigravity 整机内存占用已达 ${rss}，关闭闲置标签或重启可释放内存。`,
   hintHighHeap: (heap) => `渲染进程 JS 堆已达 ${heap}，重载窗口可清理常驻会话缓存。`,
+  hintHighPluginRss: (rss) =>
+    `本插件守护进程当前占 ${rss}（超过 80 MB 提醒线），可检查是否刚触发全量调用日志扫描。`,
+  hintHighFd: (total, maxProc) =>
+    `文件打开数偏高（总计 ${formatPerfCount(total)}，单进程最高 ${formatPerfCount(maxProc)}），建议排查未释放会话或文件句柄。`,
   hintExtensionJank: (count) =>
     `检测到 ${count} 次卡顿归因于本扩展脚本，可按需在设置页关闭部分视觉特效验证。`,
   hintForcedReflow: (count) => `捕获到 ${count} 次较重的强制同步重排，可能影响滚动与点击跟手度。`,

@@ -34,7 +34,11 @@ import {
   type QuotaUsageSnapshot,
 } from '../../shared/quota.ts';
 import { shouldShowToolbarUpdateNotice, type UpdateStatusSnapshot } from '../../shared/rpc.ts';
-import { formatTelemetryTokens } from '../../shared/telemetry.ts';
+import { buildSpeedSparklineHtml } from '../../shared/sparkline.ts';
+import {
+  formatTelemetryTokens,
+  type ConversationTelemetrySnapshot,
+} from '../../shared/telemetry.ts';
 import type { SyncStatusKind } from './poller.ts';
 
 export const TOOLBAR_BTN_ID = 'agt-toolbar-btn';
@@ -139,6 +143,8 @@ export interface ToolbarStrings {
   speedPopRecentAvgLabel: string;
   speedPopTtftLabel: string;
   speedPopNote: string;
+  sparkTitle: string;
+  sparkSummary: (avg: string, peak: string, ttft: string | null) => string;
   ctxTitle: string;
   ctxCompactedChip: (n: number) => string;
   ctxCompactedTitle: (n: number) => string;
@@ -247,6 +253,9 @@ const EN_STRINGS: ToolbarStrings = {
   speedPopRecentAvgLabel: 'Recent avg',
   speedPopTtftLabel: 'Avg TTFT',
   speedPopNote: 'Measured over valid streamed replies (≥1s) for the active model.',
+  sparkTitle: 'Throughput',
+  sparkSummary: (avg, peak, ttft) =>
+    ttft ? `Avg ${avg} · Peak ${peak} · TTFT ${ttft}` : `Avg ${avg} · Peak ${peak}`,
   ctxTitle: 'Session Context',
   ctxCompactedChip: (n) => `Compacted ×${n}`,
   ctxCompactedTitle: (n) => `Compacted ${n} time(s) in this session`,
@@ -356,6 +365,9 @@ const ZH_STRINGS: ToolbarStrings = {
   speedPopRecentAvgLabel: '近期均速',
   speedPopTtftLabel: '平均首字 (TTFT)',
   speedPopNote: '仅统计当前模型流式耗时 ≥ 1s 的有效输出，排除极短工具调用波动。',
+  sparkTitle: '近期吞吐走势',
+  sparkSummary: (avg, peak, ttft) =>
+    ttft ? `均 ${avg} · 峰 ${peak} · TTFT ${ttft}` : `均 ${avg} · 峰 ${peak}`,
   ctxTitle: '当前会话上下文',
   ctxCompactedChip: (n) => `已压缩 ${n} 次`,
   ctxCompactedTitle: (n) => `本会话已累计压缩 ${n} 次`,
@@ -1100,7 +1112,8 @@ function renderContextSection(
   inlineActions: readonly ResolvedQuickAction[],
   actionUiStates: ReadonlyMap<string, ActionUiState>,
   locale: UiLocale,
-  s: ToolbarStrings
+  s: ToolbarStrings,
+  telemetry?: ConversationTelemetrySnapshot | null
 ): string {
   const inlineActionsHtml = inlineActions
     .map((item) => renderQuickActionButton(item, actionUiStates.get(item.def.id), 'inline', locale))
@@ -1196,6 +1209,22 @@ function renderContextSection(
     ? `<div class="agt-ctx-pending-note">${escHtml(s.ctxCompactedPendingNote)}</div>`
     : '';
 
+  let sparkHtml = '';
+  if (telemetry?.speedHistory && telemetry.speedHistory.length >= 2) {
+    const avgVal = telemetry.avgTps !== null ? formatTps(telemetry.avgTps) : '--';
+    const peakVal =
+      telemetry.peakTps !== null && telemetry.peakTps !== undefined
+        ? formatTps(telemetry.peakTps)
+        : '--';
+    const ttftVal = telemetry.avgTtftSec !== null ? formatDurationSec(telemetry.avgTtftSec) : null;
+    sparkHtml = buildSpeedSparklineHtml(telemetry.speedHistory, {
+      compact: true,
+      title: s.sparkTitle,
+      summaryMeta: s.sparkSummary(avgVal, peakVal, ttftVal),
+      className: 'agt-toolbar-spark',
+    });
+  }
+
   return (
     `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
     `<div class="agt-ctx-head">` +
@@ -1211,6 +1240,7 @@ function renderContextSection(
     `<div class="agt-ctx-stack" style="width:${exactWidth.toFixed(1)}%">${stackSegs}</div>` +
     `</div>` +
     legendHtml +
+    sparkHtml +
     pendingCompactionNoteHtml +
     `</div>`
   );
@@ -1543,7 +1573,8 @@ export function renderCardHtml(
   updateStatus?: UpdateStatusSnapshot | null,
   updateUi?: ToolbarUpdateUiState,
   rpcAvailable = true,
-  quotaUsage?: QuotaUsageSnapshot | null
+  quotaUsage?: QuotaUsageSnapshot | null,
+  telemetry?: ConversationTelemetrySnapshot | null
 ): string {
   const locale = resolveUiLocale(config);
   const s = getToolbarStrings(locale);
@@ -1558,7 +1589,8 @@ export function renderCardHtml(
         inlineActions,
         actionUiStates,
         locale,
-        s
+        s,
+        telemetry
       )
     : '';
   const quotaHtml = hasQuota

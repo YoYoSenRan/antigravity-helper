@@ -1,3 +1,11 @@
+import {
+  AMBIENT_GROUP_IDS,
+  AMBIENT_THEMES,
+  getAmbientThemeMeta,
+  isAmbientThemeChoice,
+  resolveAmbientTheme,
+  type AmbientGroupId,
+} from '../../shared/ambient.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
 import {
   cleanVersionString,
@@ -7,11 +15,11 @@ import {
 } from '../../shared/changelog.ts';
 import {
   normalizeConfig,
-  UPDATE_CHECK_INTERVALS,
+  UPDATE_CHECK_MODES,
   type DisplayCurrency,
   type ThemeConfig,
   type ThemeMode,
-  type UpdateCheckInterval,
+  type UpdateCheckMode,
 } from '../../shared/config.ts';
 import { APP_META } from '../../shared/meta.ts';
 import {
@@ -87,6 +95,7 @@ import {
   subscribeUpdateStatus,
   subscribeWallpaperState,
 } from '../host/rpc.ts';
+import type { AmbientHandle } from './ambient.ts';
 import { buildPetPresetThumbSvg } from './pet-renderer.ts';
 import type { PetHandle } from './pet.ts';
 import { applyPrivacyMaskAttrs } from './sidebar.ts';
@@ -113,6 +122,7 @@ declare global {
 export interface MountSettingsOptions {
   generation?: number;
   wallpaper?: WallpaperHandle | null;
+  ambient?: AmbientHandle | null;
   pet?: PetHandle | null;
 }
 
@@ -138,6 +148,7 @@ interface SettingsRuntimeState {
   wallpaperHole: boolean;
   wallpaperUploading: boolean;
   wallpaperError: string;
+  ambientGroupFilter: 'all' | AmbientGroupId;
   advancedOpen: boolean;
   cnyRateDraft: string;
   currencyRefreshing: boolean;
@@ -160,27 +171,6 @@ interface PreparedWallpaperUpload {
   dataUrl?: string;
 }
 
-function isAnimatedWebpHeader(buf: Uint8Array): boolean {
-  if (buf.length < 30) return false;
-  // RIFF....WEBP + VP8X chunk with animation flag (bit 1 of byte 20) or ANIM chunk inside first 128 bytes.
-  const ascii = (start: number, len: number) => {
-    let s = '';
-    for (let i = 0; i < len && start + i < buf.length; i += 1) {
-      s += String.fromCharCode(buf[start + i]);
-    }
-    return s;
-  };
-  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WEBP') return false;
-  if (ascii(12, 4) === 'VP8X' && (buf[20] & 0x02) !== 0) return true;
-  const limit = Math.min(buf.length - 4, 128);
-  for (let i = 12; i <= limit; i += 1) {
-    if (buf[i] === 0x41 && buf[i + 1] === 0x4e && buf[i + 2] === 0x49 && buf[i + 3] === 0x4d) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -198,7 +188,7 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function loadImageDimensions(url: string): Promise<{ img: HTMLImageElement; width: number; height: number }> {
+function loadImageDimensions(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
@@ -206,20 +196,10 @@ function loadImageDimensions(url: string): Promise<{ img: HTMLImageElement; widt
         reject(new Error('Invalid image dimensions'));
         return;
       }
-      resolve({ img, width: img.naturalWidth, height: img.naturalHeight });
+      resolve({ width: img.naturalWidth, height: img.naturalHeight });
     };
     img.onerror = () => reject(new Error('Image decode failed'));
     img.src = url;
-  });
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob | null> {
-  return new Promise((resolve) => {
-    try {
-      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
-    } catch {
-      resolve(null);
-    }
   });
 }
 
@@ -238,88 +218,31 @@ async function prepareWallpaperUpload(
     return { ok: false, code: 'file-too-large' };
   }
 
-  let isAnimated = ext === '.gif';
-  if (ext === '.webp') {
-    try {
-      const headBuf = new Uint8Array(await file.slice(0, 128).arrayBuffer());
-      isAnimated = isAnimatedWebpHeader(headBuf);
-    } catch {
-      // Ignore probe error and treat as static WebP.
-    }
-  }
-
-  let rawUrl = '';
-  let finalBlobUrl = '';
+  let localBlobUrl = '';
   try {
-    rawUrl = URL.createObjectURL(file);
-    const { img, width, height } = await loadImageDimensions(rawUrl);
-
-    let finalBlob: Blob = file;
-    let finalWidth = width;
-    let finalHeight = height;
-    let finalFilename = file.name;
-    let finalMime = WALLPAPER_MIME_BY_EXT[ext];
-    finalBlobUrl = rawUrl;
-
-    // Downsample oversized static images on canvas to cap GPU texture memory & speed up RPC transfer.
-    const maxEdge = Math.max(width, height);
-    if (!isAnimated && maxEdge > WALLPAPER_LIMITS.maxStaticEdgePx) {
-      const scale = WALLPAPER_LIMITS.maxStaticEdgePx / maxEdge;
-      const targetW = Math.max(1, Math.round(width * scale));
-      const targetH = Math.max(1, Math.round(height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const preferredMime = ext === '.png' ? 'image/webp' : finalMime;
-        let scaledBlob = await canvasToBlob(canvas, preferredMime, 0.9);
-        if (!scaledBlob && preferredMime !== 'image/png') {
-          scaledBlob = await canvasToBlob(canvas, 'image/png');
-        }
-        if (scaledBlob && scaledBlob.size > 0 && scaledBlob.size <= WALLPAPER_LIMITS.maxBytes) {
-          finalBlob = scaledBlob;
-          finalWidth = targetW;
-          finalHeight = targetH;
-          finalMime = scaledBlob.type || 'image/webp';
-          const baseNoExt = file.name.replace(/\.[^.]+$/, '') || 'wallpaper';
-          const nextExt = finalMime === 'image/png' ? '.png' : finalMime === 'image/jpeg' ? '.jpg' : '.webp';
-          finalFilename = `${baseNoExt}${nextExt}`;
-          URL.revokeObjectURL(rawUrl);
-          rawUrl = '';
-          finalBlobUrl = URL.createObjectURL(finalBlob);
-        }
-      }
-    }
-
-    const base64 = await blobToBase64(finalBlob);
+    localBlobUrl = URL.createObjectURL(file);
+    const { width, height } = await loadImageDimensions(localBlobUrl);
+    const mimeType = WALLPAPER_MIME_BY_EXT[ext];
+    const base64 = await blobToBase64(file);
     const dataUrl =
-      finalBlob.size <= 4 * 1024 * 1024 ? `data:${finalMime};base64,${base64}` : undefined;
+      file.size <= 4 * 1024 * 1024 ? `data:${mimeType};base64,${base64}` : undefined;
 
     return {
       ok: true,
       data: {
-        filename: finalFilename,
-        mimeType: finalMime,
-        width: finalWidth,
-        height: finalHeight,
+        filename: file.name,
+        mimeType,
+        width,
+        height,
         base64,
-        localBlobUrl: finalBlobUrl,
+        localBlobUrl,
         dataUrl,
       },
     };
   } catch {
-    if (rawUrl) {
+    if (localBlobUrl) {
       try {
-        URL.revokeObjectURL(rawUrl);
-      } catch {}
-    }
-    if (finalBlobUrl && finalBlobUrl !== rawUrl) {
-      try {
-        URL.revokeObjectURL(finalBlobUrl);
+        URL.revokeObjectURL(localBlobUrl);
       } catch {}
     }
     return { ok: false, code: 'decode-failed' };
@@ -495,6 +418,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     wallpaperHole: initialWpSnap?.holeActive ?? false,
     wallpaperUploading: false,
     wallpaperError: '',
+    ambientGroupFilter: 'all',
     advancedOpen: Boolean(persisted?.advancedOpen),
     cnyRateDraft: formatExchangeRate(seededConfig.currency.cnyRate),
     currencyRefreshing: false,
@@ -616,18 +540,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             : '';
 
     const renderAppearanceBody = (): { body: string; overlay: string } => {
-      const themeModeDisabled = controlsDisabled || !cfg.theme.enabled;
-      const modeButtons = (['auto', 'light', 'dark'] as const)
-        .map((mode) => {
-          const selected = cfg.theme.mode === mode;
-          return (
-            `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-theme-mode="${mode}" ` +
-            `aria-checked="${selected ? 'true' : 'false'}"${themeModeDisabled ? ' disabled' : ''}>` +
-            `${escHtml(s.themeModes[mode])}</button>`
-          );
-        })
-        .join('');
-
       const checkSvg =
         `<svg class="agt-s-select-check" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
         `<path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
@@ -753,20 +665,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>` +
         `</div>` +
         cnyRateRowHtml +
-        renderSwitchRowHtml({
-          key: 'theme.enabled',
-          label: s.themeEnabledLabel,
-          desc: s.themeEnabledDesc,
-          checked: cfg.theme.enabled,
-          disabled: controlsDisabled,
-        }) +
-        `<div class="agt-s-row"${themeModeDisabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-theme-mode">${escHtml(s.themeModeLabel)}</span>` +
-        `<span class="agt-s-row-desc">${escHtml(s.themeModeDesc)}</span>` +
-        `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-theme-mode">${modeButtons}</div></div>` +
-        `</div>` +
         `</div>` +
         `</section>`;
 
@@ -774,16 +672,29 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     };
 
     const renderWallpaperBody = (): { headerBadge: string; body: string } => {
+      const themeModeDisabled = controlsDisabled || !cfg.theme.enabled;
+      const modeButtons = (['auto', 'light', 'dark'] as const)
+        .map((mode) => {
+          const selected = cfg.theme.mode === mode;
+          return (
+            `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-theme-mode="${mode}" ` +
+            `aria-checked="${selected ? 'true' : 'false'}"${themeModeDisabled ? ' disabled' : ''}>` +
+            `${escHtml(s.themeModes[mode])}</button>`
+          );
+        })
+        .join('');
       const wpCfg = cfg.wallpaper;
       const wpMedia = state.wallpaperMedia;
       const wpSubDisabled = controlsDisabled || state.wallpaperUploading || !wpMedia;
       const wpOpacityPct = Math.round(wpCfg.opacity * 100);
       const wpScrimPct = Math.round(wpCfg.scrim * 100);
+      const wpSurfacePct = Math.round(wpCfg.surfaceOpacity * 100);
       const wpPreviewStyle =
         `--agt-wp-opacity:${wpCfg.opacity};` +
         `--agt-wp-filter:${wpCfg.blurPx > 0 ? `blur(${wpCfg.blurPx}px)` : 'none'};` +
         `--agt-wp-fit:${wpCfg.fit === 'tile' ? 'cover' : wpCfg.fit};` +
-        `--agt-wp-scrim:${wpCfg.scrim};`;
+        `--agt-wp-scrim:${wpCfg.scrim};` +
+        `--agt-wp-preview-surface:${wpSurfacePct}%;`;
       const wpPreviewTileStyle =
         wpCfg.fit === 'tile' && state.wallpaperPreviewUrl
           ? `background-image:url('${escHtml(state.wallpaperPreviewUrl.replace(/['\\]/g, '\\$&'))}');`
@@ -825,7 +736,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const wpInnerHtml = wpCfg.enabled
         ? `<div class="agt-s-wp-block">` +
           (wpMedia
-            ? `<div class="agt-s-wp-preview agt-s-wp-drop-target" data-tone="${state.wallpaperTone}" data-fit="${wpCfg.fit}" data-drag="false" style="${wpPreviewStyle}">` +
+            ? `<div class="agt-s-wp-preview agt-s-wp-drop-target" data-tone="${state.wallpaperTone}" data-fit="${wpCfg.fit}" data-card="${wpCfg.replyCard ? '1' : '0'}" data-drag="false" style="${wpPreviewStyle}">` +
               (state.wallpaperPreviewUrl
                 ? `<img class="agt-s-wp-preview-img" src="${escHtml(state.wallpaperPreviewUrl)}" alt="" draggable="false" />` +
                   `<div class="agt-s-wp-preview-tile" aria-hidden="true"${
@@ -895,6 +806,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           `</div>` +
           `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-wp-fit">${wpFitButtons}</div></div>` +
           `</div>` +
+          renderSwitchRowHtml({
+            key: 'wallpaper.replyCard',
+            label: s.wallpaperReplyCardLabel,
+            desc: s.wallpaperReplyCardDesc,
+            checked: wpCfg.replyCard,
+            disabled: wpSubDisabled,
+          }) +
           `<div class="agt-s-wp-sliders"${wpSubDisabled ? ' data-disabled="true"' : ''}>` +
           `<div class="agt-s-wp-slider-item">` +
           `<div class="agt-s-wp-slider-head">` +
@@ -927,6 +845,17 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             wpSubDisabled ? ' disabled' : ''
           } />` +
           `</div>` +
+          `<div class="agt-s-wp-slider-item">` +
+          `<div class="agt-s-wp-slider-head">` +
+          `<label class="agt-s-row-label" for="agt-s-wp-surface-opacity">${escHtml(s.wallpaperSurfaceOpacityLabel)}</label>` +
+          `<span class="agt-s-wp-slider-val" data-agt-wp-val="surfaceOpacity">${wpSurfacePct}%</span>` +
+          `</div>` +
+          `<input id="agt-s-wp-surface-opacity" class="agt-s-range" type="range" data-agt-wp-slider="surfaceOpacity" min="${Math.round(
+            WALLPAPER_LIMITS.surfaceOpacityMin * 100
+          )}" max="${Math.round(WALLPAPER_LIMITS.surfaceOpacityMax * 100)}" step="1" value="${wpSurfacePct}"${
+            wpSubDisabled ? ' disabled' : ''
+          } />` +
+          `</div>` +
           `<div class="agt-s-wp-slider-footer">` +
           `<span class="agt-s-row-desc">${escHtml(s.wallpaperSliderHint)}</span>` +
           `<button type="button" class="agt-s-btn agt-s-btn-ghost" data-agt-cmd="wp-reset"${
@@ -944,6 +873,20 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
+          key: 'theme.enabled',
+          label: s.themeEnabledLabel,
+          desc: s.themeEnabledDesc,
+          checked: cfg.theme.enabled,
+          disabled: controlsDisabled,
+        }) +
+        `<div class="agt-s-row"${themeModeDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-theme-mode">${escHtml(s.themeModeLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.themeModeDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-theme-mode">${modeButtons}</div></div>` +
+        `</div>` +
+        renderSwitchRowHtml({
           key: 'wallpaper.enabled',
           label: s.wallpaperEnabledLabel,
           desc: s.wallpaperEnabledDesc,
@@ -958,6 +901,125 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</section>`;
 
       return { headerBadge: '', body };
+    };
+
+    const renderAmbientBody = (): string => {
+      const ambCfg = cfg.ambient;
+      const ambSubDisabled = controlsDisabled || !ambCfg.enabled;
+      const autoResolvedMeta = getAmbientThemeMeta(resolveAmbientTheme('auto'));
+      const autoResolvedName =
+        locale === 'zh' ? autoResolvedMeta.nameZh : autoResolvedMeta.nameEn;
+
+      const groupTabs: Array<{ id: 'all' | AmbientGroupId; label: string }> = [
+        { id: 'all', label: s.ambientGroupAll },
+        ...AMBIENT_GROUP_IDS.map((gid) => ({ id: gid, label: s.ambientGroups[gid] })),
+      ];
+      const groupTabsHtml = groupTabs
+        .map((tab) => {
+          const active = state.ambientGroupFilter === tab.id;
+          return (
+            `<button type="button" class="agt-s-amb-tab" data-agt-amb-group="${tab.id}" ` +
+            `data-active="${active ? 'true' : 'false'}"${ambSubDisabled ? ' disabled' : ''}>` +
+            `${escHtml(tab.label)}</button>`
+          );
+        })
+        .join('');
+
+      const visibleThemes =
+        state.ambientGroupFilter === 'all'
+          ? AMBIENT_THEMES
+          : AMBIENT_THEMES.filter((t) => t.group === state.ambientGroupFilter);
+
+      const autoSelected = ambCfg.theme === 'auto';
+      const autoCardHtml =
+        `<button type="button" role="radio" class="agt-s-amb-auto-btn" data-agt-amb-theme="auto" ` +
+        `aria-checked="${autoSelected ? 'true' : 'false'}"${ambSubDisabled ? ' disabled' : ''}>` +
+        `<span class="agt-s-amb-swatch" style="background:linear-gradient(135deg,${autoResolvedMeta.swatch[0]},${autoResolvedMeta.swatch[1]})" aria-hidden="true">${escHtml(
+          autoResolvedMeta.icon
+        )}</span>` +
+        `<span class="agt-s-amb-meta">` +
+        `<span class="agt-s-amb-name">${escHtml(s.ambientAutoLabel)}</span>` +
+        `<span class="agt-s-amb-sub">${escHtml(s.ambientAutoDesc(autoResolvedName))}</span>` +
+        `</span>` +
+        `</button>`;
+
+      const themeCardsHtml = visibleThemes
+        .map((meta) => {
+          const selected = ambCfg.theme === meta.id;
+          const name = locale === 'zh' ? meta.nameZh : meta.nameEn;
+          const tag = locale === 'zh' ? meta.tagZh : meta.tagEn;
+          return (
+            `<button type="button" role="radio" class="agt-s-amb-card" data-agt-amb-theme="${meta.id}" ` +
+            `aria-checked="${selected ? 'true' : 'false'}"${ambSubDisabled ? ' disabled' : ''}>` +
+            `<span class="agt-s-amb-swatch" style="background:linear-gradient(135deg,${meta.swatch[0]},${meta.swatch[1]})" aria-hidden="true">${escHtml(
+              meta.icon
+            )}</span>` +
+            `<span class="agt-s-amb-meta">` +
+            `<span class="agt-s-amb-name">${escHtml(name)}</span>` +
+            `<span class="agt-s-amb-sub">${escHtml(tag)}</span>` +
+            `</span>` +
+            `</button>`
+          );
+        })
+        .join('');
+
+      const ambInnerHtml = ambCfg.enabled
+        ? `<div class="agt-s-amb-body">` +
+          `<div class="agt-s-amb-picker"${ambSubDisabled ? ' data-disabled="true"' : ''}>` +
+          `<div class="agt-s-amb-head">` +
+          `<div class="agt-s-row-info">` +
+          `<span class="agt-s-row-label" id="agt-s-lbl-amb-theme">${escHtml(s.ambientThemeLabel)}</span>` +
+          `<span class="agt-s-row-desc">${escHtml(s.ambientThemeDesc)}</span>` +
+          `</div>` +
+          `<div class="agt-s-amb-tabs">${groupTabsHtml}</div>` +
+          `</div>` +
+          `<div class="agt-s-amb-radiogroup" role="radiogroup" aria-labelledby="agt-s-lbl-amb-theme">` +
+          autoCardHtml +
+          `<div class="agt-s-amb-grid">${themeCardsHtml}</div>` +
+          `</div>` +
+          `</div>` +
+          renderSwitchRowHtml({
+            key: 'ambient.corners',
+            label: s.ambientCornersLabel,
+            desc: s.ambientCornersDesc,
+            checked: ambCfg.corners,
+            disabled: ambSubDisabled,
+            indent: true,
+          }) +
+          renderSwitchRowHtml({
+            key: 'ambient.petLink',
+            label: s.ambientPetLinkLabel,
+            desc: s.ambientPetLinkDesc,
+            checked: ambCfg.petLink,
+            disabled: ambSubDisabled,
+            indent: true,
+          }) +
+          renderSwitchRowHtml({
+            key: 'ambient.hideNativeHoliday',
+            label: s.ambientHideNativeLabel,
+            desc: s.ambientHideNativeDesc,
+            checked: ambCfg.hideNativeHoliday,
+            disabled: ambSubDisabled,
+            indent: true,
+          }) +
+          `</div>`
+        : '';
+
+      return (
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secAmbient)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'ambient.enabled',
+          label: s.ambientEnabledLabel,
+          desc: s.ambientEnabledDesc,
+          checked: ambCfg.enabled,
+          disabled: controlsDisabled,
+        }) +
+        ambInnerHtml +
+        `</div>` +
+        `</section>`
+      );
     };
 
     const renderPetBody = (): string => {
@@ -1057,6 +1119,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       return (
         `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPet)}</h3>` +
         `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'pet.enabled',
@@ -1325,6 +1388,16 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.monitor.enabled,
           disabled: controlsDisabled,
         }) +
+        `</div>` +
+        `</section>`
+      );
+    };
+
+    const renderPrivacyBody = (): string => {
+      return (
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsHostPerf)}</h3>` +
+        `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'perf.enabled',
           label: s.perfEnabledLabel,
@@ -1332,11 +1405,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.perf.enabled,
           disabled: controlsDisabled,
         }) +
-        `</div>` +
-        `</section>` +
-        `<section class="agt-s-section">` +
-        `<h3 class="agt-s-section-title">${escHtml(s.secPanelsHostPerf)}</h3>` +
-        `<div class="agt-s-card">` +
         renderSwitchRowHtml({
           key: 'perf.reduceVisualEffects',
           label: s.perfReliefLabel,
@@ -1352,12 +1420,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         `</div>` +
-        `</section>`
-      );
-    };
-
-    const renderPrivacyBody = (): string => {
-      return (
+        `</section>` +
         `<section class="agt-s-section">` +
         `<h3 class="agt-s-section-title">${escHtml(s.secPrivacyMasking)}</h3>` +
         `<div class="agt-s-card">` +
@@ -1404,12 +1467,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           state.updateStatus?.dismissedVersion === latestVer
       );
 
-      const intervalButtons = UPDATE_CHECK_INTERVALS.map((interval) => {
-        const selected = cfg.updates.checkInterval === interval;
+      const modeButtons = UPDATE_CHECK_MODES.map((mode) => {
+        const selected = cfg.updates.mode === mode;
         return (
-          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-update-interval="${interval}" ` +
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-update-mode="${mode}" ` +
           `aria-checked="${selected ? 'true' : 'false'}"${controlsDisabled ? ' disabled' : ''}>` +
-          `${escHtml(s.updateCheckIntervals[interval])}</button>`
+          `${escHtml(s.updateCheckModes[mode])}</button>`
         );
       }).join('');
 
@@ -1543,14 +1606,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `</div>` +
         `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-s-row-info">` +
-        `<span class="agt-s-row-label" id="agt-s-lbl-update-interval">${escHtml(
-          s.updateCheckIntervalLabel
+        `<span class="agt-s-row-label" id="agt-s-lbl-update-mode">${escHtml(
+          s.updateCheckModeLabel
         )}</span>` +
         `<span class="agt-s-row-desc">${escHtml(
-          s.updateCheckIntervalDescs[cfg.updates.checkInterval]
+          s.updateCheckModeDescs[cfg.updates.mode]
         )}</span>` +
         `</div>` +
-        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-interval">${intervalButtons}</div></div>` +
+        `<div class="agt-s-row-control"><div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-update-mode">${modeButtons}</div></div>` +
         `</div>` +
         (effectiveStatusText
           ? `<div class="agt-s-status" data-tone="${effectiveStatusTone}">` +
@@ -1641,6 +1704,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         overlayHtml = appearance.overlay;
         break;
       }
+      case 'pet':
+        bodyHtml = renderAmbientBody() + renderPetBody();
+        break;
       case 'toolbar': {
         const toolbar = renderToolbarBody();
         bodyHtml = toolbar.body;
@@ -1649,9 +1715,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
       case 'panels':
         bodyHtml = renderPanelsBody();
-        break;
-      case 'pet':
-        bodyHtml = renderPetBody();
         break;
       case 'privacy':
         bodyHtml = renderPrivacyBody();
@@ -1800,6 +1863,47 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     persistUiState();
   };
 
+  let silentUpdateCheckInFlight = false;
+  const updateStatusSignature = (st: UpdateStatusSnapshot | null): string =>
+    st
+      ? `${st.currentVersion ?? ''}|${st.latestVersion ?? ''}|${st.updateAvailable ? 1 : 0}|${st.hashChanged ? 1 : 0}|${st.checkedAt ?? ''}|${st.dismissedVersion ?? ''}|${st.releaseNotes?.length ?? 0}`
+      : '';
+
+  const triggerSilentUpdateCheck = () => {
+    if (silentUpdateCheckInFlight || state.updatePhase !== 'idle' || !isDaemonRpcAvailable()) return;
+    silentUpdateCheckInFlight = true;
+    void callDaemon('update.check', { silent: true })
+      .then((res) => {
+        if (isStale() || !res.ok || state.updatePhase !== 'idle') return;
+        const nextStatus: UpdateStatusSnapshot = {
+          currentVersion: res.currentVersion,
+          latestVersion: res.latestVersion,
+          updateAvailable: res.updateAvailable,
+          hashChanged: res.hashChanged,
+          releaseUrl: res.releaseUrl,
+          checkedAt: res.checkedAt,
+          dismissedVersion: res.dismissedVersion,
+          ...(res.releaseNotes?.length ? { releaseNotes: res.releaseNotes } : {}),
+        };
+        const prevSig = updateStatusSignature(state.updateStatus);
+        const nextSig = updateStatusSignature(nextStatus);
+        if (res.currentVersion) state.version = res.currentVersion;
+        if (nextSig === prevSig) return;
+        state.updateStatus = nextStatus;
+        emitLocalUpdateStatus(nextStatus);
+        renderNav();
+        if (activeSection === 'updates') {
+          renderPane();
+        }
+      })
+      .catch(() => {
+        // Silent checks never surface transient network errors in the Settings UI.
+      })
+      .finally(() => {
+        silentUpdateCheckInFlight = false;
+      });
+  };
+
   const loadRemoteMetadata = async (allowRetry = false) => {
     if (!isDaemonRpcAvailable()) return;
     if (state.metaLoadState === 'loading' || state.metaLoadState === 'loaded') return;
@@ -1877,14 +1981,17 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const wp = state.config.wallpaper;
     const opacityPct = Math.round(wp.opacity * 100);
     const scrimPct = Math.round(wp.scrim * 100);
+    const surfacePct = Math.round(wp.surfaceOpacity * 100);
 
     const previewEl = paneEl.querySelector<HTMLElement>('.agt-s-wp-preview');
     if (previewEl) {
       previewEl.setAttribute('data-fit', wp.fit);
+      previewEl.setAttribute('data-card', wp.replyCard ? '1' : '0');
       previewEl.style.setProperty('--agt-wp-opacity', String(wp.opacity));
       previewEl.style.setProperty('--agt-wp-filter', wp.blurPx > 0 ? `blur(${wp.blurPx}px)` : 'none');
       previewEl.style.setProperty('--agt-wp-fit', wp.fit === 'tile' ? 'cover' : wp.fit);
       previewEl.style.setProperty('--agt-wp-scrim', String(wp.scrim));
+      previewEl.style.setProperty('--agt-wp-preview-surface', `${surfacePct}%`);
       const tileEl = previewEl.querySelector<HTMLElement>('.agt-s-wp-preview-tile');
       if (tileEl) {
         tileEl.style.backgroundImage =
@@ -1899,6 +2006,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (blurVal) blurVal.textContent = `${wp.blurPx}px`;
     const scrimVal = paneEl.querySelector<HTMLElement>('[data-agt-wp-val="scrim"]');
     if (scrimVal) scrimVal.textContent = `${scrimPct}%`;
+    const surfaceVal = paneEl.querySelector<HTMLElement>('[data-agt-wp-val="surfaceOpacity"]');
+    if (surfaceVal) surfaceVal.textContent = `${surfacePct}%`;
     const codeMock = paneEl.querySelector<HTMLElement>('.agt-s-wp-mock-code');
     if (codeMock) codeMock.textContent = `const opacity = ${wp.opacity.toFixed(2)};`;
 
@@ -2147,6 +2256,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const res = await callDaemon('config.update', patch);
       if (isStale()) return;
       state.config = normalizeConfig(res.config);
+      opts.ambient?.setConfig(state.config.ambient);
       opts.pet?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
@@ -2174,6 +2284,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     } catch (err) {
       if (isStale()) return;
       state.config = prevConfig;
+      opts.ambient?.setConfig(state.config.ambient);
       opts.pet?.setConfig(state.config.pet);
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
@@ -2195,6 +2306,29 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       case 'wallpaper.enabled':
         void submitWallpaperPatch({ enabled: !cfg.wallpaper.enabled });
+        return;
+      case 'wallpaper.replyCard':
+        void submitWallpaperPatch({ replyCard: !cfg.wallpaper.replyCard });
+        return;
+      case 'ambient.enabled':
+        cfg.ambient.enabled = !cfg.ambient.enabled;
+        opts.ambient?.setConfig(cfg.ambient);
+        void submitConfigPatch({ ambient: { enabled: cfg.ambient.enabled } });
+        return;
+      case 'ambient.corners':
+        cfg.ambient.corners = !cfg.ambient.corners;
+        opts.ambient?.setConfig(cfg.ambient);
+        void submitConfigPatch({ ambient: { corners: cfg.ambient.corners } });
+        return;
+      case 'ambient.petLink':
+        cfg.ambient.petLink = !cfg.ambient.petLink;
+        opts.ambient?.setConfig(cfg.ambient);
+        void submitConfigPatch({ ambient: { petLink: cfg.ambient.petLink } });
+        return;
+      case 'ambient.hideNativeHoliday':
+        cfg.ambient.hideNativeHoliday = !cfg.ambient.hideNativeHoliday;
+        opts.ambient?.setConfig(cfg.ambient);
+        void submitConfigPatch({ ambient: { hideNativeHoliday: cfg.ambient.hideNativeHoliday } });
         return;
       case 'pet.enabled':
         cfg.pet.enabled = !cfg.pet.enabled;
@@ -2547,15 +2681,15 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         return;
       }
 
-      const intervalBtn = target.closest<HTMLButtonElement>('[data-agt-update-interval]');
-      if (intervalBtn && !intervalBtn.disabled) {
-        const interval = intervalBtn.getAttribute('data-agt-update-interval') as UpdateCheckInterval;
+      const updateModeBtn = target.closest<HTMLButtonElement>('[data-agt-update-mode]');
+      if (updateModeBtn && !updateModeBtn.disabled) {
+        const mode = updateModeBtn.getAttribute('data-agt-update-mode') as UpdateCheckMode;
         if (
-          (UPDATE_CHECK_INTERVALS as readonly string[]).includes(interval) &&
-          interval !== state.config.updates.checkInterval
+          (UPDATE_CHECK_MODES as readonly string[]).includes(mode) &&
+          mode !== state.config.updates.mode
         ) {
-          state.config.updates.checkInterval = interval;
-          void submitConfigPatch({ updates: { checkInterval: interval } });
+          state.config.updates.mode = mode;
+          void submitConfigPatch({ updates: { mode } });
         }
         return;
       }
@@ -2574,6 +2708,27 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const fit = wpFitBtn.getAttribute('data-agt-wp-fit') as WallpaperFit;
         if ((WALLPAPER_FITS as readonly string[]).includes(fit) && fit !== state.config.wallpaper.fit) {
           void submitWallpaperPatch({ fit });
+        }
+        return;
+      }
+
+      const ambGroupBtn = target.closest<HTMLButtonElement>('[data-agt-amb-group]');
+      if (ambGroupBtn && !ambGroupBtn.disabled) {
+        const gid = ambGroupBtn.getAttribute('data-agt-amb-group');
+        if (gid === 'all' || (AMBIENT_GROUP_IDS as readonly string[]).includes(gid || '')) {
+          state.ambientGroupFilter = gid as 'all' | AmbientGroupId;
+          renderPane();
+        }
+        return;
+      }
+
+      const ambThemeBtn = target.closest<HTMLButtonElement>('[data-agt-amb-theme]');
+      if (ambThemeBtn && !ambThemeBtn.disabled) {
+        const nextTheme = ambThemeBtn.getAttribute('data-agt-amb-theme');
+        if (isAmbientThemeChoice(nextTheme) && nextTheme !== state.config.ambient.theme) {
+          state.config.ambient.theme = nextTheme;
+          opts.ambient?.setConfig(state.config.ambient);
+          void submitConfigPatch({ ambient: { theme: nextTheme } });
         }
         return;
       }
@@ -2631,6 +2786,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             opacity: DEFAULT_WALLPAPER_CONFIG.opacity,
             blurPx: DEFAULT_WALLPAPER_CONFIG.blurPx,
             scrim: DEFAULT_WALLPAPER_CONFIG.scrim,
+            replyCard: DEFAULT_WALLPAPER_CONFIG.replyCard,
+            surfaceOpacity: DEFAULT_WALLPAPER_CONFIG.surfaceOpacity,
           });
           return;
         }
@@ -2805,7 +2962,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
       const sliderKey = target.getAttribute('data-agt-wp-slider');
-      if (sliderKey === 'opacity' || sliderKey === 'blurPx' || sliderKey === 'scrim') {
+      if (
+        sliderKey === 'opacity' ||
+        sliderKey === 'blurPx' ||
+        sliderKey === 'scrim' ||
+        sliderKey === 'surfaceOpacity'
+      ) {
         const raw = Number(target.value);
         if (!Number.isFinite(raw)) return;
         const patch: Partial<WallpaperConfig> =
@@ -2813,7 +2975,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             ? { blurPx: Math.round(raw) }
             : sliderKey === 'opacity'
               ? { opacity: Math.round(raw) / 100 }
-              : { scrim: Math.round(raw) / 100 };
+              : sliderKey === 'scrim'
+                ? { scrim: Math.round(raw) / 100 }
+                : { surfaceOpacity: Math.round(raw) / 100 };
         state.config.wallpaper = normalizeWallpaperConfig({ ...state.config.wallpaper, ...patch });
         state.saveIndicator = 'preview';
         clearSavedPillTimer();
@@ -2901,7 +3065,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
       const sliderKey = target.getAttribute('data-agt-wp-slider');
-      if (sliderKey === 'opacity' || sliderKey === 'blurPx' || sliderKey === 'scrim') {
+      if (
+        sliderKey === 'opacity' ||
+        sliderKey === 'blurPx' ||
+        sliderKey === 'scrim' ||
+        sliderKey === 'surfaceOpacity'
+      ) {
         isDraggingWallpaperSlider = false;
         if (wallpaperSliderTimer !== null) clearTimeout(wallpaperSliderTimer);
         wallpaperSliderTimer = setTimeout(() => {
@@ -2909,7 +3078,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           if (isStale()) return;
           const wp = state.config.wallpaper;
           void submitWallpaperPatch(
-            { opacity: wp.opacity, blurPx: wp.blurPx, scrim: wp.scrim },
+            {
+              opacity: wp.opacity,
+              blurPx: wp.blurPx,
+              scrim: wp.scrim,
+              surfaceOpacity: wp.surfaceOpacity,
+            },
             { silentRerender: true }
           );
         }, 120);
@@ -3171,6 +3345,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
       void loadRemoteMetadata(false);
     }
+
+    // Silently refresh update status whenever the Settings modal opens (60s daemon cooldown).
+    triggerSilentUpdateCheck();
   };
 
   const checkAndSyncModal = () => {

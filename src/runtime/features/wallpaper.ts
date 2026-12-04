@@ -12,6 +12,7 @@ import { callDaemon, isDaemonRpcAvailable, subscribeWallpaperState } from '../ho
 export const WALLPAPER_ROOT_ID = 'agt-wallpaper-root';
 export const WALLPAPER_HTML_ATTR = 'data-agt-wallpaper';
 export const WALLPAPER_SCOPE_ATTR = 'data-agt-wallpaper-scope';
+export const WALLPAPER_CARD_ATTR = 'data-agt-wp-card';
 export const WALLPAPER_HOLE_ATTR = 'data-agt-wallpaper-hole';
 export const WALLPAPER_TONE_ATTR = 'data-agt-wp-tone';
 export const WALLPAPER_HOST_ATTR = 'data-agt-wp-host';
@@ -103,14 +104,113 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function isOpaqueCssBg(bg: string): boolean {
+export function isOpaqueCssBg(bg: string): boolean {
   const norm = String(bg || '').trim().toLowerCase();
   if (!norm || norm === 'transparent' || norm === 'rgba(0, 0, 0, 0)') return false;
-  const rgba = norm.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/);
-  if (rgba && Number(rgba[1]) <= 0.02) return false;
-  const slashAlpha = norm.match(/\/\s*([\d.]+)\s*\)$/);
-  if (slashAlpha && Number(slashAlpha[1]) <= 0.02) return false;
+  const rgba = norm.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+%?)\s*\)$/);
+  if (rgba) {
+    const raw = rgba[1];
+    const alpha = raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+    if (Number.isFinite(alpha) && alpha <= 0.02) return false;
+  }
+  const slashAlpha = norm.match(/\/\s*([\d.]+%?)\s*\)$/);
+  if (slashAlpha) {
+    const raw = slashAlpha[1];
+    const alpha = raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+    if (Number.isFinite(alpha) && alpha <= 0.02) return false;
+  }
   return true;
+}
+
+/**
+ * Detects opaque linear-gradient backdrops (e.g. split-pane tiling backgrounds) while ignoring
+ * radial-gradient ambient glows and fully transparent gradients.
+ */
+export function isOpaqueLinearGradient(bgImage: string): boolean {
+  const norm = String(bgImage || '').trim().toLowerCase();
+  if (!norm || norm === 'none' || !norm.includes('linear-gradient(')) return false;
+  const colorRe =
+    /(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^)]*\)|#[0-9a-f]{3,8}\b/g;
+  const matches = norm.match(colorRe);
+  if (!matches) return false;
+  for (let i = 0; i < matches.length; i += 1) {
+    const token = matches[i]!;
+    if (token.startsWith('#')) {
+      if (token.length === 5 && token[4] === '0') continue;
+      if (token.length === 9 && token.slice(7) === '00') continue;
+      return true;
+    }
+    const rgba = token.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+%?)\s*\)$/);
+    if (rgba) {
+      const raw = rgba[1];
+      const alpha = raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+      if (Number.isFinite(alpha) && alpha <= 0.15) continue;
+      return true;
+    }
+    const slashAlpha = token.match(/\/\s*([\d.]+%?)\s*\)$/);
+    if (slashAlpha) {
+      const raw = slashAlpha[1];
+      const alpha = raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+      if (Number.isFinite(alpha) && alpha <= 0.15) continue;
+      return true;
+    }
+    return true;
+  }
+  return false;
+}
+
+export interface WallpaperSurfaceTokens {
+  chrome: string;
+  panel: string;
+  card: string;
+  elevated: string;
+  frame: string;
+  border: string;
+  blurVal: string;
+}
+
+/**
+ * Computes coherent translucent surface tokens from a single 0..1 surfaceOpacity slider and tone.
+ */
+export function computeWallpaperSurfaceTokens(
+  surfaceOpacity: number,
+  currentTone: 'light' | 'dark'
+): WallpaperSurfaceTokens {
+  const s = Math.min(1, Math.max(0, surfaceOpacity));
+  if (s <= 0.001) {
+    return {
+      chrome: '0%',
+      panel: '0%',
+      card: '0%',
+      elevated: '0%',
+      frame: '0%',
+      border: '0%',
+      blurVal: 'none',
+    };
+  }
+  if (s >= 0.999) {
+    return {
+      chrome: '100%',
+      panel: '100%',
+      card: '100%',
+      elevated: '100%',
+      frame: '100%',
+      border: currentTone === 'light' ? '10%' : '8%',
+      blurVal: 'none',
+    };
+  }
+  const shift = currentTone === 'light' ? 0.82 : 1;
+  const pct = (exp: number) => `${Math.round(Math.pow(s, exp * shift) * 100)}%`;
+  const borderPct = Math.round(Math.min(1, s * 1.35) * (currentTone === 'light' ? 10 : 8));
+  return {
+    chrome: pct(1.25),
+    panel: pct(0.98),
+    card: pct(1.38),
+    elevated: pct(0.72),
+    frame: pct(1.9),
+    border: `${borderPct}%`,
+    blurVal: 'blur(8px) saturate(1.1)',
+  };
 }
 
 function hasAnyBrowserHoleAttr(el: Element | null): boolean {
@@ -166,11 +266,19 @@ function findChatHostElement(): HTMLElement | null {
     if (anchor) {
       let cur = anchor.parentElement;
       while (cur && cur !== document.body && cur !== document.documentElement) {
-        if (!hasAnyBrowserHoleAttr(cur) && !isDialogOrOverlay(cur)) {
+        if (
+          !hasAnyBrowserHoleAttr(cur) &&
+          !isDialogOrOverlay(cur) &&
+          cur.getAttribute('role') !== 'navigation' &&
+          cur.getAttribute('data-side-panel-body') !== 'true'
+        ) {
           const rect = findVisibleRect(cur);
           if (rect && rect.width >= 320 && rect.height >= 240) {
-            const bg = window.getComputedStyle?.(cur)?.backgroundColor ?? '';
-            if (isOpaqueCssBg(bg)) {
+            const cs = window.getComputedStyle?.(cur);
+            if (
+              isOpaqueCssBg(cs?.backgroundColor ?? '') ||
+              isOpaqueLinearGradient(cs?.backgroundImage ?? '')
+            ) {
               return cur;
             }
           }
@@ -279,6 +387,7 @@ export function mountWallpaper(
   let htmlObserver: MutationObserver | null = null;
   let routeObserver: MutationObserver | null = null;
   let mql: MediaQueryList | null = null;
+  let lastProbedPath = '';
 
   const subscribers = new Set<(snap: WallpaperRuntimeSnapshot) => void>();
 
@@ -346,11 +455,24 @@ export function mountWallpaper(
     const html = document.documentElement;
     if (!html?.style) return;
     const filterVal = config.blurPx > 0 ? `blur(${config.blurPx}px)` : 'none';
+    const surface = computeWallpaperSurfaceTokens(config.surfaceOpacity, tone);
+    if (config.replyCard) {
+      html.setAttribute(WALLPAPER_CARD_ATTR, '1');
+    } else {
+      html.removeAttribute(WALLPAPER_CARD_ATTR);
+    }
     html.style.setProperty('--agt-wp-opacity', String(config.opacity));
     html.style.setProperty('--agt-wp-blur', `${config.blurPx}px`);
     html.style.setProperty('--agt-wp-filter', filterVal);
     html.style.setProperty('--agt-wp-scrim', String(config.scrim));
     html.style.setProperty('--agt-wp-fit', config.fit === 'tile' ? 'cover' : config.fit);
+    html.style.setProperty('--agt-wp-surface-chrome', surface.chrome);
+    html.style.setProperty('--agt-wp-surface-panel', surface.panel);
+    html.style.setProperty('--agt-wp-surface-card', surface.card);
+    html.style.setProperty('--agt-wp-surface-elevated', surface.elevated);
+    html.style.setProperty('--agt-wp-surface-frame', surface.frame);
+    html.style.setProperty('--agt-wp-surface-border', surface.border);
+    html.style.setProperty('--agt-wp-surface-blur-val', surface.blurVal);
     syncTileLayer();
   };
 
@@ -363,6 +485,13 @@ export function mountWallpaper(
       '--agt-wp-filter',
       '--agt-wp-scrim',
       '--agt-wp-fit',
+      '--agt-wp-surface-chrome',
+      '--agt-wp-surface-panel',
+      '--agt-wp-surface-card',
+      '--agt-wp-surface-elevated',
+      '--agt-wp-surface-frame',
+      '--agt-wp-surface-border',
+      '--agt-wp-surface-blur-val',
     ]) {
       html.style.removeProperty(name);
     }
@@ -389,32 +518,55 @@ export function mountWallpaper(
     rootEl.style.visibility = shouldHideGif ? 'hidden' : '';
   };
 
+  const isProtectedChromeEl = (el: Element): boolean =>
+    el.getAttribute('role') === 'navigation' ||
+    el.getAttribute('data-side-panel-body') === 'true' ||
+    Boolean(el.closest?.('[data-side-panel-body="true"]'));
+
   const syncDynamicBackdropProbe = (active: boolean) => {
     const nextShells: HTMLElement[] = [];
     const nextSidebars: HTMLElement[] = [];
 
     if (active && effectiveScope === 'window' && !holeActive && typeof window.getComputedStyle === 'function') {
+      lastProbedPath = window.location?.pathname ?? '';
       try {
         const vw = window.innerWidth || 0;
         const vh = window.innerHeight || 0;
-        const anchor =
-          document.querySelector<HTMLElement>('[data-testid="conversation-view"]') ??
-          document.querySelector<HTMLElement>('.agy-home') ??
-          document.querySelector<HTMLElement>('main');
+        const anchors = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-testid="conversation-view"], .agy-home, main'
+          )
+        ).slice(0, 6);
 
-        if (anchor && vw > 0 && vh > 0) {
-          let cur = anchor.parentElement;
-          while (cur && cur !== document.body && cur !== document.documentElement) {
-            if (!hasAnyBrowserHoleAttr(cur) && !isDialogOrOverlay(cur)) {
-              const rect = findVisibleRect(cur);
-              if (rect && rect.width >= vw * 0.45 && rect.height >= vh * 0.45) {
-                const bg = window.getComputedStyle(cur).backgroundColor;
-                if (isOpaqueCssBg(bg)) {
-                  nextShells.push(cur);
+        if (anchors.length > 0 && vw > 0 && vh > 0) {
+          const minW = Math.min(300, vw * 0.3);
+          const minH = Math.min(240, vh * 0.4);
+          const visited = new Set<HTMLElement>();
+          for (const anchor of anchors) {
+            let cur = anchor.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              if (!visited.has(cur)) {
+                visited.add(cur);
+                if (!hasAnyBrowserHoleAttr(cur) && !isDialogOrOverlay(cur) && !isProtectedChromeEl(cur)) {
+                  const rect = findVisibleRect(cur);
+                  if (rect && rect.width >= minW && rect.height >= minH) {
+                    const alreadyMarked = cur.getAttribute(WALLPAPER_SHELL_ATTR) === '1';
+                    if (alreadyMarked) {
+                      nextShells.push(cur);
+                    } else {
+                      const cs = window.getComputedStyle(cur);
+                      if (
+                        isOpaqueCssBg(cs.backgroundColor) ||
+                        isOpaqueLinearGradient(cs.backgroundImage)
+                      ) {
+                        nextShells.push(cur);
+                      }
+                    }
+                  }
                 }
               }
+              cur = cur.parentElement;
             }
-            cur = cur.parentElement;
           }
         }
 
@@ -437,7 +589,7 @@ export function mountWallpaper(
         }
         if (nextSidebars.length === 0) {
           const fallbackCandidates = document.querySelectorAll<HTMLElement>(
-            'aside, [data-testid="sidebar-split"] > div:first-child'
+            'aside, [role="navigation"], [data-testid="sidebar-split"] > div:first-child'
           );
           for (const el of Array.from(fallbackCandidates)) {
             if (hasAnyBrowserHoleAttr(el) || isDialogOrOverlay(el)) continue;
@@ -502,6 +654,7 @@ export function mountWallpaper(
     if (html) {
       html.removeAttribute(WALLPAPER_HTML_ATTR);
       html.removeAttribute(WALLPAPER_SCOPE_ATTR);
+      html.removeAttribute(WALLPAPER_CARD_ATTR);
       html.removeAttribute(WALLPAPER_HOLE_ATTR);
       html.removeAttribute(WALLPAPER_TONE_ATTR);
     }
@@ -762,6 +915,7 @@ export function mountWallpaper(
 
   const onMediaThemeChange = () => {
     if (!isStale() && syncTone()) {
+      if (config.enabled && media) applyCssVars();
       notify();
     }
   };
@@ -802,6 +956,7 @@ export function mountWallpaper(
           }
         }
         if (toneChanged && syncTone()) {
+          if (config.enabled && media) applyCssVars();
           notify();
         }
       });
@@ -811,6 +966,7 @@ export function mountWallpaper(
     if (!htmlObserver && document.documentElement && typeof MutationObserver === 'function') {
       htmlObserver = new MutationObserver(() => {
         if (!isStale() && syncTone()) {
+          if (config.enabled && media) applyCssVars();
           notify();
         }
       });
@@ -820,14 +976,31 @@ export function mountWallpaper(
       });
     }
 
-    // Lightweight route/layout observer with strict fast-path when mounted host is still connected.
+    // Lightweight route/layout observer with O(1) fast-path during token streaming and self-healing on layout changes.
     if (!routeObserver && document.body && typeof MutationObserver === 'function') {
       routeObserver = new MutationObserver(() => {
         if (isStale() || !config.enabled || !media) return;
-        if (config.scope === 'chat' && effectiveScope === 'chat') {
-          if (rootEl?.isConnected && currentHostEl?.isConnected) return;
+        if (config.scope === 'chat') {
+          if (effectiveScope === 'chat') {
+            if (rootEl?.isConnected && currentHostEl?.isConnected) return;
+            scheduleStructureSync();
+            return;
+          }
+          // Recover from early-hydration window fallback once the chat host container mounts.
+          if (!rootEl?.isConnected || findChatHostElement()) {
+            scheduleStructureSync();
+          }
+          return;
+        }
+        if (!rootEl?.isConnected) {
           scheduleStructureSync();
-        } else if (!rootEl?.isConnected) {
+          return;
+        }
+        const currentPath = window.location?.pathname ?? '';
+        const hasDetachedProbe =
+          markedShellEls.some((el) => !el.isConnected) ||
+          markedSidebarEls.some((el) => !el.isConnected);
+        if (hasDetachedProbe || currentPath !== lastProbedPath) {
           scheduleStructureSync();
         }
       });

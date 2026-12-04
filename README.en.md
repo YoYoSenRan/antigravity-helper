@@ -174,7 +174,9 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
     "fit": "cover",
     "opacity": 0.28,
     "blurPx": 2,
-    "scrim": 0.45
+    "scrim": 0.45,
+    "replyCard": true,
+    "surfaceOpacity": 0.68
   },
   "pet": {
     "enabled": true,
@@ -226,7 +228,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
     "reduceVisualEffects": false
   },
   "updates": {
-    "checkInterval": "24h"
+    "mode": "auto"
   },
   "cdp": {
     "portFile": "",
@@ -238,7 +240,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 
 1. `enabled`: Master toggle. Setting to `false` stops injection and restores live pages.
 2. `theme`: Theme sync toggle and mode (`auto`, `light`, `dark`).
-3. `wallpaper`: Background image scope (`chat` / `window`), fit (`cover` / `contain` / `fill` / `tile` / `none`), opacity, blur, and scrim.
+3. `wallpaper`: Background image scope (`chat` / `window`), fit (`cover` / `contain` / `fill` / `tile` / `none`), opacity, blur, scrim, AI reply cards toggle (`replyCard`), and panel opacity (`surfaceOpacity`).
 4. `pet`: Companion toggle, palette (`clay` / `oat` / `mist` / `slate`), movement (`dock` / `walk`), squad size (`solo` / `duo` / `trio`), glow, toasts, interactions, and late-night easter egg.
 5. `i18n.enabled`: Simplified Chinese UI toggle; override entries in `~/.antigravity-helper/i18n.override.json` as `{ "English": "中文" }`.
 6. `currency`: Cost currency (`usd` / `cny`), exchange rate, and rate sync mode (`auto` / `manual`).
@@ -248,7 +250,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 10. `overview.progress`: Live Task Progress section inside Overview.
 11. `home.enabled` / `monitor.enabled`: Home intensity panel and Session Call Logs view toggles.
 12. `perf`: App Performance view (`enabled`) and lightweight rendering reduction (`reduceVisualEffects`).
-13. `updates.checkInterval`: Release check cadence (`off`, `6h`, `24h`, `7d`).
+13. `updates.mode`: Release update check mode (`auto` / `manual`).
 14. `cdp`: Custom `DevToolsActivePort` path, fallback port, and cold-start auto-relaunch toggle.
 
 </details>

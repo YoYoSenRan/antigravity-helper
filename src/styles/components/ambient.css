@@ -1,0 +1,69 @@
+/* ===== Composer Ambient & Seasonal Effects ===== */
+
+#agt-ambient-stage {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 24;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 200ms ease;
+}
+
+#agt-ambient-stage[data-anchored='false'] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+/* Hide gracefully during built-in browser hole or wallpaper peek */
+html[data-agt-wallpaper-hole='1'] #agt-ambient-stage,
+body[data-has-browser-hole='true'] #agt-ambient-stage,
+body[data-has-drawer-browser-hole='true'] #agt-ambient-stage,
+body[data-has-three-layer-browser-hole='true'] #agt-ambient-stage {
+  display: none !important;
+}
+
+[data-agt-wp-peeking='true'] #agt-ambient-stage {
+  opacity: 0.06 !important;
+}
+
+/* Layer 1: High-detail corner micro-art clipped cleanly to the composer card border radius */
+#agt-ambient-stage .agt-amb-corners {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: var(--agt-amb-radius, 18px);
+}
+
+/* Layer 2: Top-edge sculptural border + calm particles (bleeds 24px left/right for outer lanterns) */
+#agt-ambient-stage .agt-amb-top {
+  position: absolute;
+  left: -24px;
+  top: -120px;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+#agt-ambient-stage[data-obstructed='true'] .agt-amb-top {
+  opacity: 0.16;
+}
+
+#agt-ambient-stage canvas {
+  display: block;
+  pointer-events: none;
+}
+
+/* Suppress Antigravity native winter snow/frost overlays while our ambient effect is active */
+html[data-agt-hide-native-holiday='true'] [data-testid='holiday-snow-overlay'],
+html[data-agt-hide-native-holiday='true'] [data-testid='holiday-frost-overlay'],
+html[data-agt-hide-native-holiday='true'] [data-testid='holiday-snow-ridge-hit'] {
+  display: none !important;
+}

@@ -7,6 +7,7 @@ import {
   buildSanitizedPerfReport,
   classifyLoafEvent,
   classifyScriptSource,
+  evaluateFdHealth,
   evaluatePerfHealth,
   filterPerfEvents,
   formatPerfBytes,
@@ -18,10 +19,12 @@ import {
   PERF_AUTO_GC_COOLDOWN_MS,
   PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
   PERF_AUTO_GC_IDLE_MS,
+  PERF_FD_ERR_TOTAL,
   PERF_INTERACTION_THRESHOLD_MS,
   PERF_LOAF_THRESHOLD_MS,
   PERF_MAX_EVENTS,
   PERF_MAX_SAMPLES,
+  PERF_PLUGIN_HIGH_RSS_BYTES,
   PERF_POLL_INTERVAL_MS,
   PERF_SEVERE_BLOCKING_MS,
   PERF_SEVERE_INTERACTION_MS,
@@ -31,6 +34,8 @@ import {
   type PerfEventFilter,
   type PerfJankEvent,
   type PerfLocale,
+  type PerfProcessLayerId,
+  type PerfProcessLayerSummary,
   type PerfProcessRole,
   type PerfSamplePoint,
   type PerfScriptDetail,
@@ -38,6 +43,7 @@ import {
   type PerfTrendMode,
 } from '../../shared/perf.ts';
 import { subscribeBodyChildList } from '../host/dom-bus.ts';
+import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import {
   callDaemon,
   emitLocalPerfReliefOptions,
@@ -262,12 +268,20 @@ const PASSIVE_POINTER_EVENTS = new Set([
 
 const ROLE_COLOR_MAP: Readonly<Record<PerfProcessRole, string>> = {
   renderer: 'var(--agt-perf-c0)',
-  language_server: 'var(--agt-perf-c1)',
-  main: 'var(--agt-perf-c2)',
-  gpu: 'var(--agt-perf-c3)',
+  language_server: 'var(--agt-perf-c4)',
+  main: 'var(--agt-perf-c5)',
+  gpu: 'var(--agt-perf-c2)',
   sidecar: 'var(--agt-perf-c4)',
   utility: 'var(--agt-perf-c5)',
+  plugin: 'var(--agt-perf-c1)',
   other: 'var(--agt-perf-c5)',
+};
+
+const LAYER_COLOR_MAP: Readonly<Record<PerfProcessLayerId, string>> = {
+  engine: 'var(--agt-perf-c4)',
+  renderer: 'var(--agt-perf-c0)',
+  main: 'var(--agt-perf-c5)',
+  plugin: 'var(--agt-perf-c1)',
 };
 
 const ICON_PULSE_SVG =
@@ -438,8 +452,12 @@ function buildTrendSvg(
   mode: PerfTrendMode,
   strings: PerfStrings
 ): string {
-  if (samples.length < 2) {
-    return `<div class="agt-perf-trend-empty">${escapeHtml(strings.trendWaiting)}</div>`;
+  const effectiveSamples =
+    mode === 'fd' ? samples.filter((s) => s.fdTotal !== null) : samples;
+
+  if (effectiveSamples.length < 2) {
+    const emptyMsg = mode === 'fd' ? strings.trendFdUnavailable : strings.trendWaiting;
+    return `<div class="agt-perf-trend-empty">${escapeHtml(emptyMsg)}</div>`;
   }
 
   const W = 520;
@@ -450,27 +468,42 @@ function buildTrendSvg(
   const innerW = W - padX * 2;
   const innerH = H - padTop - padBottom;
 
-  const primaryVals = samples.map((s) =>
-    mode === 'memory' ? (s.totalRssMb ?? s.jsHeapMb ?? 0) : (s.busyPct ?? 0)
-  );
+  const hasEngineSeries =
+    mode === 'memory' && effectiveSamples.some((s) => s.engineRssMb !== null && s.engineRssMb > 0);
+
+  const primaryVals = effectiveSamples.map((s) => {
+    if (mode === 'fd') return s.fdTotal ?? 0;
+    if (mode === 'cpu') return s.busyPct ?? 0;
+    return s.totalRssMb ?? s.jsHeapMb ?? 0;
+  });
   const secondaryVals =
     mode === 'memory'
-      ? samples.map((s) => (s.totalRssMb !== null && s.jsHeapMb !== null ? s.jsHeapMb : null))
-      : samples.map(() => null);
+      ? effectiveSamples.map((s) =>
+          hasEngineSeries
+            ? s.engineRssMb
+            : s.totalRssMb !== null && s.jsHeapMb !== null
+              ? s.jsHeapMb
+              : null
+        )
+      : effectiveSamples.map(() => null);
+
+  let peakPrimary = 0;
+  for (const v of primaryVals) {
+    if (v > peakPrimary) peakPrimary = v;
+  }
 
   let maxV = 1;
   if (mode === 'cpu') {
-    maxV = Math.max(30, ...primaryVals) * 1.15;
+    maxV = Math.max(30, peakPrimary) * 1.15;
     maxV = Math.min(100, maxV);
+  } else if (mode === 'fd') {
+    maxV = Math.max(200, peakPrimary * 1.18);
   } else {
-    for (const v of primaryVals) {
-      if (v > maxV) maxV = v;
-    }
-    maxV = Math.max(100, maxV * 1.15);
+    maxV = Math.max(100, peakPrimary * 1.15);
   }
 
   const toPt = (i: number, v: number): [number, number] => {
-    const x = padX + (i / (samples.length - 1)) * innerW;
+    const x = padX + (i / (effectiveSamples.length - 1)) * innerW;
     const clamped = Math.max(0, Math.min(maxV, v));
     const y = padTop + (1 - clamped / maxV) * innerH;
     return [x, y];
@@ -502,22 +535,34 @@ function buildTrendSvg(
     }
   }
 
-  const segW = innerW / Math.max(1, samples.length - 1);
-  const hitRects = samples
+  const segW = innerW / Math.max(1, effectiveSamples.length - 1);
+  const hitRects = effectiveSamples
     .map((s, idx) => {
       const [px, py] = primaryPts[idx];
       const rx = Math.max(0, px - segW / 2);
       const rw = Math.min(W - rx, segW);
-      const readout =
-        mode === 'memory'
-          ? `${formatPerfClock(s.timestampMs)} · ${strings.trendMemorySummary(
+      let readout: string;
+      if (mode === 'fd') {
+        readout = `${formatPerfClock(s.timestampMs)} · ${strings.trendFdSummary(
+          formatPerfCount(s.fdTotal),
+          formatPerfCount(peakPrimary)
+        )}`;
+      } else if (mode === 'memory') {
+        readout = hasEngineSeries
+          ? `${formatPerfClock(s.timestampMs)} · ${strings.trendMemoryEngineSummary(
+              s.totalRssMb !== null ? `${s.totalRssMb} MB` : '—',
+              s.engineRssMb !== null ? `${s.engineRssMb} MB` : '—'
+            )}`
+          : `${formatPerfClock(s.timestampMs)} · ${strings.trendMemorySummary(
               s.totalRssMb !== null ? `${s.totalRssMb} MB` : '—',
               s.jsHeapMb !== null ? `${s.jsHeapMb} MB` : '—'
-            )}`
-          : `${formatPerfClock(s.timestampMs)} · ${strings.trendCpuSummary(
-              s.busyPct !== null ? `${s.busyPct.toFixed(1)}%` : '—',
-              s.recalcPerSec !== null ? `${s.recalcPerSec.toFixed(1)}` : '—'
             )}`;
+      } else {
+        readout = `${formatPerfClock(s.timestampMs)} · ${strings.trendCpuSummary(
+          s.busyPct !== null ? `${s.busyPct.toFixed(1)}%` : '—',
+          s.recalcPerSec !== null ? `${s.recalcPerSec.toFixed(1)}` : '—'
+        )}`;
+      }
       return (
         `<rect class="agt-perf-trend-hit" x="${rx.toFixed(1)}" y="0" width="${rw.toFixed(1)}" height="${H}" ` +
         `data-px="${px.toFixed(1)}" data-py="${py.toFixed(1)}" data-tip="${escapeHtml(readout)}" />`
@@ -526,8 +571,18 @@ function buildTrendSvg(
     .join('');
 
   const lastPt = primaryPts[primaryPts.length - 1];
-  const gradId = mode === 'memory' ? 'agt-perf-grad-mem' : 'agt-perf-grad-cpu';
-  const strokeColor = mode === 'memory' ? 'var(--agt-perf-c0)' : 'var(--agt-perf-c2)';
+  const gradId =
+    mode === 'memory'
+      ? 'agt-perf-grad-mem'
+      : mode === 'fd'
+        ? 'agt-perf-grad-fd'
+        : 'agt-perf-grad-cpu';
+  const strokeColor =
+    mode === 'memory'
+      ? 'var(--agt-perf-c4)'
+      : mode === 'fd'
+        ? 'var(--agt-perf-c1)'
+        : 'var(--agt-perf-c2)';
 
   return (
     `<svg class="agt-perf-trend-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
@@ -573,6 +628,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let trendMode: PerfTrendMode = 'memory';
   let activeFilter: PerfEventFilter = 'all';
   let selectedEventId: number | null = null;
+  let expandedLayerId: PerfProcessLayerId | null = null;
 
   const mountedWallMs = Date.now();
   let nextEventId = 1;
@@ -902,6 +958,16 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
         latestBackend?.processTree?.supported && latestBackend.processTree.totalRssBytes > 0
           ? latestBackend.processTree.totalRssBytes
           : null;
+      const layers = latestBackend?.processTree?.layers ?? [];
+      const engineLayer = layers.find((l) => l.layer === 'engine');
+      const pluginLayer = layers.find((l) => l.layer === 'plugin');
+      const engineRssMb =
+        engineLayer && engineLayer.rssBytes > 0 ? Math.round(engineLayer.rssBytes / 1048576) : null;
+      const pluginRssMb =
+        pluginLayer && pluginLayer.rssBytes > 0 ? Math.round(pluginLayer.rssBytes / 1048576) : null;
+      const fdTotal = latestBackend?.processTree?.fd?.supported
+        ? latestBackend.processTree.fd.total
+        : null;
       const delta = latestBackend?.metricsDelta ?? null;
       const recalcPerSec =
         delta && delta.windowSec > 0
@@ -911,12 +977,15 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       samples.push({
         timestampMs: Date.now(),
         totalRssMb: totalRssBytes !== null ? Math.round(totalRssBytes / 1048576) : null,
+        engineRssMb,
+        pluginRssMb,
         jsHeapMb: jsHeapBytes !== null ? Math.round(jsHeapBytes / 1048576) : null,
         embedderMb: embedderBytes !== null ? Math.round(embedderBytes / 1048576) : null,
         busyPct: delta?.mainThreadBusyPct ?? null,
         recalcPerSec,
         nodes: latestBackend?.domCounters?.nodes ?? null,
         listeners: latestBackend?.domCounters?.jsEventListeners ?? null,
+        fdTotal,
       });
       if (samples.length > PERF_MAX_SAMPLES) {
         samples.splice(0, samples.length - PERF_MAX_SAMPLES);
@@ -975,10 +1044,16 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     const localHeap = readLocalJsHeap();
     const domNodes = latestBackend?.domCounters?.nodes ?? null;
     const listeners = latestBackend?.domCounters?.jsEventListeners ?? null;
+    const procTree = latestBackend?.processTree;
     const totalRssBytes =
-      latestBackend?.processTree?.supported && latestBackend.processTree.totalRssBytes > 0
-        ? latestBackend.processTree.totalRssBytes
-        : null;
+      procTree?.supported && procTree.totalRssBytes > 0 ? procTree.totalRssBytes : null;
+    const layers = procTree?.layers ?? [];
+    const engineLayer = layers.find((l) => l.layer === 'engine');
+    const rendererLayer = layers.find((l) => l.layer === 'renderer');
+    const pluginLayer = layers.find((l) => l.layer === 'plugin');
+    const pluginRssBytes = pluginLayer && pluginLayer.rssBytes > 0 ? pluginLayer.rssBytes : null;
+    const fdSnap = procTree?.fd?.supported ? procTree.fd : null;
+    const fdTone = evaluateFdHealth(fdSnap);
     const jsHeapBytes = latestBackend?.heapUsage?.usedBytes ?? localHeap?.usedBytes ?? null;
     const embedderBytes = latestBackend?.heapUsage?.embedderBytes ?? null;
     const busyPct = latestBackend?.metricsDelta?.mainThreadBusyPct ?? null;
@@ -991,6 +1066,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       listeners,
       totalRssBytes,
       jsHeapUsedBytes: jsHeapBytes,
+      pluginRssBytes,
+      fd: fdSnap,
       busyPct,
       strings,
     });
@@ -1031,20 +1108,58 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       const peakTone =
         peakState === 'err' ? 'agt-perf-val-err' : peakState === 'warn' ? 'agt-perf-val-warn' : '';
       const memMain = totalRssBytes !== null ? formatPerfBytes(totalRssBytes) : formatPerfBytes(jsHeapBytes);
-      const memSub =
-        totalRssBytes !== null
+      const hasLayerSummary = totalRssBytes !== null && layers.some((l) => l.count > 0);
+      const enginePct =
+        totalRssBytes && engineLayer ? Math.round((engineLayer.rssBytes / totalRssBytes) * 100) : 0;
+      const rendererPct =
+        totalRssBytes && rendererLayer
+          ? Math.round((rendererLayer.rssBytes / totalRssBytes) * 100)
+          : 0;
+      const memSub = hasLayerSummary
+        ? strings.kpiMemoryLayersSub(
+            enginePct,
+            rendererPct,
+            pluginRssBytes !== null ? formatPerfBytes(pluginRssBytes) : '—'
+          )
+        : totalRssBytes !== null
           ? strings.kpiMemorySub(formatPerfBytes(jsHeapBytes), formatPerfBytes(embedderBytes))
           : strings.kpiMemoryJsOnlySub(
               formatPerfBytes(latestBackend?.heapUsage?.totalBytes ?? localHeap?.totalBytes ?? null)
             );
+      const memTitle =
+        totalRssBytes !== null
+          ? `${memSub} · ${strings.kpiMemorySub(formatPerfBytes(jsHeapBytes), formatPerfBytes(embedderBytes))}`
+          : memSub;
+      const domLabel = fdSnap ? strings.kpiDomFd : strings.kpiDom;
       const domMain =
         domNodes !== null ? formatPerfCount(domNodes) : formatPerfCount(latestVisibleDomNodes);
       const domSub =
         domNodes !== null
-          ? strings.kpiDomSub(formatPerfCount(latestVisibleDomNodes), formatPerfCount(listeners))
+          ? fdSnap
+            ? strings.kpiDomFdSub(
+                formatPerfCount(latestVisibleDomNodes),
+                formatPerfCount(listeners),
+                formatPerfCount(fdSnap.maxProcFd)
+              )
+            : strings.kpiDomSub(formatPerfCount(latestVisibleDomNodes), formatPerfCount(listeners))
           : strings.kpiDomLocalSub;
-      const domState = domNodes !== null && domNodes >= 25_000 ? 'warn' : '';
-      const domTone = domState === 'warn' ? 'agt-perf-val-warn' : '';
+      const fdPill = fdSnap
+        ? `<span class="agt-perf-pill ${
+            fdTone === 'err'
+              ? 'agt-perf-pill-err'
+              : fdTone === 'warn'
+                ? 'agt-perf-pill-warn'
+                : 'agt-perf-pill-ok'
+          }">FD ${escapeHtml(formatPerfCount(fdSnap.total))}</span>`
+        : '';
+      const domState =
+        fdTone === 'err'
+          ? 'err'
+          : fdTone === 'warn' || (domNodes !== null && domNodes >= 25_000)
+            ? 'warn'
+            : '';
+      const domTone =
+        domState === 'err' ? 'agt-perf-val-err' : domState === 'warn' ? 'agt-perf-val-warn' : '';
 
       const severePill =
         severeCount > 0
@@ -1080,11 +1195,12 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
         cpuPill +
         `</div>` +
         `<div class="agt-perf-kpi-val">${escapeHtml(memMain)}</div>` +
-        `<div class="agt-perf-kpi-sub" title="${escapeHtml(memSub)}">${escapeHtml(memSub)}</div>` +
+        `<div class="agt-perf-kpi-sub" title="${escapeHtml(memTitle)}">${escapeHtml(memSub)}</div>` +
         `</div>` +
         `<div class="agt-perf-kpi">` +
         `<div class="agt-perf-kpi-top">` +
-        `<span class="agt-perf-kpi-lbl-wrap"><span class="agt-perf-kpi-icon"${domState ? ` data-state="${domState}"` : ''}>${ICON_KPI_DOM_SVG}</span><span class="agt-perf-kpi-lbl">${escapeHtml(strings.kpiDom)}</span></span>` +
+        `<span class="agt-perf-kpi-lbl-wrap"><span class="agt-perf-kpi-icon"${domState ? ` data-state="${domState}"` : ''}>${ICON_KPI_DOM_SVG}</span><span class="agt-perf-kpi-lbl">${escapeHtml(domLabel)}</span></span>` +
+        fdPill +
         `</div>` +
         `<div class="agt-perf-kpi-val ${domTone}">${escapeHtml(domMain)}</div>` +
         `<div class="agt-perf-kpi-sub" title="${escapeHtml(domSub)}">${escapeHtml(domSub)}</div>` +
@@ -1121,7 +1237,25 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   const buildDefaultTrendSummary = (): string => {
     const last = samples[samples.length - 1];
     if (!last) return strings.trendWaiting;
+    if (trendMode === 'fd') {
+      const fdPoints = samples.filter((s) => s.fdTotal !== null);
+      if (fdPoints.length === 0) return strings.fdUnavailable;
+      let peak = 0;
+      for (const s of fdPoints) {
+        if ((s.fdTotal ?? 0) > peak) peak = s.fdTotal ?? 0;
+      }
+      return strings.trendFdSummary(
+        formatPerfCount(fdPoints[fdPoints.length - 1]?.fdTotal ?? null),
+        formatPerfCount(peak)
+      );
+    }
     if (trendMode === 'memory') {
+      if (last.engineRssMb !== null) {
+        return strings.trendMemoryEngineSummary(
+          last.totalRssMb !== null ? `${last.totalRssMb} MB` : '—',
+          `${last.engineRssMb} MB`
+        );
+      }
       return strings.trendMemorySummary(
         last.totalRssMb !== null ? `${last.totalRssMb} MB` : '—',
         last.jsHeapMb !== null ? `${last.jsHeapMb} MB` : '—'
@@ -1154,39 +1288,170 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
 
     const procTitle = getEl('proc-title');
     const procMeta = getEl('proc-meta');
+    const procTotal = getEl('proc-total');
     const procList = getEl('proc-list');
     if (!procList) return;
 
     const procTree = latestBackend?.processTree;
-    if (procTree && procTree.supported && procTree.roles.length > 0) {
+    const heap = latestBackend?.heapUsage;
+    const localHeap = readLocalJsHeap();
+    const layers: PerfProcessLayerSummary[] = procTree?.layers ?? [];
+    const hasLayers = Boolean(procTree && procTree.supported && layers.some((l) => l.count > 0));
+
+    if (procTree && procTree.supported && hasLayers) {
       if (procTitle) procTitle.textContent = strings.processTitle;
       if (procMeta) procMeta.textContent = strings.processMeta(procTree.processCount, procTree.totalCpuPct);
-      const total = Math.max(1, procTree.totalRssBytes);
-      procList.innerHTML = procTree.roles
-        .slice(0, 6)
-        .map((r) => {
-          const share = Math.max(2, Math.round((r.rssBytes / total) * 100));
-          const color = ROLE_COLOR_MAP[r.role] ?? 'var(--agt-perf-c5)';
-          const countTag = r.count > 1 ? ` ×${r.count}` : '';
+      if (procTotal) procTotal.textContent = formatPerfBytes(procTree.totalRssBytes);
+
+      const totalRss = Math.max(1, procTree.totalRssBytes);
+      const stackSegs = layers
+        .filter((l) => l.rssBytes > 0)
+        .map((l) => {
+          const pct = Math.max(1.8, (l.rssBytes / totalRss) * 100);
+          const color =
+            l.layer === 'plugin' && l.rssBytes >= PERF_PLUGIN_HIGH_RSS_BYTES
+              ? 'var(--agt-perf-warn)'
+              : LAYER_COLOR_MAP[l.layer];
+          const tip = `${strings.layerLabels[l.layer]} ${formatPerfBytes(l.rssBytes)} (${Math.round(
+            (l.rssBytes / totalRss) * 100
+          )}%)`;
+          return `<span class="agt-perf-stack-seg" style="width:${pct.toFixed(1)}%;background:${color}" title="${escapeHtml(tip)}"></span>`;
+        })
+        .join('');
+
+      const layerRows = layers
+        .filter((l) => l.count > 0 || l.layer === 'plugin')
+        .map((l) => {
+          const pctNum = procTree.totalRssBytes > 0 ? Math.round((l.rssBytes / totalRss) * 1000) / 10 : 0;
+          const isPluginHigh = l.layer === 'plugin' && l.rssBytes >= PERF_PLUGIN_HIGH_RSS_BYTES;
+          const color = isPluginHigh ? 'var(--agt-perf-warn)' : LAYER_COLOR_MAP[l.layer];
+          const isExpanded = expandedLayerId === l.layer && l.items.length > 0;
+          const canExpand = l.items.length > 0;
+          const countTag = l.count > 0 ? `×${l.count}` : '';
+
+          const badgeHtml =
+            l.layer === 'plugin' && l.count > 0
+              ? `<span class="agt-perf-layer-badge ${
+                  isPluginHigh ? 'agt-perf-pill-warn' : 'agt-perf-pill-ok'
+                }">${escapeHtml(isPluginHigh ? strings.pluginBadgeHigh : strings.pluginBadgeOk)}</span>`
+              : '';
+
+          let subLeft = strings.layerSubs[l.layer];
+          if (l.layer === 'renderer') {
+            const jsUsed = heap?.usedBytes ?? localHeap?.usedBytes ?? null;
+            const blinkUsed = heap?.embedderBytes ?? null;
+            if (jsUsed !== null) {
+              subLeft = strings.kpiMemorySub(formatPerfBytes(jsUsed), formatPerfBytes(blinkUsed));
+            }
+          }
+          const subRightParts = [`CPU ${l.cpuPct.toFixed(1)}%`];
+          if (l.fdCount !== null) {
+            subRightParts.push(`FD ${formatPerfCount(l.fdCount)}`);
+          }
+
+          const childrenHtml = isExpanded
+            ? `<div class="agt-perf-layer-children">` +
+              l.items
+                .map((item) => {
+                  const pidStr = item.pid !== null ? `PID ${item.pid}` : '';
+                  const fdStr = item.fdCount !== null ? `FD ${formatPerfCount(item.fdCount)}` : '';
+                  const metaParts = [pidStr, `CPU ${item.cpuPct.toFixed(1)}%`, fdStr].filter(Boolean);
+                  return (
+                    `<div class="agt-perf-layer-child">` +
+                    `<span class="agt-perf-layer-child-name" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</span>` +
+                    `<span class="agt-perf-layer-child-meta">${escapeHtml(metaParts.join(' · '))}</span>` +
+                    `<strong class="agt-perf-layer-child-rss">${escapeHtml(formatPerfBytes(item.rssBytes))}</strong>` +
+                    `</div>`
+                  );
+                })
+                .join('') +
+              `</div>`
+            : '';
+
           return (
-            `<div class="agt-perf-proc-row">` +
-            `<div class="agt-perf-proc-top">` +
-            `<span class="agt-perf-proc-name"><span class="agt-perf-dot" style="background:${color}"></span>${escapeHtml(strings.roleLabels[r.role])}<span class="agt-perf-proc-cnt">${escapeHtml(countTag)}</span></span>` +
-            `<span class="agt-perf-proc-vals"><strong>${escapeHtml(formatPerfBytes(r.rssBytes))}</strong> · ${r.cpuPct.toFixed(1)}%</span>` +
+            `<div class="agt-perf-layer-row" data-perf-layer="${l.layer}" data-expanded="${String(
+              isExpanded
+            )}" data-expandable="${String(canExpand)}" role="button" tabindex="0" aria-expanded="${String(
+              isExpanded
+            )}">` +
+            `<div class="agt-perf-layer-top">` +
+            `<span class="agt-perf-proc-name"><span class="agt-perf-dot" style="background:${color}"></span><span class="agt-perf-layer-title">${escapeHtml(
+              strings.layerLabels[l.layer]
+            )}</span>${countTag ? `<span class="agt-perf-proc-cnt">${escapeHtml(countTag)}</span>` : ''}${badgeHtml}</span>` +
+            `<span class="agt-perf-proc-vals"><strong>${escapeHtml(
+              l.count > 0 ? formatPerfBytes(l.rssBytes) : '—'
+            )}</strong> · ${pctNum.toFixed(pctNum < 10 && pctNum > 0 ? 1 : 0)}%${
+              canExpand ? `<span class="agt-perf-layer-chev" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>` : ''
+            }</span>` +
             `</div>` +
-            `<div class="agt-perf-bar-track"><div class="agt-perf-bar-fill" style="width:${share}%;background:${color}"></div></div>` +
+            `<div class="agt-perf-layer-sub">` +
+            `<span class="agt-perf-layer-sub-left" title="${escapeHtml(subLeft)}">${escapeHtml(subLeft)}</span>` +
+            `<span class="agt-perf-layer-sub-right">${escapeHtml(subRightParts.join(' · '))}</span>` +
+            `</div>` +
+            childrenHtml +
             `</div>`
           );
         })
         .join('');
+
+      const fdSnap = procTree.fd?.supported ? procTree.fd : null;
+      let fdHtml = '';
+      if (fdSnap) {
+        const fdTone = evaluateFdHealth(fdSnap);
+        const fdPillCls =
+          fdTone === 'err'
+            ? 'agt-perf-pill-err'
+            : fdTone === 'warn'
+              ? 'agt-perf-pill-warn'
+              : 'agt-perf-pill-ok';
+        const fdBarColor =
+          fdTone === 'err'
+            ? 'var(--agt-perf-err)'
+            : fdTone === 'warn'
+              ? 'var(--agt-perf-warn)'
+              : 'var(--agt-perf-ok)';
+        const barPct =
+          fdSnap.limit && fdSnap.limit > 0 && fdSnap.limit <= 200_000
+            ? Math.max(3, Math.min(100, Math.round((fdSnap.maxProcFd / fdSnap.limit) * 1000) / 10))
+            : Math.max(3, Math.min(100, Math.round((fdSnap.total / PERF_FD_ERR_TOTAL) * 1000) / 10));
+        const partsStr = strings.fdPartsSummary(
+          formatPerfCount(fdSnap.files),
+          formatPerfCount(fdSnap.sockets),
+          formatPerfCount(fdSnap.other)
+        );
+        const limitStr = fdSnap.limit ? strings.fdLimitMeta(formatPerfCount(fdSnap.limit)) : '';
+
+        fdHtml =
+          `<div class="agt-perf-fd-box">` +
+          `<div class="agt-perf-fd-head">` +
+          `<span class="agt-perf-fd-title-wrap"><span class="agt-perf-fd-title">${escapeHtml(
+            strings.fdTitle
+          )}</span><span class="agt-perf-pill ${fdPillCls}">${escapeHtml(
+            strings.fdStatusLabels[fdTone]
+          )}</span></span>` +
+          `<span class="agt-perf-fd-val">${escapeHtml(
+            strings.fdTotalMeta(formatPerfCount(fdSnap.total), formatPerfCount(fdSnap.maxProcFd))
+          )}</span>` +
+          `</div>` +
+          `<div class="agt-perf-bar-track"><div class="agt-perf-bar-fill" style="width:${barPct}%;background:${fdBarColor}"></div></div>` +
+          `<div class="agt-perf-fd-sub">` +
+          `<span class="agt-perf-fd-parts" title="${escapeHtml(partsStr)}">${escapeHtml(partsStr)}</span>` +
+          (limitStr ? `<span class="agt-perf-fd-limit">${escapeHtml(limitStr)}</span>` : '') +
+          `</div>` +
+          `</div>`;
+      }
+
+      procList.innerHTML =
+        `<div class="agt-perf-stack-proc" aria-hidden="true">${stackSegs}</div>` +
+        `<div class="agt-perf-layers-wrap">${layerRows}</div>` +
+        fdHtml;
       return;
     }
 
     // Fallback: Renderer heap breakdown when OS process tree is unavailable
-    const heap = latestBackend?.heapUsage;
-    const localHeap = readLocalJsHeap();
     if (procTitle) procTitle.textContent = strings.processFallbackTitle;
     if (procMeta) procMeta.textContent = strings.processFallbackMeta;
+    if (procTotal) procTotal.textContent = '';
 
     const parts: Array<{ label: string; bytes: number; color: string }> = [];
     if (heap) {
@@ -1297,6 +1562,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   };
 
   const openDrawer = (ev: PerfJankEvent): void => {
+    notifyOverlayOpen('perf-drawer');
     selectedEventId = ev.id;
     renderEventsTable();
 
@@ -1465,6 +1731,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       `<div class="agt-perf-seg" role="tablist">` +
       `<button type="button" role="tab" class="agt-perf-seg-btn" data-perf-trend="memory" data-active="true" aria-selected="true">${escapeHtml(strings.trendMemoryTab)}</button>` +
       `<button type="button" role="tab" class="agt-perf-seg-btn" data-perf-trend="cpu" data-active="false" aria-selected="false">${escapeHtml(strings.trendCpuTab)}</button>` +
+      `<button type="button" role="tab" class="agt-perf-seg-btn" data-perf-trend="fd" data-active="false" aria-selected="false">${escapeHtml(strings.trendFdTab)}</button>` +
       `</div>` +
       `</div>` +
       `<div class="agt-perf-trend-wrap" data-perf-el="trend-wrap"></div>` +
@@ -1472,8 +1739,11 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       `</div>` +
       `<div class="agt-perf-card agt-perf-mid-col">` +
       `<div class="agt-perf-sec-head">` +
+      `<div class="agt-perf-sec-left">` +
       `<span class="agt-perf-sec-title" data-perf-el="proc-title">${escapeHtml(strings.processTitle)}</span>` +
       `<span class="agt-perf-sec-meta" data-perf-el="proc-meta"></span>` +
+      `</div>` +
+      `<span class="agt-perf-proc-total" data-perf-el="proc-total"></span>` +
       `</div>` +
       `<div class="agt-perf-proc-list" data-perf-el="proc-list"></div>` +
       `</div>` +
@@ -1712,10 +1982,18 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       const trendBtn = target.closest<HTMLButtonElement>('[data-perf-trend]');
       if (trendBtn) {
         const nextMode = trendBtn.getAttribute('data-perf-trend') as PerfTrendMode;
-        if (nextMode === 'memory' || nextMode === 'cpu') {
+        if (nextMode === 'memory' || nextMode === 'cpu' || nextMode === 'fd') {
           trendMode = nextMode;
           renderTrendAndProcesses();
         }
+        return;
+      }
+
+      const layerRow = target.closest<HTMLElement>('[data-perf-layer]');
+      if (layerRow && layerRow.getAttribute('data-expandable') === 'true') {
+        const lid = layerRow.getAttribute('data-perf-layer') as PerfProcessLayerId;
+        expandedLayerId = expandedLayerId === lid ? null : lid;
+        renderTrendAndProcesses();
         return;
       }
 
@@ -1732,6 +2010,18 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
         const id = Number(rowEl.getAttribute('data-perf-event-id'));
         const found = events.find((e) => e.id === id);
         if (found) openDrawer(found);
+      }
+    });
+
+    pane.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      const layerRow = target?.closest<HTMLElement>('[data-perf-layer]');
+      if (layerRow && layerRow.getAttribute('data-expandable') === 'true') {
+        ev.preventDefault();
+        const lid = layerRow.getAttribute('data-perf-layer') as PerfProcessLayerId;
+        expandedLayerId = expandedLayerId === lid ? null : lid;
+        renderTrendAndProcesses();
       }
     });
 
@@ -1868,6 +2158,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
 
   const openPerf = (): void => {
     if (isStale()) return;
+    notifyOverlayOpen('full-pane');
     opts.onBeforeOpen?.();
     const bodyHost = findMainBodyHost();
     if (!bodyHost) return;
@@ -1986,6 +2277,10 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     });
   }
 
+  const unsubPerfDrawerOverlay = registerOverlay('perf-drawer', () => {
+    if (selectedEventId !== null) closeDrawer();
+  });
+
   const unsubPerfOpts = subscribePerfReliefOptions((next) => {
     if (isStale()) return;
     perfOpts = {
@@ -2031,6 +2326,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     loafObserver = null;
     eventObserver?.disconnect();
     eventObserver = null;
+    unsubPerfDrawerOverlay();
     unsubPerfOpts();
     unsubBodyDom?.();
     unsubBodyDom = null;

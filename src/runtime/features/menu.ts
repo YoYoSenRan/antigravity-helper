@@ -38,6 +38,7 @@ import {
   type FileContextTarget,
 } from '../host/adapter.ts';
 import { executeQuickAction } from '../host/executor.ts';
+import { notifyOverlayOpen, registerOverlay } from '../host/overlay-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../host/rpc.ts';
 import { TOOLBAR_BTN_ID, TOOLBAR_CARD_ID } from '../toolbar/render.ts';
 
@@ -1215,6 +1216,7 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     e.preventDefault();
     e.stopPropagation();
 
+    notifyOverlayOpen('menu');
     opts.onBeforeOpen?.();
     clearTransientTimer();
     itemStates.clear();
@@ -1299,6 +1301,7 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     e.preventDefault();
     e.stopPropagation();
 
+    notifyOverlayOpen('menu');
     opts.onBeforeOpen?.();
     clearTransientTimer();
     itemStates.clear();
@@ -1392,9 +1395,14 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     close();
   };
 
+  const unsubMenuOverlay = registerOverlay('menu', () => {
+    if (isOpen && !isBusy()) close();
+  });
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    unsubMenuOverlay();
     isOpen = false;
     openSeq += 1;
     activeComposerBox = null;
