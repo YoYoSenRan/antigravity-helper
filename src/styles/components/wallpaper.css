@@ -40,7 +40,6 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window'] #agt-wallpaper-
   object-position: center;
   opacity: var(--agt-wp-opacity, 0.28);
   filter: var(--agt-wp-filter, none);
-  transform: translateZ(0);
   pointer-events: none;
   user-select: none;
   display: block;
@@ -55,7 +54,6 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window'] #agt-wallpaper-
   background-size: auto;
   opacity: var(--agt-wp-opacity, 0.28);
   filter: var(--agt-wp-filter, none);
-  transform: translateZ(0);
   pointer-events: none;
   user-select: none;
 }

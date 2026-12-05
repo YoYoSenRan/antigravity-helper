@@ -1485,17 +1485,44 @@ export interface ComposerSurfaceMeasure {
   computedStyle: CSSStyleDeclaration | null;
 }
 
+interface ComposerSurfaceFrameCacheEntry {
+  frameTime: number;
+  result: ComposerSurfaceMeasure | null;
+}
+
+const composerSurfaceFrameCache = new WeakMap<HTMLElement, ComposerSurfaceFrameCacheEntry>();
+
+function readCurrentAnimationFrameTime(): number | null {
+  if (typeof document === 'undefined') return null;
+  const currentTime = (document as Document & { timeline?: { currentTime?: unknown } }).timeline
+    ?.currentTime;
+  return typeof currentTime === 'number' && Number.isFinite(currentTime) ? currentTime : null;
+}
+
 /**
  * Single-pass visibility check + geometry/style measurement for a composer surface.
- * Prevents duplicate getBoundingClientRect / getComputedStyle reads in overlay syncStageRect paths.
+ * Shares measurements across overlays invoked in the same animation frame via document.timeline.currentTime
+ * to prevent interleaved forced layouts when multiple stages sync on the same frame.
  */
 export function measureVisibleComposerSurface(
   el: HTMLElement | null | undefined
 ): ComposerSurfaceMeasure | null {
   if (!el || !el.isConnected) return null;
   if (isComposerSurfaceOccluded(el)) return null;
+  const frameTime = readCurrentAnimationFrameTime();
+  if (frameTime !== null) {
+    const cached = composerSurfaceFrameCache.get(el);
+    if (cached && cached.frameTime === frameTime) {
+      return cached.result;
+    }
+  }
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
+  if (rect.width <= 0 || rect.height <= 0) {
+    if (frameTime !== null) {
+      composerSurfaceFrameCache.set(el, { frameTime, result: null });
+    }
+    return null;
+  }
   let computedStyle: CSSStyleDeclaration | null = null;
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     try {
@@ -1507,6 +1534,9 @@ export function measureVisibleComposerSurface(
           cs.visibility === 'collapse' ||
           cs.opacity === '0')
       ) {
+        if (frameTime !== null) {
+          composerSurfaceFrameCache.set(el, { frameTime, result: null });
+        }
         return null;
       }
       computedStyle = cs ?? null;
@@ -1514,7 +1544,11 @@ export function measureVisibleComposerSurface(
       // Ignore transient style errors.
     }
   }
-  return { rect, computedStyle };
+  const result: ComposerSurfaceMeasure = { rect, computedStyle };
+  if (frameTime !== null) {
+    composerSurfaceFrameCache.set(el, { frameTime, result });
+  }
+  return result;
 }
 
 /**

@@ -896,13 +896,12 @@ export function mountComposerRim(
       nextRadius = Math.min(28, Math.round(parsed));
     }
 
-    const posChanged =
-      Math.abs(nextLeft - lastLeft) > 0.5 ||
-      Math.abs(nextTop - lastTop) > 0.5 ||
-      nextRadius !== lastRadius;
+    const radiusChanged = nextRadius !== lastRadius;
+    const posChanged = Math.abs(nextLeft - lastLeft) > 0.5 || Math.abs(nextTop - lastTop) > 0.5;
     const sizeChanged = Math.abs(nextW - lastW) > 0.5 || Math.abs(nextH - lastH) > 0.5;
+    const shapeChanged = sizeChanged || radiusChanged;
 
-    if (posChanged || sizeChanged) {
+    if (posChanged || shapeChanged) {
       lastLeft = nextLeft;
       lastTop = nextTop;
       lastW = nextW;
@@ -912,24 +911,26 @@ export function mountComposerRim(
 
       refs.stageEl.style.left = `${nextLeft}px`;
       refs.stageEl.style.top = `${nextTop}px`;
-      refs.stageEl.style.width = `${nextW}px`;
-      refs.stageEl.style.height = `${nextH}px`;
-      refs.stageEl.style.setProperty('--agt-rim-radius', `${nextRadius}px`);
+      if (shapeChanged) {
+        refs.stageEl.style.width = `${nextW}px`;
+        refs.stageEl.style.height = `${nextH}px`;
+        refs.stageEl.style.setProperty('--agt-rim-radius', `${nextRadius}px`);
 
-      const { d, archDrop } = buildComposerRimArchPath(nextW, nextH, nextRadius);
-      refs.svgEl.setAttribute('viewBox', `0 0 ${nextW} ${archDrop + 6}`);
-      if ('style' in refs.svgEl && refs.svgEl.style) {
-        (refs.svgEl as HTMLElement).style.height = `${archDrop + 6}px`;
-      } else {
-        refs.svgEl.setAttribute('height', String(archDrop + 6));
+        const { d, archDrop } = buildComposerRimArchPath(nextW, nextH, nextRadius);
+        refs.svgEl.setAttribute('viewBox', `0 0 ${nextW} ${archDrop + 6}`);
+        if ('style' in refs.svgEl && refs.svgEl.style) {
+          (refs.svgEl as HTMLElement).style.height = `${archDrop + 6}px`;
+        } else {
+          refs.svgEl.setAttribute('height', String(archDrop + 6));
+        }
+        refs.railPathEl.setAttribute('d', d);
+        refs.haloPathEl.setAttribute('d', d);
+        refs.corePathEl.setAttribute('d', d);
+        refs.core2PathEl.setAttribute('d', d);
+        refs.railGradEl.setAttribute('x1', '0');
+        refs.railGradEl.setAttribute('x2', String(nextW));
+        reducedStaticPainted = false;
       }
-      refs.railPathEl.setAttribute('d', d);
-      refs.haloPathEl.setAttribute('d', d);
-      refs.corePathEl.setAttribute('d', d);
-      refs.core2PathEl.setAttribute('d', d);
-      refs.railGradEl.setAttribute('x1', '0');
-      refs.railGradEl.setAttribute('x2', String(nextW));
-      reducedStaticPainted = false;
     }
 
     if (!stageAnchored) {

@@ -2485,3 +2485,145 @@ test('mountSessionStats defers hover-card injection to rAF and skips popups unmo
     else (globalThis as Record<string, unknown>).Element = prevElement;
   }
 });
+
+test('buildEffectiveScript skips child iframes without allocating boot state or injecting styles', () => {
+  const bundlePath = path.resolve(process.cwd(), 'dist/runtime.bundle.js');
+  if (!fs.existsSync(bundlePath)) {
+    throw new Error('dist/runtime.bundle.js missing; run pnpm build first');
+  }
+  const raw = fs.readFileSync(bundlePath, 'utf8');
+  const script = buildEffectiveScript({
+    boot: { config: DEFAULT_CONFIG, cssText: 'body { color: red; }', rpcAvailable: false },
+    runtimeJs: raw,
+  });
+
+  const parentWin = {};
+  const childWin: Record<string, unknown> = { top: parentWin };
+  childWin.self = childWin;
+
+  let styleAppended = 0;
+  const fakeDoc = {
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() {
+        return null;
+      },
+      appendChild() {
+        styleAppended += 1;
+      },
+      style: { setProperty() {}, removeProperty() {} },
+    },
+    head: {
+      appendChild() {
+        styleAppended += 1;
+      },
+    },
+    body: null,
+    getElementById() {
+      return null;
+    },
+    createElement() {
+      return { id: '', textContent: '', setAttribute() {} };
+    },
+  };
+
+  const childContext = vm.createContext({
+    window: childWin,
+    document: fakeDoc,
+    console,
+  });
+  childContext.globalThis = childContext;
+  vm.runInContext(script, childContext);
+
+  assert.equal(childContext.__AGT_BOOT__, undefined);
+  assert.equal(childContext.__AGT_SHELL__, undefined);
+  assert.equal(childContext.__AGT_GEN__, undefined);
+  assert.equal(styleAppended, 0);
+
+  // SecurityError when accessing window.top in a hostile sandbox must also abort cleanly.
+  const hostileWin: Record<string, unknown> = {};
+  hostileWin.self = hostileWin;
+  Object.defineProperty(hostileWin, 'top', {
+    get() {
+      throw new Error('SecurityError');
+    },
+  });
+  const hostileContext = vm.createContext({
+    window: hostileWin,
+    document: fakeDoc,
+    console,
+  });
+  hostileContext.globalThis = hostileContext;
+  vm.runInContext(script, hostileContext);
+
+  assert.equal(hostileContext.__AGT_BOOT__, undefined);
+  assert.equal(hostileContext.__AGT_SHELL__, undefined);
+  assert.equal(styleAppended, 0);
+});
+
+test('wallpaper layers omit forced translateZ(0) to avoid extra full-viewport compositing layers', () => {
+  const wallpaperCss = fs.readFileSync(
+    path.resolve('src/styles/components/wallpaper.css'),
+    'utf8'
+  );
+  const mediaBlock = wallpaperCss.match(/#agt-wallpaper-root\s+\.agt-wp-media\s*\{[^}]*\}/);
+  const tileBlock = wallpaperCss.match(/#agt-wallpaper-root\s+\.agt-wp-tile\s*\{[^}]*\}/);
+  assert.ok(mediaBlock);
+  assert.ok(tileBlock);
+  assert.doesNotMatch(mediaBlock[0], /transform:\s*translateZ\(0\)/);
+  assert.doesNotMatch(tileBlock[0], /transform:\s*translateZ\(0\)/);
+});
+
+test('measureVisibleComposerSurface reuses measurement within the same animation frame and refreshes next frame', () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  let rectCalls = 0;
+  let styleCalls = 0;
+  let curWidth = 600;
+  const timeline = { currentTime: 1000 };
+
+  const el = {
+    isConnected: true,
+    parentElement: null,
+    getAttribute: () => null,
+    getBoundingClientRect: () => {
+      rectCalls += 1;
+      return { left: 40, top: 500, width: curWidth, height: 88, right: 40 + curWidth, bottom: 588 };
+    },
+  } as unknown as HTMLElement;
+
+  try {
+    (globalThis as Record<string, unknown>).document = { timeline };
+    (globalThis as Record<string, unknown>).window = {
+      getComputedStyle: () => {
+        styleCalls += 1;
+        return { display: 'block', visibility: 'visible', opacity: '1', borderTopLeftRadius: '18px' };
+      },
+    };
+
+    const first = measureVisibleComposerSurface(el);
+    const second = measureVisibleComposerSurface(el);
+    const third = measureVisibleComposerSurface(el);
+    assert.ok(first && second && third);
+    assert.equal(first.rect.width, 600);
+    assert.equal(second, first);
+    assert.equal(third, first);
+    assert.equal(rectCalls, 1);
+    assert.equal(styleCalls, 1);
+
+    // Next animation frame must re-measure fresh geometry.
+    timeline.currentTime = 1008.3;
+    curWidth = 520;
+    const nextFrame = measureVisibleComposerSurface(el);
+    assert.ok(nextFrame);
+    assert.equal(nextFrame.rect.width, 520);
+    assert.equal(rectCalls, 2);
+    assert.equal(styleCalls, 2);
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});

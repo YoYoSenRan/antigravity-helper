@@ -548,6 +548,10 @@ function splitSurrogateSafeRanges(raw: string, maxChars: number): Array<[number,
   return ranges;
 }
 
+const TOP_FRAME_GUARD_PREFIX =
+  '(() => {\ntry { if (typeof window !== "undefined" && window.top != null && window.self !== window.top) return; } catch { return; }\n';
+const TOP_FRAME_GUARD_SUFFIX = '\n})();';
+
 export function buildEffectiveScript(
   payload: { boot: BootPayload; runtimeJs: string },
   targetUrl?: string
@@ -569,7 +573,7 @@ export function buildEffectiveScript(
   const bootJson = JSON.stringify(effectiveBoot);
   const sourceUrl = buildRuntimeSourceUrl(targetUrl);
   const suffix = sourceUrl ? `\n//# sourceURL=${sourceUrl}\n` : '';
-  return `globalThis.__AGT_BOOT__ = ${bootJson};\n${runtimeCode}${suffix}`;
+  return `${TOP_FRAME_GUARD_PREFIX}globalThis.__AGT_BOOT__ = ${bootJson};\n${runtimeCode}${TOP_FRAME_GUARD_SUFFIX}${suffix}`;
 }
 
 const RPC_HEALTH_PROBE_INTERVAL_MS = 15_000;

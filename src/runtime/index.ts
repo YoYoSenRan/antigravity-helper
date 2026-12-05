@@ -87,7 +87,17 @@ const SLICE_UNMOUNT_ORDER: readonly RuntimeSliceName[] = [
   'i18n',
 ];
 
+function isSubframeWindow(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.top != null && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 function createRuntimeShell(): void {
+  if (isSubframeWindow()) return;
+
   // Tear down previous instance BEFORE advancing generation so its dispose() cleans up its own DOM nodes.
   try {
     globalThis.__AGT_CLEANUP__?.();

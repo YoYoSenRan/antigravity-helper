@@ -1538,20 +1538,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const nextTop = Math.round(r.top);
     const nextW = Math.max(120, Math.round(r.width - inset * 2));
 
-    const moved =
-      Math.abs(nextLeft - lastStageLeft) > 0.5 ||
-      Math.abs(nextTop - lastStageTop) > 0.5 ||
-      Math.abs(nextW - lastStageW) > 0.5;
+    const posChanged =
+      Math.abs(nextLeft - lastStageLeft) > 0.5 || Math.abs(nextTop - lastStageTop) > 0.5;
+    const widthChanged = Math.abs(nextW - lastStageW) > 0.5;
 
-    if (moved) {
+    if (posChanged || widthChanged) {
       lastStageLeft = nextLeft;
       lastStageTop = nextTop;
       lastStageW = nextW;
       stageRefs.stageEl.style.left = `${nextLeft}px`;
       stageRefs.stageEl.style.top = `${nextTop}px`;
-      stageRefs.stageEl.style.width = `${nextW}px`;
-      cachedTrackW = nextW;
-      renderer.syncTrackWidth(nextW);
+      if (widthChanged) {
+        stageRefs.stageEl.style.width = `${nextW}px`;
+        cachedTrackW = nextW;
+        renderer.syncTrackWidth(nextW);
+      }
       layoutVisibleBubbles();
     }
 
