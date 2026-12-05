@@ -315,6 +315,67 @@ function matchesAnySelector(el: Element | null, selectors: readonly string[]): b
   return false;
 }
 
+const CORNER_PALETTES: Readonly<
+  Record<Exclude<AmbientThemeId, 'stardust'>, readonly [string, string, string, string, string, string]>
+> = {
+  winter: ['110,162,218', '92,152,216', '62,118,182', '196,224,255', '235,246,255', '226,240,255'],
+  rain: ['56,158,218', '36,138,198', '24,116,176', '148,197,255', '196,228,255', '214,238,255'],
+  sakura: ['244,114,182', '228,88,154', '212,64,132', '249,168,212', '252,214,234', '253,224,238'],
+  ginkgo: ['224,148,28', '206,128,18', '184,104,12', '251,191,36', '253,224,71', '252,211,77'],
+  fireflies: ['20,168,120', '14,148,104', '214,154,28', '134,239,172', '167,243,208', '253,224,71'],
+  christmas: ['196,52,52', '34,134,76', '204,142,24', '248,113,113', '74,222,128', '253,224,71'],
+  lantern: ['220,56,42', '214,136,24', '204,64,42', '251,146,60', '253,224,71', '248,113,113'],
+  cyber: ['14,138,166', '6,162,188', '14,118,144', '56,189,248', '103,232,249', '125,211,252'],
+  aurora: ['20,174,156', '99,102,241', '13,148,136', '94,234,212', '167,139,250', '153,246,228'],
+  coffee: ['180,96,36', '176,84,24', '146,72,22', '245,194,143', '253,222,186', '254,243,199'],
+  bubbles: ['36,162,224', '124,96,232', '14,148,214', '125,211,252', '196,181,253', '186,230,253'],
+  osmanthus: ['217,138,20', '234,158,28', '180,104,12', '252,211,77', '254,240,138', '253,224,71'],
+};
+
+const CYBER_TRACES: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  [[6, 11], [42, 11], [56, 25], [116, 25]],
+  [[6, 18], [32, 18], [46, 32], [96, 32]],
+  [[6, 25], [22, 25], [36, 39], [72, 39]],
+  [[24, 4], [24, 15], [34, 25], [34, 64]],
+  [[48, 4], [48, 12], [62, 26], [62, 52]],
+];
+
+const CORNER_PTS: Readonly<Record<string, ReadonlyArray<readonly [number, number, number]>>> = {
+  winter: [[18, 14, 1.35], [44, 11, 1.05], [26, 36, 1.15], [68, 18, 1.25], [15, 52, 1.0], [50, 34, 1.0]],
+  ginkgo: [[38, 12, 1.15], [78, 22, 1.05], [30, 44, 1.0], [60, 34, 0.95]],
+  starMaj: [[26, 16, 1.35], [74, 42, 1.2], [44, 46, 1.1]],
+  starMin: [[52, 22, 1.4], [82, 18, 1.3], [22, 54, 1.3]],
+  xmas: [[28, 10, 1.15], [46, 23, 1.45], [64, 12, 1.15], [82, 25, 1.45], [100, 14, 1.15], [118, 27, 1.35]],
+  lantern: [[24, 12, 1.1], [52, 14, 1.25], [82, 11, 1.0], [16, 40, 1.15], [42, 34, 1.05], [66, 26, 0.95]],
+  osmanthus: [[34, 14, 1.05], [64, 26, 1.15], [42, 42, 1.0]],
+  fireflies: [[16, 18, 1.5], [38, 14, 1.3], [56, 26, 1.4], [28, 38, 1.2], [74, 16, 1.35], [18, 48, 1.2]],
+  aurMaj: [[20, 14, 1.2], [56, 22, 1.1], [32, 38, 1.0]],
+  aurMin: [[42, 12, 1.2], [76, 16, 1.15], [16, 46, 1.1], [62, 36, 1.05], [92, 24, 1.1]],
+};
+
+const rgba = (rgb: string, a: number): string => `rgba(${rgb},${a.toFixed(3)})`;
+
+function fillDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawGlow(
+  ctx: CanvasRenderingContext2D,
+  spr: HTMLCanvasElement | null | undefined,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number
+): void {
+  if (!spr) return;
+  const prev = ctx.globalAlpha;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(spr, cx - r, cy - r, r * 2, r * 2);
+  ctx.globalAlpha = prev;
+}
+
 function drawFourPointStar(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -333,6 +394,30 @@ function drawFourPointStar(
   ctx.quadraticCurveTo(0, 0, 0, -r * 2.2);
   ctx.fill();
   ctx.restore();
+}
+
+function drawCornerTwinkles(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<readonly [number, number, number]>,
+  t: number,
+  scale: number,
+  grow: number,
+  rgb: string,
+  baseAlpha: number,
+  speed: number,
+  star: boolean
+): void {
+  for (let i = 0; i < pts.length; i += 1) {
+    const [x, y, r] = pts[i];
+    const tw = 0.42 + 0.58 * Math.sin(t * speed + i * 1.7 + x * 0.08);
+    const col = rgba(rgb, baseAlpha * tw * grow);
+    if (star) {
+      drawFourPointStar(ctx, x * scale, y * scale, r * scale, col);
+    } else {
+      ctx.fillStyle = col;
+      fillDot(ctx, x * scale, y * scale, r * scale);
+    }
+  }
 }
 
 function drawMicroLantern(
@@ -1227,7 +1312,7 @@ export function mountAmbient(
     pass: 'all' | 'static' | 'dynamic' = 'all'
   ) => {
     const light = lightMode;
-    const radius = Math.min(cw * 0.42, 175) * scale * (0.28 + 0.72 * grow);
+    const radius = Math.min(cw * 0.42, 175) * scale * (0.34 + 0.66 * grow);
     if (radius <= 2) return;
     const drawStatic = pass !== 'dynamic';
     const drawDynamic = pass !== 'static';
@@ -1236,114 +1321,89 @@ export function mountAmbient(
     ctx.translate(ox, oy);
     ctx.scale(sx, sy);
 
-    const palMap: Record<AmbientThemeId, { h: string; r: string; d: string }> = {
-      winter: light
-        ? { h: '110,162,218', r: '92,152,216', d: '62,118,182' }
-        : { h: '196,224,255', r: '235,246,255', d: '226,240,255' },
-      rain: light
-        ? { h: '56,158,218', r: '36,138,198', d: '24,116,176' }
-        : { h: '148,197,255', r: '196,228,255', d: '214,238,255' },
-      sakura: light
-        ? { h: '244,114,182', r: '228,88,154', d: '212,64,132' }
-        : { h: '249,168,212', r: '252,214,234', d: '253,224,238' },
-      ginkgo: light
-        ? { h: '224,148,28', r: '206,128,18', d: '184,104,12' }
-        : { h: '251,191,36', r: '253,224,71', d: '252,211,77' },
-      fireflies: light
-        ? { h: '20,168,120', r: '14,148,104', d: '214,154,28' }
-        : { h: '134,239,172', r: '167,243,208', d: '253,224,71' },
-      christmas: light
-        ? { h: '196,52,52', r: '34,134,76', d: '204,142,24' }
-        : { h: '248,113,113', r: '74,222,128', d: '253,224,71' },
-      lantern: light
-        ? { h: '220,56,42', r: '214,136,24', d: '204,64,42' }
-        : { h: '251,146,60', r: '253,224,71', d: '248,113,113' },
-      cyber: light
-        ? { h: '14,138,166', r: '6,162,188', d: '14,118,144' }
-        : { h: '56,189,248', r: '103,232,249', d: '125,211,252' },
-      stardust: { h: accentRgb, r: accentRgb, d: accentRgb },
-      aurora: light
-        ? { h: '20,174,156', r: '99,102,241', d: '13,148,136' }
-        : { h: '94,234,212', r: '167,139,250', d: '153,246,228' },
-      coffee: light
-        ? { h: '180,96,36', r: '176,84,24', d: '146,72,22' }
-        : { h: '245,194,143', r: '253,222,186', d: '254,243,199' },
-      bubbles: light
-        ? { h: '36,162,224', r: '124,96,232', d: '14,148,214' }
-        : { h: '125,211,252', r: '196,181,253', d: '186,230,253' },
-      osmanthus: light
-        ? { h: '217,138,20', r: '234,158,28', d: '180,104,12' }
-        : { h: '252,211,77', r: '254,240,138', d: '253,224,71' },
-    };
-    const pal = palMap[resolvedTheme];
+    let palH = accentRgb;
+    let palR = accentRgb;
+    let palD = accentRgb;
+    if (resolvedTheme !== 'stardust') {
+      const tuple = CORNER_PALETTES[resolvedTheme];
+      const off = light ? 0 : 3;
+      palH = tuple[off];
+      palR = tuple[off + 1];
+      palD = tuple[off + 2];
+    }
 
     if (drawStatic) {
       const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-      g.addColorStop(0, `rgba(${pal.h}, ${(0.13 * grow).toFixed(3)})`);
-      g.addColorStop(0.45, `rgba(${pal.h}, ${(0.05 * grow).toFixed(3)})`);
-      g.addColorStop(1, `rgba(${pal.h}, 0)`);
+      g.addColorStop(0, rgba(palH, 0.18 * grow));
+      g.addColorStop(0.48, rgba(palH, 0.07 * grow));
+      g.addColorStop(1, `rgba(${palH},0)`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, radius, radius);
     }
 
+    const phaseOff = scale > 0.7 ? 0 : 1.5;
     const rand = mulberry32(scale > 0.7 ? 137 : 419);
     const rCorner = Math.min(Math.max(8, cornerRadius), radius);
 
     if (resolvedTheme === 'winter') {
-      ctx.fillStyle = `rgb(${pal.d})`;
-      for (const sp of frostSpecksCache) {
-        if (sp.d * scale > radius) continue;
-        ctx.globalAlpha = Math.min(0.36, (1 - (sp.d * scale) / radius) * sp.a * grow);
-        ctx.fillRect(sp.x * scale, sp.y * scale, sp.sz, sp.sz);
+      if (drawStatic) {
+        ctx.fillStyle = `rgb(${palD})`;
+        for (const sp of frostSpecksCache) {
+          if (sp.d * scale > radius) continue;
+          ctx.globalAlpha = Math.min(0.42, (1 - (sp.d * scale) / radius) * sp.a * 1.15 * grow);
+          ctx.fillRect(sp.x * scale, sp.y * scale, sp.sz, sp.sz);
+        }
+        ctx.strokeStyle = `rgb(${palD})`;
+        const startEdge = Math.max(12, Math.round(rCorner - 2));
+        for (let x = startEdge; x < radius * 0.86; x += 11) {
+          const near = 1 - x / (radius * 0.9);
+          drawFractalFern(
+            ctx,
+            Math.round(x * 17),
+            x,
+            0,
+            Math.PI / 2 + (rand() - 0.5) * 0.8,
+            (6 + 24 * Math.pow(near, 1.25)) * scale,
+            0,
+            (0.14 + 0.34 * near) * grow,
+            Math.min(1, grow * 1.55)
+          );
+        }
+        for (let y = startEdge; y < radius * 0.52; y += 11) {
+          const near = 1 - y / (radius * 0.62);
+          drawFractalFern(
+            ctx,
+            Math.round(y * 29 + 7),
+            0,
+            y,
+            (rand() - 0.5) * 0.8,
+            (6 + 19 * Math.pow(near, 1.25)) * scale,
+            0,
+            (0.14 + 0.32 * near) * grow,
+            Math.min(1, grow * 1.55)
+          );
+        }
+        for (let k = 0; k < 2; k += 1) {
+          const arcAng = Math.PI + ((k + 0.5) / 2) * (Math.PI / 2);
+          const fx = rCorner + Math.cos(arcAng) * rCorner;
+          const fy = rCorner + Math.sin(arcAng) * rCorner;
+          drawFractalFern(
+            ctx,
+            701 + k * 53 + (scale > 0.7 ? 0 : 19),
+            fx,
+            fy,
+            arcAng + Math.PI + (rand() - 0.5) * 0.4,
+            (14 + 10 * rand()) * scale,
+            0,
+            0.38 * grow,
+            Math.min(1, grow * 1.6)
+          );
+        }
+        ctx.globalAlpha = 1;
       }
-      ctx.strokeStyle = `rgb(${pal.d})`;
-      const startEdge = Math.max(12, Math.round(rCorner - 2));
-      for (let x = startEdge; x < radius * 0.86; x += 11) {
-        const near = 1 - x / (radius * 0.9);
-        drawFractalFern(
-          ctx,
-          Math.round(x * 17),
-          x,
-          0,
-          Math.PI / 2 + (rand() - 0.5) * 0.8,
-          (6 + 24 * Math.pow(near, 1.25)) * scale,
-          0,
-          (0.12 + 0.3 * near) * grow,
-          Math.min(1, grow * 1.55)
-        );
+      if (drawDynamic) {
+        drawCornerTwinkles(ctx, CORNER_PTS.winter, t + phaseOff, scale, grow, palR, 0.78, 1.7, true);
       }
-      for (let y = startEdge; y < radius * 0.52; y += 11) {
-        const near = 1 - y / (radius * 0.62);
-        drawFractalFern(
-          ctx,
-          Math.round(y * 29 + 7),
-          0,
-          y,
-          (rand() - 0.5) * 0.8,
-          (6 + 19 * Math.pow(near, 1.25)) * scale,
-          0,
-          (0.12 + 0.28 * near) * grow,
-          Math.min(1, grow * 1.55)
-        );
-      }
-      // Two inward fractal ferns originating along the rounded corner arc (matching native frost craft)
-      for (let k = 0; k < 2; k += 1) {
-        const arcAng = Math.PI + ((k + 0.5) / 2) * (Math.PI / 2);
-        const fx = rCorner + Math.cos(arcAng) * rCorner;
-        const fy = rCorner + Math.sin(arcAng) * rCorner;
-        drawFractalFern(
-          ctx,
-          701 + k * 53 + (scale > 0.7 ? 0 : 19),
-          fx,
-          fy,
-          arcAng + Math.PI + (rand() - 0.5) * 0.4,
-          (14 + 10 * rand()) * scale,
-          0,
-          0.34 * grow,
-          Math.min(1, grow * 1.6)
-        );
-      }
-      ctx.globalAlpha = 1;
     } else if (resolvedTheme === 'rain') {
       if (drawDynamic) {
         const targetGroup: 0 | 1 = scale > 0.7 ? 0 : 1;
@@ -1352,10 +1412,10 @@ export function mountAmbient(
           const dx = d.x * scale;
           const dy = d.y * scale;
           if (dx > radius * 0.94 || dy > radius * 0.84) continue;
-          const a = grow * d.alpha;
+          const a = Math.min(1, grow * d.alpha * 1.15);
           if (d.trail > 2) {
-            ctx.strokeStyle = `rgba(${pal.d}, ${(0.16 * a).toFixed(3)})`;
-            ctx.lineWidth = d.r * 0.68;
+            ctx.strokeStyle = rgba(palD, 0.22 * a);
+            ctx.lineWidth = d.r * 0.72;
             ctx.lineCap = 'round';
             ctx.beginPath();
             ctx.moveTo(dx, Math.max(4, dy - d.trail));
@@ -1372,151 +1432,137 @@ export function mountAmbient(
         }
       }
     } else if (resolvedTheme === 'sakura') {
-      ctx.strokeStyle = light
-        ? `rgba(110,48,74,${(0.42 * grow).toFixed(3)})`
-        : `rgba(218,162,190,${(0.36 * grow).toFixed(3)})`;
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 1.8 * scale;
-      ctx.beginPath();
-      ctx.moveTo(-2, 10);
-      ctx.bezierCurveTo(radius * 0.25, 11, radius * 0.48, 22, radius * 0.82, 38);
-      ctx.stroke();
-      ctx.lineWidth = 1.15 * scale;
-      ctx.beginPath();
-      ctx.moveTo(radius * 0.22, 14);
-      ctx.quadraticCurveTo(radius * 0.34, 34, radius * 0.38, 56 * scale);
-      ctx.moveTo(radius * 0.48, 24);
-      ctx.quadraticCurveTo(radius * 0.62, 16, radius * 0.78, 12);
-      ctx.stroke();
+      if (drawDynamic) {
+        const sway = Math.sin(t * 0.95 + phaseOff) * 0.024;
+        ctx.save();
+        ctx.translate(-2, 10);
+        ctx.rotate(sway);
+        ctx.translate(2, -10);
+        ctx.strokeStyle = rgba(light ? '110,48,74' : '218,162,190', (light ? 0.5 : 0.46) * grow);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 1.8 * scale;
+        ctx.beginPath();
+        ctx.moveTo(-2, 10);
+        ctx.bezierCurveTo(radius * 0.25, 11, radius * 0.48, 22, radius * 0.82, 38);
+        ctx.stroke();
+        ctx.lineWidth = 1.15 * scale;
+        ctx.beginPath();
+        ctx.moveTo(radius * 0.22, 14);
+        ctx.quadraticCurveTo(radius * 0.34, 34, radius * 0.38, 56 * scale);
+        ctx.moveTo(radius * 0.48, 24);
+        ctx.quadraticCurveTo(radius * 0.62, 16, radius * 0.78, 12);
+        ctx.stroke();
 
-      const flowers: ReadonlyArray<readonly [number, number, number]> = [
-        [radius * 0.18, 13, 6.2],
-        [radius * 0.41, 22, 7.2],
-        [radius * 0.68, 34, 5.4],
-        [radius * 0.36, 46 * scale, 5.6],
-        [radius * 0.66, 15, 4.8],
-        [18, 28, 4.6],
-        [radius * 0.54, 27, 4.4],
-      ];
-      for (const [bx, by, br] of flowers) {
-        ctx.fillStyle = `rgba(${pal.h}, ${(0.22 * grow).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(bx, by, br * 1.15, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = `rgba(${pal.d}, ${(0.44 * grow).toFixed(3)})`;
-        for (let k = 0; k < 5; k += 1) {
-          const a = (k / 5) * Math.PI * 2 + 0.15;
-          ctx.beginPath();
-          ctx.ellipse(
-            bx + Math.cos(a) * br * 0.52,
-            by + Math.sin(a) * br * 0.52,
-            br * 0.54,
-            br * 0.34,
-            a,
-            0,
-            Math.PI * 2
-          );
-          ctx.fill();
-        }
-        ctx.fillStyle = `rgba(253,224,71, ${(0.75 * grow).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(bx, by, 1.35, 0, Math.PI * 2);
-        ctx.fill();
+        const flowers: ReadonlyArray<readonly [number, number, number]> = [
+          [radius * 0.18, 13, 6.2],
+          [radius * 0.41, 22, 7.2],
+          [radius * 0.68, 34, 5.4],
+          [radius * 0.36, 46 * scale, 5.6],
+          [radius * 0.66, 15, 4.8],
+          [18, 28, 4.6],
+          [radius * 0.54, 27, 4.4],
+        ];
+        flowers.forEach(([bx, by, br], fi) => {
+          ctx.fillStyle = rgba(palH, 0.28 * grow);
+          fillDot(ctx, bx, by, br * 1.18);
+          ctx.fillStyle = rgba(palD, 0.58 * grow);
+          for (let k = 0; k < 5; k += 1) {
+            const a = (k / 5) * Math.PI * 2 + 0.15;
+            ctx.beginPath();
+            ctx.ellipse(
+              bx + Math.cos(a) * br * 0.52,
+              by + Math.sin(a) * br * 0.52,
+              br * 0.54,
+              br * 0.34,
+              a,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+          const glow = 0.65 + 0.35 * Math.sin(t * 1.9 + fi * 1.3 + phaseOff);
+          ctx.fillStyle = rgba('253,224,71', 0.88 * glow * grow);
+          fillDot(ctx, bx, by, 1.45);
+        });
+        ctx.restore();
+        drawCornerTwinkles(
+          ctx,
+          [
+            [36 + Math.sin(t * 0.8 + phaseOff) * 3, 28 + Math.cos(t * 0.7) * 2.5, 1.1],
+            [72 + Math.cos(t * 0.75 + phaseOff) * 3, 20 + Math.sin(t * 0.85) * 2.5, 1.0],
+            [24 + Math.sin(t * 0.9 + 1) * 2.5, 48 + Math.cos(t * 0.75) * 2, 0.95],
+          ],
+          t + phaseOff,
+          scale,
+          grow,
+          palR,
+          0.74,
+          1.8,
+          true
+        );
       }
     } else if (resolvedTheme === 'ginkgo') {
-      const fans = [
-        { x: 26 * scale, y: 20 * scale, r: 21 * scale, rot: 0.55, a: 0.28 },
-        { x: 64 * scale, y: 15 * scale, r: 16 * scale, rot: 0.92, a: 0.24 },
-        { x: 18 * scale, y: 50 * scale, r: 15 * scale, rot: 0.2, a: 0.22 },
-        { x: 46 * scale, y: 38 * scale, r: 12 * scale, rot: 0.68, a: 0.18 },
-      ];
-      for (const f of fans) {
-        ctx.save();
-        ctx.translate(f.x, f.y);
-        ctx.rotate(f.rot);
-        ctx.fillStyle = `rgba(${pal.d}, ${(f.a * grow).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(${pal.r}, ${((f.a + 0.16) * grow).toFixed(3)})`;
-        ctx.lineWidth = 0.85;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, f.r, -0.78, 0.78);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.globalAlpha = 0.45 * grow;
-        for (const va of [-0.55, -0.28, 0, 0.28, 0.55]) {
+      if (drawDynamic) {
+        const fans: ReadonlyArray<readonly [number, number, number, number, number]> = [
+          [26, 20, 22, 0.55, 0.44],
+          [64, 15, 17, 0.92, 0.38],
+          [18, 50, 16, 0.2, 0.36],
+          [48, 39, 13, 0.68, 0.32],
+        ];
+        fans.forEach(([fx, fy, fr, frot, fa], fi) => {
+          const rr = fr * scale;
+          ctx.save();
+          ctx.translate(fx * scale, fy * scale);
+          ctx.rotate(frot + Math.sin(t * 1.15 + fi * 1.35 + phaseOff) * 0.065);
+          ctx.fillStyle = rgba(palD, fa * grow);
+          ctx.strokeStyle = rgba(palR, (fa + 0.22) * grow);
+          ctx.lineWidth = 0.95;
           ctx.beginPath();
           ctx.moveTo(0, 0);
-          ctx.lineTo(Math.cos(va) * f.r * 0.92, Math.sin(va) * f.r * 0.92);
+          ctx.arc(0, 0, rr, -0.78, 0.78);
+          ctx.closePath();
+          ctx.fill();
           ctx.stroke();
-        }
-        ctx.restore();
+          ctx.globalAlpha = 0.52 * grow;
+          for (const va of [-0.55, -0.28, 0, 0.28, 0.55]) {
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(va) * rr * 0.92, Math.sin(va) * rr * 0.92);
+            ctx.stroke();
+          }
+          ctx.restore();
+        });
+        drawCornerTwinkles(ctx, CORNER_PTS.ginkgo, t + phaseOff, scale, grow, palR, 0.78, 1.9, true);
       }
     } else if (resolvedTheme === 'cyber') {
-      const traces: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
-        [
-          [6, 11],
-          [42, 11],
-          [56, 25],
-          [116, 25],
-        ],
-        [
-          [6, 18],
-          [32, 18],
-          [46, 32],
-          [96, 32],
-        ],
-        [
-          [6, 25],
-          [22, 25],
-          [36, 39],
-          [72, 39],
-        ],
-        [
-          [24, 4],
-          [24, 15],
-          [34, 25],
-          [34, 64],
-        ],
-        [
-          [48, 4],
-          [48, 12],
-          [62, 26],
-          [62, 52],
-        ],
-      ];
       ctx.lineJoin = 'round';
       const period = lastActivity === 'streaming' ? 2.4 : lastActivity === 'thinking' ? 3.4 : 6.2;
-      traces.forEach((tr, ti) => {
+      CYBER_TRACES.forEach((tr, ti) => {
         if (drawStatic) {
-          ctx.strokeStyle = `rgba(${pal.d}, ${(0.28 * grow).toFixed(3)})`;
-          ctx.lineWidth = 0.9;
+          ctx.strokeStyle = rgba(palD, 0.38 * grow);
+          ctx.lineWidth = 0.95;
           ctx.beginPath();
           tr.forEach(([px, py], pi) => {
-            const x = px * scale;
-            const y = py * scale;
-            if (pi === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
+            if (pi === 0) ctx.moveTo(px * scale, py * scale);
+            else ctx.lineTo(px * scale, py * scale);
           });
           ctx.stroke();
 
           const end = tr[tr.length - 1];
           const vx = end[0] * scale;
           const vy = end[1] * scale;
-          ctx.strokeStyle = `rgba(${pal.r}, ${(0.48 * grow).toFixed(3)})`;
-          ctx.lineWidth = 0.9;
+          ctx.strokeStyle = rgba(palR, 0.58 * grow);
+          ctx.lineWidth = 0.95;
           ctx.beginPath();
           ctx.arc(vx, vy, 2.4 * scale, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = `rgba(${pal.h}, ${(0.35 * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(vx, vy, 0.9 * scale, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillStyle = rgba(palH, 0.44 * grow);
+          fillDot(ctx, vx, vy, 0.95 * scale);
         }
 
         if (drawDynamic) {
           const rp = (t / period + ti * 0.24) % 1;
-          if (rp < 0.45) {
+          if (rp < 0.45 && sprites.cyberPulseGlow) {
             const p = rp / 0.45;
             const si = Math.min(tr.length - 2, Math.floor(p * (tr.length - 1)));
             const st = p * (tr.length - 1) - si;
@@ -1524,30 +1570,24 @@ export function mountAmbient(
             const bPt = tr[si + 1];
             const gx = (aPt[0] + (bPt[0] - aPt[0]) * st) * scale;
             const gy = (aPt[1] + (bPt[1] - aPt[1]) * st) * scale;
-            const fade = Math.sin(p * Math.PI);
-            if (sprites.cyberPulseGlow) {
-              const prevAlpha = ctx.globalAlpha;
-              ctx.globalAlpha = fade * grow;
-              ctx.drawImage(sprites.cyberPulseGlow, gx - 5, gy - 5, 10, 10);
-              ctx.globalAlpha = prevAlpha;
-            }
+            drawGlow(ctx, sprites.cyberPulseGlow, gx, gy, 6, Math.sin(p * Math.PI) * grow);
           }
         }
       });
       if (drawStatic && scale > 0.7) {
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.32 * grow).toFixed(3)})`;
-        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = rgba(palR, 0.42 * grow);
+        ctx.lineWidth = 0.85;
         ctx.strokeRect(78, 8, 16, 10);
+        ctx.fillStyle = rgba(palR, 0.52 * grow);
         for (let k = 0; k < 4; k += 1) {
-          ctx.fillStyle = `rgba(${pal.r}, ${(0.42 * grow).toFixed(3)})`;
           ctx.fillRect(80 + k * 3.6, 5.5, 1.8, 2.2);
           ctx.fillRect(80 + k * 3.6, 18.2, 1.8, 2.2);
         }
       }
     } else if (resolvedTheme === 'stardust') {
       if (drawStatic) {
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.22 * grow).toFixed(3)})`;
-        ctx.lineWidth = 0.75;
+        ctx.strokeStyle = rgba(palR, 0.3 * grow);
+        ctx.lineWidth = 0.8;
         for (const rr of [34, 68, 104]) {
           ctx.beginPath();
           ctx.arc(0, 0, rr * scale, 0.04, Math.PI * 0.48);
@@ -1562,35 +1602,22 @@ export function mountAmbient(
           ctx.lineTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
           ctx.stroke();
         }
-        ctx.strokeStyle = `rgba(${pal.d}, ${(0.22 * grow).toFixed(3)})`;
+        ctx.strokeStyle = rgba(palD, 0.3 * grow);
         ctx.beginPath();
         ctx.moveTo(26 * scale, 16 * scale);
         ctx.lineTo(52 * scale, 22 * scale);
         ctx.lineTo(74 * scale, 42 * scale);
         ctx.lineTo(44 * scale, 46 * scale);
-        ctx.lineTo(26 * scale, 16 * scale);
+        ctx.closePath();
         ctx.stroke();
       }
       if (drawDynamic) {
-        const stars: ReadonlyArray<readonly [number, number, number]> = [
-          [26, 16, 1.8],
-          [52, 22, 1.3],
-          [44, 46, 1.5],
-          [82, 18, 1.2],
-          [74, 42, 1.6],
-          [22, 54, 1.2],
-        ];
-        for (const [sx2, sy2, sr] of stars) {
-          const tw = 0.65 + 0.35 * Math.sin(t * 2 + sx2);
-          ctx.fillStyle = `rgba(${pal.r}, ${(0.72 * tw * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(sx2 * scale, sy2 * scale, sr * scale, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        drawCornerTwinkles(ctx, CORNER_PTS.starMaj, t + phaseOff, scale, grow, palR, 0.84, 2.0, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.starMin, t + phaseOff + 0.9, scale, grow, palR, 0.76, 2.2, false);
       }
     } else if (resolvedTheme === 'christmas') {
       if (drawStatic) {
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.42 * grow).toFixed(3)})`;
+        ctx.strokeStyle = rgba(palR, 0.52 * grow);
         ctx.lineCap = 'round';
         ctx.lineWidth = 1.65 * scale;
         ctx.beginPath();
@@ -1603,8 +1630,8 @@ export function mountAmbient(
         ctx.quadraticCurveTo(14, radius * 0.28, 30, radius * 0.56);
         ctx.stroke();
 
-        ctx.lineWidth = 0.85 * scale;
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.34 * grow).toFixed(3)})`;
+        ctx.lineWidth = 0.9 * scale;
+        ctx.strokeStyle = rgba(palR, 0.44 * grow);
         for (let i = 1; i <= 9; i += 1) {
           const f = i / 10;
           const bx = 4 + f * radius * 0.72;
@@ -1617,149 +1644,183 @@ export function mountAmbient(
           ctx.lineTo(bx + nLen * 0.3, by + nLen * 0.78);
           ctx.stroke();
         }
-        const berries: ReadonlyArray<readonly [number, number, number]> = [
-          [20 * scale, 15 * scale, 2.7 * scale],
-          [25.5 * scale, 18.5 * scale, 2.4 * scale],
-          [18 * scale, 21.5 * scale, 2.3 * scale],
-        ];
-        for (const [bx, by, br] of berries) {
-          ctx.fillStyle = `rgba(${pal.h}, ${(0.86 * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(bx, by, br, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = `rgba(255,255,255,${(0.75 * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(bx - br * 0.32, by - br * 0.32, Math.max(0.6, br * 0.28), 0, Math.PI * 2);
-          ctx.fill();
+        for (const [bx, by, br] of [[20, 15, 2.7], [25.5, 18.5, 2.4], [18, 21.5, 2.3]] as const) {
+          const r = br * scale;
+          ctx.fillStyle = rgba(palH, 0.92 * grow);
+          fillDot(ctx, bx * scale, by * scale, r);
+          ctx.fillStyle = rgba('255,255,255', 0.78 * grow);
+          fillDot(ctx, bx * scale - r * 0.32, by * scale - r * 0.32, Math.max(0.6, r * 0.28));
         }
       }
       if (drawDynamic) {
-        for (let k = 0; k < 6; k += 1) {
-          const tw = 0.48 + 0.52 * Math.sin(t * 2.1 + k * 1.6);
-          drawFourPointStar(
-            ctx,
-            (28 + k * 18) * scale,
-            (10 + ((k * 13) % 24)) * scale,
-            (1.1 + (k % 2) * 0.45) * scale,
-            `rgba(${pal.d}, ${(0.62 * tw * grow).toFixed(3)})`
-          );
-        }
+        drawCornerTwinkles(ctx, CORNER_PTS.xmas, t + phaseOff, scale, grow, palD, 0.78, 2.1, true);
       }
     } else if (resolvedTheme === 'lantern') {
-      ctx.strokeStyle = `rgba(${pal.r}, ${(0.36 * grow).toFixed(3)})`;
-      ctx.lineWidth = 0.95;
       const u = 11 * scale;
-      ctx.beginPath();
-      ctx.moveTo(u * 6.5, u * 0.9);
-      ctx.lineTo(u * 0.9, u * 0.9);
-      ctx.lineTo(u * 0.9, u * 4.6);
-      ctx.moveTo(u * 5.0, u * 1.55);
-      ctx.lineTo(u * 1.55, u * 1.55);
-      ctx.lineTo(u * 1.55, u * 3.5);
-      ctx.lineTo(u * 2.8, u * 3.5);
-      ctx.lineTo(u * 2.8, u * 2.35);
-      ctx.lineTo(u * 2.15, u * 2.35);
-      ctx.stroke();
-      for (let i = 0; i < 14; i += 1) {
-        ctx.fillStyle = `rgba(${pal.r}, ${(0.48 * grow).toFixed(3)})`;
-        ctx.fillRect(10 + rand() * radius * 0.68, 8 + rand() * radius * 0.48, 1.6, 1.6);
+      if (drawStatic) {
+        ctx.strokeStyle = rgba(palR, 0.5 * grow);
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(u * 6.5, u * 0.9);
+        ctx.lineTo(u * 0.9, u * 0.9);
+        ctx.lineTo(u * 0.9, u * 4.6);
+        ctx.moveTo(u * 5.0, u * 1.55);
+        ctx.lineTo(u * 1.55, u * 1.55);
+        ctx.lineTo(u * 1.55, u * 3.5);
+        ctx.lineTo(u * 2.8, u * 3.5);
+        ctx.lineTo(u * 2.8, u * 2.35);
+        ctx.lineTo(u * 2.15, u * 2.35);
+        ctx.stroke();
+      }
+      if (drawDynamic) {
+        const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.5 + phaseOff));
+        drawGlow(ctx, sprites.lanternGoldGlow, u * 2.1, u * 2.1, 24 * scale, (light ? 0.22 : 0.34) * pulse * grow);
+        drawCornerTwinkles(ctx, CORNER_PTS.lantern, t + phaseOff, scale, grow, palR, 0.78, 2.0, true);
       }
     } else if (resolvedTheme === 'osmanthus') {
-      ctx.strokeStyle = light
-        ? `rgba(110,82,36,${(0.38 * grow).toFixed(3)})`
-        : `rgba(210,188,128,${(0.32 * grow).toFixed(3)})`;
-      ctx.lineWidth = 1.4 * scale;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-2, 12);
-      ctx.quadraticCurveTo(radius * 0.34, 16, radius * 0.72, 34);
-      ctx.stroke();
-      ctx.lineWidth = 0.9 * scale;
-      ctx.beginPath();
-      ctx.moveTo(radius * 0.28, 17);
-      ctx.quadraticCurveTo(radius * 0.36, 32, radius * 0.42, 46 * scale);
-      ctx.stroke();
-      const clusters: ReadonlyArray<readonly [number, number]> = [
-        [radius * 0.22, 15],
-        [radius * 0.44, 23],
-        [radius * 0.64, 31],
-        [radius * 0.38, 38 * scale],
-      ];
-      for (const [cx2, cy2] of clusters) {
-        for (let k = 0; k < 5; k += 1) {
-          const ox2 = cx2 + (rand() - 0.5) * 14;
-          const oy2 = cy2 + (rand() - 0.5) * 10;
-          ctx.fillStyle = `rgba(${pal.r}, ${(0.55 * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(ox2, oy2, 1.9, 0, Math.PI * 2);
-          ctx.fill();
-        }
+      if (drawDynamic) {
+        const sway = Math.sin(t * 1.05 + phaseOff) * 0.022;
+        ctx.save();
+        ctx.translate(-2, 12);
+        ctx.rotate(sway);
+        ctx.translate(2, -12);
+        ctx.strokeStyle = rgba(light ? '110,82,36' : '210,188,128', (light ? 0.48 : 0.44) * grow);
+        ctx.lineWidth = 1.45 * scale;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-2, 12);
+        ctx.quadraticCurveTo(radius * 0.34, 16, radius * 0.72, 34);
+        ctx.stroke();
+        ctx.lineWidth = 0.95 * scale;
+        ctx.beginPath();
+        ctx.moveTo(radius * 0.28, 17);
+        ctx.quadraticCurveTo(radius * 0.36, 32, radius * 0.42, 46 * scale);
+        ctx.stroke();
+        const clusters: ReadonlyArray<readonly [number, number]> = [
+          [radius * 0.22, 15],
+          [radius * 0.44, 23],
+          [radius * 0.64, 31],
+          [radius * 0.38, 38 * scale],
+        ];
+        clusters.forEach(([cx2, cy2], ci) => {
+          for (let k = 0; k < 5; k += 1) {
+            const ox2 = cx2 + (rand() - 0.5) * 14;
+            const oy2 = cy2 + (rand() - 0.5) * 10;
+            const tw = 0.62 + 0.38 * Math.sin(t * 2.0 + ci * 1.6 + k * 0.95 + phaseOff);
+            ctx.fillStyle = rgba(palR, 0.72 * tw * grow);
+            fillDot(ctx, ox2, oy2, 2.0);
+          }
+        });
+        ctx.restore();
+        drawCornerTwinkles(ctx, CORNER_PTS.osmanthus, t + phaseOff, scale, grow, palR, 0.74, 1.9, true);
       }
     } else if (resolvedTheme === 'bubbles') {
-      ctx.strokeStyle = `rgba(${pal.d}, ${(0.24 * grow).toFixed(3)})`;
-      ctx.lineWidth = 0.85;
-      for (let i = 0; i < 5; i += 1) {
-        const cx2 = 16 + i * 20 * scale;
-        const cy2 = 14 + ((i * 19) % 28) * scale;
-        ctx.beginPath();
-        ctx.ellipse(
-          cx2,
-          cy2,
-          (11 + (i % 3) * 4) * scale,
-          (6 + (i % 2) * 3) * scale,
-          0.3 + i * 0.4,
-          0,
-          Math.PI * 2
-        );
-        ctx.stroke();
+      if (drawDynamic) {
+        ctx.lineWidth = 0.95;
+        for (let i = 0; i < 5; i += 1) {
+          const cx2 = (18 + i * 20 + Math.sin(t * 0.95 + i * 1.3 + phaseOff) * 2.6) * scale;
+          const cy2 = (14 + ((i * 19) % 28) + Math.cos(t * 0.8 + i * 1.7 + phaseOff) * 2.0) * scale;
+          const rx = (11 + (i % 3) * 4) * scale;
+          const ry = (6 + (i % 2) * 3) * scale;
+          const rot = 0.3 + i * 0.4 + Math.sin(t * 0.7 + i) * 0.08;
+          const pulse = 0.72 + 0.28 * Math.sin(t * 1.5 + i * 1.4);
+          ctx.strokeStyle = rgba(palD, 0.38 * pulse * grow);
+          ctx.beginPath();
+          ctx.ellipse(cx2, cy2, rx, ry, rot, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = rgba('255,255,255', 0.46 * pulse * grow);
+          ctx.beginPath();
+          ctx.ellipse(cx2, cy2, rx * 0.76, ry * 0.76, rot, Math.PI * 1.05, Math.PI * 1.52);
+          ctx.stroke();
+        }
       }
     } else if (resolvedTheme === 'fireflies') {
       if (drawDynamic) {
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.28 * grow).toFixed(3)})`;
-        ctx.lineWidth = 1.05;
+        ctx.strokeStyle = rgba(palR, 0.38 * grow);
+        ctx.lineWidth = 1.1;
         for (let i = 0; i < 6; i += 1) {
           const bx = 6 + i * 13 * scale;
-          const sw = Math.sin(t * 0.9 + i) * 2.5;
+          const sw = Math.sin(t * 1.0 + i + phaseOff) * 3.0;
           ctx.beginPath();
           ctx.moveTo(bx, 0);
           ctx.quadraticCurveTo(bx + 7 + sw, 26 * scale, bx - 4 + i * 3.5 + sw, 56 * scale);
           ctx.stroke();
         }
-      }
-      if (drawStatic) {
-        for (let i = 0; i < 8; i += 1) {
-          ctx.fillStyle = `rgba(${pal.d}, ${(0.5 * grow).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(10 + rand() * radius * 0.58, 10 + rand() * radius * 0.42, 1.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        CORNER_PTS.fireflies.forEach(([fx, fy, fr], fi) => {
+          const glow = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(t * 1.8 + fi * 1.5 + phaseOff));
+          const px = (fx + Math.sin(t * 0.9 + fi) * 2.2) * scale;
+          const py = (fy + Math.cos(t * 0.8 + fi * 1.3) * 1.8) * scale;
+          const spr = fi % 2 === 0 ? sprites.fireflyWarmGlow : sprites.fireflyCoolGlow;
+          drawGlow(ctx, spr, px, py, fr * 5.2 * scale, glow * grow * 0.78);
+          ctx.fillStyle = rgba(palD, 0.88 * glow * grow);
+          fillDot(ctx, px, py, fr * scale);
+        });
       }
     } else if (resolvedTheme === 'coffee') {
-      ctx.strokeStyle = `rgba(${pal.r}, ${(0.22 * grow).toFixed(3)})`;
-      ctx.lineWidth = 0.9;
-      for (const rr of [20, 34, 52]) {
-        ctx.beginPath();
-        ctx.arc(6, 6, rr * scale, 0.05, Math.PI * 0.47);
-        ctx.stroke();
+      if (drawStatic) {
+        ctx.strokeStyle = rgba(palR, 0.24 * grow);
+        ctx.lineWidth = 0.95;
+        for (const rr of [20, 34, 52]) {
+          ctx.beginPath();
+          ctx.arc(6, 6, rr * scale, 0.05, Math.PI * 0.47);
+          ctx.stroke();
+        }
+      }
+      if (drawDynamic) {
+        [20, 34, 52].forEach((rr, ri) => {
+          const pulse = 0.5 + 0.5 * Math.sin(t * 1.35 - ri * 1.05 + phaseOff);
+          ctx.strokeStyle = rgba(palD, 0.32 * pulse * grow);
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(6, 6, rr * scale, 0.06, Math.PI * 0.46);
+          ctx.stroke();
+        });
+        ctx.lineCap = 'round';
+        for (let w = 0; w < 2; w += 1) {
+          const p = (t * 0.22 + w * 0.5 + phaseOff * 0.1) % 1;
+          const bx = (22 + w * 22) * scale;
+          const by = (14 + w * 10 + p * 18) * scale;
+          ctx.strokeStyle = rgba(palD, Math.sin(p * Math.PI) * 0.26 * grow);
+          ctx.lineWidth = 1.8 * scale;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.quadraticCurveTo(
+            bx + Math.sin(t * 1.5 + w) * 6 * scale,
+            by + 11 * scale,
+            bx + (w === 0 ? 4 : -4) * scale,
+            by + 22 * scale
+          );
+          ctx.stroke();
+        }
       }
     } else if (resolvedTheme === 'aurora') {
       if (drawDynamic) {
-        for (let k = 0; k < 10; k += 1) {
-          const tw = 0.45 + 0.55 * Math.sin(t * 1.8 + k * 1.3);
-          ctx.fillStyle = `rgba(${pal.d}, ${(0.55 * tw * grow).toFixed(3)})`;
+        for (let r = 0; r < 2; r += 1) {
+          const wave = Math.sin(t * 1.1 + r * 2.0 + phaseOff);
+          ctx.strokeStyle = rgba(r === 0 ? palH : palR, (0.22 + 0.12 * (0.5 + 0.5 * wave)) * grow);
+          ctx.lineWidth = (5.5 - r * 1.8) * scale;
+          ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(10 + rand() * radius * 0.72, 10 + rand() * radius * 0.55, 0.9 + rand() * 0.7, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.moveTo((6 + r * 8) * scale, (34 + r * 16 + wave * 3) * scale);
+          ctx.quadraticCurveTo(
+            (38 + r * 10) * scale,
+            (24 + r * 12 - wave * 5) * scale,
+            (86 + r * 14) * scale,
+            (10 + r * 8 + wave * 3) * scale
+          );
+          ctx.stroke();
         }
+        drawCornerTwinkles(ctx, CORNER_PTS.aurMaj, t + phaseOff, scale, grow, palD, 0.78, 1.8, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.aurMin, t + phaseOff + 1.1, scale, grow, palD, 0.7, 2.0, false);
       }
     }
 
     if (drawStatic) {
       const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.92);
-      rimGrad.addColorStop(0, `rgba(${pal.r}, ${(0.46 * grow).toFixed(3)})`);
-      rimGrad.addColorStop(1, `rgba(${pal.r}, 0)`);
+      rimGrad.addColorStop(0, rgba(palR, 0.58 * grow));
+      rimGrad.addColorStop(1, `rgba(${palR},0)`);
       ctx.strokeStyle = rimGrad;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1.15;
       ctx.beginPath();
       ctx.moveTo(radius * 0.9, 0.5);
       ctx.lineTo(rCorner, 0.5);
@@ -1788,17 +1849,10 @@ export function mountAmbient(
     const effectiveGrow = isReducedMotion() ? 1 : currentGrow;
     if (!ambientConfig.corners || effectiveGrow < 0.01) return;
 
-    const splitStatic =
-      effectiveGrow >= 0.999 &&
-      (resolvedTheme === 'rain' ||
-        resolvedTheme === 'cyber' ||
-        resolvedTheme === 'stardust' ||
-        resolvedTheme === 'christmas' ||
-        resolvedTheme === 'fireflies' ||
-        resolvedTheme === 'aurora');
-
-    if (splitStatic && typeof cornerCtx.drawImage === 'function') {
-      const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}`;
+    const settled = isReducedMotion() || Math.abs(targetGrow - currentGrow) <= 0.003;
+    if (settled && typeof cornerCtx.drawImage === 'function') {
+      const gKey = Math.round(effectiveGrow * 100);
+      const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}:${gKey}`;
       if (key !== cornerStaticCacheKey || !cornerStaticCanvas) {
         try {
           if (!cornerStaticCanvas) {
@@ -1807,8 +1861,8 @@ export function mountAmbient(
           const sctx = setupCanvas(cornerStaticCanvas, cw, ch);
           if (sctx) {
             sctx.clearRect(0, 0, cw, ch);
-            drawCornerMicroArt(sctx, cw, 0, -1, 1, 1, 1, 0, lastTopRightRadius, 'static');
-            drawCornerMicroArt(sctx, 0, ch, 1, -1, 0.45, 1, 0, lastBottomLeftRadius, 'static');
+            drawCornerMicroArt(sctx, cw, 0, -1, 1, 1, effectiveGrow, 0, lastTopRightRadius, 'static');
+            drawCornerMicroArt(sctx, 0, ch, 1, -1, 0.62, effectiveGrow, 0, lastBottomLeftRadius, 'static');
             cornerStaticCacheKey = key;
           } else {
             cornerStaticCanvas = null;
@@ -1819,14 +1873,14 @@ export function mountAmbient(
       }
       if (cornerStaticCanvas && cornerStaticCacheKey === key) {
         cornerCtx.drawImage(cornerStaticCanvas, 0, 0, cw, ch);
-        drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, 1, t, lastTopRightRadius, 'dynamic');
-        drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.45, 1, t, lastBottomLeftRadius, 'dynamic');
+        drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, effectiveGrow, t, lastTopRightRadius, 'dynamic');
+        drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, effectiveGrow, t, lastBottomLeftRadius, 'dynamic');
         return;
       }
     }
 
     drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, effectiveGrow, t, lastTopRightRadius, 'all');
-    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.45, effectiveGrow, t, lastBottomLeftRadius, 'all');
+    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, effectiveGrow, t, lastBottomLeftRadius, 'all');
   };
 
   const triggerPuff = (
@@ -2504,9 +2558,7 @@ export function mountAmbient(
       mg.addColorStop(0, light ? 'rgba(234,158,28,0.24)' : 'rgba(254,240,138,0.3)');
       mg.addColorStop(1, 'rgba(254,240,138,0)');
       ctx.fillStyle = mg;
-      ctx.beginPath();
-      ctx.arc(mx, my, 40, 0, Math.PI * 2);
-      ctx.fill();
+      fillDot(ctx, mx, my, 40);
       if (sprites.crescentMoon) {
         ctx.drawImage(sprites.crescentMoon, mx - 16, my - 16, 32, 32);
       }
@@ -2560,13 +2612,7 @@ export function mountAmbient(
           const by = RIDGE_Y + 0.5 + 4 * u * (1 - u) * 8;
           const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2.1 + bulbIdx * 1.35));
           const cIdx = bulbIdx % bulbColors.length;
-          const glowSpr = sprites.christmasLightGlows[cIdx];
-          if (glowSpr) {
-            const prevA = ctx.globalAlpha;
-            ctx.globalAlpha = pulse * (light ? 0.45 : 0.72);
-            ctx.drawImage(glowSpr, bx - 9, by - 9, 18, 18);
-            ctx.globalAlpha = prevA;
-          }
+          drawGlow(ctx, sprites.christmasLightGlows[cIdx], bx, by, 9, pulse * (light ? 0.45 : 0.72));
           ctx.fillStyle = bulbColors[cIdx];
           ctx.globalAlpha = 0.65 + 0.35 * pulse;
           ctx.beginPath();
@@ -2602,6 +2648,20 @@ export function mountAmbient(
         triggerPuff(1, 0.34, crestX, RIDGE_Y - 2);
       }
     }
+
+    const tryCatchHeadPetal = (m: LivingMote, idx: number): boolean => {
+      for (const a of linkedActors) {
+        const ax = a.x + trackOffset;
+        const headY = RIDGE_Y - 28 - a.y;
+        if (nowPerf >= headPetalUntil[a.id] && Math.abs(m.x - ax) < 11 && Math.abs(m.y - headY) < 6) {
+          headPetalUntil[a.id] = nowPerf + 5_500;
+          syncPetLink();
+          motes[idx] = spawnMote(false);
+          return true;
+        }
+      }
+      return false;
+    };
 
     // --- LIVING PARTICLES ---
     for (let i = 0; i < motes.length; i += 1) {
@@ -2650,9 +2710,7 @@ export function mountAmbient(
           ctx.drawImage(sprites.snowCrystal, -sz / 2, -sz / 2, sz, sz);
         } else {
           ctx.fillStyle = light ? '#6d9ec8' : '#ffffff';
-          ctx.beginPath();
-          ctx.arc(0, 0, 1.6 * m.scale, 0, Math.PI * 2);
-          ctx.fill();
+          fillDot(ctx, 0, 0, 1.6 * m.scale);
         }
         ctx.restore();
       } else if (resolvedTheme === 'rain') {
@@ -2698,9 +2756,7 @@ export function mountAmbient(
           continue;
         }
         if (m.x < TOP_BLEED_X) m.x = pw - TOP_BLEED_X;
-        ctx.strokeStyle = light
-          ? `rgba(36,138,198,${(0.3 * da).toFixed(3)})`
-          : `rgba(204,232,255,${(0.36 * da).toFixed(3)})`;
+        ctx.strokeStyle = rgba(light ? '36,138,198' : '204,232,255', (light ? 0.3 : 0.36) * da);
         ctx.lineWidth = m.depth === 1 ? 0.95 : 0.65;
         ctx.beginPath();
         ctx.moveTo(m.x, m.y);
@@ -2711,19 +2767,7 @@ export function mountAmbient(
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         m.flip += m.vflip * dt;
-        let caught = false;
-        for (const a of linkedActors) {
-          const ax = a.x + trackOffset;
-          const headY = RIDGE_Y - 28 - a.y;
-          if (nowPerf >= headPetalUntil[a.id] && Math.abs(m.x - ax) < 11 && Math.abs(m.y - headY) < 6) {
-            headPetalUntil[a.id] = nowPerf + 5_500;
-            syncPetLink();
-            motes[i] = spawnMote(false);
-            caught = true;
-            break;
-          }
-        }
-        if (caught) continue;
+        if (tryCatchHeadPetal(m, i)) continue;
         if (m.y >= RIDGE_Y - 0.5) {
           motes[i] = spawnMote(false);
           continue;
@@ -2807,7 +2851,7 @@ export function mountAmbient(
             ? '16,174,116'
             : '163,230,53';
         if (m.trail.length > 2) {
-          ctx.strokeStyle = `rgba(${rgb}, ${(0.2 * glow * da).toFixed(3)})`;
+          ctx.strokeStyle = rgba(rgb, 0.2 * glow * da);
           ctx.lineWidth = m.r * 0.7;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -2817,18 +2861,16 @@ export function mountAmbient(
           }
           ctx.stroke();
         }
-        const hr = m.r * (4.2 + glow * 2.2);
-        const glowSprite = m.warm ? sprites.fireflyWarmGlow : sprites.fireflyCoolGlow;
-        if (glowSprite) {
-          const prevAlpha = ctx.globalAlpha;
-          ctx.globalAlpha = glow * da;
-          ctx.drawImage(glowSprite, m.x - hr, m.y - hr, hr * 2, hr * 2);
-          ctx.globalAlpha = prevAlpha;
-        }
-        ctx.fillStyle = `rgba(255,255,244,${(0.95 * glow * da).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(m.x, m.y, m.r * 0.62, 0, Math.PI * 2);
-        ctx.fill();
+        drawGlow(
+          ctx,
+          m.warm ? sprites.fireflyWarmGlow : sprites.fireflyCoolGlow,
+          m.x,
+          m.y,
+          m.r * (4.2 + glow * 2.2),
+          glow * da
+        );
+        ctx.fillStyle = rgba('255,255,244', 0.95 * glow * da);
+        fillDot(ctx, m.x, m.y, m.r * 0.62);
       } else if (resolvedTheme === 'stardust' || resolvedTheme === 'cyber') {
         m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 4.5) * dt * pace;
         m.y += m.vy * dt * pace;
@@ -2842,23 +2884,17 @@ export function mountAmbient(
         const rgb =
           resolvedTheme === 'cyber' ? (light ? '14,138,166' : '103,232,249') : accentRgb;
         if (m.sparkle) {
-          drawFourPointStar(ctx, m.x, m.y, m.r, `rgba(${rgb}, ${a.toFixed(3)})`);
+          drawFourPointStar(ctx, m.x, m.y, m.r, rgba(rgb, a));
         } else {
-          ctx.fillStyle = `rgba(${rgb}, ${a.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillStyle = rgba(rgb, a);
+          fillDot(ctx, m.x, m.y, m.r);
         }
       } else if (resolvedTheme === 'aurora') {
         m.y += m.vy * dt;
         if (m.y < 12) m.y = RIDGE_Y - 24;
         const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.8 + m.ph));
-        ctx.fillStyle = light
-          ? `rgba(79,70,229,${(0.52 * tw).toFixed(3)})`
-          : `rgba(224,242,254,${(0.78 * tw).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = rgba(light ? '79,70,229' : '224,242,254', (light ? 0.52 : 0.78) * tw);
+        fillDot(ctx, m.x, m.y, m.r);
       } else if (resolvedTheme === 'coffee') {
         m.age += dt;
         if (m.age >= m.maxAge) {
@@ -2936,8 +2972,7 @@ export function mountAmbient(
         const fade = Math.min(1, (m.y + 10) / 22);
         if (m.gold) {
           const tw = 0.55 + 0.45 * Math.sin(t * 2.4 + m.ph);
-          const col = light ? '217,119,6' : '253,224,71';
-          drawFourPointStar(ctx, m.x, m.y, m.r, `rgba(${col}, ${(da * fade * tw).toFixed(3)})`);
+          drawFourPointStar(ctx, m.x, m.y, m.r, rgba(light ? '217,119,6' : '253,224,71', da * fade * tw));
         } else {
           ctx.save();
           ctx.translate(m.x, m.y);
@@ -2948,9 +2983,7 @@ export function mountAmbient(
             ctx.drawImage(sprites.snowCrystal, -sz / 2, -sz / 2, sz, sz);
           } else {
             ctx.fillStyle = light ? '#6d9ec8' : '#ffffff';
-            ctx.beginPath();
-            ctx.arc(0, 0, 1.45 * m.scale, 0, Math.PI * 2);
-            ctx.fill();
+            fillDot(ctx, 0, 0, 1.45 * m.scale);
           }
           ctx.restore();
         }
@@ -2962,31 +2995,12 @@ export function mountAmbient(
           continue;
         }
         const lifeA = Math.sin(Math.min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 12)) * Math.PI);
-        const glowSprite = m.gold ? sprites.lanternGoldGlow : sprites.lanternRedGlow;
-        const rad = m.r * 3.0;
-        if (glowSprite) {
-          const prevAlpha = ctx.globalAlpha;
-          ctx.globalAlpha = lifeA * da;
-          ctx.drawImage(glowSprite, m.x - rad, m.y - rad, rad * 2, rad * 2);
-          ctx.globalAlpha = prevAlpha;
-        }
+        drawGlow(ctx, m.gold ? sprites.lanternGoldGlow : sprites.lanternRedGlow, m.x, m.y, m.r * 3.0, lifeA * da);
       } else if (resolvedTheme === 'osmanthus') {
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 7) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
-        let caught = false;
-        for (const a of linkedActors) {
-          const ax = a.x + trackOffset;
-          const headY = RIDGE_Y - 28 - a.y;
-          if (nowPerf >= headPetalUntil[a.id] && Math.abs(m.x - ax) < 11 && Math.abs(m.y - headY) < 6) {
-            headPetalUntil[a.id] = nowPerf + 5_500;
-            syncPetLink();
-            motes[i] = spawnMote(false);
-            caught = true;
-            break;
-          }
-        }
-        if (caught) continue;
+        if (tryCatchHeadPetal(m, i)) continue;
         if (m.y >= RIDGE_Y - 0.5) {
           motes[i] = spawnMote(false);
           continue;
@@ -3190,7 +3204,6 @@ export function mountAmbient(
             d.slide -= dt;
             d.y += 11 * dt;
             d.trail = Math.min(18, d.trail + 9 * dt);
-            cornerDirty = true;
             if (d.y > dropLimitY) {
               d.y = 8;
               d.x = 12 + Math.random() * 116;
@@ -3206,18 +3219,12 @@ export function mountAmbient(
             }
           }
         }
-      } else if (
-        resolvedTheme === 'cyber' ||
-        resolvedTheme === 'stardust' ||
-        resolvedTheme === 'fireflies' ||
-        resolvedTheme === 'aurora' ||
-        resolvedTheme === 'christmas'
-      ) {
-        cornerDirty = true;
       }
+      cornerDirty = true;
     }
     if (cornerDirty) {
-      if (resolvedTheme !== 'winter' || currentGrow === targetGrow || nowMs - lastWinterCornerDrawMs >= 60) {
+      const growingWinter = resolvedTheme === 'winter' && currentGrow !== targetGrow;
+      if (!growingWinter || nowMs - lastWinterCornerDrawMs >= 60) {
         lastWinterCornerDrawMs = nowMs;
         drawCorners(t);
       }
@@ -3388,11 +3395,13 @@ export function mountAmbient(
     });
   };
 
+  const computeTargetGrow = (len: number) => 1 - Math.min(1, len / 24) * 0.72;
+
   const updateEditorTextState = () => {
     const txt = readEditorPlainText(currentEditorEl);
     const len = txt.length;
     lastEditorTextLen = len;
-    targetGrow = 1 - Math.min(1, len / 24) * 0.94;
+    targetGrow = computeTargetGrow(len);
     syncReducedMotionCornerOpacity();
   };
 
@@ -3416,7 +3425,7 @@ export function mountAmbient(
     const len = txt.length;
     const prevLen = lastEditorTextLen;
     lastEditorTextLen = len;
-    targetGrow = 1 - Math.min(1, len / 24) * 0.94;
+    targetGrow = computeTargetGrow(len);
     syncReducedMotionCornerOpacity();
 
     const now = performance.now();

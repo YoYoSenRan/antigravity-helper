@@ -348,6 +348,18 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
   padding-bottom: 0 !important;
 }
 
+/* Keep wide Markdown tables inside the translucent AI reply card (matches host .bleed-contain contract) */
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  .md-table-bleed
+  [data-testid='agent-response']
+  .md-table-host[data-width-mode] {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline: 0;
+  transform: none;
+}
+
 /* Subtle muted-text & shimmer-base contrast boost over wallpapers (preserves shimmer gradient text) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   [data-testid='conversation-view']

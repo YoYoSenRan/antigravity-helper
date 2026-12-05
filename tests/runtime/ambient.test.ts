@@ -896,47 +896,58 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
   const prevIO = globalThis.IntersectionObserver;
 
   let drawCalls = 0;
+  let cornerDrawCalls = 0;
   const grad = { addColorStop() {} };
-  const makeCtx = () => ({
-    globalAlpha: 1,
-    globalCompositeOperation: 'source-over',
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    lineCap: 'butt',
-    lineJoin: 'miter',
-    shadowColor: '',
-    shadowBlur: 0,
-    shadowOffsetY: 0,
-    scale() {},
-    setTransform() {},
-    clearRect() {},
-    save() {},
-    restore() {},
-    translate() {},
-    rotate() {},
-    beginPath() {},
-    closePath() {},
-    moveTo() {},
-    lineTo() {},
-    arc() {
+  const makeCtx = (onCorner = false) => {
+    const bump = () => {
       drawCalls += 1;
-    },
-    ellipse() {},
-    quadraticCurveTo() {},
-    bezierCurveTo() {},
-    fill() {
-      drawCalls += 1;
-    },
-    stroke() {},
-    fillRect() {},
-    strokeRect() {},
-    drawImage() {
-      drawCalls += 1;
-    },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-  });
+      if (onCorner) cornerDrawCalls += 1;
+    };
+    return {
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      shadowColor: '',
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+      scale() {},
+      setTransform() {},
+      clearRect() {},
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {
+        bump();
+      },
+      ellipse() {
+        bump();
+      },
+      quadraticCurveTo() {},
+      bezierCurveTo() {},
+      fill() {
+        bump();
+      },
+      stroke() {
+        bump();
+      },
+      fillRect() {},
+      strokeRect() {},
+      drawImage() {
+        bump();
+      },
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+    };
+  };
 
   type Listener = (ev: unknown) => void;
   class MiniEl {
@@ -1042,7 +1053,8 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     }
     getContext() {
-      return makeCtx();
+      const isCornerCanvas = this.parentElement?.className === 'agt-amb-corners';
+      return makeCtx(isCornerCanvas);
     }
     addEventListener(type: string, fn: Listener) {
       const list = this.listeners.get(type) ?? [];
@@ -1200,6 +1212,43 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     const afterInputQueue = rafQueue.splice(0, rafQueue.length);
     for (const fn of afterInputQueue) fn(baseNow + 120);
     assert.ok(drawCalls > callsBeforeStep);
+
+    // 2b. Every theme (including previously static-corner themes like ginkgo/winter/sakura/lantern/osmanthus/bubbles/coffee)
+    // animates its corner layer dynamically on step frames while reusing the static cache
+    let cornerNow = baseNow + 240;
+    const orderedThemes = [...AMBIENT_THEME_IDS.slice(1), AMBIENT_THEME_IDS[0]];
+    for (const themeId of orderedThemes) {
+      handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: themeId, corners: true }));
+      const cornerBefore = cornerDrawCalls;
+      const stepFns = rafQueue.splice(0, rafQueue.length);
+      assert.ok(stepFns.length > 0, `${themeId} must schedule animation frames`);
+      for (const fn of stepFns) fn(cornerNow);
+      assert.ok(
+        cornerDrawCalls > cornerBefore,
+        `${themeId} must animate corner canvas dynamically on step frames`
+      );
+      cornerNow += 80;
+    }
+
+    // 2c. Long typing softens corner grow cleanly (~0.28 floor) without hiding corner animations completely
+    editor.textContent = 'abcdefghijklmnopqrstuvwxyz123456';
+    editor.dispatch('input');
+    for (let f = 0; f < 6; f += 1) {
+      cornerNow += 80;
+      const q = rafQueue.splice(0, rafQueue.length);
+      for (const fn of q) fn(cornerNow);
+    }
+    const cornerWhileTyping = cornerDrawCalls;
+    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'ginkgo', corners: true }));
+    cornerNow += 80;
+    for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
+    assert.ok(
+      cornerDrawCalls > cornerWhileTyping,
+      'corners remain softly visible and animated even with 24+ typed characters'
+    );
+    editor.textContent = '';
+    editor.dispatch('input');
+    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'winter', corners: true }));
 
     // 3. No floating hover dismiss button should appear above the composer
     assert.equal(stage.querySelector('[data-testid="agt-ambient-dismiss-btn"]'), null);

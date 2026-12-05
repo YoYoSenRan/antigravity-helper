@@ -447,6 +447,11 @@ test('wallpaper.css uses scoped host token indirection without destructive shell
   );
   assert.match(css, /\[data-testid='turn-cards-container'\]:empty/);
   assert.match(css, /\[data-testid='turn-cards-container'\]:not\(:empty\)/);
+  // Wide Markdown tables stay contained inside translucent AI reply cards instead of bleeding past card borders
+  assert.match(
+    css,
+    /html\[data-agt-wallpaper='on'\]\[data-agt-wp-card='1'\]:not\(\[data-agt-wallpaper-hole='1'\]\)\s+\.md-table-bleed\s+\[data-testid='agent-response'\]\s+\.md-table-host\[data-width-mode\]\s*\{\s*width:\s*auto;\s*min-width:\s*0;\s*max-width:\s*100%;\s*margin-inline:\s*0;\s*transform:\s*none;/
+  );
   // Code blocks must not double-stack background on <pre> wrapping .md-code-surface and must use direct-child :has()
   assert.match(css, /pre:not\(:has\(> \.md-code-surface\)\)/);
   assert.match(css, /\.md-code-surface pre \{\s*background-color:\s*transparent !important;/);
