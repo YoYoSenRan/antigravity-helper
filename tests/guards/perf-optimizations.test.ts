@@ -71,6 +71,8 @@ import {
   type RuntimeSliceName,
 } from '../../src/shared/core/slices.ts';
 import { extractSubagentRowStatsFromState } from '../../src/shared/features/subagents.ts';
+// @ts-expect-error ESM helper script without .d.ts
+import { buildIndexedRuntimeBundle } from '../../scripts/runtime-bundler.mjs';
 
 test('i18n translator resists ReDoS on 2000-char adversarial strings and preserves dynamic matches', () => {
   const translator = createTextTranslator({
@@ -2486,15 +2488,15 @@ test('mountSessionStats defers hover-card injection to rAF and skips popups unmo
   }
 });
 
-test('buildEffectiveScript skips child iframes without allocating boot state or injecting styles', () => {
-  const bundlePath = path.resolve(process.cwd(), 'dist/runtime.bundle.js');
-  if (!fs.existsSync(bundlePath)) {
-    throw new Error('dist/runtime.bundle.js missing; run pnpm build first');
-  }
-  const raw = fs.readFileSync(bundlePath, 'utf8');
+test('buildEffectiveScript skips child iframes without allocating boot state or injecting styles', async () => {
+  const built = (await buildIndexedRuntimeBundle({
+    rootDir: path.resolve(process.cwd()),
+    minify: true,
+    logLevel: 'silent',
+  })) as { packed: string };
   const script = buildEffectiveScript({
     boot: { config: DEFAULT_CONFIG, cssText: 'body { color: red; }', rpcAvailable: false },
-    runtimeJs: raw,
+    runtimeJs: built.packed,
   });
 
   const parentWin = {};
