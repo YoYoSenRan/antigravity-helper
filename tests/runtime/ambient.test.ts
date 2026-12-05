@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeCoreReloadSignature } from '../../src/node/core/runner.ts';
-import { AMBIENT_STAGE_ID, mountAmbient } from '../../src/runtime/features/ambient/index.ts';
+import { AMBIENT_MENU_ID, AMBIENT_STAGE_ID, mountAmbient } from '../../src/runtime/features/ambient/index.ts';
 import { mountRpc } from '../../src/runtime/host/rpc.ts';
 import {
   AMBIENT_GROUP_IDS,
@@ -22,9 +22,9 @@ import {
 } from '../../src/shared/core/rpc.ts';
 import { getSettingsStrings } from '../../src/shared/features/settings.ts';
 
-test('AMBIENT_THEMES registry matches all 12 theme IDs and 4 groups', () => {
-  assert.equal(AMBIENT_THEMES.length, 12);
-  assert.equal(AMBIENT_THEME_IDS.length, 12);
+test('AMBIENT_THEMES registry matches all 13 theme IDs and 4 groups', () => {
+  assert.equal(AMBIENT_THEMES.length, 13);
+  assert.equal(AMBIENT_THEME_IDS.length, 13);
   assert.deepEqual(
     AMBIENT_THEMES.map((t) => t.id),
     [...AMBIENT_THEME_IDS]
@@ -74,6 +74,7 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
   assert.deepEqual(fallback, DEFAULT_AMBIENT_CONFIG);
 
   assert.equal(isAmbientThemeChoice('auto'), true);
+  assert.equal(isAmbientThemeChoice('christmas'), true);
   assert.equal(isAmbientThemeChoice('lantern'), true);
   assert.equal(isAmbientThemeChoice('invalid'), false);
 });
@@ -82,6 +83,14 @@ test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows
   // Explicit choices bypass calendar
   assert.equal(resolveAmbientTheme('cyber', new Date(2026, 1, 17)), 'cyber');
   assert.equal(resolveAmbientTheme('coffee', new Date(2026, 8, 25)), 'coffee');
+
+  // Christmas window (Dec 22 – Dec 26)
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 21)), 'winter');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 22)), 'christmas');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 24)), 'christmas');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 25)), 'christmas');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 26)), 'christmas');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 27)), 'winter');
 
   // New Year solar window (Dec 31 – Jan 3)
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 31)), 'lantern');
@@ -141,7 +150,7 @@ test('Settings strings include full zh and en ambient labels and group names', (
   }
 });
 
-test('mountAmbient stays dormant when disabled, renders all 12 themes, syncs pet link and native holiday hide attr, and cleans up on dispose', () => {
+test('mountAmbient stays dormant when disabled, renders all 13 themes, syncs pet link and native holiday hide attr, and cleans up on dispose', () => {
   const makeMockCtx = () => {
     const grad = { addColorStop() {} };
     return {
@@ -871,6 +880,357 @@ test('mountAmbient hides stage when chat split pane is overlaid and ignores aux-
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;
     (globalThis as unknown as Record<string, unknown>).window = prevWin;
     (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
+  }
+});
+
+test('mountAmbient keeps animating under perf-relief, renders no hover dismiss pill, supports ridge context menu and typing snow shake-off', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevElem = globalThis.Element;
+  const prevMO = globalThis.MutationObserver;
+  const prevRO = globalThis.ResizeObserver;
+  const prevIO = globalThis.IntersectionObserver;
+
+  let drawCalls = 0;
+  const grad = { addColorStop() {} };
+  const makeCtx = () => ({
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    shadowColor: '',
+    shadowBlur: 0,
+    shadowOffsetY: 0,
+    scale() {},
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {
+      drawCalls += 1;
+    },
+    ellipse() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    fill() {
+      drawCalls += 1;
+    },
+    stroke() {},
+    fillRect() {},
+    strokeRect() {},
+    drawImage() {
+      drawCalls += 1;
+    },
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+  });
+
+  type Listener = (ev: unknown) => void;
+  class MiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    textContent = '';
+    width = 0;
+    height = 0;
+    parentElement: MiniEl | null = null;
+    children: MiniEl[] = [];
+    attrs = new Map<string, string>();
+    listeners = new Map<string, Listener[]>();
+    style: { setProperty: (k: string, v: string) => void; [k: string]: unknown } = {
+      setProperty() {},
+    };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur === body || cur === docElem) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get previousElementSibling(): MiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    append(...nodes: MiniEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(child: MiniEl): MiniEl {
+      if (child.parentElement) {
+        const idx = child.parentElement.children.indexOf(child);
+        if (idx >= 0) child.parentElement.children.splice(idx, 1);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+    matches(sel: string): boolean {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (s === '.surface-composer') return this.className.includes('surface-composer');
+        if (s === '[data-testid="agent-input-box"]') return this.getAttribute('data-testid') === 'agent-input-box';
+        if (s === '[contenteditable="true"]') return this.getAttribute('contenteditable') === 'true';
+        if (s === '[data-act]') return this.attrs.has('data-act');
+        if (s === `#${AMBIENT_MENU_ID}`) return this.id === AMBIENT_MENU_ID;
+        if (s === '[data-testid="agt-ambient-ridge-hit"]') {
+          return this.getAttribute('data-testid') === 'agt-ambient-ridge-hit';
+        }
+        if (s === '[data-testid="agt-ambient-dismiss-btn"]') {
+          return this.getAttribute('data-testid') === 'agt-ambient-dismiss-btn';
+        }
+        return false;
+      });
+    }
+    closest(sel: string): MiniEl | null {
+      let cur: MiniEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): MiniEl | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): MiniEl[] {
+      const out: MiniEl[] = [];
+      const visit = (node: MiniEl) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          visit(ch);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    getBoundingClientRect() {
+      if (this === surface) {
+        return { left: 100, top: 600, right: 820, bottom: 716, width: 720, height: 116 };
+      }
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    }
+    getContext() {
+      return makeCtx();
+    }
+    addEventListener(type: string, fn: Listener) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type: string, fn: Listener) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatch(type: string, ev: Record<string, unknown> = {}) {
+      const event = {
+        target: this,
+        preventDefault() {},
+        stopPropagation() {},
+        ...ev,
+      };
+      for (const fn of [...(this.listeners.get(type) ?? [])]) {
+        fn(event);
+      }
+    }
+  }
+
+  const body = new MiniEl('body');
+  const box = new MiniEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  const surface = new MiniEl('div');
+  surface.className = 'surface-composer';
+  const editor = new MiniEl('div');
+  editor.setAttribute('contenteditable', 'true');
+  surface.append(editor);
+  box.append(surface);
+  body.append(box);
+
+  const docElem = new MiniEl('html');
+  docElem.setAttribute('data-agt-theme', 'dark');
+  docElem.setAttribute('data-agt-perf-relief', 'true');
+
+  const findById = (root: MiniEl, id: string): MiniEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const docListeners = new Map<string, Listener[]>();
+  const winListeners = new Map<string, Listener[]>();
+  const rafQueue: Array<(t: number) => void> = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const fakeWin = {
+    devicePixelRatio: 2,
+    innerWidth: 1440,
+    innerHeight: 900,
+    setTimeout(fn: () => void, ms: number) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+      return id as unknown as number;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id as unknown as ReturnType<typeof setTimeout>);
+      clearTimeout(id);
+    },
+    requestAnimationFrame(fn: (t: number) => void) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {
+      rafQueue.length = 0;
+    },
+    addEventListener(type: string, fn: Listener) {
+      const list = winListeners.get(type) ?? [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    getComputedStyle() {
+      return {
+        borderTopLeftRadius: '18px',
+        borderTopRightRadius: '18px',
+        borderBottomLeftRadius: '18px',
+        borderTopWidth: '1px',
+        backgroundColor: 'rgb(36, 39, 58)',
+        getPropertyValue: () => '#c6a0f6',
+      };
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).Element = MiniEl;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = MiniEl;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      body,
+      documentElement: docElem,
+      hidden: false,
+      activeElement: null,
+      createElement: (tag: string) => new MiniEl(tag),
+      getElementById: (id: string) => findById(body, id),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener(type: string, fn: Listener) {
+        const list = docListeners.get(type) ?? [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        const list = docListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    };
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    const handle = mountAmbient(
+      normalizeConfig({
+        ambient: { enabled: true, theme: 'winter' },
+        i18n: { enabled: true },
+      })
+    );
+    const stage = findById(body, AMBIENT_STAGE_ID);
+    assert.ok(stage);
+
+    // 1. Under perf-relief, ambient must keep scheduling and rendering animated frames (never freeze)
+    assert.ok(rafQueue.length > 0, 'perf-relief must not freeze ambient animation loop');
+    const callsBeforeStep = drawCalls;
+    const baseNow = performance.now() + 80;
+    const initialQueue = rafQueue.splice(0, rafQueue.length);
+    for (const fn of initialQueue) fn(baseNow);
+    assert.ok(drawCalls > callsBeforeStep, 'animated frame under perf-relief must draw particles & snow');
+
+    // 2. Typing and clearing text triggers snow shake-off & burst cleanly
+    editor.textContent = 'hello winter snow';
+    editor.dispatch('input');
+    editor.textContent = '';
+    editor.dispatch('input');
+    const afterInputQueue = rafQueue.splice(0, rafQueue.length);
+    for (const fn of afterInputQueue) fn(baseNow + 120);
+    assert.ok(drawCalls > callsBeforeStep);
+
+    // 3. No floating hover dismiss button should appear above the composer
+    assert.equal(stage.querySelector('[data-testid="agt-ambient-dismiss-btn"]'), null);
+
+    // 4. Right-clicking top ridge opens context menu; next-theme cycles theme, hide-ambient disables cleanly
+    const ridgeHit = stage.querySelector('[data-testid="agt-ambient-ridge-hit"]');
+    assert.ok(ridgeHit);
+    ridgeHit.dispatch('contextmenu', { clientX: 300, clientY: 595 });
+    const menu = findById(body, AMBIENT_MENU_ID);
+    assert.ok(menu);
+    assert.equal(menu.getAttribute('data-open'), 'true');
+    const nextThemeBtn = menu.children.find((el) => el.getAttribute('data-act') === 'next-theme');
+    assert.ok(nextThemeBtn);
+    menu.dispatch('click', { target: nextThemeBtn });
+    assert.equal(menu.getAttribute('data-open'), 'false');
+
+    // 5. Right-clicking again and clicking hide-ambient disables ambient and cleans up stage + menu
+    ridgeHit.dispatch('contextmenu', { clientX: 300, clientY: 595 });
+    const hideBtn = menu.children.find((el) => el.getAttribute('data-act') === 'hide-ambient');
+    assert.ok(hideBtn);
+    menu.dispatch('click', { target: hideBtn });
+    assert.equal(findById(body, AMBIENT_STAGE_ID), null);
+    assert.equal(findById(body, AMBIENT_MENU_ID), null);
+
+    handle.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).Element = prevElem;
     (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
     (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
     (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;

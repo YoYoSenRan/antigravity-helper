@@ -144,6 +144,12 @@ const AMBIENT_RIM_PALETTES: Readonly<Record<AmbientThemeId, AmbientRimColors>> =
     light1: [59, 123, 163],
     light2: [101, 149, 189],
   },
+  christmas: {
+    dark1: [214, 92, 92],
+    dark2: [110, 198, 138],
+    light1: [184, 58, 58],
+    light2: [52, 138, 86],
+  },
   lantern: {
     dark1: [204, 104, 95],
     dark2: [231, 190, 119],

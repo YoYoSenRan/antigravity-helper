@@ -977,8 +977,6 @@ export interface PerfStrings {
   roleLabels: Record<PerfProcessRole, string>;
   layerLabels: Record<PerfProcessLayerId, string>;
   layerSubs: Record<PerfProcessLayerId, string>;
-  pluginBadgeOk: string;
-  pluginBadgeHigh: string;
   fdTitle: string;
   fdStatusLabels: Record<PerfHealthTone, string>;
   fdTotalMeta: (total: string, maxProc: string) => string;
@@ -1129,8 +1127,6 @@ const EN_STRINGS: PerfStrings = {
     main: 'Electron main, GPU & utility',
     plugin: `${APP_META.appId} local daemon`,
   },
-  pluginBadgeOk: 'Low overhead',
-  pluginBadgeHigh: 'High (>80 MB)',
   fdTitle: 'Open File Descriptors (FD)',
   fdStatusLabels: {
     ok: 'Healthy',
@@ -1314,8 +1310,6 @@ const ZH_STRINGS: PerfStrings = {
     main: 'Electron 主程序、GPU 与辅助进程',
     plugin: `${APP_META.appId} 本地守护进程`,
   },
-  pluginBadgeOk: '低开销',
-  pluginBadgeHigh: '偏高 >80 MB',
   fdTitle: '文件打开数 (FD)',
   fdStatusLabels: {
     ok: '正常',

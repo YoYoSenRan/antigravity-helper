@@ -1664,6 +1664,25 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
       `moved glow x (${movedGlow.x}) must follow lead pet (${movedLead.x + movedLead.facing * 16})`
     );
 
+    // Switching through newly linked themes (christmas, cyber, stardust, aurora, bubbles) renders props cleanly
+    for (const nextTheme of ['christmas', 'cyber', 'stardust', 'aurora', 'bubbles'] as const) {
+      renderer.setAmbientLink({
+        theme: nextTheme,
+        headPetalUntil: [0, 0, 0],
+        fireflyTarget: null,
+      });
+      stepFrames(1, 50);
+      assert.equal(
+        frameEvents.some((e) => e.kind === 'ground_glow'),
+        false,
+        `${nextTheme} must render its own prop without leaking lantern ground glow`
+      );
+      assert.ok(
+        frameEvents.some((e) => e.kind === 'fill_rect'),
+        `${nextTheme} must render pet sprite and ambient prop cleanly`
+      );
+    }
+
     // Clearing or switching theme removes the lantern ground glow immediately
     renderer.setAmbientLink({
       theme: 'winter',

@@ -598,6 +598,9 @@ const AMBIENT_ICON_PATHS: Readonly<Record<AmbientThemeId, string>> = {
     '<path d="M2.4 11.8c1.4-1.2 2.8-1.2 4.2 0s2.8 1.2 4.2 0c.9-.8 1.8-1.1 2.8-.9"/>' +
     '<circle cx="6.2" cy="6.4" r="2"/>' +
     '<circle cx="11.2" cy="5" r="1.2"/>',
+  christmas:
+    '<path d="M8 2.1l2.8 3.6H9.3l2.5 3.2H9.6l2.6 3.3H3.8l2.6-3.3H4.2l2.5-3.2H5.2L8 2.1z"/>' +
+    '<path d="M8 12.2v1.8"/>',
   lantern:
     '<path d="M8 1.8v1.6M5.2 3.4h5.6M5.2 10.2h5.6M6 3.4C3.2 4.6 3.2 9 6 10.2M10 3.4C12.8 4.6 12.8 9 10 10.2M8 3.4v6.8M8 10.2v3.6"/>',
   osmanthus:

@@ -385,7 +385,7 @@ const EN_STRINGS: SettingsStrings = {
   ambientAutoDesc: (resolvedName) =>
     resolvedName
       ? `Updates with the calendar · Current: ${resolvedName}`
-      : 'Switch automatically for seasons, Lunar New Year, and Mid-Autumn.',
+      : 'Switch automatically for seasons, Christmas, New Year, and Mid-Autumn.',
   ambientGroupAll: 'All',
   ambientGroups: {
     season: 'Seasons',
@@ -394,9 +394,9 @@ const EN_STRINGS: SettingsStrings = {
     festival: 'Festivals',
   },
   ambientCornersLabel: 'Corner details',
-  ambientCornersDesc: 'Add subtle corner accents that fade out while typing.',
+  ambientCornersDesc: 'Add subtle diagonal corner accents that fade out while typing.',
   ambientPetLinkLabel: 'Desk pet reactions',
-  ambientPetLinkDesc: 'Let desk pets react with umbrellas, lanterns, footprints, or gaze.',
+  ambientPetLinkDesc: 'Let desk pets react to every theme with hats, umbrellas, lanterns, or footprints.',
   ambientHideNativeLabel: 'Hide native winter snow',
   ambientHideNativeDesc: 'Hide Antigravity’s built-in snow and frost overlay while enabled.',
 
@@ -715,7 +715,9 @@ const ZH_STRINGS: SettingsStrings = {
   ambientThemeLabel: '氛围风格',
   ambientAutoLabel: '按季节与节日自动切换',
   ambientAutoDesc: (resolvedName) =>
-    resolvedName ? `随季节与春节、中秋自动切换，当前：${resolvedName}` : '随季节与春节、中秋自动切换。',
+    resolvedName
+      ? `随季节与圣诞、春节、中秋自动切换，当前：${resolvedName}`
+      : '随季节与圣诞、春节、中秋自动切换。',
   ambientGroupAll: '全部',
   ambientGroups: {
     season: '四季',
@@ -724,9 +726,9 @@ const ZH_STRINGS: SettingsStrings = {
     festival: '节日',
   },
   ambientCornersLabel: '边角装饰',
-  ambientCornersDesc: '在输入框四角叠加细部装饰，输入文字时自动淡出。',
+  ambientCornersDesc: '在输入框对角叠加细部装饰，输入文字时自动淡出。',
   ambientPetLinkLabel: '电子宠物联动',
-  ambientPetLinkDesc: '让电子宠物响应当前氛围，如撑伞、提灯、踩雪或追光。',
+  ambientPetLinkDesc: '让电子宠物按当前氛围切换道具与互动，如圣诞帽、撑伞、提灯或踩雪。',
   ambientHideNativeLabel: '隐藏原生冬日特效',
   ambientHideNativeDesc: '开启时自动隐藏应用自带的雪花与冰霜层，避免重叠。',
 

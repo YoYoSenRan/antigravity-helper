@@ -1,4 +1,6 @@
 import {
+  AMBIENT_THEME_IDS,
+  getAmbientThemeMeta,
   normalizeAmbientConfig,
   resolveAmbientTheme,
   type AmbientActivityState,
@@ -26,15 +28,17 @@ import {
   subscribeRootAttributes,
   type SplitOverlayWatcher,
 } from '../../host/dom-bus.ts';
-import { subscribeLiveConfig } from '../../host/rpc.ts';
+import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../../host/rpc.ts';
 import { getComposerRimMotion } from '../composer-rim.ts';
 
 export const AMBIENT_STAGE_ID = 'agt-ambient-stage';
+export const AMBIENT_MENU_ID = 'agt-amb-ctx-menu';
 const NATIVE_HOLIDAY_HIDE_ATTR = 'data-agt-hide-native-holiday';
 
 const TOP_BLEED_X = 24;
-const TOP_CANVAS_H = 148;
+const TOP_CANVAS_H = 152;
 const RIDGE_Y = 120;
+const SNOW_MAX_DEPTH = 5.8;
 const DISCOVER_DEBOUNCE_MS = 180;
 
 export interface AmbientPetBridge {
@@ -183,6 +187,9 @@ interface SpriteBank {
   lanternGoldGlow: HTMLCanvasElement | null;
   lanternRedGlow: HTMLCanvasElement | null;
   microLantern: HTMLCanvasElement | null;
+  christmasLightGlows: Array<HTMLCanvasElement | null>;
+  rainDrop: HTMLCanvasElement | null;
+  cyberPulseGlow: HTMLCanvasElement | null;
 }
 
 function mulberry32(seed: number): () => number {
@@ -228,7 +235,7 @@ function isPerfReliefActive(): boolean {
 }
 
 function isAmbientMotionPaused(): boolean {
-  return isReducedMotion() || isPerfReliefActive();
+  return isReducedMotion();
 }
 
 function parseCssColorToRgbTriplet(raw: string): string | null {
@@ -333,58 +340,19 @@ function drawMicroLantern(
   x: number,
   topY: number,
   swayRad: number,
-  light: boolean,
   sprite?: HTMLCanvasElement | null
 ): void {
+  if (!sprite || typeof ctx.drawImage !== 'function') return;
   ctx.save();
   ctx.translate(x, topY);
   ctx.rotate(swayRad);
-
-  if (sprite && typeof ctx.drawImage === 'function') {
-    ctx.drawImage(sprite, -22, -6, 44, 44);
-  } else {
-    const hg = ctx.createRadialGradient(0, 12, 1, 0, 12, 18);
-    hg.addColorStop(0, light ? 'rgba(234,88,12,0.22)' : 'rgba(251,146,60,0.34)');
-    hg.addColorStop(1, 'rgba(251,146,60,0)');
-    ctx.fillStyle = hg;
-    ctx.beginPath();
-    ctx.arc(0, 12, 18, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = light ? '#b45309' : '#fcd34d';
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0, 5);
-    ctx.stroke();
-
-    ctx.fillStyle = light ? '#d97706' : '#fcd34d';
-    ctx.fillRect(-3.2, 4.5, 6.4, 1.6);
-    ctx.fillRect(-2.6, 15.8, 5.2, 1.4);
-
-    const bg = ctx.createRadialGradient(0, 10.5, 0.8, 0, 10.5, 6.5);
-    bg.addColorStop(0, '#fef08a');
-    bg.addColorStop(0.45, '#f97316');
-    bg.addColorStop(1, '#b91c1c');
-    ctx.fillStyle = bg;
-    ctx.beginPath();
-    ctx.ellipse(0, 10.8, 5.6, 5.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(254,240,138,0.55)';
-    ctx.lineWidth = 0.65;
-    ctx.beginPath();
-    ctx.ellipse(0, 10.8, 2.5, 5.1, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
+  ctx.drawImage(sprite, -22, -6, 44, 44);
   ctx.strokeStyle = '#ef4444';
   ctx.lineWidth = 1.1;
   ctx.beginPath();
   ctx.moveTo(0, 17.2);
   ctx.quadraticCurveTo(swayRad * 8, 21, swayRad * 14, 24.5);
   ctx.stroke();
-
   ctx.restore();
 }
 
@@ -454,6 +422,7 @@ export function mountAmbient(
   opts: MountAmbientOptions = {}
 ): AmbientHandle {
   let disposed = false;
+  const isZh = Boolean(themeConfig.i18n?.enabled);
   let ambientConfig: AmbientConfig = normalizeAmbientConfig(themeConfig.ambient);
   let rimGlowEnabled = Boolean(themeConfig.pet?.glow ?? true);
   let lastRimSparkleMs = 0;
@@ -463,12 +432,16 @@ export function mountAmbient(
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
 
   document.getElementById(AMBIENT_STAGE_ID)?.remove();
+  document.getElementById(AMBIENT_MENU_ID)?.remove();
 
   let activeRunning = false;
   let stageEl: HTMLDivElement | null = null;
   let cornersWrapEl: HTMLDivElement | null = null;
   let cornerCanvas: HTMLCanvasElement | null = null;
   let topCanvas: HTMLCanvasElement | null = null;
+  let ridgeHitEl: HTMLDivElement | null = null;
+  let menuEl: HTMLDivElement | null = null;
+  let menuOpen = false;
   let cornerCtx: CanvasRenderingContext2D | null = null;
   let topCtx: CanvasRenderingContext2D | null = null;
 
@@ -486,6 +459,8 @@ export function mountAmbient(
   let lastW = -999;
   let lastH = -999;
   let lastRadius = 18;
+  let lastTopRightRadius = 18;
+  let lastBottomLeftRadius = 18;
   let cw = 640;
   let ch = 108;
   let pw = cw + TOP_BLEED_X * 2;
@@ -499,7 +474,9 @@ export function mountAmbient(
 
   let targetGrow = 1;
   let currentGrow = 1;
+  let lastEditorTextLen = 0;
   let lastTypePuffMs = 0;
+  let lastClearBurstMs = 0;
   let pointerLocalX = -999;
   let pointerLocalY = -999;
   let pointerActive = false;
@@ -518,6 +495,15 @@ export function mountAmbient(
   let lastFireflySyncMs = 0;
   let ginkgoBedCanvas: HTMLCanvasElement | null = null;
   let ginkgoBedCacheKey = '';
+  let winterIcicleCanvas: HTMLCanvasElement | null = null;
+  let winterIcicleCacheKey = '';
+  let winterSnowPath: Path2D | null = null;
+  let snowPathDirty = true;
+  let winterSnowGrad: CanvasGradient | null = null;
+  let winterSnowGradCtx: CanvasRenderingContext2D | null = null;
+  let winterSnowGradLight = false;
+  let cornerStaticCanvas: HTMLCanvasElement | null = null;
+  let cornerStaticCacheKey = '';
 
   const headPetalUntil: [number, number, number] = [0, 0, 0];
   let lastFireflyTarget: { x: number; y: number } | null = null;
@@ -529,7 +515,10 @@ export function mountAmbient(
   let slotResizeObserver: ResizeObserver | null = null;
   let intersectionObserver: IntersectionObserver | null = null;
 
-  let snowBase: number[] = [];
+  let snowHeight = new Float32Array(0);
+  let snowCornerDrop = new Float32Array(0);
+  let snowEdgeMask = new Float32Array(0);
+  let snowInset = 8;
   let icicles: Icicle[] = [];
   let footprints: SnowFootprint[] = [];
   let eaveDrops: EaveDrop[] = [];
@@ -554,6 +543,9 @@ export function mountAmbient(
     lanternGoldGlow: null,
     lanternRedGlow: null,
     microLantern: null,
+    christmasLightGlows: [],
+    rainDrop: null,
+    cyberPulseGlow: null,
   };
 
   const syncNativeHolidayAttr = () => {
@@ -878,7 +870,61 @@ export function mountAmbient(
       }
     })();
 
+    const christmasLightGlows = (
+      light
+        ? ['220,38,38', '217,119,6', '22,163,74', '37,99,235']
+        : ['248,113,113', '253,224,71', '74,222,128', '147,197,253']
+    ).map((rgb) =>
+      makeRadialGlowSprite(36, rgb, [
+        [0, 0.85],
+        [0.45, 0.28],
+        [1, 0],
+      ])
+    );
+
+    const rainDrop = (() => {
+      try {
+        return makeOffscreen(24, (ctx) => {
+          const cx = 12;
+          const cy = 11.5;
+          const r = 5.5;
+          const hRgb = light ? '56,158,218' : '148,197,255';
+          const rRgb = light ? '36,138,198' : '196,228,255';
+          ctx.fillStyle = light ? 'rgba(15,23,42,0.14)' : 'rgba(0,0,0,0.32)';
+          ctx.beginPath();
+          ctx.ellipse(cx + 0.5, cy + r * 0.45, r * 0.95, r * 0.85, 0, 0, Math.PI * 2);
+          ctx.fill();
+          const dg = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, 0.4, cx, cy, r * 1.3);
+          dg.addColorStop(0, 'rgba(255,255,255,0.45)');
+          dg.addColorStop(0.55, `rgba(${hRgb},0.24)`);
+          dg.addColorStop(1, `rgba(${rRgb},0.42)`);
+          ctx.fillStyle = dg;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, r, r * 1.24, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.arc(cx, cy + r * 0.15, r * 0.78, 0.35, Math.PI - 0.35);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.beginPath();
+          ctx.arc(cx - r * 0.32, cy - r * 0.4, r * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      } catch {
+        return null;
+      }
+    })();
+
+    const cyberPulseGlow = makeRadialGlowSprite(24, light ? '6,162,188' : '103,232,249', [
+      [0, 0.78],
+      [1, 0],
+    ]);
+
     ginkgoBedCacheKey = '';
+    winterIcicleCacheKey = '';
+    cornerStaticCacheKey = '';
     sprites = {
       sakura,
       ginkgo,
@@ -892,6 +938,9 @@ export function mountAmbient(
       lanternGoldGlow,
       lanternRedGlow,
       microLantern,
+      christmasLightGlows,
+      rainDrop,
+      cyberPulseGlow,
     };
 
     if (frostSpecksCache.length === 0) {
@@ -914,16 +963,37 @@ export function mountAmbient(
 
   const initSculptures = () => {
     const rand = mulberry32(99);
-    snowBase = new Array<number>(pw).fill(0);
+    const snowSpan = Math.max(2, cw);
+    snowHeight = new Float32Array(snowSpan);
+    snowCornerDrop = new Float32Array(snowSpan);
+    snowEdgeMask = new Float32Array(snowSpan);
+    const rWrap = Math.max(12, Math.min(26, lastRadius));
+    snowInset = Math.min(14, Math.max(6, Math.round(rWrap * 0.42)));
     footprints = [];
-    for (let x = 0; x < pw; x += 1) {
-      const edge = Math.min(1, Math.min(x - TOP_BLEED_X - 6, pw - TOP_BLEED_X - 6 - x) / 34);
-      const e = Math.max(0, edge);
-      snowBase[x] = (3.8 + Math.sin(x * 0.022) * 1.3 + Math.cos(x * 0.055) * 0.75) * e;
+    snowPathDirty = true;
+    winterSnowPath = null;
+    winterIcicleCacheKey = '';
+    for (let i = 0; i < snowSpan; i += 1) {
+      const distEdge = Math.min(i, snowSpan - 1 - i);
+      const edgeFactor = Math.max(0, Math.min(1, (distEdge - snowInset) / 22));
+      snowEdgeMask[i] = edgeFactor;
+      const wave =
+        1.8 +
+        Math.sin(i * 0.045 + 1) * 1.1 +
+        Math.sin(i * 0.13 + 4) * 0.7 +
+        Math.sin(i * 0.31) * 0.4;
+      snowHeight[i] = Math.max(0.35, wave) * edgeFactor;
+      if (distEdge >= rWrap) {
+        snowCornerDrop[i] = 0;
+      } else {
+        const dx = rWrap - distEdge;
+        snowCornerDrop[i] = rWrap - Math.sqrt(Math.max(0, rWrap * rWrap - dx * dx));
+      }
     }
 
     icicles = [];
-    for (let x = TOP_BLEED_X + 24; x < pw - TOP_BLEED_X - 24; x += 64 + Math.round(rand() * 48)) {
+    const iciclePad = TOP_BLEED_X + rWrap + 6;
+    for (let x = iciclePad; x < pw - iciclePad; x += 64 + Math.round(rand() * 48)) {
       icicles.push({ x, w: 2.8 + rand() * 2.0, len: 5 + rand() * 6.5 });
     }
 
@@ -1121,6 +1191,17 @@ export function mountAmbient(
           vy: -(10 + Math.random() * 11) * ds,
           r: (4.2 + Math.random() * 4.8) * ds,
         };
+      case 'christmas':
+        return {
+          ...base,
+          vx: (Math.random() - 0.5) * 7,
+          vy: (9 + Math.random() * 11) * ds,
+          scale: (0.45 + Math.random() * 0.5) * ds,
+          vrot: (Math.random() - 0.5) * 1.0,
+          crystal: depth === 1 && Math.random() < 0.42,
+          gold: Math.random() < 0.45,
+          r: (1.0 + Math.random() * 1.1) * ds,
+        };
       case 'osmanthus':
         return {
           ...base,
@@ -1141,11 +1222,15 @@ export function mountAmbient(
     sy: number,
     scale: number,
     grow: number,
-    t: number
+    t: number,
+    cornerRadius: number,
+    pass: 'all' | 'static' | 'dynamic' = 'all'
   ) => {
     const light = lightMode;
     const radius = Math.min(cw * 0.42, 175) * scale * (0.28 + 0.72 * grow);
     if (radius <= 2) return;
+    const drawStatic = pass !== 'dynamic';
+    const drawDynamic = pass !== 'static';
 
     ctx.save();
     ctx.translate(ox, oy);
@@ -1167,6 +1252,9 @@ export function mountAmbient(
       fireflies: light
         ? { h: '20,168,120', r: '14,148,104', d: '214,154,28' }
         : { h: '134,239,172', r: '167,243,208', d: '253,224,71' },
+      christmas: light
+        ? { h: '196,52,52', r: '34,134,76', d: '204,142,24' }
+        : { h: '248,113,113', r: '74,222,128', d: '253,224,71' },
       lantern: light
         ? { h: '220,56,42', r: '214,136,24', d: '204,64,42' }
         : { h: '251,146,60', r: '253,224,71', d: '248,113,113' },
@@ -1189,14 +1277,17 @@ export function mountAmbient(
     };
     const pal = palMap[resolvedTheme];
 
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-    g.addColorStop(0, `rgba(${pal.h}, ${(0.13 * grow).toFixed(3)})`);
-    g.addColorStop(0.45, `rgba(${pal.h}, ${(0.05 * grow).toFixed(3)})`);
-    g.addColorStop(1, `rgba(${pal.h}, 0)`);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, radius, radius);
+    if (drawStatic) {
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+      g.addColorStop(0, `rgba(${pal.h}, ${(0.13 * grow).toFixed(3)})`);
+      g.addColorStop(0.45, `rgba(${pal.h}, ${(0.05 * grow).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${pal.h}, 0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, radius, radius);
+    }
 
     const rand = mulberry32(scale > 0.7 ? 137 : 419);
+    const rCorner = Math.min(Math.max(8, cornerRadius), radius);
 
     if (resolvedTheme === 'winter') {
       ctx.fillStyle = `rgb(${pal.d})`;
@@ -1206,7 +1297,8 @@ export function mountAmbient(
         ctx.fillRect(sp.x * scale, sp.y * scale, sp.sz, sp.sz);
       }
       ctx.strokeStyle = `rgb(${pal.d})`;
-      for (let x = 16; x < radius * 0.86; x += 11) {
+      const startEdge = Math.max(12, Math.round(rCorner - 2));
+      for (let x = startEdge; x < radius * 0.86; x += 11) {
         const near = 1 - x / (radius * 0.9);
         drawFractalFern(
           ctx,
@@ -1220,7 +1312,7 @@ export function mountAmbient(
           Math.min(1, grow * 1.55)
         );
       }
-      for (let y = 16; y < radius * 0.52; y += 11) {
+      for (let y = startEdge; y < radius * 0.52; y += 11) {
         const near = 1 - y / (radius * 0.62);
         drawFractalFern(
           ctx,
@@ -1234,60 +1326,50 @@ export function mountAmbient(
           Math.min(1, grow * 1.55)
         );
       }
+      // Two inward fractal ferns originating along the rounded corner arc (matching native frost craft)
+      for (let k = 0; k < 2; k += 1) {
+        const arcAng = Math.PI + ((k + 0.5) / 2) * (Math.PI / 2);
+        const fx = rCorner + Math.cos(arcAng) * rCorner;
+        const fy = rCorner + Math.sin(arcAng) * rCorner;
+        drawFractalFern(
+          ctx,
+          701 + k * 53 + (scale > 0.7 ? 0 : 19),
+          fx,
+          fy,
+          arcAng + Math.PI + (rand() - 0.5) * 0.4,
+          (14 + 10 * rand()) * scale,
+          0,
+          0.34 * grow,
+          Math.min(1, grow * 1.6)
+        );
+      }
       ctx.globalAlpha = 1;
     } else if (resolvedTheme === 'rain') {
-      const targetGroup: 0 | 1 = scale > 0.7 ? 0 : 1;
-      for (const d of glassDrops) {
-        if (d.group !== targetGroup) continue;
-        const dx = d.x * scale;
-        const dy = d.y * scale;
-        if (dx > radius * 0.94 || dy > radius * 0.84) continue;
-        const a = grow * d.alpha;
-        if (d.trail > 2) {
-          const tg = ctx.createLinearGradient(dx, dy - d.trail, dx, dy);
-          tg.addColorStop(0, `rgba(${pal.d}, 0)`);
-          tg.addColorStop(1, `rgba(${pal.d}, ${(0.22 * a).toFixed(3)})`);
-          ctx.strokeStyle = tg;
-          ctx.lineWidth = d.r * 0.68;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(dx, Math.max(4, dy - d.trail));
-          ctx.lineTo(dx, dy);
-          ctx.stroke();
+      if (drawDynamic) {
+        const targetGroup: 0 | 1 = scale > 0.7 ? 0 : 1;
+        for (const d of glassDrops) {
+          if (d.group !== targetGroup) continue;
+          const dx = d.x * scale;
+          const dy = d.y * scale;
+          if (dx > radius * 0.94 || dy > radius * 0.84) continue;
+          const a = grow * d.alpha;
+          if (d.trail > 2) {
+            ctx.strokeStyle = `rgba(${pal.d}, ${(0.16 * a).toFixed(3)})`;
+            ctx.lineWidth = d.r * 0.68;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(dx, Math.max(4, dy - d.trail));
+            ctx.lineTo(dx, dy);
+            ctx.stroke();
+          }
+          if (sprites.rainDrop) {
+            const sprSz = (d.r / 5.5) * 24;
+            const prevAlpha = ctx.globalAlpha;
+            ctx.globalAlpha = a;
+            ctx.drawImage(sprites.rainDrop, dx - sprSz * 0.5, dy - sprSz * 0.48, sprSz, sprSz);
+            ctx.globalAlpha = prevAlpha;
+          }
         }
-        ctx.fillStyle = light
-          ? `rgba(15,23,42,${(0.14 * a).toFixed(3)})`
-          : `rgba(0,0,0,${(0.32 * a).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.ellipse(dx + 0.4, dy + d.r * 0.45, d.r * 0.95, d.r * 0.85, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        const dg = ctx.createRadialGradient(
-          dx - d.r * 0.2,
-          dy - d.r * 0.2,
-          0.3,
-          dx,
-          dy,
-          d.r * 1.3
-        );
-        dg.addColorStop(0, `rgba(255,255,255,${(0.45 * a).toFixed(3)})`);
-        dg.addColorStop(0.55, `rgba(${pal.h},${(0.24 * a).toFixed(3)})`);
-        dg.addColorStop(1, `rgba(${pal.r},${(0.42 * a).toFixed(3)})`);
-        ctx.fillStyle = dg;
-        ctx.beginPath();
-        ctx.ellipse(dx, dy, d.r, d.r * 1.24, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = `rgba(255,255,255,${(0.55 * a).toFixed(3)})`;
-        ctx.lineWidth = 0.7;
-        ctx.beginPath();
-        ctx.arc(dx, dy + d.r * 0.15, d.r * 0.78, 0.35, Math.PI - 0.35);
-        ctx.stroke();
-
-        ctx.fillStyle = `rgba(255,255,255,${(0.92 * a).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(dx - d.r * 0.32, dy - d.r * 0.4, Math.max(0.7, d.r * 0.34), 0, Math.PI * 2);
-        ctx.fill();
       }
     } else if (resolvedTheme === 'sakura') {
       ctx.strokeStyle = light
@@ -1406,50 +1488,53 @@ export function mountAmbient(
       ctx.lineJoin = 'round';
       const period = lastActivity === 'streaming' ? 2.4 : lastActivity === 'thinking' ? 3.4 : 6.2;
       traces.forEach((tr, ti) => {
-        ctx.strokeStyle = `rgba(${pal.d}, ${(0.28 * grow).toFixed(3)})`;
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        tr.forEach(([px, py], pi) => {
-          const x = px * scale;
-          const y = py * scale;
-          if (pi === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-
-        const end = tr[tr.length - 1];
-        const vx = end[0] * scale;
-        const vy = end[1] * scale;
-        ctx.strokeStyle = `rgba(${pal.r}, ${(0.48 * grow).toFixed(3)})`;
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.arc(vx, vy, 2.4 * scale, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = `rgba(${pal.h}, ${(0.35 * grow).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(vx, vy, 0.9 * scale, 0, Math.PI * 2);
-        ctx.fill();
-
-        const rp = (t / period + ti * 0.24) % 1;
-        if (rp < 0.45) {
-          const p = rp / 0.45;
-          const si = Math.min(tr.length - 2, Math.floor(p * (tr.length - 1)));
-          const st = p * (tr.length - 1) - si;
-          const aPt = tr[si];
-          const bPt = tr[si + 1];
-          const gx = (aPt[0] + (bPt[0] - aPt[0]) * st) * scale;
-          const gy = (aPt[1] + (bPt[1] - aPt[1]) * st) * scale;
-          const fade = Math.sin(p * Math.PI);
-          const pg = ctx.createRadialGradient(gx, gy, 0, gx, gy, 5);
-          pg.addColorStop(0, `rgba(${pal.r}, ${(0.75 * fade * grow).toFixed(3)})`);
-          pg.addColorStop(1, `rgba(${pal.r}, 0)`);
-          ctx.fillStyle = pg;
+        if (drawStatic) {
+          ctx.strokeStyle = `rgba(${pal.d}, ${(0.28 * grow).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
           ctx.beginPath();
-          ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+          tr.forEach(([px, py], pi) => {
+            const x = px * scale;
+            const y = py * scale;
+            if (pi === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+
+          const end = tr[tr.length - 1];
+          const vx = end[0] * scale;
+          const vy = end[1] * scale;
+          ctx.strokeStyle = `rgba(${pal.r}, ${(0.48 * grow).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.arc(vx, vy, 2.4 * scale, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(${pal.h}, ${(0.35 * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(vx, vy, 0.9 * scale, 0, Math.PI * 2);
           ctx.fill();
         }
+
+        if (drawDynamic) {
+          const rp = (t / period + ti * 0.24) % 1;
+          if (rp < 0.45) {
+            const p = rp / 0.45;
+            const si = Math.min(tr.length - 2, Math.floor(p * (tr.length - 1)));
+            const st = p * (tr.length - 1) - si;
+            const aPt = tr[si];
+            const bPt = tr[si + 1];
+            const gx = (aPt[0] + (bPt[0] - aPt[0]) * st) * scale;
+            const gy = (aPt[1] + (bPt[1] - aPt[1]) * st) * scale;
+            const fade = Math.sin(p * Math.PI);
+            if (sprites.cyberPulseGlow) {
+              const prevAlpha = ctx.globalAlpha;
+              ctx.globalAlpha = fade * grow;
+              ctx.drawImage(sprites.cyberPulseGlow, gx - 5, gy - 5, 10, 10);
+              ctx.globalAlpha = prevAlpha;
+            }
+          }
+        }
       });
-      if (scale > 0.7) {
+      if (drawStatic && scale > 0.7) {
         ctx.strokeStyle = `rgba(${pal.r}, ${(0.32 * grow).toFixed(3)})`;
         ctx.lineWidth = 0.8;
         ctx.strokeRect(78, 8, 16, 10);
@@ -1460,44 +1545,105 @@ export function mountAmbient(
         }
       }
     } else if (resolvedTheme === 'stardust') {
-      ctx.strokeStyle = `rgba(${pal.r}, ${(0.22 * grow).toFixed(3)})`;
-      ctx.lineWidth = 0.75;
-      for (const rr of [34, 68, 104]) {
+      if (drawStatic) {
+        ctx.strokeStyle = `rgba(${pal.r}, ${(0.22 * grow).toFixed(3)})`;
+        ctx.lineWidth = 0.75;
+        for (const rr of [34, 68, 104]) {
+          ctx.beginPath();
+          ctx.arc(0, 0, rr * scale, 0.04, Math.PI * 0.48);
+          ctx.stroke();
+        }
+        for (let deg = 6; deg <= 84; deg += 6) {
+          const rad = (deg * Math.PI) / 180;
+          const r0 = 65 * scale;
+          const r1 = (deg % 18 === 0 ? 72 : 69) * scale;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(rad) * r0, Math.sin(rad) * r0);
+          ctx.lineTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = `rgba(${pal.d}, ${(0.22 * grow).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(0, 0, rr * scale, 0.04, Math.PI * 0.48);
+        ctx.moveTo(26 * scale, 16 * scale);
+        ctx.lineTo(52 * scale, 22 * scale);
+        ctx.lineTo(74 * scale, 42 * scale);
+        ctx.lineTo(44 * scale, 46 * scale);
+        ctx.lineTo(26 * scale, 16 * scale);
         ctx.stroke();
       }
-      for (let deg = 6; deg <= 84; deg += 6) {
-        const rad = (deg * Math.PI) / 180;
-        const r0 = 65 * scale;
-        const r1 = (deg % 18 === 0 ? 72 : 69) * scale;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(rad) * r0, Math.sin(rad) * r0);
-        ctx.lineTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
-        ctx.stroke();
+      if (drawDynamic) {
+        const stars: ReadonlyArray<readonly [number, number, number]> = [
+          [26, 16, 1.8],
+          [52, 22, 1.3],
+          [44, 46, 1.5],
+          [82, 18, 1.2],
+          [74, 42, 1.6],
+          [22, 54, 1.2],
+        ];
+        for (const [sx2, sy2, sr] of stars) {
+          const tw = 0.65 + 0.35 * Math.sin(t * 2 + sx2);
+          ctx.fillStyle = `rgba(${pal.r}, ${(0.72 * tw * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(sx2 * scale, sy2 * scale, sr * scale, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-      const stars: ReadonlyArray<readonly [number, number, number]> = [
-        [26, 16, 1.8],
-        [52, 22, 1.3],
-        [44, 46, 1.5],
-        [82, 18, 1.2],
-        [74, 42, 1.6],
-        [22, 54, 1.2],
-      ];
-      ctx.strokeStyle = `rgba(${pal.d}, ${(0.22 * grow).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.moveTo(26 * scale, 16 * scale);
-      ctx.lineTo(52 * scale, 22 * scale);
-      ctx.lineTo(74 * scale, 42 * scale);
-      ctx.lineTo(44 * scale, 46 * scale);
-      ctx.lineTo(26 * scale, 16 * scale);
-      ctx.stroke();
-      for (const [sx2, sy2, sr] of stars) {
-        const tw = 0.65 + 0.35 * Math.sin(t * 2 + sx2);
-        ctx.fillStyle = `rgba(${pal.r}, ${(0.72 * tw * grow).toFixed(3)})`;
+    } else if (resolvedTheme === 'christmas') {
+      if (drawStatic) {
+        ctx.strokeStyle = `rgba(${pal.r}, ${(0.42 * grow).toFixed(3)})`;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 1.65 * scale;
         ctx.beginPath();
-        ctx.arc(sx2 * scale, sy2 * scale, sr * scale, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(4, 10);
+        ctx.quadraticCurveTo(radius * 0.36, 12, radius * 0.78, 28);
+        ctx.stroke();
+        ctx.lineWidth = 1.1 * scale;
+        ctx.beginPath();
+        ctx.moveTo(10, 4);
+        ctx.quadraticCurveTo(14, radius * 0.28, 30, radius * 0.56);
+        ctx.stroke();
+
+        ctx.lineWidth = 0.85 * scale;
+        ctx.strokeStyle = `rgba(${pal.r}, ${(0.34 * grow).toFixed(3)})`;
+        for (let i = 1; i <= 9; i += 1) {
+          const f = i / 10;
+          const bx = 4 + f * radius * 0.72;
+          const by = 10 + f * f * 18;
+          const nLen = (7 + (1 - f) * 5) * scale;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + nLen * 0.6, by - nLen * 0.65);
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + nLen * 0.3, by + nLen * 0.78);
+          ctx.stroke();
+        }
+        const berries: ReadonlyArray<readonly [number, number, number]> = [
+          [20 * scale, 15 * scale, 2.7 * scale],
+          [25.5 * scale, 18.5 * scale, 2.4 * scale],
+          [18 * scale, 21.5 * scale, 2.3 * scale],
+        ];
+        for (const [bx, by, br] of berries) {
+          ctx.fillStyle = `rgba(${pal.h}, ${(0.86 * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(255,255,255,${(0.75 * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(bx - br * 0.32, by - br * 0.32, Math.max(0.6, br * 0.28), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (drawDynamic) {
+        for (let k = 0; k < 6; k += 1) {
+          const tw = 0.48 + 0.52 * Math.sin(t * 2.1 + k * 1.6);
+          drawFourPointStar(
+            ctx,
+            (28 + k * 18) * scale,
+            (10 + ((k * 13) % 24)) * scale,
+            (1.1 + (k % 2) * 0.45) * scale,
+            `rgba(${pal.d}, ${(0.62 * tw * grow).toFixed(3)})`
+          );
+        }
       }
     } else if (resolvedTheme === 'lantern') {
       ctx.strokeStyle = `rgba(${pal.r}, ${(0.36 * grow).toFixed(3)})`;
@@ -1568,21 +1714,25 @@ export function mountAmbient(
         ctx.stroke();
       }
     } else if (resolvedTheme === 'fireflies') {
-      ctx.strokeStyle = `rgba(${pal.r}, ${(0.28 * grow).toFixed(3)})`;
-      ctx.lineWidth = 1.05;
-      for (let i = 0; i < 6; i += 1) {
-        const bx = 6 + i * 13 * scale;
-        const sw = Math.sin(t * 0.9 + i) * 2.5;
-        ctx.beginPath();
-        ctx.moveTo(bx, 0);
-        ctx.quadraticCurveTo(bx + 7 + sw, 26 * scale, bx - 4 + i * 3.5 + sw, 56 * scale);
-        ctx.stroke();
+      if (drawDynamic) {
+        ctx.strokeStyle = `rgba(${pal.r}, ${(0.28 * grow).toFixed(3)})`;
+        ctx.lineWidth = 1.05;
+        for (let i = 0; i < 6; i += 1) {
+          const bx = 6 + i * 13 * scale;
+          const sw = Math.sin(t * 0.9 + i) * 2.5;
+          ctx.beginPath();
+          ctx.moveTo(bx, 0);
+          ctx.quadraticCurveTo(bx + 7 + sw, 26 * scale, bx - 4 + i * 3.5 + sw, 56 * scale);
+          ctx.stroke();
+        }
       }
-      for (let i = 0; i < 8; i += 1) {
-        ctx.fillStyle = `rgba(${pal.d}, ${(0.5 * grow).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(10 + rand() * radius * 0.58, 10 + rand() * radius * 0.42, 1.3, 0, Math.PI * 2);
-        ctx.fill();
+      if (drawStatic) {
+        for (let i = 0; i < 8; i += 1) {
+          ctx.fillStyle = `rgba(${pal.d}, ${(0.5 * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(10 + rand() * radius * 0.58, 10 + rand() * radius * 0.42, 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     } else if (resolvedTheme === 'coffee') {
       ctx.strokeStyle = `rgba(${pal.r}, ${(0.22 * grow).toFixed(3)})`;
@@ -1593,37 +1743,90 @@ export function mountAmbient(
         ctx.stroke();
       }
     } else if (resolvedTheme === 'aurora') {
-      for (let k = 0; k < 10; k += 1) {
-        const tw = 0.45 + 0.55 * Math.sin(t * 1.8 + k * 1.3);
-        ctx.fillStyle = `rgba(${pal.d}, ${(0.55 * tw * grow).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(10 + rand() * radius * 0.72, 10 + rand() * radius * 0.55, 0.9 + rand() * 0.7, 0, Math.PI * 2);
-        ctx.fill();
+      if (drawDynamic) {
+        for (let k = 0; k < 10; k += 1) {
+          const tw = 0.45 + 0.55 * Math.sin(t * 1.8 + k * 1.3);
+          ctx.fillStyle = `rgba(${pal.d}, ${(0.55 * tw * grow).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(10 + rand() * radius * 0.72, 10 + rand() * radius * 0.55, 0.9 + rand() * 0.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
 
-    const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.92);
-    rimGrad.addColorStop(0, `rgba(${pal.r}, ${(0.46 * grow).toFixed(3)})`);
-    rimGrad.addColorStop(1, `rgba(${pal.r}, 0)`);
-    ctx.strokeStyle = rimGrad;
-    ctx.lineWidth = 1;
-    const rCorner = Math.min(Math.max(8, lastRadius), radius);
-    ctx.beginPath();
-    ctx.moveTo(radius * 0.9, 0.5);
-    ctx.lineTo(rCorner, 0.5);
-    ctx.arc(rCorner, rCorner, Math.max(0.5, rCorner - 0.5), -Math.PI / 2, Math.PI, true);
-    ctx.lineTo(0.5, radius * 0.9);
-    ctx.stroke();
+    if (drawStatic) {
+      const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.92);
+      rimGrad.addColorStop(0, `rgba(${pal.r}, ${(0.46 * grow).toFixed(3)})`);
+      rimGrad.addColorStop(1, `rgba(${pal.r}, 0)`);
+      ctx.strokeStyle = rimGrad;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(radius * 0.9, 0.5);
+      ctx.lineTo(rCorner, 0.5);
+      ctx.arc(rCorner, rCorner, Math.max(0.5, rCorner - 0.5), -Math.PI / 2, Math.PI, true);
+      ctx.lineTo(0.5, radius * 0.9);
+      ctx.stroke();
+    }
 
     ctx.restore();
+  };
+
+  const syncReducedMotionCornerOpacity = () => {
+    if (!cornerCanvas) return;
+    if (isReducedMotion()) {
+      cornerCanvas.style.transition = 'opacity 220ms ease';
+      cornerCanvas.style.opacity = targetGrow.toFixed(3);
+    } else {
+      cornerCanvas.style.transition = '';
+      cornerCanvas.style.opacity = '1';
+    }
   };
 
   const drawCorners = (t = 0) => {
     if (!cornerCtx) return;
     cornerCtx.clearRect(0, 0, cw, ch);
-    if (!ambientConfig.corners || currentGrow < 0.01) return;
-    drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, currentGrow, t);
-    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.45, currentGrow, t);
+    const effectiveGrow = isReducedMotion() ? 1 : currentGrow;
+    if (!ambientConfig.corners || effectiveGrow < 0.01) return;
+
+    const splitStatic =
+      effectiveGrow >= 0.999 &&
+      (resolvedTheme === 'rain' ||
+        resolvedTheme === 'cyber' ||
+        resolvedTheme === 'stardust' ||
+        resolvedTheme === 'christmas' ||
+        resolvedTheme === 'fireflies' ||
+        resolvedTheme === 'aurora');
+
+    if (splitStatic && typeof cornerCtx.drawImage === 'function') {
+      const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}`;
+      if (key !== cornerStaticCacheKey || !cornerStaticCanvas) {
+        try {
+          if (!cornerStaticCanvas) {
+            cornerStaticCanvas = document.createElement('canvas');
+          }
+          const sctx = setupCanvas(cornerStaticCanvas, cw, ch);
+          if (sctx) {
+            sctx.clearRect(0, 0, cw, ch);
+            drawCornerMicroArt(sctx, cw, 0, -1, 1, 1, 1, 0, lastTopRightRadius, 'static');
+            drawCornerMicroArt(sctx, 0, ch, 1, -1, 0.45, 1, 0, lastBottomLeftRadius, 'static');
+            cornerStaticCacheKey = key;
+          } else {
+            cornerStaticCanvas = null;
+          }
+        } catch {
+          cornerStaticCanvas = null;
+        }
+      }
+      if (cornerStaticCanvas && cornerStaticCacheKey === key) {
+        cornerCtx.drawImage(cornerStaticCanvas, 0, 0, cw, ch);
+        drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, 1, t, lastTopRightRadius, 'dynamic');
+        drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.45, 1, t, lastBottomLeftRadius, 'dynamic');
+        return;
+      }
+    }
+
+    drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, effectiveGrow, t, lastTopRightRadius, 'all');
+    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.45, effectiveGrow, t, lastBottomLeftRadius, 'all');
   };
 
   const triggerPuff = (
@@ -1660,30 +1863,139 @@ export function mountAmbient(
     }
   };
 
+  const shakeWinterSnow = (puffCount: number, retainRatio: number, strength = 0.82) => {
+    if (snowHeight.length > 24) {
+      for (let i = 0; i < snowHeight.length; i += 1) {
+        snowHeight[i] *= retainRatio;
+      }
+      snowPathDirty = true;
+    }
+    if (isReducedMotion()) return;
+    const margin = Math.min(20, Math.floor(snowHeight.length * 0.12));
+    const usable = Math.max(1, snowHeight.length - margin * 2);
+    for (let i = 0; i < puffCount; i += 1) {
+      const col = margin + Math.floor(Math.random() * usable);
+      const dropY = col < snowCornerDrop.length ? snowCornerDrop[col] : 0;
+      const ang = -Math.PI * (0.16 + Math.random() * 0.68);
+      const spd = (18 + Math.random() * 44) * strength;
+      puffs.push({
+        kind: 'winter',
+        x: TOP_BLEED_X + col,
+        y: RIDGE_Y + dropY - 2,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 0.9 + Math.random() * 1.4,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 3.5,
+        life: 0,
+        maxLife: 0.68 + Math.random() * 0.55,
+        shade: i % 3,
+        fw: false,
+      });
+    }
+    if (puffs.length > 64) {
+      puffs.splice(0, puffs.length - 64);
+    }
+  };
+
   const triggerCelebration = (anchorX?: number) => {
     if (isReducedMotion()) return;
-    if (resolvedTheme === 'lantern') {
-      const cx = anchorX !== undefined ? Math.max(84, Math.min(pw - 84, anchorX)) : pw * 0.5;
-      for (let i = 0; i < 16; i += 1) {
-        const a = (i / 16) * Math.PI * 2;
-        const spd = 24 + Math.random() * 32;
+    const cx = anchorX !== undefined ? Math.max(84, Math.min(pw - 84, anchorX)) : pw * 0.5;
+    if (
+      resolvedTheme === 'lantern' ||
+      resolvedTheme === 'christmas' ||
+      resolvedTheme === 'stardust' ||
+      resolvedTheme === 'aurora' ||
+      resolvedTheme === 'cyber' ||
+      resolvedTheme === 'fireflies' ||
+      resolvedTheme === 'coffee'
+    ) {
+      const count = resolvedTheme === 'christmas' ? 18 : 16;
+      const shadeMod = resolvedTheme === 'christmas' ? 3 : 2;
+      for (let i = 0; i < count; i += 1) {
+        const a = (i / count) * Math.PI * 2;
+        const spd = 24 + Math.random() * 34;
         puffs.push({
-          kind: 'lantern',
+          kind: resolvedTheme,
           x: cx,
           y: 54,
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
-          r: 1.5 + Math.random() * 1.2,
+          r: 1.4 + Math.random() * 1.2,
           rot: 0,
-          vrot: 0,
+          vrot: (Math.random() - 0.5) * 3,
           life: 0,
           maxLife: 0.85 + Math.random() * 0.3,
-          shade: i % 2,
+          shade: i % shadeMod,
           fw: true,
         });
       }
+    } else if (resolvedTheme === 'winter') {
+      shakeWinterSnow(10, 0.82, 0.9);
+      for (let i = 0; i < 12; i += 1) {
+        const a = (i / 12) * Math.PI * 2;
+        const spd = 22 + Math.random() * 28;
+        puffs.push({
+          kind: 'winter',
+          x: cx,
+          y: 58,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          r: 1.5 + Math.random() * 1.0,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 2.5,
+          life: 0,
+          maxLife: 0.95 + Math.random() * 0.3,
+          shade: i % 3,
+          fw: true,
+        });
+      }
+    } else if (resolvedTheme === 'bubbles') {
+      for (let i = 0; i < 12; i += 1) {
+        puffs.push({
+          kind: 'bubbles',
+          x: cx + (Math.random() - 0.5) * 90,
+          y: RIDGE_Y - 4,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -(34 + Math.random() * 36),
+          r: 4.5 + Math.random() * 4.5,
+          rot: 0,
+          vrot: 0,
+          life: 0,
+          maxLife: 1.05 + Math.random() * 0.35,
+          shade: i % 3,
+          fw: true,
+        });
+      }
+      for (let k = -1; k <= 1; k += 1) {
+        ripples.push({
+          x: Math.max(TOP_BLEED_X + 20, Math.min(pw - TOP_BLEED_X - 20, cx + k * 34)),
+          y: RIDGE_Y - 1,
+          r: 2,
+          maxR: 13,
+          life: 0,
+          maxLife: 0.45,
+          color: lightMode ? '14,165,233' : '186,230,253',
+        });
+      }
+    } else if (resolvedTheme === 'rain') {
+      triggerPuff(14, 1.0, cx);
+      for (let k = -2; k <= 2; k += 1) {
+        ripples.push({
+          x: Math.max(TOP_BLEED_X + 20, Math.min(pw - TOP_BLEED_X - 20, cx + k * 28)),
+          y: RIDGE_Y - 0.5,
+          r: 1.4,
+          maxR: 10.5,
+          life: 0,
+          maxLife: 0.38,
+          color: lightMode ? '36,138,198' : '196,228,255',
+        });
+      }
     } else {
-      triggerPuff(16, 1.05, anchorX ?? pw * 0.5);
+      triggerPuff(16, 1.05, cx);
+    }
+    if (puffs.length > 64) {
+      puffs.splice(0, puffs.length - 64);
     }
   };
 
@@ -1700,11 +2012,12 @@ export function mountAmbient(
     lastFireflyTarget = null;
 
     const counts: Record<AmbientThemeId, number> = {
-      winter: 22,
+      winter: 30,
       rain: 20,
       sakura: 12,
       ginkgo: 9,
       fireflies: 9,
+      christmas: 18,
       lantern: 16,
       cyber: 12,
       stardust: 20,
@@ -1832,125 +2145,173 @@ export function mountAmbient(
     // --- SCULPTURAL THEME BORDERS ---
 
     // A. AURORA: Volumetric vertical silk light curtains
-    if (resolvedTheme === 'aurora') {
-      const cols = 42;
+    if (resolvedTheme === 'aurora' && sprites.auroraStrip) {
+      const cols = 28;
       const span = Math.max(80, pw - TOP_BLEED_X * 2);
-      const colW = span / cols + 12;
-      if (sprites.auroraStrip) {
-        const prevAlpha = ctx.globalAlpha;
-        for (let i = 0; i < cols; i += 1) {
-          const f = i / (cols - 1);
-          const x = TOP_BLEED_X + f * span;
-          const edge = Math.sin(f * Math.PI);
-          const wave1 = Math.sin(f * 5.2 + t * 0.45) * 14;
-          const wave2 = Math.cos(f * 8.4 - t * 0.35) * 7;
-          const topY = 38 + wave1 + wave2;
-          const curtainH = (56 + Math.sin(f * 11 + t * 0.7) * 14) * edge;
-          const shimmer = 0.55 + 0.45 * Math.sin(f * 17 + t * 0.9);
-          const aMax = (light ? 0.14 : 0.2) * edge * shimmer;
-          ctx.globalAlpha = aMax;
-          ctx.drawImage(sprites.auroraStrip, x - 6, topY, colW, curtainH);
-        }
-        ctx.globalAlpha = prevAlpha;
-      } else {
-        for (let i = 0; i < cols; i += 1) {
-          const f = i / (cols - 1);
-          const x = TOP_BLEED_X + f * span;
-          const edge = Math.sin(f * Math.PI);
-          const wave1 = Math.sin(f * 5.2 + t * 0.45) * 14;
-          const wave2 = Math.cos(f * 8.4 - t * 0.35) * 7;
-          const topY = 38 + wave1 + wave2;
-          const curtainH = (56 + Math.sin(f * 11 + t * 0.7) * 14) * edge;
-          const shimmer = 0.55 + 0.45 * Math.sin(f * 17 + t * 0.9);
-          const aMax = (light ? 0.14 : 0.2) * edge * shimmer;
-          const cg = ctx.createLinearGradient(x, topY, x, topY + curtainH);
-          const cTop = light ? '139,92,246' : '167,139,250';
-          const cMid = light ? '14,165,233' : '56,189,248';
-          const cBot = light ? '16,185,129' : '52,211,153';
-          cg.addColorStop(0, `rgba(${cTop}, 0)`);
-          cg.addColorStop(0.28, `rgba(${cTop}, ${(aMax * 0.7).toFixed(3)})`);
-          cg.addColorStop(0.62, `rgba(${cMid}, ${(aMax * 0.95).toFixed(3)})`);
-          cg.addColorStop(0.86, `rgba(${cBot}, ${(aMax * 0.75).toFixed(3)})`);
-          cg.addColorStop(1, `rgba(${cBot}, 0)`);
-          ctx.fillStyle = cg;
-          ctx.fillRect(x - 6, topY, colW, curtainH);
-        }
+      const colW = span / cols + 16;
+      const prevAlpha = ctx.globalAlpha;
+      for (let i = 0; i < cols; i += 1) {
+        const f = i / (cols - 1);
+        const x = TOP_BLEED_X + f * span;
+        const edge = Math.sin(f * Math.PI);
+        const wave1 = Math.sin(f * 5.2 + t * 0.45) * 14;
+        const wave2 = Math.cos(f * 8.4 - t * 0.35) * 7;
+        const topY = 38 + wave1 + wave2;
+        const curtainH = (56 + Math.sin(f * 11 + t * 0.7) * 14) * edge;
+        const shimmer = 0.55 + 0.45 * Math.sin(f * 17 + t * 0.9);
+        ctx.globalAlpha = (light ? 0.14 : 0.2) * edge * shimmer;
+        ctx.drawImage(sprites.auroraStrip, x - 8, topY, colW, curtainH);
       }
+      ctx.globalAlpha = prevAlpha;
     }
 
-    // B. WINTER: Sculptural white-to-ice-blue snow drift + hanging crystalline micro-icicles
-    if (resolvedTheme === 'winter' && snowBase.length === pw) {
+    // B. WINTER: Sculptural rounded-corner snow drift (cached Path2D + gradient) + cached offscreen micro-icicles
+    if (resolvedTheme === 'winter' && snowHeight.length > 24) {
       for (let i = footprints.length - 1; i >= 0; i -= 1) {
         footprints[i].age += dt;
-        if (footprints[i].age > 6.0) footprints.splice(i, 1);
+        if (footprints[i].age > 6.0) {
+          footprints.splice(i, 1);
+          snowPathDirty = true;
+        }
       }
-      for (const ic of icicles) {
-        const ig = ctx.createLinearGradient(ic.x, RIDGE_Y, ic.x, RIDGE_Y + ic.len);
-        ig.addColorStop(0, light ? 'rgba(186,220,248,0.88)' : 'rgba(232,244,255,0.84)');
-        ig.addColorStop(1, light ? 'rgba(110,168,224,0.18)' : 'rgba(196,224,255,0.16)');
-        ctx.fillStyle = ig;
-        ctx.beginPath();
-        ctx.moveTo(ic.x - ic.w * 0.5, RIDGE_Y);
-        ctx.lineTo(ic.x + ic.w * 0.5, RIDGE_Y);
-        ctx.lineTo(ic.x, RIDGE_Y + ic.len);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-        ctx.lineWidth = 0.6;
-        ctx.beginPath();
-        ctx.moveTo(ic.x - ic.w * 0.35, RIDGE_Y + 0.5);
-        ctx.lineTo(ic.x, RIDGE_Y + ic.len);
-        ctx.stroke();
-      }
-
-      const sg = ctx.createLinearGradient(0, RIDGE_Y - 7, 0, RIDGE_Y + 2);
-      sg.addColorStop(0, light ? 'rgba(242,249,255,0.98)' : 'rgba(255,255,255,0.97)');
-      sg.addColorStop(1, light ? 'rgba(168,204,240,0.94)' : 'rgba(202,222,246,0.94)');
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.moveTo(TOP_BLEED_X + 6, RIDGE_Y + 1);
-      for (let x = TOP_BLEED_X + 6; x < pw - TOP_BLEED_X - 6; x += 2) {
-        let h = snowBase[x];
-        for (const fp of footprints) {
-          const dx = x - fp.x;
-          if (Math.abs(dx) < 6) {
-            h = Math.max(
-              0.6,
-              h - fp.depth * Math.max(0, 1 - fp.age / 6.0) * (1 - Math.abs(dx) / 6)
-            );
+      if (icicles.length > 0) {
+        const icH = 16;
+        const icKey = `${pw}:${light ? 1 : 0}:${lastRadius}:${icicles.length}`;
+        if (icKey !== winterIcicleCacheKey || !winterIcicleCanvas) {
+          try {
+            if (!winterIcicleCanvas) winterIcicleCanvas = document.createElement('canvas');
+            const ictx = setupCanvas(winterIcicleCanvas, pw, icH);
+            if (ictx) {
+              ictx.clearRect(0, 0, pw, icH);
+              for (const ic of icicles) {
+                const ig = ictx.createLinearGradient(ic.x, 0, ic.x, ic.len);
+                ig.addColorStop(0, light ? 'rgba(186,220,248,0.88)' : 'rgba(232,244,255,0.84)');
+                ig.addColorStop(1, light ? 'rgba(110,168,224,0.18)' : 'rgba(196,224,255,0.16)');
+                ictx.fillStyle = ig;
+                ictx.beginPath();
+                ictx.moveTo(ic.x - ic.w * 0.5, 0);
+                ictx.lineTo(ic.x + ic.w * 0.5, 0);
+                ictx.lineTo(ic.x, ic.len);
+                ictx.closePath();
+                ictx.fill();
+                ictx.strokeStyle = 'rgba(255,255,255,0.75)';
+                ictx.lineWidth = 0.6;
+                ictx.beginPath();
+                ictx.moveTo(ic.x - ic.w * 0.35, 0.5);
+                ictx.lineTo(ic.x, ic.len);
+                ictx.stroke();
+              }
+              winterIcicleCacheKey = icKey;
+            } else {
+              winterIcicleCanvas = null;
+            }
+          } catch {
+            winterIcicleCanvas = null;
           }
         }
-        ctx.lineTo(x, RIDGE_Y + 0.5 - h);
+        if (winterIcicleCanvas && winterIcicleCacheKey === icKey) {
+          ctx.drawImage(winterIcicleCanvas, 0, RIDGE_Y, pw, icH);
+        }
       }
-      ctx.lineTo(pw - TOP_BLEED_X - 6, RIDGE_Y + 1);
-      ctx.closePath();
-      ctx.fill();
+
+      const startIdx = snowInset;
+      const endIdx = snowHeight.length - 1 - snowInset;
+      if (endIdx > startIdx + 4) {
+        if (!winterSnowGrad || winterSnowGradCtx !== ctx || winterSnowGradLight !== light) {
+          const sg = ctx.createLinearGradient(0, RIDGE_Y - 7, 0, RIDGE_Y + 4);
+          sg.addColorStop(0, light ? 'rgba(242,249,255,0.98)' : 'rgba(255,255,255,0.98)');
+          sg.addColorStop(1, light ? 'rgba(168,204,240,0.94)' : 'rgba(206,224,246,0.95)');
+          winterSnowGrad = sg;
+          winterSnowGradCtx = ctx;
+          winterSnowGradLight = light;
+        }
+        ctx.fillStyle = winterSnowGrad;
+
+        const hasFootprints = footprints.length > 0;
+        const traceSnowProfile = (target: Path2D | CanvasRenderingContext2D) => {
+          target.moveTo(TOP_BLEED_X + startIdx, RIDGE_Y + snowCornerDrop[startIdx] + 0.7);
+          for (let idx = startIdx; idx <= endIdx; idx += 2) {
+            const worldX = TOP_BLEED_X + idx;
+            let h = snowHeight[idx];
+            if (hasFootprints) {
+              for (const fp of footprints) {
+                const dx = worldX - fp.x;
+                if (Math.abs(dx) < 6) {
+                  h = Math.max(
+                    0.35,
+                    h - fp.depth * Math.max(0, 1 - fp.age / 6.0) * (1 - Math.abs(dx) / 6)
+                  );
+                }
+              }
+            }
+            target.lineTo(worldX, RIDGE_Y + snowCornerDrop[idx] - h);
+          }
+          target.lineTo(TOP_BLEED_X + endIdx, RIDGE_Y + snowCornerDrop[endIdx] + 0.7);
+          for (let idx = endIdx; idx >= startIdx; idx -= 2) {
+            target.lineTo(TOP_BLEED_X + idx, RIDGE_Y + snowCornerDrop[idx] + 0.7);
+          }
+          target.closePath();
+        };
+
+        if (typeof Path2D === 'function') {
+          if (snowPathDirty || hasFootprints || !winterSnowPath) {
+            const nextPath = new Path2D();
+            traceSnowProfile(nextPath);
+            winterSnowPath = nextPath;
+            snowPathDirty = false;
+          }
+          ctx.fill(winterSnowPath);
+          if (light) {
+            ctx.strokeStyle = 'rgba(92,152,216,0.4)';
+            ctx.lineWidth = 0.75;
+            ctx.stroke(winterSnowPath);
+          }
+        } else {
+          ctx.beginPath();
+          traceSnowProfile(ctx);
+          ctx.fill();
+          if (light) {
+            ctx.strokeStyle = 'rgba(92,152,216,0.4)';
+            ctx.lineWidth = 0.75;
+            ctx.stroke();
+          }
+        }
+      }
       for (const fp of footprints) {
+        const fpCol = Math.max(0, Math.min(snowCornerDrop.length - 1, Math.round(fp.x - TOP_BLEED_X)));
         const fa = Math.max(0, 1 - fp.age / 6.0) * 0.35;
         ctx.fillStyle = light
           ? `rgba(82,136,196,${fa.toFixed(3)})`
           : `rgba(130,174,224,${fa.toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(fp.x, RIDGE_Y - 1.2, 4.2, 1.3, 0, 0, Math.PI * 2);
+        ctx.ellipse(fp.x, RIDGE_Y + snowCornerDrop[fpCol] - 1.2, 4.2, 1.3, 0, 0, Math.PI * 2);
         ctx.fill();
-      }
-      if (light) {
-        ctx.strokeStyle = 'rgba(92,152,216,0.4)';
-        ctx.lineWidth = 0.75;
-        ctx.stroke();
       }
     }
 
+    const drawHorizonFade = (
+      pad: number,
+      rgb: string,
+      alpha: number,
+      stop: number,
+      yOff: number,
+      h: number
+    ) => {
+      const x0 = TOP_BLEED_X + pad;
+      const x1 = pw - TOP_BLEED_X - pad;
+      const g = ctx.createLinearGradient(x0, RIDGE_Y, x1, RIDGE_Y);
+      const mid = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+      g.addColorStop(0, `rgba(${rgb}, 0)`);
+      g.addColorStop(stop, mid);
+      g.addColorStop(1 - stop, mid);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x0, RIDGE_Y + yOff, Math.max(10, x1 - x0), h);
+    };
+
     // C. RAIN: Thin glossy water film + 5 swelling hanging eave raindrops
     if (resolvedTheme === 'rain') {
-      const film = ctx.createLinearGradient(TOP_BLEED_X + 10, RIDGE_Y, pw - TOP_BLEED_X - 10, RIDGE_Y);
-      const fRgb = light ? '56,158,218' : '186,230,253';
-      film.addColorStop(0, `rgba(${fRgb}, 0)`);
-      film.addColorStop(0.2, `rgba(${fRgb}, 0.34)`);
-      film.addColorStop(0.8, `rgba(${fRgb}, 0.34)`);
-      film.addColorStop(1, `rgba(${fRgb}, 0)`);
-      ctx.fillStyle = film;
-      ctx.fillRect(TOP_BLEED_X + 10, RIDGE_Y - 0.5, Math.max(10, pw - TOP_BLEED_X * 2 - 20), 1.4);
+      drawHorizonFade(10, light ? '56,158,218' : '186,230,253', 0.34, 0.2, -0.5, 1.4);
 
       for (const ed of eaveDrops) {
         if (!ed.falling) {
@@ -1993,6 +2354,20 @@ export function mountAmbient(
 
     // D. GINKGO: Rich layered golden leaf bed nestled along composer top edge (cached offscreen to avoid per-frame shadowBlur)
     if (resolvedTheme === 'ginkgo' && sprites.ginkgo.length > 0) {
+      const drawLeaves = (targetCtx: CanvasRenderingContext2D) => {
+        for (const lf of leafBed) {
+          if (lf.kickedCooldown > 3.6) continue;
+          targetCtx.save();
+          targetCtx.translate(lf.x, lf.y);
+          targetCtx.rotate(lf.rot);
+          targetCtx.shadowColor = light ? 'rgba(120,60,10,0.16)' : 'rgba(0,0,0,0.34)';
+          targetCtx.shadowBlur = 3;
+          targetCtx.shadowOffsetY = 1;
+          const sz = 17 * lf.scale;
+          targetCtx.drawImage(sprites.ginkgo[lf.shade % sprites.ginkgo.length], -sz / 2, -sz * 0.65, sz, sz);
+          targetCtx.restore();
+        }
+      };
       let mask = `${pw}:${light ? 1 : 0}:${leafBed.length}:`;
       for (let i = 0; i < leafBed.length; i += 1) {
         mask += leafBed[i].kickedCooldown > 3.6 ? '0' : '1';
@@ -2005,18 +2380,7 @@ export function mountAmbient(
           const bctx = setupCanvas(ginkgoBedCanvas, pw, ph);
           if (bctx) {
             bctx.clearRect(0, 0, pw, ph);
-            for (const lf of leafBed) {
-              if (lf.kickedCooldown > 3.6) continue;
-              bctx.save();
-              bctx.translate(lf.x, lf.y);
-              bctx.rotate(lf.rot);
-              bctx.shadowColor = light ? 'rgba(120,60,10,0.16)' : 'rgba(0,0,0,0.34)';
-              bctx.shadowBlur = 3;
-              bctx.shadowOffsetY = 1;
-              const sz = 17 * lf.scale;
-              bctx.drawImage(sprites.ginkgo[lf.shade % sprites.ginkgo.length], -sz / 2, -sz * 0.65, sz, sz);
-              bctx.restore();
-            }
+            drawLeaves(bctx);
             ginkgoBedCacheKey = mask;
           } else {
             ginkgoBedCanvas = null;
@@ -2028,18 +2392,7 @@ export function mountAmbient(
       if (ginkgoBedCanvas && ginkgoBedCacheKey === mask) {
         ctx.drawImage(ginkgoBedCanvas, 0, 0, pw, ph);
       } else {
-        for (const lf of leafBed) {
-          if (lf.kickedCooldown > 3.6) continue;
-          ctx.save();
-          ctx.translate(lf.x, lf.y);
-          ctx.rotate(lf.rot);
-          ctx.shadowColor = light ? 'rgba(120,60,10,0.16)' : 'rgba(0,0,0,0.34)';
-          ctx.shadowBlur = 3;
-          ctx.shadowOffsetY = 1;
-          const sz = 17 * lf.scale;
-          ctx.drawImage(sprites.ginkgo[lf.shade % sprites.ginkgo.length], -sz / 2, -sz * 0.65, sz, sz);
-          ctx.restore();
-        }
+        drawLeaves(ctx);
       }
     }
 
@@ -2086,15 +2439,9 @@ export function mountAmbient(
     // G. CYBER: Static precision PCB optical guide rail + calibrated micro-ticks (no distracting horizontal sweep)
     if (resolvedTheme === 'cyber') {
       const cRgb = light ? '14,138,166' : '103,232,249';
+      drawHorizonFade(14, cRgb, 0.22, 0.15, -0.5, 1.1);
       const x0 = TOP_BLEED_X + 14;
       const x1 = pw - TOP_BLEED_X - 14;
-      const bg = ctx.createLinearGradient(x0, RIDGE_Y, x1, RIDGE_Y);
-      bg.addColorStop(0, `rgba(${cRgb}, 0)`);
-      bg.addColorStop(0.15, `rgba(${cRgb}, 0.22)`);
-      bg.addColorStop(0.85, `rgba(${cRgb}, 0.22)`);
-      bg.addColorStop(1, `rgba(${cRgb}, 0)`);
-      ctx.fillStyle = bg;
-      ctx.fillRect(x0, RIDGE_Y - 0.5, Math.max(10, x1 - x0), 1.1);
 
       let tickIdx = 0;
       for (let x = x0 + 20; x < x1 - 20; x += 24) {
@@ -2146,16 +2493,7 @@ export function mountAmbient(
 
     // I. COFFEE: Warm tungsten desk-lamp rim light
     if (resolvedTheme === 'coffee') {
-      const cRgb = light ? '180,96,36' : '253,216,162';
-      const x0 = TOP_BLEED_X + 16;
-      const x1 = pw - TOP_BLEED_X - 16;
-      const lg = ctx.createLinearGradient(x0, RIDGE_Y, x1, RIDGE_Y);
-      lg.addColorStop(0, `rgba(${cRgb}, 0)`);
-      lg.addColorStop(0.3, `rgba(${cRgb}, 0.28)`);
-      lg.addColorStop(0.7, `rgba(${cRgb}, 0.28)`);
-      lg.addColorStop(1, `rgba(${cRgb}, 0)`);
-      ctx.fillStyle = lg;
-      ctx.fillRect(x0, RIDGE_Y - 1, Math.max(10, x1 - x0), 1.5);
+      drawHorizonFade(16, light ? '180,96,36' : '253,216,162', 0.28, 0.3, -1, 1.5);
     }
 
     // J. OSMANTHUS: Crescent moon + silken drifting cloud veil
@@ -2186,15 +2524,58 @@ export function mountAmbient(
 
     // K. LANTERN: Two swaying outer-shoulder micro-lanterns (main pet ground light pool lives on pet canvas)
     if (resolvedTheme === 'lantern') {
-      drawMicroLantern(ctx, 18, RIDGE_Y + 1, Math.sin(t * 1.4) * 0.065, light, sprites.microLantern);
-      drawMicroLantern(
-        ctx,
-        pw - 18,
-        RIDGE_Y + 1,
-        Math.sin(t * 1.4 + 1.1) * 0.065,
-        light,
-        sprites.microLantern
-      );
+      drawMicroLantern(ctx, 18, RIDGE_Y + 1, Math.sin(t * 1.4) * 0.065, sprites.microLantern);
+      drawMicroLantern(ctx, pw - 18, RIDGE_Y + 1, Math.sin(t * 1.4 + 1.1) * 0.065, sprites.microLantern);
+    }
+
+    // K2. CHRISTMAS: Evergreen pine garland wire + gently pulsing warm fairy lights
+    if (resolvedTheme === 'christmas') {
+      const x0 = TOP_BLEED_X + 18;
+      const x1 = pw - TOP_BLEED_X - 18;
+      const span = Math.max(40, x1 - x0);
+      const swags = Math.max(3, Math.round(span / 135));
+      const swagW = span / swags;
+      const bulbColors = light
+        ? ['#dc2626', '#d97706', '#16a34a', '#2563eb']
+        : ['#f87171', '#fde047', '#4ade80', '#93c5fd'];
+
+      ctx.strokeStyle = light ? 'rgba(22,101,52,0.5)' : 'rgba(74,222,128,0.34)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let sIdx = 0; sIdx < swags; sIdx += 1) {
+        const sx = x0 + sIdx * swagW;
+        const ex = sx + swagW;
+        const mx = (sx + ex) * 0.5;
+        ctx.moveTo(sx, RIDGE_Y + 0.5);
+        ctx.quadraticCurveTo(mx, RIDGE_Y + 8.5, ex, RIDGE_Y + 0.5);
+      }
+      ctx.stroke();
+
+      let bulbIdx = 0;
+      for (let sIdx = 0; sIdx < swags; sIdx += 1) {
+        const sx = x0 + sIdx * swagW;
+        for (let k = 1; k <= 3; k += 1) {
+          const u = k / 4;
+          const bx = sx + u * swagW;
+          const by = RIDGE_Y + 0.5 + 4 * u * (1 - u) * 8;
+          const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2.1 + bulbIdx * 1.35));
+          const cIdx = bulbIdx % bulbColors.length;
+          const glowSpr = sprites.christmasLightGlows[cIdx];
+          if (glowSpr) {
+            const prevA = ctx.globalAlpha;
+            ctx.globalAlpha = pulse * (light ? 0.45 : 0.72);
+            ctx.drawImage(glowSpr, bx - 9, by - 9, 18, 18);
+            ctx.globalAlpha = prevA;
+          }
+          ctx.fillStyle = bulbColors[cIdx];
+          ctx.globalAlpha = 0.65 + 0.35 * pulse;
+          ctx.beginPath();
+          ctx.ellipse(bx, by + 1.2, 1.7, 2.3, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          bulbIdx += 1;
+        }
+      }
     }
 
     // L. STARDUST / WAITING: Delicate luminous horizon line (waiting defers to rounded composer rim when enabled)
@@ -2202,15 +2583,7 @@ export function mountAmbient(
       const lc = activity === 'waiting' ? (light ? '217,119,6' : '251,191,36') : accentRgb;
       const pa =
         activity === 'waiting' ? 0.24 + 0.14 * Math.sin(t * 3.2) : 0.22 + 0.06 * Math.sin(t * 1.8);
-      const x0 = TOP_BLEED_X + 12;
-      const x1 = pw - TOP_BLEED_X - 12;
-      const lg = ctx.createLinearGradient(x0, RIDGE_Y, x1, RIDGE_Y);
-      lg.addColorStop(0, `rgba(${lc}, 0)`);
-      lg.addColorStop(0.25, `rgba(${lc}, ${pa.toFixed(3)})`);
-      lg.addColorStop(0.75, `rgba(${lc}, ${pa.toFixed(3)})`);
-      lg.addColorStop(1, `rgba(${lc}, 0)`);
-      ctx.fillStyle = lg;
-      ctx.fillRect(x0, RIDGE_Y - 0.8, Math.max(10, x1 - x0), 1.5);
+      drawHorizonFade(12, lc, pa, 0.25, -0.8, 1.5);
     }
 
     if (isAmbientMotionPaused()) {
@@ -2236,18 +2609,41 @@ export function mountAmbient(
       const da = m.depth === 0 ? 0.5 : 0.94;
 
       if (resolvedTheme === 'winter') {
+        const prevY = m.y;
         m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
-        if (m.y >= RIDGE_Y - 2) {
+        if (m.x < TOP_BLEED_X - 8) m.x = pw - TOP_BLEED_X + 8;
+        if (m.x > pw - TOP_BLEED_X + 8) m.x = TOP_BLEED_X - 8;
+
+        const col = Math.round(m.x - TOP_BLEED_X);
+        if (col > snowInset && col < snowHeight.length - snowInset) {
+          const surfaceY = RIDGE_Y + snowCornerDrop[col] - snowHeight[col];
+          if (prevY < surfaceY && m.y >= surfaceY) {
+            const weight = (m.crystal ? 0.36 : 0.24) * m.scale;
+            for (let d = -5; d <= 5; d += 1) {
+              const idx = col + d;
+              if (idx >= 0 && idx < snowHeight.length) {
+                const cap = SNOW_MAX_DEPTH * snowEdgeMask[idx];
+                const nextH = Math.min(cap, snowHeight[idx] + weight * Math.exp(-(d * d) / 8));
+                if (nextH > snowHeight[idx]) {
+                  snowHeight[idx] = nextH;
+                  snowPathDirty = true;
+                }
+              }
+            }
+            motes[i] = spawnMote(false);
+            continue;
+          }
+        }
+        if (m.y >= RIDGE_Y + 24) {
           motes[i] = spawnMote(false);
           continue;
         }
-        if (m.x < TOP_BLEED_X) m.x = pw - TOP_BLEED_X;
-        if (m.x > pw - TOP_BLEED_X) m.x = TOP_BLEED_X;
+        const bottomFade = m.y > RIDGE_Y + 4 ? Math.max(0, 1 - (m.y - (RIDGE_Y + 4)) / 18) : 1;
         ctx.save();
         ctx.translate(m.x, m.y);
-        ctx.globalAlpha = da * Math.min(1, (m.y + 10) / 22);
+        ctx.globalAlpha = da * Math.min(1, (m.y + 10) / 22) * bottomFade;
         if (m.crystal && sprites.snowCrystal) {
           ctx.rotate(m.rot);
           const sz = 13 * m.scale;
@@ -2428,15 +2824,6 @@ export function mountAmbient(
           ctx.globalAlpha = glow * da;
           ctx.drawImage(glowSprite, m.x - hr, m.y - hr, hr * 2, hr * 2);
           ctx.globalAlpha = prevAlpha;
-        } else {
-          const rg = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, hr);
-          rg.addColorStop(0, `rgba(${rgb}, ${(0.82 * glow * da).toFixed(3)})`);
-          rg.addColorStop(0.35, `rgba(${rgb}, ${(0.26 * glow * da).toFixed(3)})`);
-          rg.addColorStop(1, `rgba(${rgb}, 0)`);
-          ctx.fillStyle = rg;
-          ctx.beginPath();
-          ctx.arc(m.x, m.y, hr, 0, Math.PI * 2);
-          ctx.fill();
         }
         ctx.fillStyle = `rgba(255,255,244,${(0.95 * glow * da).toFixed(3)})`;
         ctx.beginPath();
@@ -2504,6 +2891,27 @@ export function mountAmbient(
       } else if (resolvedTheme === 'bubbles') {
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
+        // Pop gently into an iridescent ripple when brushing past a linked desk pet
+        let poppedByPet = false;
+        for (const a of linkedActors) {
+          const ax = a.x + trackOffset;
+          const ay = RIDGE_Y - 18 - a.y;
+          if (Math.abs(m.x - ax) < 15 && Math.abs(m.y - ay) < 14) {
+            ripples.push({
+              x: m.x,
+              y: m.y,
+              r: Math.max(2, m.r * 0.7),
+              maxR: m.r * 2.1,
+              life: 0,
+              maxLife: 0.32,
+              color: light ? '14,165,233' : '186,230,253',
+            });
+            motes[i] = spawnMote(false);
+            poppedByPet = true;
+            break;
+          }
+        }
+        if (poppedByPet) continue;
         if (m.y < 18) {
           motes[i] = spawnMote(false);
           continue;
@@ -2513,6 +2921,37 @@ export function mountAmbient(
           ctx.save();
           ctx.globalAlpha = da * fade;
           ctx.drawImage(sprites.bubble, m.x - m.r, m.y - m.r, m.r * 2, m.r * 2);
+          ctx.restore();
+        }
+      } else if (resolvedTheme === 'christmas') {
+        m.x += (m.vx + Math.sin(t * 1.0 + m.ph) * 5) * dt * pace;
+        m.y += m.vy * dt * pace;
+        m.rot += m.vrot * dt;
+        if (m.y >= RIDGE_Y - 1) {
+          motes[i] = spawnMote(false);
+          continue;
+        }
+        if (m.x < TOP_BLEED_X) m.x = pw - TOP_BLEED_X;
+        if (m.x > pw - TOP_BLEED_X) m.x = TOP_BLEED_X;
+        const fade = Math.min(1, (m.y + 10) / 22);
+        if (m.gold) {
+          const tw = 0.55 + 0.45 * Math.sin(t * 2.4 + m.ph);
+          const col = light ? '217,119,6' : '253,224,71';
+          drawFourPointStar(ctx, m.x, m.y, m.r, `rgba(${col}, ${(da * fade * tw).toFixed(3)})`);
+        } else {
+          ctx.save();
+          ctx.translate(m.x, m.y);
+          ctx.globalAlpha = da * fade;
+          if (m.crystal && sprites.snowCrystal) {
+            ctx.rotate(m.rot);
+            const sz = 12 * m.scale;
+            ctx.drawImage(sprites.snowCrystal, -sz / 2, -sz / 2, sz, sz);
+          } else {
+            ctx.fillStyle = light ? '#6d9ec8' : '#ffffff';
+            ctx.beginPath();
+            ctx.arc(0, 0, 1.45 * m.scale, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.restore();
         }
       } else if (resolvedTheme === 'lantern') {
@@ -2530,21 +2969,6 @@ export function mountAmbient(
           ctx.globalAlpha = lifeA * da;
           ctx.drawImage(glowSprite, m.x - rad, m.y - rad, rad * 2, rad * 2);
           ctx.globalAlpha = prevAlpha;
-        } else {
-          const rgb = m.gold
-            ? light
-              ? '217,119,6'
-              : '253,224,71'
-            : light
-              ? '220,38,38'
-              : '251,146,60';
-          const rg = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, rad);
-          rg.addColorStop(0, `rgba(${rgb}, ${(0.78 * lifeA * da).toFixed(3)})`);
-          rg.addColorStop(1, `rgba(${rgb}, 0)`);
-          ctx.fillStyle = rg;
-          ctx.beginPath();
-          ctx.arc(m.x, m.y, rad, 0, Math.PI * 2);
-          ctx.fill();
         }
       } else if (resolvedTheme === 'osmanthus') {
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 7) * dt * pace;
@@ -2607,7 +3031,7 @@ export function mountAmbient(
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vy += (p.fw ? 34 : 52) * dt;
+      p.vy += (p.kind === 'bubbles' && p.fw ? -14 : p.fw ? 34 : 52) * dt;
       p.vx *= 0.975;
       p.rot += p.vrot * dt;
       const a = Math.max(0, 1 - p.life / p.maxLife);
@@ -2625,9 +3049,38 @@ export function mountAmbient(
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rot);
         ctx.drawImage(sprites.osmanthus, -5, -5, 10, 10);
+      } else if (p.kind === 'winter' && p.fw && sprites.snowCrystal) {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        const sz = 10 + p.r * 2;
+        ctx.drawImage(sprites.snowCrystal, -sz / 2, -sz / 2, sz, sz);
+      } else if (p.kind === 'bubbles' && p.fw && sprites.bubble) {
+        ctx.drawImage(sprites.bubble, p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
       } else if (p.kind === 'lantern') {
         const cols = light ? ['217,119,6', '220,38,38'] : ['253,224,71', '251,146,60'];
         drawFourPointStar(ctx, p.x, p.y, p.r, `rgba(${cols[p.shade % 2]}, ${a.toFixed(3)})`);
+      } else if (p.kind === 'christmas') {
+        const cols = light
+          ? ['220,38,38', '217,119,6', '22,163,74']
+          : ['248,113,113', '253,224,71', '74,222,128'];
+        drawFourPointStar(ctx, p.x, p.y, p.r, `rgba(${cols[p.shade % 3]}, ${a.toFixed(3)})`);
+      } else if (
+        p.fw &&
+        (p.kind === 'aurora' ||
+          p.kind === 'cyber' ||
+          p.kind === 'stardust' ||
+          p.kind === 'fireflies' ||
+          p.kind === 'coffee')
+      ) {
+        const fwCols: Readonly<Record<string, readonly [string, string]>> = {
+          aurora: light ? ['20,174,156', '99,102,241'] : ['94,234,212', '167,139,250'],
+          cyber: light ? ['14,138,166', '6,182,212'] : ['103,232,249', '56,189,248'],
+          stardust: [accentRgb, light ? '99,102,241' : '224,231,255'],
+          fireflies: light ? ['214,142,20', '16,174,116'] : ['253,224,71', '163,230,53'],
+          coffee: light ? ['180,96,36', '217,119,6'] : ['253,222,186', '254,240,138'],
+        };
+        const pair = fwCols[p.kind];
+        drawFourPointStar(ctx, p.x, p.y, p.r, `rgba(${pair[p.shade % 2]}, ${a.toFixed(3)})`);
       } else {
         const col =
           p.kind === 'winter'
@@ -2693,6 +3146,7 @@ export function mountAmbient(
       return;
     }
     if (isAmbientMotionPaused()) {
+      syncReducedMotionCornerOpacity();
       drawCorners(0);
       drawTopLayer(0, 0, getPetBridge()?.getLiveSnapshot() ?? null);
       return;
@@ -2703,14 +3157,16 @@ export function mountAmbient(
       ripples.length > 0 ||
       (resolvedTheme !== 'winter' && Math.abs(targetGrow - currentGrow) > 0.004) ||
       resolvedTheme === 'rain';
-    const minInterval = hasBurst ? 16 : 32;
+    const perfRelief = isPerfReliefActive();
+    const minInterval = perfRelief ? (hasBurst ? 33 : 56) : hasBurst ? 16 : 32;
 
     if (lastDrawMs > 0 && nowMs - lastDrawMs < minInterval) {
       scheduleNextFrame(minInterval - (nowMs - lastDrawMs));
       return;
     }
 
-    const dt = lastFrameMs > 0 ? Math.min(0.05, (nowMs - lastFrameMs) / 1000) : 0.016;
+    const dt =
+      lastFrameMs > 0 ? Math.max(0, Math.min(0.05, (nowMs - lastFrameMs) / 1000)) : 0.016;
     lastFrameMs = nowMs;
     lastDrawMs = nowMs;
     const t = nowMs / 1000;
@@ -2754,7 +3210,8 @@ export function mountAmbient(
         resolvedTheme === 'cyber' ||
         resolvedTheme === 'stardust' ||
         resolvedTheme === 'fireflies' ||
-        resolvedTheme === 'aurora'
+        resolvedTheme === 'aurora' ||
+        resolvedTheme === 'christmas'
       ) {
         cornerDirty = true;
       }
@@ -2769,7 +3226,7 @@ export function mountAmbient(
     // 2. Draw sculptural border + living particles + pet links
     drawTopLayer(dt, t, getPetBridge()?.getLiveSnapshot() ?? null);
 
-    scheduleNextFrame(hasBurst ? 0 : minInterval);
+    scheduleNextFrame(hasBurst && !perfRelief ? 0 : minInterval);
   };
 
   const ensureLoopRunning = () => {
@@ -2777,6 +3234,7 @@ export function mountAmbient(
       stopLoop();
       return;
     }
+    syncReducedMotionCornerOpacity();
     if (isAmbientMotionPaused()) {
       stopLoop();
       drawCorners(0);
@@ -2794,6 +3252,12 @@ export function mountAmbient(
     }
   };
 
+  const closeMenu = () => {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menuEl?.setAttribute('data-open', 'false');
+  };
+
   const setStageAnchored = (anchored: boolean) => {
     if (!stageEl) return;
     stageAnchored = anchored;
@@ -2801,6 +3265,7 @@ export function mountAmbient(
     if (anchored) {
       ensureLoopRunning();
     } else {
+      closeMenu();
       stopLoop();
     }
   };
@@ -2840,16 +3305,28 @@ export function mountAmbient(
     const nextTop = Math.round(r.top);
     const nextW = Math.round(r.width);
     const nextH = Math.round(r.height);
-    let nextRadius = lastRadius;
-    const parsed = parseFloat(measured.computedStyle?.borderTopLeftRadius || '18');
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      nextRadius = Math.min(28, Math.round(parsed));
-    }
+    const parseCorner = (raw: string | undefined, fallback: number): number => {
+      const p = parseFloat(raw || '');
+      return Number.isFinite(p) && p >= 0 ? Math.min(28, Math.round(p)) : fallback;
+    };
+    const nextRadius = parseCorner(measured.computedStyle?.borderTopLeftRadius, lastRadius);
+    const nextTopRightRadius = parseCorner(
+      measured.computedStyle?.borderTopRightRadius,
+      nextRadius
+    );
+    const nextBottomLeftRadius = parseCorner(
+      measured.computedStyle?.borderBottomLeftRadius,
+      nextRadius
+    );
 
+    const radiusChanged =
+      nextRadius !== lastRadius ||
+      nextTopRightRadius !== lastTopRightRadius ||
+      nextBottomLeftRadius !== lastBottomLeftRadius;
     const posChanged =
       Math.abs(nextLeft - lastLeft) > 0.5 ||
       Math.abs(nextTop - lastTop) > 0.5 ||
-      nextRadius !== lastRadius;
+      radiusChanged;
     const widthChanged = Math.abs(nextW - lastW) > 0.5;
     const heightChanged = Math.abs(nextH - lastH) > 0.5;
     const sizeChanged = widthChanged || heightChanged;
@@ -2860,6 +3337,8 @@ export function mountAmbient(
       lastW = nextW;
       lastH = nextH;
       lastRadius = nextRadius;
+      lastTopRightRadius = nextTopRightRadius;
+      lastBottomLeftRadius = nextBottomLeftRadius;
       stageEl.style.left = `${nextLeft}px`;
       stageEl.style.top = `${nextTop}px`;
       stageEl.style.width = `${nextW}px`;
@@ -2867,12 +3346,15 @@ export function mountAmbient(
       stageEl.style.setProperty('--agt-amb-radius', `${nextRadius}px`);
     }
 
-    if (sizeChanged || !cornerCtx || !topCtx) {
-      const needTopInit = widthChanged || !topCtx;
+    if (sizeChanged || radiusChanged || !cornerCtx || !topCtx) {
+      const needTopInit = widthChanged || radiusChanged || !topCtx;
       cw = Math.max(120, nextW);
       ch = Math.max(40, nextH);
-      if (sizeChanged || !cornerCtx) {
-        cornerCtx = setupCanvas(cornerCanvas, cw, ch);
+      if (sizeChanged || radiusChanged || !cornerCtx) {
+        cornerStaticCacheKey = '';
+        if (sizeChanged || !cornerCtx) {
+          cornerCtx = setupCanvas(cornerCanvas, cw, ch);
+        }
       }
       if (needTopInit) {
         pw = cw + TOP_BLEED_X * 2;
@@ -2881,6 +3363,7 @@ export function mountAmbient(
         initSculptures();
       }
       lastDrawMs = 0;
+      syncReducedMotionCornerOpacity();
       drawCorners(0);
       if (needTopInit && topCtx) {
         const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
@@ -2908,30 +3391,56 @@ export function mountAmbient(
   const updateEditorTextState = () => {
     const txt = readEditorPlainText(currentEditorEl);
     const len = txt.length;
+    lastEditorTextLen = len;
     targetGrow = 1 - Math.min(1, len / 24) * 0.94;
+    syncReducedMotionCornerOpacity();
+  };
+
+  const triggerClearOrSendBurst = () => {
+    const now = performance.now();
+    if (now - lastClearBurstMs < 180) return;
+    lastClearBurstMs = now;
+    targetGrow = 1;
+    syncReducedMotionCornerOpacity();
+    if (resolvedTheme === 'winter') {
+      shakeWinterSnow(22, 0.04, 1.0);
+    } else {
+      triggerPuff(14, 1.0);
+    }
+    ensureLoopRunning();
   };
 
   const onEditorInput = () => {
     if (isStale() || !activeRunning) return;
     const txt = readEditorPlainText(currentEditorEl);
     const len = txt.length;
+    const prevLen = lastEditorTextLen;
+    lastEditorTextLen = len;
     targetGrow = 1 - Math.min(1, len / 24) * 0.94;
+    syncReducedMotionCornerOpacity();
+
     const now = performance.now();
-    if (len > 0 && now - lastTypePuffMs > 120) {
+    if (len === 0 && prevLen >= 2) {
+      triggerClearOrSendBurst();
+      return;
+    }
+    if (len > 0 && now - lastTypePuffMs > 90) {
       lastTypePuffMs = now;
-      triggerPuff(4, 0.62);
+      if (resolvedTheme === 'winter') {
+        shakeWinterSnow(5, 0.74, 0.68);
+      } else {
+        triggerPuff(4, 0.62);
+      }
     }
     ensureLoopRunning();
   };
 
   const onEditorKeydown = (e: KeyboardEvent) => {
     if (isStale() || !activeRunning || e.isComposing) return;
-    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       const txt = readEditorPlainText(currentEditorEl).trim();
       if (txt.length > 0) {
-        targetGrow = 1;
-        triggerPuff(14, 1.0);
-        ensureLoopRunning();
+        triggerClearOrSendBurst();
       }
     }
   };
@@ -2941,19 +3450,101 @@ export function mountAmbient(
     currentEditorEl.removeEventListener('input', onEditorInput);
     currentEditorEl.removeEventListener('keydown', onEditorKeydown);
     currentEditorEl = null;
+    lastEditorTextLen = 0;
+  };
+
+  const persistAmbientPatch = (patch: Partial<AmbientConfig>) => {
+    const next = normalizeAmbientConfig({ ...ambientConfig, ...patch });
+    applyConfig(next);
+    if (isDaemonRpcAvailable()) {
+      void callDaemon('config.update', { ambient: patch }).catch(() => {});
+    }
+  };
+
+  const renderContextMenu = () => {
+    if (!menuEl) return;
+    while (menuEl.children.length > 0) {
+      menuEl.children[0]?.remove();
+    }
+    const meta = getAmbientThemeMeta(resolvedTheme);
+    const curName = isZh ? meta.nameZh : meta.nameEn;
+
+    const addItem = (act: string, label: string, sub?: string) => {
+      if (!menuEl) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agt-amb-ctx-item';
+      btn.setAttribute('data-act', act);
+      const lblSpan = document.createElement('span');
+      lblSpan.textContent = label;
+      btn.appendChild(lblSpan);
+      if (sub) {
+        const subSpan = document.createElement('span');
+        subSpan.className = 'agt-amb-ctx-sub';
+        subSpan.textContent = sub;
+        btn.appendChild(subSpan);
+      }
+      menuEl.appendChild(btn);
+    };
+
+    addItem('next-theme', isZh ? '切换下一个风格' : 'Next ambient style', curName);
+    addItem(
+      'toggle-corners',
+      ambientConfig.corners
+        ? isZh
+          ? '隐藏边角装饰'
+          : 'Hide corner accents'
+        : isZh
+          ? '显示边角装饰'
+          : 'Show corner accents'
+    );
+    const sep = document.createElement('div');
+    sep.className = 'agt-amb-ctx-sep';
+    menuEl.appendChild(sep);
+    addItem('hide-ambient', isZh ? '隐藏节日氛围' : 'Hide ambient accents');
+  };
+
+  const openMenu = (clientX: number, clientY: number) => {
+    if (!menuEl || !activeRunning || !stageAnchored) return;
+    if (!menuEl.isConnected && document.body) {
+      document.body.appendChild(menuEl);
+    }
+    renderContextMenu();
+    const viewW = window.innerWidth || 1280;
+    const viewH = window.innerHeight || 800;
+    const estW = 196;
+    const estH = 114;
+    const left = Math.max(8, Math.min(viewW - estW - 8, Math.round(clientX)));
+    const top = Math.max(8, Math.min(viewH - estH - 8, Math.round(clientY)));
+    menuEl.style.left = `${left}px`;
+    menuEl.style.top = `${top}px`;
+    menuOpen = true;
+    menuEl.setAttribute('data-open', 'true');
   };
 
   const onDocClick = (e: MouseEvent) => {
     if (!activeRunning) return;
     const target = e.target instanceof Element ? e.target : null;
+    if (menuOpen && !target?.closest(`#${AMBIENT_MENU_ID}`)) {
+      closeMenu();
+    }
     if (matchesAnySelector(target, SELECTORS.sendButtons)) {
       const txt = readEditorPlainText(currentEditorEl).trim();
       if (txt.length > 0) {
-        targetGrow = 1;
-        triggerPuff(14, 1.0);
-        ensureLoopRunning();
+        triggerClearOrSendBurst();
       }
     }
+  };
+
+  const onDocKeydown = (e: KeyboardEvent) => {
+    if (menuOpen && e.key === 'Escape') {
+      closeMenu();
+    }
+  };
+
+  const onWindowBlur = () => {
+    pointerActive = false;
+    closeMenu();
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -2971,6 +3562,7 @@ export function mountAmbient(
   const onVisibilityChange = () => {
     if (!activeRunning) return;
     if (document.hidden) {
+      closeMenu();
       stopLoop();
       return;
     }
@@ -3033,6 +3625,9 @@ export function mountAmbient(
         if (nextObs !== obstructed) {
           obstructed = nextObs;
           stageEl?.setAttribute('data-obstructed', obstructed ? 'true' : 'false');
+          if (obstructed) {
+            closeMenu();
+          }
         }
         scheduleRectSync();
       };
@@ -3113,29 +3708,66 @@ export function mountAmbient(
     stageEl.setAttribute('data-agt-i18n-ignore', 'true');
     stageEl.setAttribute('data-anchored', 'false');
     stageEl.setAttribute('data-obstructed', 'false');
-    stageEl.setAttribute('aria-hidden', 'true');
 
     cornersWrapEl = document.createElement('div');
     cornersWrapEl.className = 'agt-amb-corners';
+    cornersWrapEl.setAttribute('aria-hidden', 'true');
     cornerCanvas = document.createElement('canvas');
     cornersWrapEl.appendChild(cornerCanvas);
     cornersWrapEl.style.display = ambientConfig.corners ? '' : 'none';
 
     const topWrap = document.createElement('div');
     topWrap.className = 'agt-amb-top';
+    topWrap.setAttribute('aria-hidden', 'true');
     topCanvas = document.createElement('canvas');
     topWrap.appendChild(topCanvas);
 
-    stageEl.append(cornersWrapEl, topWrap);
+    ridgeHitEl = document.createElement('div');
+    ridgeHitEl.className = 'agt-amb-ridge-hit';
+    ridgeHitEl.setAttribute('data-testid', 'agt-ambient-ridge-hit');
+    ridgeHitEl.addEventListener('contextmenu', (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMenu(e.clientX, e.clientY);
+    });
+
+    stageEl.append(cornersWrapEl, topWrap, ridgeHitEl);
+
+    menuEl = document.createElement('div');
+    menuEl.id = AMBIENT_MENU_ID;
+    menuEl.className = 'agt-amb-ctx-menu';
+    menuEl.setAttribute('data-agt-i18n-ignore', 'true');
+    menuEl.setAttribute('data-open', 'false');
+    menuEl.addEventListener('click', (e: MouseEvent) => {
+      const target =
+        e.target instanceof Element ? e.target.closest<HTMLElement>('[data-act]') : null;
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const act = target.getAttribute('data-act');
+      closeMenu();
+      if (act === 'next-theme') {
+        const idx = AMBIENT_THEME_IDS.indexOf(resolvedTheme);
+        const nextTheme = AMBIENT_THEME_IDS[(idx + 1) % AMBIENT_THEME_IDS.length];
+        persistAmbientPatch({ theme: nextTheme });
+      } else if (act === 'toggle-corners') {
+        persistAmbientPatch({ corners: !ambientConfig.corners });
+      } else if (act === 'hide-ambient') {
+        persistAmbientPatch({ enabled: false });
+      }
+    });
 
     lightMode = resolveThemeMode() === 'light';
     resetThemeVisuals();
+    syncReducedMotionCornerOpacity();
 
     document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onDocKeydown);
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener('blur', onWindowBlur);
 
     if (typeof MutationObserver === 'function') {
       if (document.body) {
@@ -3219,6 +3851,14 @@ export function mountAmbient(
     }
     ginkgoBedCanvas = null;
     ginkgoBedCacheKey = '';
+    winterIcicleCanvas = null;
+    winterIcicleCacheKey = '';
+    winterSnowPath = null;
+    snowPathDirty = true;
+    winterSnowGrad = null;
+    winterSnowGradCtx = null;
+    cornerStaticCanvas = null;
+    cornerStaticCacheKey = '';
 
     unsubBodyDom?.();
     unsubBodyDom = null;
@@ -3235,16 +3875,22 @@ export function mountAmbient(
     detachEditorListeners();
 
     document.removeEventListener('click', onDocClick);
+    document.removeEventListener('keydown', onDocKeydown);
     document.removeEventListener('pointermove', onPointerMove);
     document.removeEventListener('transitionend', onDocTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', onWindowResize);
+    window.removeEventListener('blur', onWindowBlur);
 
+    closeMenu();
+    menuEl?.remove();
+    menuEl = null;
     stageEl?.remove();
     stageEl = null;
     cornersWrapEl = null;
     cornerCanvas = null;
     topCanvas = null;
+    ridgeHitEl = null;
     cornerCtx = null;
     topCtx = null;
 

@@ -878,18 +878,6 @@ html[data-agt-perf-relief='true'] .agt-perf-drawer {
   font-weight: 500;
 }
 
-.agt-perf-layer-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border-radius: 9999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .agt-perf-layer-chev {
   display: inline-block;
   margin-left: 5px;

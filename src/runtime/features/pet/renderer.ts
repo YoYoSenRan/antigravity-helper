@@ -892,6 +892,122 @@ function drawAmbientActorProps(
     return;
   }
 
+  // CHRISTMAS: Every active pet wears a crisp pixel Santa hat with white brim & swaying pom-pom
+  if (theme === 'christmas') {
+    const sway = Math.sin(tSec * 2.4 + id * 1.1) * 1.1;
+    const bx = Math.round(cx);
+    const by = Math.round(topY + 1);
+    c.save();
+    // Red cap body drooping slightly toward the back (-dir)
+    c.fillStyle = lightMode ? '#dc2626' : '#ef4444';
+    c.fillRect(bx - 6, by - 4, 12, 3);
+    c.fillRect(bx - 4 - (dir > 0 ? 1 : 0), by - 7, 9, 3);
+    c.fillRect(bx - 2 - dir * 2, by - 9, 6, 2);
+    c.fillStyle = lightMode ? '#b91c1c' : '#dc2626';
+    c.fillRect(bx - dir * 5, by - 8, 3, 2);
+    // White fluffy brim
+    c.fillStyle = '#f8fafc';
+    c.fillRect(bx - 7, by - 1, 14, 3);
+    c.fillStyle = lightMode ? '#cbd5e1' : '#e2e8f0';
+    c.fillRect(bx - 7, by + 1, 14, 1);
+    // Drooping tip + white pom-pom
+    const pomX = Math.round(bx - dir * 7 + sway * 0.6);
+    const pomY = Math.round(by - 6 + Math.abs(sway) * 0.5);
+    c.fillStyle = '#ffffff';
+    c.fillRect(pomX - 1, pomY - 1, 3, 3);
+    c.restore();
+    return;
+  }
+
+  // CYBER: Lead pet wears a sleek glowing cyan cyber visor with gentle scanning glint
+  if (id === 0 && theme === 'cyber') {
+    const vx = Math.round(cx + dir * 1);
+    const vy = Math.round(topY + (floorY - topY) * 0.36);
+    const scanPos = Math.round((0.5 + 0.5 * Math.sin(tSec * 3.0)) * 8);
+    c.save();
+    c.fillStyle = lightMode ? 'rgba(15,23,42,0.82)' : 'rgba(15,23,42,0.9)';
+    c.fillRect(vx - 7, vy - 1, 14, 5);
+    c.fillStyle = lightMode ? '#0891b2' : '#22d3ee';
+    c.fillRect(vx - 6, vy, 12, 3);
+    c.fillStyle = lightMode ? '#cffafe' : '#ecfeff';
+    c.fillRect(vx - 5 + scanPos, vy, 2, 2);
+    c.restore();
+    return;
+  }
+
+  // STARDUST: Luminous four-point starlet halo floating above the lead pet
+  if (id === 0 && theme === 'stardust') {
+    const sy = Math.round(topY - 7 + Math.sin(tSec * 2.2) * 1.5);
+    const sx = Math.round(cx + Math.cos(tSec * 1.4) * 2.2);
+    const tw = 0.65 + 0.35 * Math.sin(tSec * 3.2);
+    c.save();
+    c.globalAlpha = tw;
+    c.fillStyle = lightMode ? '#6d28d9' : '#ddd6fe';
+    c.fillRect(sx, sy - 3, 1, 7);
+    c.fillRect(sx - 3, sy, 7, 1);
+    c.fillStyle = '#ffffff';
+    c.fillRect(sx, sy, 1, 1);
+    // Tiny companion orbit sparks
+    const ox = Math.round(cx + Math.cos(tSec * 2.2) * 8);
+    const oy = Math.round(topY - 5 + Math.sin(tSec * 2.2) * 2);
+    c.globalAlpha = 0.7;
+    c.fillStyle = lightMode ? '#8b5cf6' : '#c4b5fd';
+    c.fillRect(ox, oy, 2, 2);
+    c.restore();
+    return;
+  }
+
+  // AURORA: Lead pet wears a teal-to-violet aurora knit scarf with fluttering tail
+  if (id === 0 && theme === 'aurora') {
+    const ny = Math.round(floorY - 9);
+    const flutter = Math.round(Math.sin(tSec * 3.0) * 1.4);
+    c.save();
+    c.fillStyle = lightMode ? '#0d9488' : '#2dd4bf';
+    c.fillRect(Math.round(cx - 6), ny, 12, 3);
+    c.fillStyle = lightMode ? '#6366f1' : '#a78bfa';
+    c.fillRect(Math.round(cx - 4), ny + 1, 8, 1);
+    // Trailing scarf tail behind -dir
+    const tx = Math.round(cx - dir * 7);
+    c.fillStyle = lightMode ? '#0d9488' : '#5eead4';
+    c.fillRect(tx - (dir > 0 ? 3 : 0), ny + 1 + flutter, 4, 2);
+    c.fillStyle = lightMode ? '#6366f1' : '#c4b5fd';
+    c.fillRect(tx - (dir > 0 ? 5 : -2), ny + 2 + flutter, 3, 2);
+    c.restore();
+    return;
+  }
+
+  // BUBBLES: Lead pet wears ocean diving goggles on forehead + occasional rising mini-bubble
+  if (id === 0 && theme === 'bubbles') {
+    const gy = Math.round(topY + 1);
+    const gx = Math.round(cx + dir * 1);
+    c.save();
+    c.fillStyle = lightMode ? '#0284c7' : '#38bdf8';
+    c.fillRect(gx - 6, gy, 12, 4);
+    c.fillStyle = lightMode ? '#bae6fd' : '#e0f2fe';
+    c.fillRect(gx - 5, gy + 1, 4, 2);
+    c.fillRect(gx + 1, gy + 1, 4, 2);
+    c.fillStyle = '#ffffff';
+    c.fillRect(gx - 4, gy + 1, 1, 1);
+    c.fillRect(gx + 2, gy + 1, 1, 1);
+    // Gentle rising mini-bubble off the lead pet
+    const cycle = (tSec * 0.55) % 1;
+    const bubAlpha = Math.sin(cycle * Math.PI) * 0.8;
+    if (bubAlpha > 0.08) {
+      const bx = Math.round(cx + dir * 11 + Math.sin(tSec * 3.0) * 2);
+      const by = Math.round(topY - 2 - cycle * 14);
+      c.globalAlpha = bubAlpha;
+      c.strokeStyle = lightMode ? '#0284c7' : '#bae6fd';
+      c.lineWidth = 1;
+      c.beginPath();
+      c.arc(bx, by, 2.2, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = '#ffffff';
+      c.fillRect(bx - 1, by - 1, 1, 1);
+    }
+    c.restore();
+    return;
+  }
+
   // SAKURA / OSMANTHUS: Crisp blossom caught on any actor's head
   const petalUntil = link.headPetalUntil[id] ?? 0;
   if ((theme === 'sakura' || theme === 'osmanthus') && nowMs < petalUntil) {

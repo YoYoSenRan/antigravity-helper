@@ -3002,7 +3002,7 @@
   "Waiting for approval to grant administrator access": "正在等待授予管理员权限",
   "Waiting for computer app access approval": "正在等待批准电脑应用访问权限",
   "Waiting for response... (Esc to minimize)": "等待响应中... (按 Esc 最小化)",
-  "Waiting for subagent": "正在等待子 Agent",
+  "Waiting for subagent": "等待子代理任务完成",
   "Waiting for the agents’ windows…": "正在等待 Agent 窗口就绪…",
   "Waiting for tool permission approval — click Open in full conversation (↗) to approve": "正在等待工具权限批准 — 点击「在完整对话中打开 (↗)」进行确认",
   "Waiting for user input": "正在等待您的输入",

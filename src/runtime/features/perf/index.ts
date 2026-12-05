@@ -1149,13 +1149,6 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           const canExpand = l.items.length > 0;
           const countTag = l.count > 0 ? `×${l.count}` : '';
 
-          const badgeHtml =
-            l.layer === 'plugin' && l.count > 0
-              ? `<span class="agt-perf-layer-badge ${
-                  isPluginHigh ? 'agt-perf-pill-warn' : 'agt-perf-pill-ok'
-                }">${escapeHtml(isPluginHigh ? strings.pluginBadgeHigh : strings.pluginBadgeOk)}</span>`
-              : '';
-
           let subLeft = strings.layerSubs[l.layer];
           if (l.layer === 'renderer') {
             const jsUsed = heap?.usedBytes ?? localHeap?.usedBytes ?? null;
@@ -1197,7 +1190,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             `<div class="agt-perf-layer-top">` +
             `<span class="agt-perf-proc-name"><span class="agt-perf-dot" style="background:${color}"></span><span class="agt-perf-layer-title">${escapeHtml(
               strings.layerLabels[l.layer]
-            )}</span>${countTag ? `<span class="agt-perf-proc-cnt">${escapeHtml(countTag)}</span>` : ''}${badgeHtml}</span>` +
+            )}</span>${countTag ? `<span class="agt-perf-proc-cnt">${escapeHtml(countTag)}</span>` : ''}</span>` +
             `<span class="agt-perf-proc-vals"><strong>${escapeHtml(
               l.count > 0 ? formatPerfBytes(l.rssBytes) : '—'
             )}</strong> · ${pctNum.toFixed(pctNum < 10 && pctNum > 0 ? 1 : 0)}%${

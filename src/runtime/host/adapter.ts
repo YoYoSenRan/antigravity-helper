@@ -1646,7 +1646,11 @@ export function findActiveComposerSurface(): ActiveComposerSurface | null {
     for (const sel of SELECTORS.composerEditors) {
       for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
         if (!isComposerSurfaceVisible(el)) continue;
-        if (el.closest('#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu, #agt-ambient-stage')) {
+        if (
+          el.closest(
+            '#agt-settings-modal, #agt-pet-stage, #agt-pet-ctx-menu, #agt-ambient-stage, #agt-amb-ctx-menu'
+          )
+        ) {
           continue;
         }
         if (activeEl && (el === activeEl || el.contains(activeEl))) {

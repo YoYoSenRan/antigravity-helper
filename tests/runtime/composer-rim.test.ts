@@ -12,7 +12,7 @@ import {
   setComposerRimPetSignal,
 } from '../../src/runtime/features/composer-rim.ts';
 
-test('resolveComposerRimPalette harmonizes all 12 ambient themes, provides standalone fallback, and preserves waiting/error semantics', () => {
+test('resolveComposerRimPalette harmonizes all 13 ambient themes, provides standalone fallback, and preserves waiting/error semantics', () => {
   for (const themeId of AMBIENT_THEME_IDS) {
     const darkStream = resolveComposerRimPalette(themeId, 'streaming', false);
     const lightStream = resolveComposerRimPalette(themeId, 'streaming', true);

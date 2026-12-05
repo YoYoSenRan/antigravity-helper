@@ -11,6 +11,7 @@ export type AmbientThemeId =
   | 'aurora'
   | 'coffee'
   | 'bubbles'
+  | 'christmas'
   | 'lantern'
   | 'osmanthus';
 
@@ -34,6 +35,7 @@ export const AMBIENT_THEME_IDS: readonly AmbientThemeId[] = [
   'aurora',
   'coffee',
   'bubbles',
+  'christmas',
   'lantern',
   'osmanthus',
 ];
@@ -61,8 +63,8 @@ export const AMBIENT_THEMES: readonly AmbientThemeMeta[] = [
     icon: 'winter',
     nameZh: '冬雪',
     nameEn: 'Winter Snow',
-    tagZh: '顶边积雪、冰晶角纹与踩雪脚印',
-    tagEn: 'Snow edge, frost corners, and footprints',
+    tagZh: '落雪堆积、打字震落、冰晶角纹与踩雪脚印',
+    tagEn: 'Accumulating snow, typing shake-off, frost, and footprints',
     swatch: ['#7da9d8', '#c8def4'],
   },
   {
@@ -111,8 +113,8 @@ export const AMBIENT_THEMES: readonly AmbientThemeMeta[] = [
     icon: 'cyber',
     nameZh: 'PCB 线路',
     nameEn: 'PCB Circuit',
-    tagZh: '电路走线、焊盘细节与顶边刻度',
-    tagEn: 'Copper traces, pads, and top ticks',
+    tagZh: '电路走线、脉冲焊盘与赛博护目镜联动',
+    tagEn: 'Copper traces, pads, and cyber visor pet link',
     swatch: ['#4fa3b2', '#9cd3dd'],
   },
   {
@@ -121,8 +123,8 @@ export const AMBIENT_THEMES: readonly AmbientThemeMeta[] = [
     icon: 'stardust',
     nameZh: '星轨',
     nameEn: 'Starlight',
-    tagZh: '细弧刻度、星点微粒，随主题色适配',
-    tagEn: 'Orbital arcs and crisp stars matching theme accent',
+    tagZh: '细弧刻度、星点微粒与星冠光环联动',
+    tagEn: 'Orbital arcs, crisp stars, and starlet halo',
     swatch: ['#8f7fd1', '#c7bff0'],
   },
   {
@@ -131,8 +133,8 @@ export const AMBIENT_THEMES: readonly AmbientThemeMeta[] = [
     icon: 'aurora',
     nameZh: '极光',
     nameEn: 'Aurora',
-    tagZh: '极地光带与高空细星',
-    tagEn: 'Soft polar ribbons and distant stars',
+    tagZh: '极地光带、高空细星与极光围巾联动',
+    tagEn: 'Soft polar ribbons, stars, and aurora scarf',
     swatch: ['#5aa897', '#8691d4'],
   },
   {
@@ -151,9 +153,19 @@ export const AMBIENT_THEMES: readonly AmbientThemeMeta[] = [
     icon: 'bubbles',
     nameZh: '海浪气泡',
     nameEn: 'Ocean Tide',
-    tagZh: '轻柔波纹与上浮气泡',
-    tagEn: 'Gentle wave edge and rising bubbles',
+    tagZh: '轻柔波纹、上浮气泡与潜水镜互动',
+    tagEn: 'Gentle waves, rising bubbles, and diving goggles',
     swatch: ['#5f9fc4', '#b4c6e7'],
+  },
+  {
+    id: 'christmas',
+    group: 'festival',
+    icon: 'christmas',
+    nameZh: '圣诞冬青',
+    nameEn: 'Christmas Pine',
+    tagZh: '松枝彩灯、冬青浆果与圣诞帽联动',
+    tagEn: 'Pine garland, fairy lights, and Santa hats',
+    swatch: ['#c84646', '#4a9b68'],
   },
   {
     id: 'lantern',
@@ -271,7 +283,7 @@ function dayDiffLocal(date: Date, targetYear: number, targetMonth: number, targe
 }
 
 /**
- * Resolves `'auto'` into a concrete ambient theme based on local calendar season and major East Asian festivals.
+ * Resolves `'auto'` into a concrete ambient theme based on local calendar season and major festivals.
  */
 export function resolveAmbientTheme(
   choice: AmbientThemeChoice,
@@ -282,6 +294,11 @@ export function resolveAmbientTheme(
   const year = now.getFullYear();
   const month = now.getMonth() + 1;
   const day = now.getDate();
+
+  // Christmas window: Dec 22 through Dec 26 -> Christmas Pine
+  if (month === 12 && day >= 22 && day <= 26) {
+    return 'christmas';
+  }
 
   // New Year's Eve through Jan 3 -> Festive Lanterns
   if ((month === 12 && day === 31) || (month === 1 && day <= 3)) {
