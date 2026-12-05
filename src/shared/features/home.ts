@@ -1,4 +1,5 @@
 import { cleanModelLabel } from './quota.ts';
+import { METRIC_GAP } from '../ui/text.ts';
 import {
   extractLastViewedMs,
   extractRunningFromStoreState,
@@ -1527,7 +1528,7 @@ const EN_HOME_STRINGS: HomeStrings = {
   legendInput: 'In',
   legendCache: 'Cache',
   modelsTitle: 'Models & recent stability',
-  modelsHealthHint: 'Green OK · Red error · Hover for details',
+  modelsHealthHint: 'Green OK, Red error, Hover for details',
   cacheShort: 'Cache',
   otherModel: 'Other',
   todayTag: 'Today',
@@ -1555,17 +1556,17 @@ const EN_HOME_STRINGS: HomeStrings = {
   },
   formatHourShort: (h) => `${pad2(h)}h`,
   formatSelectedDayFoot: (dateLabel, dur, tok, calls) =>
-    `${dateLabel} · ${dur} · ${tok} tok · ${calls} req (click again to clear)`,
+    `${dateLabel}${METRIC_GAP}${dur}${METRIC_GAP}${tok} tok${METRIC_GAP}${calls} req (click again to clear)`,
   formatCalendarFoot: (active52w, maxStreak) =>
-    `52w active ${active52w}d · Best streak ${maxStreak}d`,
+    `52w active ${active52w}d${METRIC_GAP}Best streak ${maxStreak}d`,
   hourlyFootNote: '7×24 square matrix on left, work rhythm breakdown on right',
   formatTooltipLine: (dur, tok, calls, errors, sessions) =>
-    `${dur} · ${tok} tok · ${calls} req${errors ? ` · ${errors} err` : ''}${sessions ? ` · ${sessions} sess` : ''}`,
+    `${dur}, ${tok} tok, ${calls} req${errors ? `, ${errors} err` : ''}${sessions ? `, ${sessions} sess` : ''}`,
   formatTrendTokenTooltip: (tok, outTok, inTok, calls, dur) =>
-    `${tok} tok (Out ${outTok} / In ${inTok}) · ${calls} req · ${dur}`,
-  formatHealthTooltipTitle: (modelName) => `${modelName} · Recent stability`,
+    `${tok} tok (Out ${outTok} / In ${inTok}), ${calls} req, ${dur}`,
+  formatHealthTooltipTitle: (modelName) => `${modelName} (Recent stability)`,
   formatHealthTooltipDetail: (okPct, calls, errors) =>
-    `${okPct}% success (${calls} req · ${errors} errors)`,
+    `${okPct}% success (${calls} req, ${errors} errors)`,
   formatCollapsedCalls: (calls, okPct) => `${calls} req (${okPct}%)`,
 };
 
@@ -1663,10 +1664,10 @@ const ZH_HOME_STRINGS: HomeStrings = {
   tileRequestsHealth: '请求与稳定度',
   tileStreakFocus: '连续与焦点',
   allPeriodBadge: '全周期',
-  dailyAvgPrefix: '日均 ',
+  dailyAvgPrefix: '每日平均 ',
   lateNightPrefix: '深夜 ',
   cacheRatePrefix: '缓存 ',
-  outputShortPrefix: '出 ',
+  outputShortPrefix: '输出 ',
   stableAllText: '100% 稳定',
   okRateSuffix: ' 成功',
   errorsSuffix: ' 异常',
@@ -1693,7 +1694,7 @@ const ZH_HOME_STRINGS: HomeStrings = {
   legendInput: '输入',
   legendCache: '缓存',
   modelsTitle: '模型用量与近期稳定性',
-  modelsHealthHint: '绿块正常 · 红块异常 · 悬停查看',
+  modelsHealthHint: '绿块正常，红块异常，悬停查看',
   cacheShort: '缓存',
   otherModel: '其他模型',
   todayTag: '今天',
@@ -1720,17 +1721,17 @@ const ZH_HOME_STRINGS: HomeStrings = {
   },
   formatHourShort: (h) => `${pad2(h)}时`,
   formatSelectedDayFoot: (dateLabel, dur, tok, calls) =>
-    `已选 ${dateLabel} · ${dur} · ${tok} Token · ${calls} 次（再点取消）`,
+    `已选 ${dateLabel}${METRIC_GAP}${dur}${METRIC_GAP}${tok} Token${METRIC_GAP}${calls} 次（再点取消）`,
   formatCalendarFoot: (active52w, maxStreak) =>
-    `近 52 周活跃 ${active52w} 天 · 最长连续 ${maxStreak} 天`,
+    `近 52 周活跃 ${active52w} 天${METRIC_GAP}最长连续 ${maxStreak} 天`,
   hourlyFootNote: '左侧为 7×24 正方形活跃矩阵，右侧按当前口径拆解作息时段',
   formatTooltipLine: (dur, tok, calls, errors, sessions) =>
-    `${dur} · Token ${tok} · ${calls} 次${errors ? ` · ${errors} 异常` : ''}${sessions ? ` · ${sessions} 会话` : ''}`,
+    `${dur}，Token ${tok}，${calls} 次${errors ? `，${errors} 异常` : ''}${sessions ? `，${sessions} 会话` : ''}`,
   formatTrendTokenTooltip: (tok, outTok, inTok, calls, dur) =>
-    `Token ${tok}（出 ${outTok} / 入 ${inTok}）· ${calls} 次 · ${dur}`,
-  formatHealthTooltipTitle: (modelName) => `${modelName} · 近期稳定性`,
+    `Token ${tok}（输出 ${outTok} / 输入 ${inTok}），${calls} 次，${dur}`,
+  formatHealthTooltipTitle: (modelName) => `${modelName}（近期稳定性）`,
   formatHealthTooltipDetail: (okPct, calls, errors) =>
-    `成功率 ${okPct}%（共 ${calls} 次 · ${errors} 次异常）`,
+    `成功率 ${okPct}%（共 ${calls} 次，${errors} 次异常）`,
   formatCollapsedCalls: (calls, okPct) => `${calls} 次 (${okPct}%)`,
 };
 

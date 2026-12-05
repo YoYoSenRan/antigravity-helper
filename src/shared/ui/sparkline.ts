@@ -1,4 +1,5 @@
 import { formatClockHms, type SpeedSample } from '../features/telemetry.ts';
+import { METRIC_GAP } from './text.ts';
 
 function escHtml(s: string): string {
   return String(s)
@@ -21,7 +22,7 @@ function formatSparkMeta(sample: SpeedSample): string {
 }
 
 function formatSparkVal(sample: SpeedSample): string {
-  return `#${sample.seq} · ${sample.tps.toFixed(1)} tok/s`;
+  return `#${sample.seq}${METRIC_GAP}${sample.tps.toFixed(1)} tok/s`;
 }
 
 export interface SpeedSparklineOptions {

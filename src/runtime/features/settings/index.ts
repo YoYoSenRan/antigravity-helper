@@ -9,6 +9,7 @@ import {
   type AmbientThemeId,
 } from '../../../shared/features/ambient.ts';
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
   cleanVersionString,
   getChangelogCategoryLabel,
@@ -329,7 +330,7 @@ function buildSettingsUpdateProgressView(
   if (progress.stage === 'downloading') {
     const metric =
       progress.totalBytes && progress.totalBytes > 0
-        ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)} · ${progress.downloadPct ?? 0}%`
+        ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)}${METRIC_GAP}${progress.downloadPct ?? 0}%`
         : progress.receivedBytes > 0
           ? s.updateMetricDownloadedOnly(formatUpdateBytes(progress.receivedBytes))
           : s.updateMetricConnecting;
@@ -346,7 +347,7 @@ function buildSettingsUpdateProgressView(
   if (progress.stage === 'verifying') {
     const metric =
       progress.receivedBytes > 0
-        ? `${formatUpdateBytes(progress.receivedBytes)} · ${s.updateMetricVerifying}`
+        ? `${formatUpdateBytes(progress.receivedBytes)}${METRIC_GAP}${s.updateMetricVerifying}`
         : s.updateMetricVerifying;
     return {
       tone: 'running',
@@ -395,7 +396,7 @@ function buildSettingsUpdateProgressView(
   const stepNum = Math.min(4, progress.stepIndex + 1);
   const failedMetric =
     progress.stepIndex === 1 && progress.receivedBytes > 0 && progress.totalBytes
-      ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)} · ${s.updateMetricFailed}`
+      ? `${formatUpdateBytes(progress.receivedBytes)} / ${formatUpdateBytes(progress.totalBytes)}${METRIC_GAP}${s.updateMetricFailed}`
       : s.updateMetricFailed;
   return {
     tone: 'error',
@@ -1036,7 +1037,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             formatWallpaperBytes(wpMedia.bytes),
           ]
             .filter(Boolean)
-            .join(' · ')
+            .join(METRIC_GAP)
         : '';
 
       const wpScopeButtons = WALLPAPER_SCOPES.map((scope) => {
@@ -1787,7 +1788,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         Date.now(),
         locale
       )}`;
-      const versionMetaDisplay = `${lastCheckedLabel} · ${backupDisplay}`;
+      const versionMetaDisplay = `${lastCheckedLabel}${METRIC_GAP}${backupDisplay}`;
       const isDismissedInToolbar = Boolean(
         pendingUpdate &&
           latestVer &&

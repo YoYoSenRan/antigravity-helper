@@ -1,6 +1,7 @@
 import type { ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCacheHitPct } from '../../../shared/features/context.ts';
 import { applyDigitRoll } from '../../../shared/ui/digit-roll.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
   computeDelta,
   computeHeatLevel,
@@ -394,7 +395,6 @@ function renderCollapsedBarHtml(
       `<div class="agt-home-collapsed">` +
       `<div class="agt-home-collapsed-main">` +
       `<span class="agt-home-collapsed-strong">${escapeHtml(s.tabIntensity)}</span>` +
-      `<span class="agt-home-collapsed-sep">·</span>` +
       `<span class="agt-home-collapsed-muted">${escapeHtml(statusText)}</span>` +
       `</div>` +
       expandBtn +
@@ -413,11 +413,8 @@ function renderCollapsedBarHtml(
     `<span class="agt-home-pace" data-tone="${banner.tone}">${escapeHtml(banner.label)}</span>` +
     `<span class="agt-home-collapsed-muted">${escapeHtml(s.collapsedRanges[snap.range])}</span>` +
     `<strong class="agt-home-collapsed-strong" data-agt-roll-key="home:col:active-time" data-agt-roll-val="${sum.minutes}">${escapeHtml(formatHomeDuration(sum.minutes, locale))}</strong>` +
-    `<span class="agt-home-collapsed-sep">·</span>` +
     `<strong class="agt-home-collapsed-strong" data-agt-roll-key="home:col:tokens" data-agt-roll-val="${sum.tokens}">${escapeHtml(formatHomeTokens(sum.tokens, locale))}</strong>` +
-    `<span class="agt-home-collapsed-sep">·</span>` +
     `<span class="agt-home-collapsed-muted" data-agt-roll-key="home:col:calls" data-agt-roll-val="${sum.calls}">${escapeHtml(callsSummary)}</span>` +
-    `<span class="agt-home-collapsed-sep">·</span>` +
     `<span class="agt-home-collapsed-muted" data-agt-roll-key="home:col:streak" data-agt-roll-val="${snap.streak.currentDays}">${escapeHtml(streakSummary)}</span>` +
     `</div>` +
     expandBtn +
@@ -453,14 +450,15 @@ function renderMetricsStripHtml(
   const timeRhythm = computeRhythmBreakdown(snap.hourlyMatrix, 'minutes');
   const latePct = timeRhythm.lateNightPct;
   const lateWarn = latePct >= HOME_LATE_NIGHT_WARN_PCT;
+  const tipSep = locale === 'zh' ? '，' : ', ';
   const tile1SubHtml =
-    `<span data-agt-roll-key="home:sub-avg-min" data-agt-roll-val="${avgMin.toFixed(2)}">${escapeHtml(`${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}`)}</span> · ` +
+    `<span data-agt-roll-key="home:sub-avg-min" data-agt-roll-val="${avgMin.toFixed(2)}">${escapeHtml(`${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}`)}</span>${METRIC_GAP}` +
     `<span${lateWarn ? ' class="agt-home-warn-txt"' : ''} data-agt-roll-key="home:sub-late-pct" data-agt-roll-val="${latePct}">${escapeHtml(`${s.lateNightPrefix}${latePct}%`)}</span>`;
-  const tile1SubTitle = `${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)} · ${s.lateNightPrefix}${latePct}%`;
+  const tile1SubTitle = `${s.dailyAvgPrefix}${formatHomeDuration(avgMin, locale)}${tipSep}${s.lateNightPrefix}${latePct}%`;
 
   const cacheRateText =
     sum.cacheHitRate !== null ? formatCacheHitPct(sum.cacheHitRate * 100) : '—';
-  const tile2Sub = `${s.cacheRatePrefix}${cacheRateText} · ${s.outputShortPrefix}${formatHomeTokens(sum.output, locale)}`;
+  const tile2Sub = `${s.cacheRatePrefix}${cacheRateText}${METRIC_GAP}${s.outputShortPrefix}${formatHomeTokens(sum.output, locale)}`;
 
   const okRate = formatSuccessRatePct(sum.calls, sum.errors);
   const sessionsText = `${formatHomeCount(sum.sessions, locale)} ${s.sessionsUnit}`;
@@ -469,11 +467,11 @@ function renderMetricsStripHtml(
   if (sum.errors > 0) {
     const okLabel = `${okRate.toFixed(1)}%${s.okRateSuffix}`;
     const errLabel = `${formatHomeCount(sum.errors, locale)}${s.errorsSuffix}`;
-    tile3SubHtml = `<span class="agt-home-ok-txt" data-agt-roll-key="home:sub-ok-rate" data-agt-roll-val="${okRate.toFixed(1)}">${escapeHtml(okLabel)}</span> · <span class="agt-home-err-txt" data-agt-roll-key="home:sub-errors" data-agt-roll-val="${sum.errors}">${escapeHtml(errLabel)}</span>`;
-    tile3SubTitle = `${okLabel} · ${errLabel}`;
+    tile3SubHtml = `<span class="agt-home-ok-txt" data-agt-roll-key="home:sub-ok-rate" data-agt-roll-val="${okRate.toFixed(1)}">${escapeHtml(okLabel)}</span>${METRIC_GAP}<span class="agt-home-err-txt" data-agt-roll-key="home:sub-errors" data-agt-roll-val="${sum.errors}">${escapeHtml(errLabel)}</span>`;
+    tile3SubTitle = `${okLabel}${tipSep}${errLabel}`;
   } else if (sum.calls > 0) {
-    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(s.stableAllText)}</span> · <span data-agt-roll-key="home:sub-sessions" data-agt-roll-val="${sum.sessions}">${escapeHtml(sessionsText)}</span>`;
-    tile3SubTitle = `${s.stableAllText} · ${sessionsText}`;
+    tile3SubHtml = `<span class="agt-home-ok-txt">${escapeHtml(s.stableAllText)}</span>${METRIC_GAP}<span data-agt-roll-key="home:sub-sessions" data-agt-roll-val="${sum.sessions}">${escapeHtml(sessionsText)}</span>`;
+    tile3SubTitle = `${s.stableAllText}${tipSep}${sessionsText}`;
   }
 
   const activeDaysRatio =
@@ -878,7 +876,9 @@ function renderTrendsViewHtml(
       const colorVar = MODEL_COLOR_VARS[idx % MODEL_COLOR_VARS.length];
       const displayName = m.id === 'Other' ? s.otherModel : m.id;
       const cacheStr =
-        m.cacheHitRate !== null ? ` · ${s.cacheShort} ${formatCacheHitPct(m.cacheHitRate * 100)}` : '';
+        m.cacheHitRate !== null
+          ? `${METRIC_GAP}${s.cacheShort} ${formatCacheHitPct(m.cacheHitRate * 100)}`
+          : '';
       const okPct = formatSuccessRatePct(m.calls, m.errors).toFixed(1);
       const pips = buildHealthSlots(m.recentOutcomes)
         .map((st) => `<span class="agt-home-health-pip" data-st="${st}"></span>`)
@@ -1544,7 +1544,9 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       const rec = snapshot.calendar.find((c) => c.date === dayKey);
       if (!rec) return;
       const isToday = dayKey === formatLocalDayKey(snapshot.generatedAtMs);
-      const title = `${strings.formatDayTitle(dayKey)}${isToday ? ` · ${strings.todayTag}` : ''}`;
+      const title = `${strings.formatDayTitle(dayKey)}${
+        isToday ? (locale === 'zh' ? `（${strings.todayTag}）` : ` (${strings.todayTag})`) : ''
+      }`;
       const detail =
         rec.calls > 0 || rec.tokens > 0
           ? strings.formatTooltipLine(

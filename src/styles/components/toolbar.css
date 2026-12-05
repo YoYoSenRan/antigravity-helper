@@ -106,11 +106,6 @@
   opacity: 0.55;
 }
 
-.agt-toolbar-sep {
-  color: var(--muted-foreground, var(--agt-muted));
-  opacity: 0.45;
-}
-
 .agt-toolbar-ctx {
   color: inherit;
   font-weight: 400;
@@ -138,7 +133,7 @@
 .agt-toolbar-perf {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 8px;
 }
 
 .agt-toolbar-perf-item {
@@ -152,11 +147,6 @@
   font-weight: 500;
 }
 
-.agt-toolbar-perf-sep {
-  color: var(--muted-foreground, var(--agt-muted));
-  opacity: 0.45;
-}
-
 @container input-footer (max-width: 760px) {
   .agt-toolbar-btn .agt-toolbar-perf-divider,
   .agt-toolbar-btn .agt-toolbar-perf {
@@ -165,7 +155,6 @@
 }
 
 @container input-footer (max-width: 595px) {
-  .agt-toolbar-btn .agt-toolbar-sep,
   .agt-toolbar-btn .agt-toolbar-item:nth-of-type(n + 2) {
     display: none;
   }
@@ -705,11 +694,6 @@ html[data-agt-theme='light'] .agt-ctx-perf-item[data-good='true'] .agt-ctx-perf-
 
 .agt-ctx-perf-item[data-warn='true'] .agt-ctx-perf-val {
   color: var(--agt-warn);
-}
-
-.agt-ctx-perf-sep {
-  color: var(--muted-foreground, var(--agt-muted));
-  opacity: 0.45;
 }
 
 /* Structured hover popover for context cache & speed metrics (opens downward inside card; upward on context-only cards) */
@@ -1332,9 +1316,8 @@ b.agt-quota-pace-rv {
   color: var(--muted-foreground, var(--agt-muted));
 }
 
-.agt-quota-budget-dot {
-  opacity: 0.42;
-  margin: 0 3px;
+.agt-quota-budget-tok {
+  margin-left: 8px;
 }
 
 .agt-quota-models {

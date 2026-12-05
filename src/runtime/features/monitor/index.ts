@@ -2,6 +2,7 @@ import type { ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCacheHitPct } from '../../../shared/features/context.ts';
 import { formatExchangeRate } from '../../../shared/features/currency.ts';
 import { applyDigitRoll } from '../../../shared/ui/digit-roll.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import { resolveUiLocale } from '../../../shared/features/i18n.ts';
 import {
   detectMonitorModelBrand,
@@ -285,7 +286,7 @@ export function mountUsageMonitor(
   const currency = config.currency;
   const kpiCostSubText =
     currency.code === 'cny'
-      ? `${strings.kpiCostSub} · 1 USD = ${formatExchangeRate(currency.cnyRate)} CNY`
+      ? `${strings.kpiCostSub}${locale === 'zh' ? '，' : ', '}1 USD = ${formatExchangeRate(currency.cnyRate)} CNY`
       : strings.kpiCostSub;
 
   let disposed = false;
@@ -1033,11 +1034,16 @@ export function mountUsageMonitor(
           const sessionName = resolveSessionLabel(r.cascadeId, r.fallbackTitle, sessionTitles, strings);
           const fullTime = formatMonitorTime(r.timestampMs);
           const relText = formatMonitorRelativeTime(r.timestampMs, nowMs, strings);
-          const timeTitle = relText && relText !== '—' ? `${relText} · ${fullTime}` : fullTime;
+          const timeTitle =
+            relText && relText !== '—'
+              ? locale === 'zh'
+                ? `${relText}（${fullTime}）`
+                : `${relText} (${fullTime})`
+              : fullTime;
           const brand = detectMonitorModelBrand(r.model, r.modelId);
           const modelSub = extractMonitorModelSubLabel(r, strings);
-          const modelTitle = modelSub ? `${r.model} · ${modelSub}` : r.model;
-          const sessionTitle = `${sessionName} · #${r.stepIdx}`;
+          const modelTitle = modelSub ? `${r.model} (${modelSub})` : r.model;
+          const sessionTitle = `${sessionName} #${r.stepIdx}`;
 
           const totalTokens =
             r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens;
@@ -1050,7 +1056,7 @@ export function mountUsageMonitor(
               `${strings.drawerCacheWrite} ${formatMonitorTokens(r.cacheWriteTokens)}`
             );
           }
-          const tokTitle = tokBreakdownParts.join(' · ');
+          const tokTitle = tokBreakdownParts.join(locale === 'zh' ? '，' : ', ');
 
           const hitPct = r.cacheHitRate !== null ? r.cacheHitRate * 100 : null;
           const hitCls =
@@ -1239,8 +1245,8 @@ export function mountUsageMonitor(
                   m.sharePct
                 )}%;background:${color}"></div></div>` +
                 `<div class="agt-mon-model-meta">` +
-                `<span>${m.sharePct}% · ${escapeHtml(mTps)}</span>` +
-                `<span><strong class="agt-mon-tone-ok">${escapeHtml(mHit)}</strong> · ${escapeHtml(
+                `<span>${m.sharePct}%${METRIC_GAP}${escapeHtml(mTps)}</span>` +
+                `<span><strong class="agt-mon-tone-ok">${escapeHtml(mHit)}</strong>${METRIC_GAP}${escapeHtml(
                   formatMonitorCost(m.costUsd, m.costEstimated, currency)
                 )}</span>` +
                 `</div>` +
@@ -1322,8 +1328,8 @@ export function mountUsageMonitor(
     const sessionName = resolveSessionLabel(row.cascadeId, row.fallbackTitle, sessionTitles, strings);
     titleEl.textContent = row.model;
     subEl.innerHTML =
-      `${escapeHtml(formatMonitorTime(row.timestampMs))} · ` +
-      `<span class="agt-mon-drawer-session">${escapeHtml(sessionName)}</span> · ` +
+      `${escapeHtml(formatMonitorTime(row.timestampMs))}${METRIC_GAP}` +
+      `<span class="agt-mon-drawer-session">${escapeHtml(sessionName)}</span>${METRIC_GAP}` +
       `#${escapeHtml(String(row.stepIdx))}`;
 
     const totalPrompt = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
@@ -1360,7 +1366,7 @@ export function mountUsageMonitor(
         row.tps !== null ? `${row.tps.toFixed(1)} tok/s` : '—'
       }</div>` +
       `<div class="agt-mon-kpi-sub">${
-        row.ttftSec !== null ? `TTFT ${row.ttftSec.toFixed(2)}s` : '—'
+        row.ttftSec !== null ? escapeHtml(`${strings.colTtft} ${row.ttftSec.toFixed(2)}s`) : '—'
       }</div>` +
       `</div>` +
       `<div class="agt-mon-tile">` +

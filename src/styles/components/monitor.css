@@ -752,7 +752,7 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-table 
 .agt-col-hit { width: 82px; }
 .agt-col-out { width: 76px; }
 .agt-col-speed { width: 78px; }
-.agt-col-ttft { width: 66px; }
+.agt-col-ttft { width: 78px; }
 .agt-col-cost { width: 82px; }
 .agt-col-status { width: 84px; }
 

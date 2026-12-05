@@ -10,6 +10,7 @@ import {
   type PetActorProp,
   type PetConfig,
   type PetDerivedState,
+  type PetFlyingPropKind,
   type PetSkitDef,
   type PetSpriteKey,
   type PetToyKind,
@@ -23,7 +24,19 @@ export const PET_FLOOR_OFFSET = 14;
 export const PET_HITBOX_W = 42;
 export const PET_HITBOX_H = 40;
 
-type ParticleKind = 'heart' | 'star' | 'sweat' | 'zzz' | 'steam' | 'code' | 'spark' | 'burst';
+type ParticleKind =
+  | 'heart'
+  | 'star'
+  | 'sweat'
+  | 'zzz'
+  | 'steam'
+  | 'code'
+  | 'spark'
+  | 'burst'
+  | 'dust'
+  | 'note'
+  | 'snow'
+  | 'crumb';
 
 interface PetParticle {
   kind: ParticleKind;
@@ -39,6 +52,7 @@ interface PetParticle {
 
 type ActorBehavior =
   | 'stand'
+  | 'sit'
   | 'wander'
   | 'nap'
   | 'social'
@@ -48,10 +62,20 @@ type ActorBehavior =
   | 'chase_ball'
   | 'chase_food'
   | 'chase_mouse'
+  | 'chase_ambient'
   | 'dragged'
   | 'tossed';
 
-type SocialKind = 'nuzzle' | 'highfive' | 'poke_nap' | 'stare_nod';
+type SocialKind =
+  | 'nuzzle'
+  | 'highfive'
+  | 'poke_nap'
+  | 'stare_nod'
+  | 'cuddle_nap'
+  | 'tag_chase'
+  | 'follow_train'
+  | 'snowball_play'
+  | 'rain_huddle';
 
 interface ActorEntity {
   readonly id: 0 | 1 | 2;
@@ -83,6 +107,8 @@ interface ActorEntity {
   revengeTarget: (0 | 1 | 2) | null;
   revengeAtMs: number;
   slideIn: number;
+  lastDustAt: number;
+  prevFacing: 1 | -1;
 }
 
 interface ToyEntity {
@@ -97,6 +123,23 @@ interface ToyEntity {
   hitCooldownUntil: number;
   lastHitter: 0 | 1 | 2 | null;
   hits: number;
+  eatenBy: (0 | 1 | 2) | null;
+  eatUntil: number;
+}
+
+interface FlyingProp {
+  kind: PetFlyingPropKind;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  x: number;
+  y: number;
+  t: number;
+  dur: number;
+  peakY: number;
+  targetActor?: 0 | 1 | 2;
+  onLand?: 'bonk' | 'spark' | 'snow' | 'catch';
 }
 
 interface PaperPlane {
@@ -157,7 +200,13 @@ export interface PetRenderer {
   setAmbientLink: (link: PetAmbientLinkState | null) => void;
   startDrag: (actor: 0 | 1 | 2, clientX: number, clientY: number) => void;
   moveDrag: (clientX: number, clientY: number) => boolean;
-  endDrag: () => { dragged: boolean; comboTriggered: boolean; wokeUp: boolean; actor: 0 | 1 | 2 };
+  endDrag: () => {
+    dragged: boolean;
+    comboTriggered: boolean;
+    wokeUp: boolean;
+    patLevel?: 1 | 2 | 3;
+    actor: 0 | 1 | 2;
+  };
   triggerPat: (actor?: 0 | 1 | 2) => void;
   triggerTypingTap: (isBackspace?: boolean) => void;
   triggerPasteHop: () => void;
@@ -181,6 +230,7 @@ interface DrawSpriteOpts {
   scaleY?: number;
   blink?: boolean;
   expr?: PetActorExpr;
+  sitPose?: boolean;
   dizzy?: boolean;
   hatless?: boolean;
   overclock?: boolean;
@@ -285,21 +335,27 @@ function getPetLanternGroundGlowSprite(lightMode: boolean): HTMLCanvasElement | 
   }
   try {
     const c = document.createElement('canvas');
-    c.width = 112;
-    c.height = 40;
+    c.width = 104;
+    c.height = 24;
     const gctx = c.getContext?.('2d');
     if (!gctx || typeof gctx.createRadialGradient !== 'function') {
       cachedPetLanternGroundGlow[key] = null;
       return null;
     }
     gctx.scale(2, 2);
-    const lp = gctx.createRadialGradient(28, 10, 1, 28, 10, 26);
+    gctx.save();
+    gctx.translate(26, 12);
+    gctx.scale(1, 0.46);
+    const lp = gctx.createRadialGradient(0, 0, 1, 0, 0, 26);
     lp.addColorStop(0, lightMode ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
+    lp.addColorStop(0.55, lightMode ? 'rgba(234,88,12,0.09)' : 'rgba(253,224,71,0.14)');
     lp.addColorStop(1, 'rgba(253,224,71,0)');
     gctx.fillStyle = lp;
     gctx.beginPath();
-    gctx.ellipse(28, 10, 26, 9, 0, 0, Math.PI * 2);
+    gctx.arc(0, 0, 26, Math.PI, Math.PI * 2);
+    gctx.closePath();
     gctx.fill();
+    gctx.restore();
     cachedPetLanternGroundGlow[key] = c;
     return c;
   } catch {
@@ -324,14 +380,16 @@ function drawPetLanternGroundGlow(
     c.globalAlpha = liftAlpha;
   }
   if (sprite) {
-    c.drawImage(sprite, lx - 28, groundY - 11, 56, 20);
+    c.drawImage(sprite, lx - 26, groundY - 13, 52, 12);
   } else if (typeof c.createRadialGradient === 'function' && typeof c.ellipse === 'function') {
     const lp = c.createRadialGradient(lx, groundY - 1, 1, lx, groundY - 1, 26);
     lp.addColorStop(0, lightMode ? 'rgba(234,88,12,0.22)' : 'rgba(253,224,71,0.34)');
+    lp.addColorStop(0.55, lightMode ? 'rgba(234,88,12,0.09)' : 'rgba(253,224,71,0.14)');
     lp.addColorStop(1, 'rgba(253,224,71,0)');
     c.fillStyle = lp;
     c.beginPath();
-    c.ellipse(lx, groundY - 1, 26, 9, 0, 0, Math.PI * 2);
+    c.ellipse(lx, groundY - 1, 26, 12, 0, Math.PI, Math.PI * 2);
+    c.closePath();
     c.fill();
   }
   c.restore();
@@ -360,7 +418,7 @@ function drawSprite(
   opts: DrawSpriteOpts
 ): { topY: number } {
   const expr = opts.expr ?? 'normal';
-  const useSleepPose = expr === 'sleep' && Boolean(sprite.sleepFrame);
+  const useSleepPose = (expr === 'sleep' || Boolean(opts.sitPose)) && Boolean(sprite.sleepFrame);
   const baseRows =
     useSleepPose && sprite.sleepFrame
       ? sprite.sleepFrame
@@ -373,17 +431,22 @@ function drawSprite(
   const ox = Math.round(cx - wPx / 2);
   const oy = Math.round(bottomY - hPx + sprite.seatDrop * pixel);
 
-  // Subtle grounded contact shadow along the composer top edge
+  // Two-tier crisp pixel contact shadow along the composer top edge
   if (opts.shadowY !== undefined) {
     const lift = Math.max(0, opts.liftAmount ?? 0);
-    const shrink = Math.max(0.32, 1 - lift / 46);
-    const shadowW = Math.round(wPx * 0.54 * shrink);
-    const shadowX = Math.round(cx - shadowW / 2);
+    const shrink = Math.max(0.32, 1 - lift / 48);
+    const widthScale = opts.scaleX ? Math.max(0.85, Math.min(1.2, opts.scaleX)) : 1;
+    const outerW = Math.max(6, Math.round(wPx * 0.58 * shrink * widthScale));
+    const innerW = Math.max(4, outerW - 4);
     const shadowY = Math.round(opts.shadowY);
     ctx.fillStyle = lightMode
-      ? `rgba(28, 36, 52, ${(0.14 * shrink).toFixed(3)})`
-      : `rgba(0, 0, 0, ${(0.34 * shrink).toFixed(3)})`;
-    ctx.fillRect(shadowX, shadowY, shadowW, 2);
+      ? `rgba(28, 36, 52, ${(0.09 * shrink).toFixed(3)})`
+      : `rgba(0, 0, 0, ${(0.2 * shrink).toFixed(3)})`;
+    ctx.fillRect(Math.round(cx - outerW / 2), shadowY, outerW, 2);
+    ctx.fillStyle = lightMode
+      ? `rgba(28, 36, 52, ${(0.18 * shrink).toFixed(3)})`
+      : `rgba(0, 0, 0, ${(0.38 * shrink).toFixed(3)})`;
+    ctx.fillRect(Math.round(cx - innerW / 2), shadowY, innerW, 2);
   }
 
   ctx.save();
@@ -496,6 +559,15 @@ function drawSprite(
   return { topY: oy + (applyHatless ? 4 : sprite.headY) * pixel };
 }
 
+type PixBox = readonly [number, number, number, number, string?];
+
+function fillBoxes(c: CanvasRenderingContext2D, ox: number, oy: number, boxes: readonly PixBox[]): void {
+  for (const [dx, dy, w, h, col] of boxes) {
+    if (col) c.fillStyle = col;
+    c.fillRect(ox + dx, oy + dy, w, h);
+  }
+}
+
 function drawActorProp(
   c: CanvasRenderingContext2D,
   prop: PetActorProp,
@@ -507,161 +579,77 @@ function drawActorProp(
   lightMode: boolean
 ) {
   if (!prop) return;
-  const p = 2;
+  const r = Math.round;
   if (prop === 'anger') {
-    const ax = Math.round(cx + 11);
-    const ay = Math.round(topY - 10 + Math.sin(tSec * 16) * 1.4);
-    c.fillStyle = '#e56b6f';
-    c.fillRect(ax, ay, p + 1, p + 1);
-    c.fillRect(ax + p * 2 + 1, ay, p + 1, p + 1);
-    c.fillRect(ax + p, ay + p, p + 1, p + 1);
-    c.fillRect(ax, ay + p * 2 + 1, p + 1, p + 1);
-    c.fillRect(ax + p * 2 + 1, ay + p * 2 + 1, p + 1, p + 1);
+    fillBoxes(c, r(cx + 11), r(topY - 10 + Math.sin(tSec * 16) * 1.4), [
+      [0, 0, 3, 3, '#e56b6f'], [5, 0, 3, 3], [2, 2, 3, 3], [0, 5, 3, 3], [5, 5, 3, 3],
+    ]);
   } else if (prop === 'heart') {
-    const hx = Math.round(cx + 12);
-    const hy = Math.round(topY - 11 + Math.sin(tSec * 7) * 1.6);
-    c.fillStyle = '#e87996';
-    c.fillRect(hx - 4, hy, 3, 3);
-    c.fillRect(hx + 1, hy, 3, 3);
-    c.fillRect(hx - 3, hy + 2, 6, 3);
-    c.fillRect(hx - 1, hy + 5, 2, 2);
-    c.fillStyle = '#ffd6e2';
-    c.fillRect(hx - 3, hy + 1, 1.5, 1.5);
+    fillBoxes(c, r(cx + 12), r(topY - 11 + Math.sin(tSec * 7) * 1.6), [
+      [-4, 0, 3, 3, '#e87996'], [1, 0, 3, 3], [-3, 2, 6, 3], [-1, 5, 2, 2], [-3, 1, 1.5, 1.5, '#ffd6e2'],
+    ]);
   } else if (prop === 'sweat') {
-    const sx = Math.round(cx + 13);
-    const sy = Math.round(topY - 3 + ((tSec * 9) % 5));
-    c.fillStyle = '#60a5fa';
-    c.fillRect(sx + 1, sy, 2, 2);
-    c.fillRect(sx, sy + 2, 4, 4);
-    c.fillRect(sx + 1, sy + 6, 2, 1.5);
-    c.fillStyle = '#e0f2fe';
-    c.fillRect(sx + 1, sy + 2.5, 1, 2);
+    fillBoxes(c, r(cx + 13), r(topY - 3 + ((tSec * 9) % 5)), [
+      [1, 0, 2, 2, '#60a5fa'], [0, 2, 4, 4], [1, 6, 2, 1.5], [1, 2.5, 1, 2, '#e0f2fe'],
+    ]);
   } else if (prop === 'coffee') {
-    const kx = Math.round(cx + dir * 15 - (dir < 0 ? 10 : 0));
-    const ky = Math.round(floorY - 13);
-    c.fillStyle = '#241e1a';
-    c.fillRect(kx - 1, ky - 1, 12, 12);
-    c.fillStyle = '#e5ebf5';
-    c.fillRect(kx, ky + 2, 10, 8);
-    c.fillStyle = '#8b5e3c';
-    c.fillRect(kx + 1, ky + 3, 8, 6);
-    c.fillStyle = '#d4b08c';
-    c.fillRect(kx + 1, ky + 3, 8, 2);
-    c.fillStyle = '#f8fafc';
-    c.fillRect(kx - 1, ky, 12, 2);
-    c.fillStyle = '#34d399';
-    c.fillRect(kx + 6, ky - 4, 2, 4);
+    fillBoxes(c, r(cx + dir * 15 - (dir < 0 ? 10 : 0)), r(floorY - 13), [
+      [-1, -1, 12, 12, '#241e1a'], [0, 2, 10, 8, '#e5ebf5'], [1, 3, 8, 6, '#8b5e3c'],
+      [1, 3, 8, 2, '#d4b08c'], [-1, 0, 12, 2, '#f8fafc'], [6, -4, 2, 4, '#34d399'],
+    ]);
   } else if (prop === 'flag') {
-    const fx = Math.round(cx + 13);
-    const fy = Math.round(floorY - 24 + Math.sin(tSec * 11) * 1.8);
-    c.fillStyle = '#9aa4b8';
-    c.fillRect(fx, fy, 2, p * 6);
-    c.fillStyle = '#34d399';
-    c.fillRect(fx + 2, fy, p * 3.5, p * 2.4);
-    c.fillStyle = '#a7f3d0';
-    c.fillRect(fx + 2, fy, p * 2, 2);
+    fillBoxes(c, r(cx + 13), r(floorY - 24 + Math.sin(tSec * 11) * 1.8), [
+      [0, 0, 2, 12, '#9aa4b8'], [2, 0, 7, 4.8, '#34d399'], [2, 0, 4, 2, '#a7f3d0'],
+    ]);
   } else if (prop === 'hat') {
-    // Stolen penguin red pom-pom beanie perched right on top of the thief's head!
-    const hx = Math.round(cx - 8);
-    const hy = Math.round(topY - 9 + Math.sin(tSec * 10) * 0.8);
-    c.fillStyle = '#253242';
-    c.fillRect(hx + 6, hy - 2, 4, 2);
-    c.fillRect(hx + 2, hy, 12, 8);
-    c.fillRect(hx, hy + 5, 16, 4);
-    c.fillStyle = '#f1f5f9';
-    c.fillRect(hx + 6, hy, 4, 2);
-    c.fillStyle = '#d16b6b';
-    c.fillRect(hx + 3, hy + 2, 10, 4);
-    c.fillStyle = '#e5a39a';
-    c.fillRect(hx + 1, hy + 6, 14, 2);
+    fillBoxes(c, r(cx - 8), r(topY - 9 + Math.sin(tSec * 10) * 0.8), [
+      [6, -2, 4, 2, '#253242'], [2, 0, 12, 8], [0, 5, 16, 4],
+      [6, 0, 4, 2, '#f1f5f9'], [3, 2, 10, 4, '#d16b6b'], [1, 6, 14, 2, '#e5a39a'],
+    ]);
   } else if (prop === 'shades') {
-    // Deal-with-it pixel sunglasses right over the eyes
-    const sx = Math.round(cx - 10);
-    const sy = Math.round(topY + 6);
-    c.fillStyle = '#0f172a';
-    c.fillRect(sx, sy, 20, 2);
-    c.fillRect(sx + 1, sy + 1, 8, 5);
-    c.fillRect(sx + 11, sy + 1, 8, 5);
-    const glint = Math.floor(tSec * 3) % 2 === 0 ? 0 : 2;
-    c.fillStyle = 'rgba(255,255,255,0.85)';
-    c.fillRect(sx + 2 + glint, sy + 2, 2, 2);
-    c.fillRect(sx + 12 + glint, sy + 2, 2, 2);
+    const g = Math.floor(tSec * 3) % 2 === 0 ? 0 : 2;
+    fillBoxes(c, r(cx - 10), r(topY + 6), [
+      [0, 0, 20, 2, '#0f172a'], [1, 1, 8, 5], [11, 1, 8, 5],
+      [2 + g, 2, 2, 2, 'rgba(255,255,255,0.85)'], [12 + g, 2, 2, 2],
+    ]);
   } else if (prop === 'pot') {
-    // Iconic black iron wok/pot ("黑锅") sitting squarely on the head!
-    const px = Math.round(cx - 10);
-    const py = Math.round(topY - 12 + Math.sin(tSec * 6) * 0.8);
-    c.fillStyle = '#111827';
-    c.fillRect(px + 2, py + 2, 16, 8);
-    c.fillRect(px, py + 8, 20, 3);
-    c.fillRect(px + 5, py, 10, 2);
-    // Wok handle sticking out
-    c.fillStyle = '#374151';
-    c.fillRect(px + 19, py + 6, 5, 3);
-    // Metallic sheen
-    c.fillStyle = '#6b7280';
-    c.fillRect(px + 5, py + 3, 4, 2);
-    c.fillRect(px + 3, py + 5, 2, 2);
+    fillBoxes(c, r(cx - 10), r(topY - 12 + Math.sin(tSec * 6) * 0.8), [
+      [2, 2, 16, 8, '#111827'], [0, 8, 20, 3], [5, 0, 10, 2],
+      [19, 6, 5, 3, '#374151'], [5, 3, 4, 2, '#6b7280'], [3, 5, 2, 2],
+    ]);
   } else if (prop === 'bug') {
-    // Vivid pixel red beetle crawling/buzzing overhead
-    const bx = Math.round(cx + Math.sin(tSec * 11) * 4 - 6);
-    const by = Math.round(topY - 13 + Math.cos(tSec * 14) * 1.5);
-    const legShift = Math.floor(tSec * 12) % 2;
-    c.fillStyle = '#1f2937';
-    c.fillRect(bx - 2, by + 2 + legShift, 2, 2);
-    c.fillRect(bx - 2, by + 6 - legShift, 2, 2);
-    c.fillRect(bx + 12, by + 2 - legShift, 2, 2);
-    c.fillRect(bx + 12, by + 6 + legShift, 2, 2);
-    c.fillRect(bx + 2, by, 8, 10);
-    c.fillRect(bx, by + 2, 12, 6);
-    c.fillStyle = '#ef4444';
-    c.fillRect(bx + 2, by + 2, 8, 6);
-    c.fillStyle = '#111827';
-    c.fillRect(bx + 5, by + 2, 2, 6);
-    c.fillRect(bx + 3, by + 4, 2, 2);
-    c.fillRect(bx + 7, by + 4, 2, 2);
+    const ls = Math.floor(tSec * 12) % 2;
+    fillBoxes(c, r(cx + Math.sin(tSec * 11) * 4 - 6), r(topY - 13 + Math.cos(tSec * 14) * 1.5), [
+      [-2, 2 + ls, 2, 2, '#1f2937'], [-2, 6 - ls, 2, 2], [12, 2 - ls, 2, 2], [12, 6 + ls, 2, 2],
+      [2, 0, 8, 10], [0, 2, 12, 6], [2, 2, 8, 6, '#ef4444'],
+      [5, 2, 2, 6, '#111827'], [3, 4, 2, 2], [7, 4, 2, 2],
+    ]);
   } else if (prop === 'keyboard') {
-    // Rapid-typing mini mechanical keyboard in front of actor
-    const kx = Math.round(cx + (dir > 0 ? 11 : -27));
-    const ky = Math.round(floorY - 9);
-    c.fillStyle = lightMode ? '#334155' : '#1e293b';
-    c.fillRect(kx, ky, 16, 6);
-    c.fillStyle = lightMode ? '#cbd5e1' : '#94a3b8';
-    c.fillRect(kx + 1, ky + 1, 14, 4);
+    const kx = r(cx + (dir > 0 ? 11 : -27));
+    const ky = r(floorY - 9);
     const activeKey = Math.floor(tSec * 18) % 4;
+    fillBoxes(c, kx, ky, [
+      [0, 0, 16, 6, lightMode ? '#334155' : '#1e293b'],
+      [1, 1, 14, 4, lightMode ? '#cbd5e1' : '#94a3b8'],
+    ]);
     for (let k = 0; k < 4; k += 1) {
       c.fillStyle = k === activeKey ? '#38bdf8' : '#334155';
       c.fillRect(kx + 2 + k * 3, ky + 2, 2, 2);
     }
   } else if (prop === 'megaphone') {
-    // Comic megaphone with animated sound waves
-    const mx = Math.round(cx + (dir > 0 ? 12 : -22));
-    const my = Math.round(topY + 2);
-    c.fillStyle = '#f8fafc';
-    c.fillRect(mx, my + 2, 10, 4);
-    c.fillStyle = '#f59e0b';
-    c.fillRect(dir > 0 ? mx + 7 : mx, my, 4, 8);
-    c.fillStyle = '#475569';
-    c.fillRect(dir > 0 ? mx + 2 : mx + 6, my + 6, 2, 4);
-    // Sound arcs
     const wave = Math.floor(tSec * 10) % 2;
-    c.fillStyle = '#fbbf24';
-    const wx = dir > 0 ? mx + 13 + wave * 2 : mx - 4 - wave * 2;
-    c.fillRect(wx, my, 2, 2);
-    c.fillRect(wx + (dir > 0 ? 1 : -1), my + 3, 2, 2);
-    c.fillRect(wx, my + 6, 2, 2);
+    const wx = dir > 0 ? 13 + wave * 2 : -4 - wave * 2;
+    fillBoxes(c, r(cx + (dir > 0 ? 12 : -22)), r(topY + 2), [
+      [0, 2, 10, 4, '#f8fafc'], [dir > 0 ? 7 : 0, 0, 4, 8, '#f59e0b'],
+      [dir > 0 ? 2 : 6, 6, 2, 4, '#475569'],
+      [wx, 0, 2, 2, '#fbbf24'], [wx + (dir > 0 ? 1 : -1), 3, 2, 2], [wx, 6, 2, 2],
+    ]);
   } else if (prop === 'flame') {
-    // Flickering red-orange-yellow "红温" flame atop head
-    const fx = Math.round(cx - 5);
-    const fy = Math.round(topY - 12);
-    const flick = Math.floor(tSec * 14) % 2;
-    c.fillStyle = '#ef4444';
-    c.fillRect(fx + 1, fy + 3, 8, 7);
-    c.fillRect(fx + (flick ? 2 : 4), fy, 4, 4);
-    c.fillStyle = '#f97316';
-    c.fillRect(fx + 2, fy + 4, 6, 5);
-    c.fillRect(fx + (flick ? 4 : 3), fy + 2, 3, 3);
-    c.fillStyle = '#fde047';
-    c.fillRect(fx + 4, fy + 6, 2, 3);
+    const fl = Math.floor(tSec * 14) % 2;
+    fillBoxes(c, r(cx - 5), r(topY - 12), [
+      [1, 3, 8, 7, '#ef4444'], [fl ? 2 : 4, 0, 4, 4],
+      [2, 4, 6, 5, '#f97316'], [fl ? 4 : 3, 2, 3, 3], [4, 6, 2, 3, '#fde047'],
+    ]);
   }
 }
 
@@ -675,72 +663,31 @@ function drawToy(
   const fade = Math.min(1, Math.max(0, (toy.expiresAt - nowMs) / 900));
   const cx = Math.round(toy.x);
   const cy = Math.round(floorY - toy.y - 5);
+  const shrink = Math.max(0.35, 1 - toy.y / 50);
 
   c.save();
   c.globalAlpha = fade;
-
-  // Ground shadow
-  const shrink = Math.max(0.35, 1 - toy.y / 50);
   c.fillStyle = lightMode ? 'rgba(28,36,52,0.16)' : 'rgba(0,0,0,0.34)';
   c.fillRect(Math.round(cx - 5 * shrink), Math.round(floorY + 2), Math.round(10 * shrink), 2);
 
   if (toy.kind === 'yarn') {
-    const p = 2;
-    const phase = Math.floor(Math.abs(toy.spin) * 2) % 2;
-    // Pixel yarn ball (6x6 logical = 12x12 CSS px)
-    c.fillStyle = '#472a30';
-    c.fillRect(cx - 4, cy - 6, 8, 12);
-    c.fillRect(cx - 6, cy - 4, 12, 8);
-    c.fillStyle = '#cf8692';
-    c.fillRect(cx - 4, cy - 4, 8, 8);
-    c.fillStyle = '#e3adb6';
-    c.fillRect(cx - 2, cy - 4, 4, 2);
-    // Rotating yarn stripe
-    c.fillStyle = '#a35d6b';
-    if (phase === 0) {
-      c.fillRect(cx - 4, cy, 4, p);
-      c.fillRect(cx, cy - 2, 4, p);
-    } else {
-      c.fillRect(cx - 4, cy - 2, 4, p);
-      c.fillRect(cx, cy, 4, p);
-    }
-    // Trailing little yarn thread
-    c.fillStyle = '#cf8692';
-    c.fillRect(cx + (toy.vx >= 0 ? -8 : 6), cy + 2, 2, 2);
+    const ph = Math.floor(Math.abs(toy.spin) * 2) % 2;
+    fillBoxes(c, cx, cy, [
+      [-4, -6, 8, 12, '#472a30'], [-6, -4, 12, 8], [-4, -4, 8, 8, '#cf8692'], [-2, -4, 4, 2, '#e3adb6'],
+      [-4, ph === 0 ? 0 : -2, 4, 2, '#a35d6b'], [0, ph === 0 ? -2 : 0, 4, 2],
+      [toy.vx >= 0 ? -8 : 6, 2, 2, 2, '#cf8692'],
+    ]);
   } else if (toy.kind === 'fish') {
-    // Crispy golden dried fish snack (14x8 CSS px)
-    const fx = cx - 7;
-    const fy = cy - 2;
-    c.fillStyle = '#3b2e26';
-    c.fillRect(fx + 2, fy - 2, 8, 8);
-    c.fillRect(fx, fy, 12, 4);
-    c.fillRect(fx + 10, fy - 2, 4, 8);
-    c.fillStyle = '#d4aa74';
-    c.fillRect(fx + 2, fy, 8, 4);
-    c.fillStyle = '#e8cba0';
-    c.fillRect(fx + 3, fy, 5, 2);
-    c.fillStyle = '#b58752';
-    c.fillRect(fx + 11, fy - 1, 2, 6);
-    c.fillStyle = '#241c17';
-    c.fillRect(fx + 3, fy + 1, 2, 2);
+    fillBoxes(c, cx - 7, cy - 2, [
+      [2, -2, 8, 8, '#3b2e26'], [0, 0, 12, 4], [10, -2, 4, 8],
+      [2, 0, 8, 4, '#d4aa74'], [3, 0, 5, 2, '#e8cba0'], [11, -1, 2, 6, '#b58752'], [3, 1, 2, 2, '#241c17'],
+    ]);
   } else {
-    // Pixel iced latte / coffee cup
-    const kx = cx - 5;
-    const ky = cy - 5;
-    c.fillStyle = '#2b2420';
-    c.fillRect(kx - 1, ky - 1, 12, 12);
-    c.fillStyle = '#d8dee8';
-    c.fillRect(kx, ky + 2, 10, 8);
-    c.fillStyle = '#8b6346';
-    c.fillRect(kx + 1, ky + 3, 8, 5);
-    c.fillStyle = '#c8a684';
-    c.fillRect(kx + 1, ky + 3, 8, 2);
-    c.fillStyle = '#f0f3f7';
-    c.fillRect(kx - 1, ky, 12, 2);
-    c.fillStyle = '#5fb896';
-    c.fillRect(kx + 5, ky - 4, 2, 4);
+    fillBoxes(c, cx - 5, cy - 5, [
+      [-1, -1, 12, 12, '#2b2420'], [0, 2, 10, 8, '#d8dee8'], [1, 3, 8, 5, '#8b6346'],
+      [1, 3, 8, 2, '#c8a684'], [-1, 0, 12, 2, '#f0f3f7'], [5, -4, 2, 4, '#5fb896'],
+    ]);
   }
-
   c.restore();
 }
 
@@ -748,14 +695,12 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
   for (const pl of planes) {
     const fade = Math.max(0, 1 - pl.life / pl.maxLife);
     c.save();
-    // Dotted soft trail
     for (let i = 0; i < pl.trail.length; i += 1) {
       const tr = pl.trail[i];
       c.globalAlpha = fade * ((i + 1) / pl.trail.length) * 0.45;
       c.fillStyle = lightMode ? '#6b85b8' : '#8ea8db';
       c.fillRect(Math.round(tr.x), Math.round(tr.y), 2, 2);
     }
-    // Crisp pixel paper plane pointing along flight direction (default up-left, mirrored for up-right)
     c.globalAlpha = fade;
     const px = Math.round(pl.x);
     const py = Math.round(pl.y);
@@ -764,13 +709,27 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
       c.scale(-1, 1);
       c.translate(-px, 0);
     }
-    c.fillStyle = lightMode ? '#4a5d82' : '#d6e0f2';
-    c.fillRect(px - 4, py, 8, 2);
-    c.fillRect(px - 2, py - 2, 8, 2);
-    c.fillRect(px, py - 4, 6, 2);
-    c.fillStyle = lightMode ? '#8da5d4' : '#96b0e0';
-    c.fillRect(px, py + 2, 4, 2);
+    fillBoxes(c, px, py, [
+      [-4, 0, 8, 2, lightMode ? '#4a5d82' : '#d6e0f2'], [-2, -2, 8, 2], [0, -4, 6, 2],
+      [0, 2, 4, 2, lightMode ? '#8da5d4' : '#96b0e0'],
+    ]);
     c.restore();
+  }
+}
+
+function drawFlyingProps(c: CanvasRenderingContext2D, props: readonly FlyingProp[], lightMode: boolean) {
+  for (const fp of props) {
+    const px = Math.round(fp.x);
+    const py = Math.round(fp.y);
+    const map: Record<PetFlyingPropKind, readonly PixBox[]> = {
+      pot: [[-6, -3, 12, 6, '#111827'], [-8, 1, 16, 2], [6, 0, 4, 2, '#4b5563'], [-4, -2, 3, 2, '#9ca3af']],
+      hat: [[-5, -3, 10, 6, '#253242'], [-4, -2, 8, 3, '#d16b6b'], [-1, -5, 3, 2, '#f1f5f9']],
+      fish: [[-5, -2, 10, 4, '#3b2e26'], [-4, -1, 7, 2, '#e8cba0'], [3, -2, 2, 4, '#b58752']],
+      snowball: [[-3, -3, 6, 6, lightMode ? '#64748b' : '#93c5fd'], [-2, -2, 4, 4, '#ffffff']],
+      code_block: [[-4, -3, 8, 6, lightMode ? '#0f766e' : '#34d399'], [-2, -1, 4, 2, lightMode ? '#ccfbf1' : '#d1fae5']],
+      paper: [[-3, -3, 6, 6, lightMode ? '#cbd5e1' : '#e2e8f0'], [-2, -1, 4, 2, lightMode ? '#64748b' : '#94a3b8']],
+    };
+    fillBoxes(c, px, py, map[fp.kind]);
   }
 }
 
@@ -786,261 +745,210 @@ function drawAmbientActorProps(
   lightMode: boolean,
   link: PetAmbientLinkState,
   hasNightCoffee: boolean,
-  isIdle: boolean
+  isIdle: boolean,
+  handheldDir: 1 | -1 = dir
 ): void {
   const theme = link.theme;
   if (!theme) return;
+  const r = Math.round;
 
-  // RAIN: Main pet holds a translucent dome umbrella with fine handle & crisp specular arc
-  if (id === 0 && theme === 'rain') {
-    const ux = Math.round(cx + dir * 4);
-    const domeY = Math.round(topY - 6);
-    c.save();
-    c.fillStyle = lightMode ? '#64748b' : '#94a3b8';
-    c.fillRect(ux + dir * 2, domeY - 2, 2, Math.max(10, Math.round(floorY - domeY - 4)));
-    c.fillStyle = lightMode ? '#475569' : '#64748b';
-    c.fillRect(ux + dir * 2 - (dir > 0 ? 2 : 0), Math.round(floorY - 7), 4, 2);
-
-    c.fillStyle = lightMode ? 'rgba(56,158,218,0.2)' : 'rgba(186,230,253,0.18)';
-    c.strokeStyle = lightMode ? 'rgba(36,138,198,0.74)' : 'rgba(214,238,255,0.8)';
-    c.lineWidth = 1.3;
-    c.beginPath();
-    c.arc(ux, domeY, 16, Math.PI, 0);
-    c.closePath();
-    c.fill();
-    c.stroke();
-
-    c.strokeStyle = 'rgba(255,255,255,0.72)';
-    c.lineWidth = 1;
-    c.beginPath();
-    c.arc(ux, domeY, 13, Math.PI * 1.14, Math.PI * 1.44);
-    c.stroke();
-    c.restore();
+  if (theme === 'rain') {
+    if (id === 0) {
+      const ux = r(cx + dir * 2);
+      const dy = r(topY - 6);
+      fillBoxes(c, ux, dy, [
+        [0, -4, 2, Math.max(10, r(floorY - dy - 2)), lightMode ? '#475569' : '#94a3b8'],
+        [dir > 0 ? -2 : 2, r(floorY - dy - 6), 2, 2],
+        [-14, -2, 30, 4, lightMode ? 'rgba(56,158,218,0.28)' : 'rgba(186,230,253,0.24)'],
+        [-12, -6, 26, 4], [-8, -10, 18, 4], [-4, -12, 10, 2],
+        [-14, 0, 30, 2, lightMode ? 'rgba(36,138,198,0.82)' : 'rgba(214,238,255,0.85)'],
+        [-14, -4, 2, 4], [14, -4, 2, 4], [-10, -8, 4, 2], [8, -8, 4, 2], [-6, -12, 14, 2],
+        [-8, -6, 4, 2, 'rgba(255,255,255,0.85)'], [-4, -8, 2, 2],
+      ]);
+    } else if (id === 2) {
+      fillBoxes(c, r(cx), r(topY - 2), [[-8, 0, 16, 2, '#eab308'], [-6, -2, 12, 2], [-4, -2, 4, 2, '#fef08a']]);
+    }
     return;
   }
 
-  // LANTERN: Main pet carries a miniature glowing red-gold festival lantern on a little stick
-  if (id === 0 && theme === 'lantern') {
-    const handX = Math.round(cx + dir * 9);
-    const handY = Math.round(floorY - 12);
-    const tipX = Math.round(cx + dir * 20);
-    const tipY = Math.round(floorY - 19);
-    const sway = Math.sin(tSec * 2.5) * 0.08;
-    c.save();
-    c.strokeStyle = lightMode ? '#b45309' : '#f59e0b';
-    c.lineWidth = 1.1;
-    c.beginPath();
-    c.moveTo(handX, handY);
-    c.lineTo(tipX, tipY);
-    c.stroke();
-
-    c.translate(tipX, tipY);
-    c.rotate(sway);
-    const lanternGlow = typeof c.drawImage === 'function' ? getPetLanternGlowSprite() : null;
-    if (lanternGlow) {
-      c.drawImage(lanternGlow, -12, -6, 24, 24);
+  if (theme === 'lantern') {
+    if (id === 0) {
+      const lDir = handheldDir;
+      const sway = r(Math.sin(tSec * 2.5));
+      const hx = r(cx + lDir * 10);
+      const hy = r(floorY - 12);
+      const tx = r(cx + lDir * 18);
+      const ty = r(floorY - 20);
+      fillBoxes(c, hx, hy, [
+        [0, 0, 2, 2, lightMode ? '#b45309' : '#f59e0b'],
+        [lDir * 2, -2, 2, 2], [lDir * 4, -4, 2, 2], [lDir * 6, -6, 2, 2], [tx - hx, ty - hy, 2, 2],
+      ]);
+      const lanternGlow = typeof c.drawImage === 'function' ? getPetLanternGlowSprite() : null;
+      const lx = tx + sway;
+      const ly = ty + 6;
+      if (lanternGlow) c.drawImage(lanternGlow, lx - 11, ly - 12, 24, 24);
+      fillBoxes(c, lx, ly, [
+        [0, -4, 2, 2, '#fcd34d'], [-2, -3, 6, 2], [-2, 5, 6, 2],
+        [-4, -1, 10, 6, '#dc2626'], [-2, -1, 6, 6, '#f97316'], [0, 1, 2, 2, '#fef08a'], [0, 7, 2, 2, '#ef4444'],
+      ]);
     } else {
-      const lg = c.createRadialGradient(0, 6, 0.5, 0, 6, 12);
-      lg.addColorStop(0, 'rgba(254,240,138,0.72)');
-      lg.addColorStop(1, 'rgba(251,146,60,0)');
-      c.fillStyle = lg;
-      c.beginPath();
-      c.arc(0, 6, 12, 0, Math.PI * 2);
-      c.fill();
+      fillBoxes(c, r(cx + dir * 4), r(floorY - 8), [[-2, 0, 2, 2, '#dc2626'], [2, 0, 2, 2], [0, 0, 2, 2, '#fcd34d']]);
     }
-
-    c.strokeStyle = '#fcd34d';
-    c.lineWidth = 0.7;
-    c.beginPath();
-    c.moveTo(0, 0);
-    c.lineTo(0, 2.5);
-    c.stroke();
-    c.fillStyle = '#dc2626';
-    c.beginPath();
-    c.ellipse(0, 6, 3.6, 3.3, 0, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = '#fef08a';
-    c.beginPath();
-    c.arc(0, 6, 1.4, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = '#fcd34d';
-    c.fillRect(-2, 2.5, 4, 1);
-    c.fillRect(-1.6, 9, 3.2, 1);
-    c.restore();
     return;
   }
 
-  // COFFEE: Cozy ceramic mug with tiny warm wisp while idle
-  if (id === 0 && theme === 'coffee' && isIdle && !hasNightCoffee) {
-    const mx = Math.round(cx + dir * 13);
-    const my = Math.round(floorY - 9);
-    c.save();
-    c.fillStyle = '#f5f0e6';
-    c.fillRect(mx, my, 8, 7);
-    c.fillStyle = '#d4cbc0';
-    c.fillRect(mx + 8, my + 2, 2, 4);
-    c.fillStyle = '#784421';
-    c.fillRect(mx + 1, my, 6, 2);
-    c.strokeStyle = lightMode ? 'rgba(146,72,22,0.44)' : 'rgba(254,243,199,0.54)';
-    c.lineWidth = 0.9;
-    const sw = Math.sin(tSec * 2.6) * 1.8;
-    c.beginPath();
-    c.moveTo(mx + 4, my - 2);
-    c.quadraticCurveTo(mx + 4 + sw, my - 6, mx + 3 - sw, my - 11);
-    c.stroke();
-    c.restore();
+  if (theme === 'coffee') {
+    if (id === 0 && isIdle && !hasNightCoffee) {
+      const step = Math.floor(tSec * 3.5) % 3;
+      fillBoxes(c, r(cx + handheldDir * 14 - (handheldDir < 0 ? 8 : 0)), r(floorY - 9), [
+        [-1, -1, 10, 9, '#3b2c22'], [0, 0, 8, 7, '#f5f0e6'], [handheldDir > 0 ? 8 : -2, 2, 2, 4, '#d4cbc0'],
+        [1, 0, 6, 2, '#784421'],
+        [2 + (step === 1 ? 2 : 0), -4 - step * 2, 2, 2, lightMode ? 'rgba(146,72,22,0.48)' : 'rgba(254,243,199,0.62)'],
+        [4 - (step === 2 ? 2 : 0), -7 - ((step + 1) % 3) * 2, 2, 2],
+      ]);
+    } else if (id === 1 && isIdle) {
+      fillBoxes(c, r(cx + dir * 13 - (dir < 0 ? 6 : 0)), r(floorY - 6), [
+        [0, 0, 6, 6, '#c88d55'], [1, 0, 4, 2, '#f472b6'], [2, 2, 2, 2, lightMode ? '#f8fafc' : '#1e293b'],
+      ]);
+    }
     return;
   }
 
-  // CHRISTMAS: Every active pet wears a crisp pixel Santa hat with white brim & swaying pom-pom
+  if (theme === 'winter') {
+    if (id === 0) {
+      const flut = Math.floor(tSec * 3) % 2;
+      const tx = -dir * 7;
+      fillBoxes(c, r(cx), r(floorY - 9), [
+        [-6, 0, 12, 3, lightMode ? '#dc2626' : '#ef4444'], [-2, 0, 4, 3, '#f8fafc'],
+        [tx - (dir > 0 ? 3 : 0), 1 + flut, 4, 2, lightMode ? '#dc2626' : '#f87171'],
+        [tx - (dir > 0 ? 5 : -2), 2 + flut, 2, 2, '#f8fafc'],
+      ]);
+    } else if (id === 1) {
+      fillBoxes(c, r(cx), r(topY), [[-10, 4, 2, 4, '#93c5fd'], [8, 4, 2, 4], [-8, 0, 16, 2, '#e0f2fe']]);
+    } else {
+      fillBoxes(c, r(cx), r(topY - 2), [[-1, 0, 2, 2, '#e0f2fe']]);
+    }
+    return;
+  }
+
+  if (theme === 'ginkgo') {
+    fillBoxes(c, r(cx + (id === 0 ? -dir * 4 : dir * 4)), r(topY - 2), [
+      [-2, -2, 6, 2, lightMode ? '#d97706' : '#facc15'], [-1, 0, 4, 2], [0, 2, 2, 2, lightMode ? '#92400e' : '#eab308'],
+    ]);
+    return;
+  }
+
+  if (theme === 'fireflies') {
+    if (id === 0) {
+      const fx = r(cx + Math.cos(tSec * 1.9) * 14);
+      const fy = r(topY - 6 + Math.sin(tSec * 2.7) * 4);
+      c.save();
+      c.globalAlpha = (0.55 + 0.45 * Math.sin(tSec * 4.2)) * 0.45;
+      fillBoxes(c, fx, fy, [[-2, -2, 6, 6, lightMode ? '#d97706' : '#fde047']]);
+      c.globalAlpha = 0.95;
+      fillBoxes(c, fx, fy, [[0, 0, 2, 2, '#fef9c3']]);
+      c.restore();
+    }
+    return;
+  }
+
   if (theme === 'christmas') {
-    const sway = Math.sin(tSec * 2.4 + id * 1.1) * 1.1;
-    const bx = Math.round(cx);
-    const by = Math.round(topY + 1);
-    c.save();
-    // Red cap body drooping slightly toward the back (-dir)
-    c.fillStyle = lightMode ? '#dc2626' : '#ef4444';
-    c.fillRect(bx - 6, by - 4, 12, 3);
-    c.fillRect(bx - 4 - (dir > 0 ? 1 : 0), by - 7, 9, 3);
-    c.fillRect(bx - 2 - dir * 2, by - 9, 6, 2);
-    c.fillStyle = lightMode ? '#b91c1c' : '#dc2626';
-    c.fillRect(bx - dir * 5, by - 8, 3, 2);
-    // White fluffy brim
-    c.fillStyle = '#f8fafc';
-    c.fillRect(bx - 7, by - 1, 14, 3);
-    c.fillStyle = lightMode ? '#cbd5e1' : '#e2e8f0';
-    c.fillRect(bx - 7, by + 1, 14, 1);
-    // Drooping tip + white pom-pom
-    const pomX = Math.round(bx - dir * 7 + sway * 0.6);
-    const pomY = Math.round(by - 6 + Math.abs(sway) * 0.5);
-    c.fillStyle = '#ffffff';
-    c.fillRect(pomX - 1, pomY - 1, 3, 3);
-    c.restore();
+    const sway = r(Math.sin(tSec * 2.4 + id * 1.1));
+    fillBoxes(c, r(cx), r(topY + 1), [
+      [-6, -4, 12, 3, lightMode ? '#dc2626' : '#ef4444'], [-4 - (dir > 0 ? 1 : 0), -7, 9, 3], [-2 - dir * 2, -9, 6, 2],
+      [-dir * 5, -8, 3, 2, lightMode ? '#b91c1c' : '#dc2626'],
+      [-7, -1, 14, 3, '#f8fafc'], [-7, 1, 14, 1, lightMode ? '#cbd5e1' : '#e2e8f0'],
+      [-dir * 7 + sway - 1, -7, 3, 3, '#ffffff'],
+    ]);
     return;
   }
 
-  // CYBER: Lead pet wears a sleek glowing cyan cyber visor with gentle scanning glint
-  if (id === 0 && theme === 'cyber') {
-    const vx = Math.round(cx + dir * 1);
-    const vy = Math.round(topY + (floorY - topY) * 0.36);
-    const scanPos = Math.round((0.5 + 0.5 * Math.sin(tSec * 3.0)) * 8);
-    c.save();
-    c.fillStyle = lightMode ? 'rgba(15,23,42,0.82)' : 'rgba(15,23,42,0.9)';
-    c.fillRect(vx - 7, vy - 1, 14, 5);
-    c.fillStyle = lightMode ? '#0891b2' : '#22d3ee';
-    c.fillRect(vx - 6, vy, 12, 3);
-    c.fillStyle = lightMode ? '#cffafe' : '#ecfeff';
-    c.fillRect(vx - 5 + scanPos, vy, 2, 2);
-    c.restore();
+  if (theme === 'cyber') {
+    if (id === 0) {
+      const scanPos = r((0.5 + 0.5 * Math.sin(tSec * 3.0)) * 8);
+      fillBoxes(c, r(cx + dir), r(topY + (floorY - topY) * 0.36), [
+        [-7, -1, 14, 5, lightMode ? 'rgba(15,23,42,0.82)' : 'rgba(15,23,42,0.9)'],
+        [-6, 0, 12, 3, lightMode ? '#0891b2' : '#22d3ee'],
+        [-5 + scanPos, 0, 2, 2, lightMode ? '#cffafe' : '#ecfeff'],
+      ]);
+    } else {
+      const blink = Math.floor(tSec * 3 + id) % 2 === 0;
+      fillBoxes(c, r(cx + dir * 7), r(topY + 2), [[-1, -1, 4, 4, '#0f172a'], [0, 0, 2, 2, blink ? '#22d3ee' : '#a855f7']]);
+    }
     return;
   }
 
-  // STARDUST: Luminous four-point starlet halo floating above the lead pet
-  if (id === 0 && theme === 'stardust') {
-    const sy = Math.round(topY - 7 + Math.sin(tSec * 2.2) * 1.5);
-    const sx = Math.round(cx + Math.cos(tSec * 1.4) * 2.2);
-    const tw = 0.65 + 0.35 * Math.sin(tSec * 3.2);
+  if (theme === 'stardust') {
+    const sx = r(cx + Math.cos(tSec * 1.4 + id) * 2);
+    const sy = r(topY - 7 + Math.sin(tSec * 2.2 + id) * 1.5);
     c.save();
-    c.globalAlpha = tw;
-    c.fillStyle = lightMode ? '#6d28d9' : '#ddd6fe';
-    c.fillRect(sx, sy - 3, 1, 7);
-    c.fillRect(sx - 3, sy, 7, 1);
-    c.fillStyle = '#ffffff';
-    c.fillRect(sx, sy, 1, 1);
-    // Tiny companion orbit sparks
-    const ox = Math.round(cx + Math.cos(tSec * 2.2) * 8);
-    const oy = Math.round(topY - 5 + Math.sin(tSec * 2.2) * 2);
-    c.globalAlpha = 0.7;
-    c.fillStyle = lightMode ? '#8b5cf6' : '#c4b5fd';
-    c.fillRect(ox, oy, 2, 2);
-    c.restore();
-    return;
-  }
-
-  // AURORA: Lead pet wears a teal-to-violet aurora knit scarf with fluttering tail
-  if (id === 0 && theme === 'aurora') {
-    const ny = Math.round(floorY - 9);
-    const flutter = Math.round(Math.sin(tSec * 3.0) * 1.4);
-    c.save();
-    c.fillStyle = lightMode ? '#0d9488' : '#2dd4bf';
-    c.fillRect(Math.round(cx - 6), ny, 12, 3);
-    c.fillStyle = lightMode ? '#6366f1' : '#a78bfa';
-    c.fillRect(Math.round(cx - 4), ny + 1, 8, 1);
-    // Trailing scarf tail behind -dir
-    const tx = Math.round(cx - dir * 7);
-    c.fillStyle = lightMode ? '#0d9488' : '#5eead4';
-    c.fillRect(tx - (dir > 0 ? 3 : 0), ny + 1 + flutter, 4, 2);
-    c.fillStyle = lightMode ? '#6366f1' : '#c4b5fd';
-    c.fillRect(tx - (dir > 0 ? 5 : -2), ny + 2 + flutter, 3, 2);
-    c.restore();
-    return;
-  }
-
-  // BUBBLES: Lead pet wears ocean diving goggles on forehead + occasional rising mini-bubble
-  if (id === 0 && theme === 'bubbles') {
-    const gy = Math.round(topY + 1);
-    const gx = Math.round(cx + dir * 1);
-    c.save();
-    c.fillStyle = lightMode ? '#0284c7' : '#38bdf8';
-    c.fillRect(gx - 6, gy, 12, 4);
-    c.fillStyle = lightMode ? '#bae6fd' : '#e0f2fe';
-    c.fillRect(gx - 5, gy + 1, 4, 2);
-    c.fillRect(gx + 1, gy + 1, 4, 2);
-    c.fillStyle = '#ffffff';
-    c.fillRect(gx - 4, gy + 1, 1, 1);
-    c.fillRect(gx + 2, gy + 1, 1, 1);
-    // Gentle rising mini-bubble off the lead pet
-    const cycle = (tSec * 0.55) % 1;
-    const bubAlpha = Math.sin(cycle * Math.PI) * 0.8;
-    if (bubAlpha > 0.08) {
-      const bx = Math.round(cx + dir * 11 + Math.sin(tSec * 3.0) * 2);
-      const by = Math.round(topY - 2 - cycle * 14);
-      c.globalAlpha = bubAlpha;
-      c.strokeStyle = lightMode ? '#0284c7' : '#bae6fd';
-      c.lineWidth = 1;
-      c.beginPath();
-      c.arc(bx, by, 2.2, 0, Math.PI * 2);
-      c.stroke();
-      c.fillStyle = '#ffffff';
-      c.fillRect(bx - 1, by - 1, 1, 1);
+    c.globalAlpha = 0.65 + 0.35 * Math.sin(tSec * 3.2 + id);
+    if (id === 0) {
+      fillBoxes(c, sx, sy, [[0, -3, 2, 8, lightMode ? '#6d28d9' : '#ddd6fe'], [-3, 0, 8, 2], [0, 0, 2, 2, '#ffffff']]);
+      c.globalAlpha = 0.72;
+      fillBoxes(c, r(cx + Math.cos(tSec * 2.2) * 9), r(topY - 5 + Math.sin(tSec * 2.2) * 2), [[0, 0, 2, 2, lightMode ? '#8b5cf6' : '#c4b5fd']]);
+    } else {
+      fillBoxes(c, sx, sy, [[0, -1, 2, 4, id === 1 ? '#c4b5fd' : '#93c5fd'], [-1, 0, 4, 2]]);
     }
     c.restore();
     return;
   }
 
-  // SAKURA / OSMANTHUS: Crisp blossom caught on any actor's head
+  if (theme === 'aurora') {
+    const fl = r(Math.sin(tSec * 3.0 + id) * 1.2);
+    if (id === 0) {
+      const tx = -dir * 7;
+      fillBoxes(c, r(cx), r(floorY - 9), [
+        [-6, 0, 12, 3, lightMode ? '#0d9488' : '#2dd4bf'], [-4, 1, 8, 1, lightMode ? '#6366f1' : '#a78bfa'],
+        [tx - (dir > 0 ? 3 : 0), 1 + fl, 4, 2, lightMode ? '#0d9488' : '#5eead4'],
+        [tx - (dir > 0 ? 5 : -2), 2 + fl, 3, 2, lightMode ? '#6366f1' : '#c4b5fd'],
+      ]);
+    } else {
+      fillBoxes(c, r(cx), r(floorY - 8), [[-4, 0, 8, 2, id === 1 ? '#2dd4bf' : '#a78bfa'], [-1, 0, 2, 2, '#e0f2fe']]);
+    }
+    return;
+  }
+
+  if (theme === 'bubbles') {
+    if (id === 0) {
+      fillBoxes(c, r(cx + dir), r(topY + 1), [
+        [-6, 0, 12, 4, lightMode ? '#0284c7' : '#38bdf8'],
+        [-5, 1, 4, 2, lightMode ? '#bae6fd' : '#e0f2fe'], [1, 1, 4, 2],
+        [-4, 1, 1, 1, '#ffffff'], [2, 1, 1, 1],
+      ]);
+    }
+    const cycle = (tSec * 0.55 + id * 0.37) % 1;
+    const bubAlpha = Math.sin(cycle * Math.PI) * 0.78;
+    if (bubAlpha > 0.12 && (id === 0 || cycle < 0.7)) {
+      c.save();
+      c.globalAlpha = bubAlpha;
+      fillBoxes(c, r(cx + dir * 10 + Math.sin(tSec * 3.0 + id) * 2), r(topY - 2 - cycle * 14), [
+        [-2, -2, 4, 1, lightMode ? '#0284c7' : '#bae6fd'], [-2, 2, 4, 1], [-2, -1, 1, 3], [1, -1, 1, 3],
+        [-1, -1, 1, 1, '#ffffff'],
+      ]);
+      c.restore();
+    }
+    return;
+  }
+
   const petalUntil = link.headPetalUntil[id] ?? 0;
   if ((theme === 'sakura' || theme === 'osmanthus') && nowMs < petalUntil) {
-    const fade = Math.min(1, (petalUntil - nowMs) / 700);
     c.save();
-    c.globalAlpha = fade;
-    c.translate(Math.round(cx + 1), Math.round(topY - 2));
-    if (theme === 'sakura') {
-      c.rotate(0.25);
-      c.fillStyle = lightMode ? '#f472b6' : '#fbcfe8';
-      c.beginPath();
-      c.moveTo(0, 3.4);
-      c.bezierCurveTo(3.4, 1.5, 3.6, -2.4, 1, -3.5);
-      c.lineTo(0, -2.1);
-      c.lineTo(-1, -3.5);
-      c.bezierCurveTo(-3.6, -2.4, -3.4, 1.5, 0, 3.4);
-      c.closePath();
-      c.fill();
-    } else {
-      c.fillStyle = lightMode ? '#d98a14' : '#fcd34d';
-      for (let i = 0; i < 4; i += 1) {
-        c.save();
-        c.rotate((i * Math.PI) / 2);
-        c.beginPath();
-        c.ellipse(0, -2.1, 1.3, 2.0, 0, 0, Math.PI * 2);
-        c.fill();
-        c.restore();
-      }
-      c.fillStyle = lightMode ? '#f59e0b' : '#fef9c3';
-      c.beginPath();
-      c.arc(0, 0, 0.9, 0, Math.PI * 2);
-      c.fill();
-    }
+    c.globalAlpha = Math.min(1, (petalUntil - nowMs) / 700);
+    fillBoxes(
+      c,
+      r(cx),
+      r(topY - 3),
+      theme === 'sakura'
+        ? [
+            [-2, -2, 2, 2, lightMode ? '#f472b6' : '#fbcfe8'], [2, -2, 2, 2], [-2, 0, 6, 2], [0, 2, 2, 2],
+            [0, 0, 2, 2, lightMode ? '#db2777' : '#f9a8d4'],
+          ]
+        : [
+            [0, -2, 2, 6, lightMode ? '#d98a14' : '#fcd34d'], [-2, 0, 6, 2],
+            [0, 0, 2, 2, lightMode ? '#f59e0b' : '#fef9c3'],
+          ]
+    );
     c.restore();
   }
 }
@@ -1106,6 +1014,8 @@ export function createPetRenderer(
     revengeTarget: null,
     revengeAtMs: 0,
     slideIn: 0,
+    lastDustAt: 0,
+    prevFacing: id === 0 ? -1 : 1,
   });
 
   const actors: [ActorEntity, ActorEntity, ActorEntity] = [
@@ -1154,6 +1064,9 @@ export function createPetRenderer(
   let ambientLink: PetAmbientLinkState | null = null;
   const planes: PaperPlane[] = [];
   const particles: PetParticle[] = [];
+  const flyingProps: FlyingProp[] = [];
+  let nextAmbientChaseAtMs = nowInit + 3_500;
+  let lastLeadThemeSparkAt = 0;
 
   // Skit & autonomous social scheduling
   let skitActive = false;
@@ -1383,37 +1296,98 @@ export function createPetRenderer(
     if (isReducedMotion()) return;
     const mutedSparkCols = ['#90a8d6', '#7ebaa0', '#c9a97e', '#b39cd0'];
     for (let i = 0; i < count; i += 1) {
-      if (particles.length >= 22) particles.shift();
+      if (particles.length >= 28) particles.shift();
       const angle = -Math.PI * 0.18 - Math.random() * Math.PI * 0.64;
-      const spd = kind === 'burst' ? 18 + Math.random() * 26 : 9 + Math.random() * 15;
+      const spd =
+        kind === 'burst'
+          ? 20 + Math.random() * 28
+          : kind === 'dust'
+            ? 8 + Math.random() * 14
+            : kind === 'crumb'
+              ? 14 + Math.random() * 18
+              : 9 + Math.random() * 15;
       particles.push({
         kind,
-        x: originX + (Math.random() - 0.5) * 16,
-        y: originY + (Math.random() - 0.5) * 10,
-        vx: kind === 'zzz' || kind === 'steam' ? (Math.random() - 0.3) * 4 : Math.cos(angle) * spd,
-        vy: kind === 'zzz' || kind === 'steam' ? -(8 + Math.random() * 6) : Math.sin(angle) * spd,
+        x: originX + (Math.random() - 0.5) * (kind === 'dust' ? 8 : 16),
+        y: originY + (Math.random() - 0.5) * (kind === 'dust' ? 3 : 10),
+        vx:
+          kind === 'zzz' || kind === 'steam' || kind === 'note'
+            ? (Math.random() - 0.35) * 6
+            : Math.cos(angle) * spd,
+        vy:
+          kind === 'zzz' || kind === 'steam' || kind === 'note'
+            ? -(9 + Math.random() * 6)
+            : kind === 'dust'
+              ? -(5 + Math.random() * 7)
+              : Math.sin(angle) * spd,
         life: 0,
         maxLife:
-          kind === 'zzz' ? 1.45 : kind === 'burst' ? 0.9 : 0.68 + Math.random() * 0.25,
+          kind === 'zzz'
+            ? 1.45
+            : kind === 'note'
+              ? 1.15
+              : kind === 'dust'
+                ? 0.42 + Math.random() * 0.16
+                : kind === 'burst'
+                  ? 0.9
+                  : 0.68 + Math.random() * 0.25,
         size: 2,
         color:
           kind === 'heart'
-            ? '#cc8896'
+            ? '#e2849b'
             : kind === 'star'
-              ? '#d4be7d'
+              ? '#e2cb7f'
               : kind === 'sweat'
                 ? '#7ea8c7'
                 : kind === 'zzz'
                   ? '#959ec9'
                   : kind === 'steam'
                     ? '#9ca6b8'
-                    : kind === 'code'
-                      ? Math.random() > 0.5
-                        ? '#75b59a'
-                        : '#85a2d6'
-                      : mutedSparkCols[Math.floor(Math.random() * mutedSparkCols.length)],
+                    : kind === 'dust'
+                      ? lightMode
+                        ? '#94a3b8'
+                        : '#cbd5e1'
+                      : kind === 'snow'
+                        ? '#e0f2fe'
+                        : kind === 'note'
+                          ? '#f5b95b'
+                          : kind === 'crumb'
+                            ? '#e5b878'
+                            : kind === 'code'
+                              ? Math.random() > 0.5
+                                ? '#75b59a'
+                                : '#85a2d6'
+                              : mutedSparkCols[Math.floor(Math.random() * mutedSparkCols.length)],
       });
     }
+  };
+
+  const launchFlyingProp = (
+    kind: PetFlyingPropKind,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    opts?: { dur?: number; peakY?: number; targetActor?: 0 | 1 | 2; onLand?: FlyingProp['onLand'] }
+  ) => {
+    if (isReducedMotion()) return;
+    if (flyingProps.length >= 6) flyingProps.shift();
+    const dist = Math.abs(toX - fromX);
+    flyingProps.push({
+      kind,
+      fromX,
+      fromY,
+      toX,
+      toY,
+      x: fromX,
+      y: fromY,
+      t: 0,
+      dur: opts?.dur ?? Math.max(0.32, Math.min(0.62, 0.28 + dist / 460)),
+      peakY: opts?.peakY ?? Math.max(24, Math.min(48, 22 + dist * 0.14)),
+      targetActor: opts?.targetActor,
+      onLand: opts?.onLand,
+    });
+    wakeActive(1_200);
   };
 
   const triggerActorSquash = (a: ActorEntity, impulse = 0.22) => {
@@ -1455,7 +1429,8 @@ export function createPetRenderer(
         a.behavior === 'revenge' ||
         a.behavior === 'chase_ball' ||
         a.behavior === 'chase_food' ||
-        a.behavior === 'chase_mouse'
+        a.behavior === 'chase_mouse' ||
+        a.behavior === 'chase_ambient'
       ) {
         return true;
       }
@@ -1472,7 +1447,16 @@ export function createPetRenderer(
   const needsContinuousLoop = (nowMs: number): boolean => {
     if (disposed || !config.enabled || !visible || document.hidden) return false;
     if (isReducedMotion()) return false;
-    if (skitActive || activeToy !== null || fileDragActive || planes.length > 0 || particles.length > 0) return true;
+    if (
+      skitActive ||
+      activeToy !== null ||
+      fileDragActive ||
+      planes.length > 0 ||
+      particles.length > 0 ||
+      flyingProps.length > 0
+    ) {
+      return true;
+    }
     if (dragActor !== null || nowMs < teaseUntilMs) return true;
     if (hasActivePhysics(nowMs)) return true;
     if (derived.mood !== 'idle' && derived.mood !== 'sleep') return true;
@@ -1522,27 +1506,91 @@ export function createPetRenderer(
     }, delay);
   };
 
-  // Trigger a silent physical micro-social moment between two idle companions (every 6-12s)
+  // Trigger a rich silent physical micro-social moment between idle companions (every 5-10s)
   const triggerMicroSocial = (nowMs: number) => {
     const count = activeActorCount();
     if (count < 2 || skitActive || activeToy || dragActor !== null || obstructed) return;
 
     const free = actors
       .slice(0, count)
-      .filter((a) => a.behavior === 'stand' || a.behavior === 'wander');
+      .filter((a) => a.behavior === 'stand' || a.behavior === 'sit' || a.behavior === 'wander');
     if (free.length < 2) return;
+
+    const { minX, maxX } = getPlayBounds();
+    const theme = ambientLink?.theme ?? null;
+
+    // Theme-aware rain huddle: sidekicks gather cozy under the lead pet's pixel umbrella!
+    if (theme === 'rain' && free.some((x) => x.id === 0) && Math.random() < 0.45) {
+      const lead = actors[0];
+      lead.behavior = 'social';
+      lead.socialKind = 'rain_huddle';
+      lead.socialPartner = free.find((x) => x.id !== 0)!.id;
+      lead.socialPhase = 0;
+      lead.targetX = lead.x;
+      lead.behaviorUntil = nowMs + 4_600;
+      let sideSlot = 1;
+      for (const buddy of free) {
+        if (buddy.id === 0) continue;
+        const offset = sideSlot === 1 ? -16 : 16;
+        buddy.behavior = 'social';
+        buddy.socialKind = 'rain_huddle';
+        buddy.socialPartner = 0;
+        buddy.socialPhase = 0;
+        buddy.targetX = Math.max(minX, Math.min(maxX, lead.x + offset));
+        buddy.behaviorUntil = nowMs + 4_600;
+        sideSlot += 1;
+      }
+      wakeActive(4_800);
+      return;
+    }
+
+    // Trio follow-the-leader parade when all 3 are free in walk mode (or expanded play)
+    if (count === 3 && free.length === 3 && maxX - minX >= 140 && Math.random() < 0.16) {
+      const destX =
+        actors[0].x > (minX + maxX) * 0.5
+          ? minX + 24 + Math.random() * 36
+          : maxX - 24 - Math.random() * 36;
+      const dir: 1 | -1 = destX >= actors[0].x ? 1 : -1;
+      for (let i = 0; i < 3; i += 1) {
+        const a = actors[i];
+        a.behavior = 'social';
+        a.socialKind = 'follow_train';
+        a.socialPartner = i === 0 ? 1 : ((i - 1) as 0 | 1);
+        a.socialPhase = i;
+        a.targetX = Math.max(minX, Math.min(maxX, destX - dir * i * 32));
+        a.behaviorUntil = nowMs + 5_200;
+      }
+      wakeActive(5_400);
+      return;
+    }
 
     const aIdx = Math.floor(Math.random() * free.length);
     const a = free[aIdx];
     const others = free.filter((x) => x.id !== a.id);
     const b = others[Math.floor(Math.random() * others.length)];
 
-    const kinds: SocialKind[] = ['nuzzle', 'highfive', 'poke_nap', 'stare_nod'];
+    const kinds: SocialKind[] = [
+      'nuzzle',
+      'highfive',
+      'poke_nap',
+      'stare_nod',
+      'cuddle_nap',
+      'tag_chase',
+      'snowball_play',
+    ];
+    if (theme === 'winter') kinds.push('snowball_play', 'snowball_play');
     const kind = kinds[Math.floor(Math.random() * kinds.length)];
-    const { minX, maxX } = getPlayBounds();
+
     const mid = Math.max(minX + 24, Math.min(maxX - 24, (a.x + b.x) * 0.5));
     const aLeft = a.x <= b.x;
-    const gap = kind === 'nuzzle' ? 14 : 16;
+    const gap =
+      kind === 'cuddle_nap'
+        ? 11
+        : kind === 'nuzzle'
+          ? 14
+          : kind === 'snowball_play'
+            ? Math.min(54, Math.max(36, Math.round((maxX - minX) * 0.25)))
+            : 16;
 
     a.behavior = 'social';
     b.behavior = 'social';
@@ -1552,11 +1600,19 @@ export function createPetRenderer(
     b.socialPartner = a.id;
     a.socialPhase = 0;
     b.socialPhase = 0;
-    a.targetX = aLeft ? mid - gap : mid + gap;
-    b.targetX = aLeft ? mid + gap : mid - gap;
-    a.behaviorUntil = nowMs + 4_600;
-    b.behaviorUntil = nowMs + 4_600;
-    wakeActive(4_800);
+    a.targetX = Math.max(minX, Math.min(maxX, aLeft ? mid - gap : mid + gap));
+    b.targetX = Math.max(minX, Math.min(maxX, aLeft ? mid + gap : mid - gap));
+    const dur =
+      kind === 'cuddle_nap'
+        ? 5_400
+        : kind === 'tag_chase'
+          ? 5_000
+          : kind === 'snowball_play'
+            ? 4_400
+            : 4_600;
+    a.behaviorUntil = nowMs + dur;
+    b.behaviorUntil = nowMs + dur;
+    wakeActive(dur + 200);
   };
 
   const updateSocialBehavior = (a: ActorEntity, dt: number, nowMs: number) => {
@@ -1565,6 +1621,67 @@ export function createPetRenderer(
       clearTransientExpressions(a);
       a.behavior = 'stand';
       a.behaviorUntil = nowMs + 1_600 + Math.random() * 2_400;
+      return;
+    }
+
+    const kind = a.socialKind;
+
+    // Follow-the-leader train: lead walks to targetX, followers march behind in sync
+    if (kind === 'follow_train') {
+      const dx = a.targetX - a.x;
+      if (Math.abs(dx) > 2.5) {
+        const spd = 62;
+        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
+        a.x += step;
+        a.vx = step / Math.max(0.001, dt);
+        a.facing = dx >= 0 ? 1 : -1;
+        return;
+      }
+      a.vx = 0;
+      if (a.socialPhase === 0) {
+        // Parade reached destination: joyful sync hop + note!
+        a.socialPhase = 9;
+        const count = activeActorCount();
+        for (let i = 0; i < count; i += 1) {
+          const m = actors[i];
+          if (m.behavior !== 'social' || m.socialKind !== 'follow_train') continue;
+          m.expr = 'happy';
+          m.exprUntil = nowMs + 1_400;
+          m.vy = 95 + i * 10;
+          m.y = Math.max(m.y, 1);
+          m.behaviorUntil = nowMs + 1_400;
+        }
+        spawnParticles('note', 2, a.x, PET_CANVAS_H - 44);
+      }
+      return;
+    }
+
+    // Playful tag chase after phase 1: runner flees with dust, chaser pursues!
+    if (kind === 'tag_chase' && a.socialPhase >= 1) {
+      const dx = a.targetX - a.x;
+      if (Math.abs(dx) > 3) {
+        const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * (a.socialPhase === 1 ? 1.05 : 1.0);
+        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
+        a.x += step;
+        a.vx = step / Math.max(0.001, dt);
+        a.facing = dx >= 0 ? 1 : -1;
+        return;
+      }
+      a.vx = 0;
+      a.facing = partner.x >= a.x ? 1 : -1;
+      if (a.socialPhase === 1 && Math.abs(partner.x - a.x) <= 28) {
+        a.socialPhase = 2;
+        partner.socialPhase = 2;
+        a.expr = 'happy';
+        a.exprUntil = nowMs + 1_300;
+        partner.expr = 'happy';
+        partner.exprUntil = nowMs + 1_300;
+        triggerActorSquash(a, 0.2);
+        triggerActorSquash(partner, 0.2);
+        spawnParticles('heart', 2, (a.x + partner.x) * 0.5, PET_CANVAS_H - 40);
+        a.behaviorUntil = nowMs + 1_250;
+        partner.behaviorUntil = nowMs + 1_250;
+      }
       return;
     }
 
@@ -1581,13 +1698,26 @@ export function createPetRenderer(
     a.vx = 0;
     a.facing = partner.x >= a.x ? 1 : -1;
 
+    // Rain huddle: sidekicks stay cozy beneath lead's umbrella and hum notes
+    if (kind === 'rain_huddle') {
+      if (a.socialPhase === 0) {
+        a.socialPhase = 1;
+        a.expr = 'happy';
+        a.exprUntil = nowMs + 2_600;
+        triggerActorSquash(a, 0.14);
+        if (a.id !== 0) {
+          spawnParticles('note', 1, a.x, PET_CANVAS_H - 42);
+        }
+      }
+      return;
+    }
+
     // Only execute the choreography punch once both partners arrive
     const partnerArrived = Math.abs(partner.targetX - partner.x) <= 3;
     if (!partnerArrived || a.socialPhase > 0) return;
 
     a.socialPhase = 1;
     partner.socialPhase = 1;
-    const kind = a.socialKind;
 
     if (kind === 'nuzzle') {
       a.expr = 'happy';
@@ -1614,7 +1744,6 @@ export function createPetRenderer(
       a.behaviorUntil = nowMs + 1_850;
       partner.behaviorUntil = nowMs + 1_850;
     } else if (kind === 'poke_nap') {
-      // Initiator pokes then pretends to sleep; victim jumps in shock!
       a.expr = 'sleep';
       a.exprUntil = nowMs + 2_600;
       spawnParticles('zzz', 1, a.x + 8, PET_CANVAS_H - 36);
@@ -1627,10 +1756,59 @@ export function createPetRenderer(
       partner.targetX = Math.max(28, Math.min(trackW - 28, partner.x + (partner.x >= a.x ? 16 : -16)));
       a.behaviorUntil = nowMs + 2_600;
       partner.behaviorUntil = nowMs + 2_100;
+    } else if (kind === 'cuddle_nap') {
+      // Shoulder-to-shoulder cozy loaf nap with synced gentle Zzz + heart
+      a.expr = 'sleep';
+      a.exprUntil = nowMs + 3_600;
+      partner.expr = 'sleep';
+      partner.exprUntil = nowMs + 3_600;
+      triggerActorSquash(a, 0.12);
+      triggerActorSquash(partner, 0.12);
+      spawnParticles('heart', 1, (a.x + partner.x) * 0.5, PET_CANVAS_H - 38);
+      spawnParticles('zzz', 1, a.x + 6, PET_CANVAS_H - 36);
+      a.behaviorUntil = nowMs + 3_600;
+      partner.behaviorUntil = nowMs + 3_600;
+    } else if (kind === 'tag_chase') {
+      const { minX, maxX } = getPlayBounds();
+      const fleeDir = a.x < (minX + maxX) * 0.5 ? 1 : -1;
+      const runSpot = Math.max(minX + 16, Math.min(maxX - 16, a.x + fleeDir * 96));
+      a.expr = 'smug';
+      a.exprUntil = nowMs + 2_200;
+      a.vy = 95;
+      a.y = Math.max(a.y, 1);
+      a.targetX = runSpot;
+      partner.expr = 'angry';
+      partner.exprUntil = nowMs + 2_200;
+      partner.prop = 'anger';
+      partner.propUntil = nowMs + 1_500;
+      partner.targetX = Math.max(minX + 16, Math.min(maxX - 16, runSpot - fleeDir * 22));
+      partner.socialPhase = 2;
+      spawnParticles('dust', 3, a.x, PET_CANVAS_H - 16);
+      a.behaviorUntil = nowMs + 3_100;
+      partner.behaviorUntil = nowMs + 3_100;
+    } else if (kind === 'snowball_play') {
+      const isSnow = ambientLink?.theme === 'winter';
+      a.expr = 'smug';
+      a.exprUntil = nowMs + 1_600;
+      a.vy = 80;
+      a.y = Math.max(a.y, 1);
+      launchFlyingProp(
+        isSnow ? 'snowball' : 'paper',
+        a.x,
+        PET_CANVAS_H - 28,
+        partner.x,
+        PET_CANVAS_H - 28,
+        {
+          targetActor: partner.id,
+          onLand: isSnow ? 'snow' : 'bonk',
+        }
+      );
+      a.behaviorUntil = nowMs + 2_000;
+      partner.behaviorUntil = nowMs + 2_000;
     } else {
-      // Stare & synchronized gentle nod
-      triggerActorSquash(a, 0.14);
-      triggerActorSquash(partner, 0.14);
+      triggerActorSquash(a, 0.16);
+      triggerActorSquash(partner, 0.16);
+      spawnParticles('note', 1, (a.x + partner.x) * 0.5, PET_CANVAS_H - 42);
       a.behaviorUntil = nowMs + 1_750;
       partner.behaviorUntil = nowMs + 1_750;
     }
@@ -1657,7 +1835,8 @@ export function createPetRenderer(
       let desiredFace: 1 | -1 = workDir;
 
       if (mood === 'thinking') {
-        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 34 : anchor + workDir * 68;
+        // Generous 42px / 82px clearance so lead's handheld lantern never pokes into sidekick 1
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 42 : anchor + workDir * 82;
         desiredFace = i === 0 ? workDir : faceLead;
       } else if (mood === 'tool_read') {
         if (i === 0) {
@@ -1665,10 +1844,10 @@ export function createPetRenderer(
           desiredFace = workDir;
         } else if (i === 1) {
           // Cat scouts back and forth on the work side searching for clues
-          desiredX = anchor + workDir * 74 + Math.sin(nowMs / 1_100) * 34;
+          desiredX = anchor + workDir * 78 + Math.sin(nowMs / 1_100) * 32;
           desiredFace = Math.cos(nowMs / 1_100) >= 0 ? 1 : -1;
         } else {
-          desiredX = anchor + workDir * 36;
+          desiredX = anchor + workDir * 42;
           desiredFace = faceLead;
         }
       } else if (mood === 'tool_edit') {
@@ -1678,7 +1857,7 @@ export function createPetRenderer(
         } else if (i === 1) {
           // Cat shuttles code blocks toward the lead pet
           const shuttle = Math.sin(nowMs / 850);
-          desiredX = anchor + workDir * 60 + shuttle * 26;
+          desiredX = anchor + workDir * 64 + shuttle * 24;
           desiredFace = Math.cos(nowMs / 850) >= 0 ? 1 : -1;
         } else {
           desiredX = anchor + workDir * 98;
@@ -1690,17 +1869,21 @@ export function createPetRenderer(
         // Gather around the mini terminal at anchor + workDir * 30
         desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 58 : anchor + workDir * 92;
         desiredFace = i === 0 ? workDir : faceLead;
+      } else if (mood === 'compacting') {
+        // Squad squeezes the compacting box at anchor + workDir * 24 from both sides!
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 54 : anchor + workDir * 88;
+        desiredFace = i === 0 ? workDir : faceLead;
       } else if (mood === 'streaming' || mood === 'celebrate') {
         if (count <= 2) {
-          desiredX = i === 0 ? anchor : anchor + workDir * 44;
+          desiredX = i === 0 ? anchor : anchor + workDir * 46;
           desiredFace = i === 0 ? workDir : faceLead;
         } else {
           desiredX =
             i === 0
               ? anchor + workDir * 34
               : i === 1
-                ? anchor + workDir * 78
-                : anchor - workDir * 10;
+                ? anchor + workDir * 80
+                : anchor - workDir * 12;
           desiredFace = i === 1 ? faceLead : workDir;
         }
         if (i > 0) {
@@ -1708,7 +1891,7 @@ export function createPetRenderer(
           a.propUntil = nowMs + 400;
         }
       } else if (mood === 'error') {
-        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 30 : anchor + workDir * 72;
+        desiredX = i === 0 ? anchor : i === 1 ? anchor + workDir * 38 : anchor + workDir * 78;
         desiredFace = i === 0 ? workDir : faceLead;
         if (i === 1) {
           a.prop = 'sweat';
@@ -1733,7 +1916,7 @@ export function createPetRenderer(
       }
     }
 
-    // Periodic lively work beats (sidekick cheers, code handoffs, prayer hops)
+    // Periodic lively work beats (sidekick cheers, flying code-brick handoffs, scouting finds, prayer hops)
     if (!isReducedMotion() && nowMs >= workAnimNextBeat) {
       workAnimNextBeat = nowMs + (derived.overclock ? 950 : 1_650) + Math.random() * 900;
       if (mood === 'streaming' && count >= 2) {
@@ -1742,11 +1925,55 @@ export function createPetRenderer(
         if (cActor.y <= 0.1) {
           cActor.vy = 95;
           cActor.y = 1;
+          spawnParticles('note', 1, cActor.x, PET_CANVAS_H - 42);
         }
+      } else if (mood === 'tool_edit' && count >= 2) {
+        // Sidekick physically tosses a glowing pixel code block to the lead pet's keyboard!
+        const sender = actors[1 + (Math.floor(nowMs / 1_500) % (count - 1))];
+        triggerActorSquash(sender, -0.18);
+        launchFlyingProp(
+          'code_block',
+          sender.x,
+          PET_CANVAS_H - 26,
+          actors[0].x + workDir * 18,
+          PET_CANVAS_H - 22,
+          { dur: 0.42, peakY: 32, targetActor: 0, onLand: 'spark' }
+        );
+      } else if (mood === 'tool_read' && count >= 2) {
+        // Scouting cat hops with an idea spark and tosses a note to lead
+        const scout = actors[1];
+        if (scout.y <= 0.1) {
+          scout.vy = 85;
+          scout.y = 1;
+        }
+        spawnParticles('star', 2, scout.x, PET_CANVAS_H - 42);
+        if (Math.random() < 0.5) {
+          launchFlyingProp(
+            'paper',
+            scout.x,
+            PET_CANVAS_H - 28,
+            actors[0].x + workDir * 14,
+            PET_CANVAS_H - 26,
+            { dur: 0.44, peakY: 28, onLand: 'spark' }
+          );
+        }
+      } else if (mood === 'compacting' && count >= 2) {
+        const helper = actors[1];
+        triggerActorSquash(helper, 0.22);
+        triggerActorSquash(actors[0], 0.22);
+        launchFlyingProp(
+          'paper',
+          helper.x,
+          PET_CANVAS_H - 28,
+          actors[0].x + workDir * 24,
+          PET_CANVAS_H - 24,
+          { dur: 0.36, peakY: 24, onLand: 'spark' }
+        );
       } else if (mood === 'tool_cmd') {
         for (let i = 0; i < count; i += 1) {
-          triggerActorSquash(actors[i], 0.1);
+          triggerActorSquash(actors[i], 0.12);
         }
+        spawnParticles('spark', 1, actors[0].x + workDir * 26, PET_CANVAS_H - 26);
         if (Math.random() < 0.45) {
           spawnParticles('sweat', 1, actors[Math.min(1, count - 1)].x + 8, PET_CANVAS_H - 36);
         }
@@ -1754,6 +1981,9 @@ export function createPetRenderer(
         const helper = actors[1 + Math.floor(Math.random() * (count - 1))];
         triggerActorSquash(helper, 0.14);
         if (Math.random() < 0.35) {
+          lightbulbUntil = Math.max(lightbulbUntil, nowMs + 1_400);
+          spawnParticles('star', 2, helper.x, PET_CANVAS_H - 42);
+        } else if (Math.random() < 0.4) {
           helper.prop = 'coffee';
           helper.propUntil = nowMs + 1_800;
         }
@@ -1772,6 +2002,29 @@ export function createPetRenderer(
   const updateToyAndChasers = (dt: number, nowMs: number) => {
     const toy = activeToy;
     if (!toy) return;
+
+    // Snack chomp phase: winner happily munches for ~1.1s with pixel crumbs while teammates watch!
+    if (toy.eatenBy !== null) {
+      const winner = actors[toy.eatenBy];
+      toy.x = winner.x + winner.facing * 12;
+      toy.y = 2;
+      toy.vx = 0;
+      toy.vy = 0;
+      if (Math.random() < dt * 7) {
+        triggerActorSquash(winner, 0.14);
+        spawnParticles('crumb', 1, toy.x, PET_CANVAS_H - 22);
+      }
+      if (nowMs >= toy.eatUntil) {
+        activeToy = null;
+        workFormation = null;
+        winner.behavior = 'stand';
+        winner.behaviorUntil = nowMs + 1_600;
+        spawnParticles('heart', 3, winner.x, PET_CANVAS_H - 40);
+        returnDockedActorsIfNeeded(nowMs);
+      }
+      return;
+    }
+
     if (nowMs >= toy.expiresAt) {
       activeToy = null;
       workFormation = null;
@@ -1803,6 +2056,7 @@ export function createPetRenderer(
       toy.y = 0;
       if (Math.abs(toy.vy) > 55) {
         toy.vy = -toy.vy * (toy.kind === 'yarn' ? 0.56 : 0.3);
+        spawnParticles('dust', 2, toy.x, PET_CANVAS_H - 14);
       } else {
         toy.vy = 0;
       }
@@ -1836,39 +2090,60 @@ export function createPetRenderer(
       if (Math.abs(toy.x - a.x) < 17 && Math.abs(toy.y - a.y) < 22) {
         if (toy.kind === 'yarn') {
           if (nowMs >= toy.hitCooldownUntil && (toy.lastHitter !== a.id || toy.hits === 0 || Math.abs(toy.vx) < 35)) {
-            toy.hitCooldownUntil = nowMs + 340;
+            toy.hitCooldownUntil = nowMs + 320;
+            const prevHitter = toy.lastHitter;
             toy.lastHitter = a.id;
             toy.hits += 1;
-            // Aim toward another companion if available for playful passing!
-            let dir: number = a.x > trackW * 0.5 ? -1 : 1;
+            // Smart rally pass: intentionally arc the yarn ball toward the furthest waiting teammate!
+            let passVx = (a.x > trackW * 0.5 ? -1 : 1) * (145 + Math.random() * 75);
             if (count >= 2) {
-              const other = actors[(a.id + 1) % count];
-              if (Math.abs(other.x - a.x) > 36) dir = Math.sign(other.x - a.x);
+              let targetBuddy: ActorEntity | null = null;
+              let bestDist = 32;
+              for (let j = 0; j < count; j += 1) {
+                if (j === a.id) continue;
+                const d = Math.abs(actors[j].x - a.x);
+                if (d > bestDist) {
+                  bestDist = d;
+                  targetBuddy = actors[j];
+                }
+              }
+              if (targetBuddy) {
+                const delta = targetBuddy.x - a.x;
+                passVx = Math.sign(delta) * Math.max(120, Math.min(240, Math.abs(delta) * 1.45));
+              }
             }
-            toy.vx = dir * (135 + Math.random() * 85);
-            toy.vy = 165 + Math.random() * 65;
-            a.vy = 115;
+            toy.vx = passVx;
+            toy.vy = 180 + Math.random() * 55;
+            a.vy = 120;
             a.y = Math.max(a.y, 1);
             a.expr = 'happy';
             a.exprUntil = nowMs + 1_100;
-            triggerActorSquash(a, -0.2);
-            spawnParticles('star', 3, toy.x, PET_CANVAS_H - 28 - toy.y);
-            if (toy.hits === 1 || Math.random() < 0.45) {
+            triggerActorSquash(a, -0.22);
+            spawnParticles(
+              prevHitter !== null && prevHitter !== a.id ? 'note' : 'star',
+              3,
+              toy.x,
+              PET_CANVAS_H - 28 - toy.y
+            );
+            if (toy.hits === 1 || (prevHitter !== null && prevHitter !== a.id && toy.hits % 3 === 0)) {
               onEvent?.({ type: 'ball_hit', actor: a.id });
             }
           }
         } else {
-          // Snack eaten by the fastest sprinter!
-          activeToy = null;
-          workFormation = null;
+          // Winner claims the snack and enters a joyful 1.1s chomp phase!
+          toy.eatenBy = a.id;
+          toy.eatUntil = nowMs + 1_100;
+          toy.expiresAt = toy.eatUntil + 100;
           a.expr = 'happy';
           a.exprUntil = nowMs + 2_200;
           a.prop = 'heart';
           a.propUntil = nowMs + 1_900;
           a.vy = 110;
           a.y = Math.max(a.y, 1);
+          a.vx = 0;
           triggerActorSquash(a, 0.28);
-          spawnParticles('heart', 5, a.x, PET_CANVAS_H - 36);
+          spawnParticles('crumb', 4, toy.x, PET_CANVAS_H - 24);
+          spawnParticles('heart', 3, a.x, PET_CANVAS_H - 38);
 
           let runnerUp: (0 | 1 | 2) | null = null;
           let closestDist = Infinity;
@@ -1877,6 +2152,7 @@ export function createPetRenderer(
             const other = actors[j];
             other.behavior = 'stand';
             other.behaviorUntil = nowMs + 1_800;
+            other.facing = a.x >= other.x ? 1 : -1;
             other.expr = 'shock';
             other.exprUntil = nowMs + 1_400;
             other.prop = 'sweat';
@@ -1890,7 +2166,6 @@ export function createPetRenderer(
           }
           a.behavior = 'stand';
           a.behaviorUntil = nowMs + 2_200;
-          returnDockedActorsIfNeeded(nowMs);
           onEvent?.({ type: 'food_win', winner: a.id, runnerUp });
           return;
         }
@@ -2097,6 +2372,18 @@ export function createPetRenderer(
       return { isDragged, isSpinning, drawX, flip };
     };
 
+    const workPropDir = getLeadPropDir();
+    const hasFrontWorkProp =
+      derived.mood === 'tool_read' ||
+      derived.mood === 'tool_edit' ||
+      derived.mood === 'tool_cmd' ||
+      derived.mood === 'tool_web' ||
+      derived.mood === 'compacting';
+    const resolveLeadHandheldDir = (leadFlip: boolean): 1 | -1 => {
+      if (hasFrontWorkProp) return workPropDir === 1 ? -1 : 1;
+      return leadFlip ? -1 : 1;
+    };
+
     // Draw paper planes behind actors
     if (planes.length > 0) {
       drawPaperPlanes(ctx, planes, lightMode);
@@ -2110,7 +2397,7 @@ export function createPetRenderer(
         ctx,
         leadPose.drawX,
         contactShadowY,
-        leadPose.flip ? -1 : 1,
+        resolveLeadHandheldDir(leadPose.flip),
         lead.y,
         lightMode
       );
@@ -2172,33 +2459,54 @@ export function createPetRenderer(
           const dy = baseFloorY - ambientLink.fireflyTarget.y - (baseFloorY - a.y - 16);
           lookX = Math.abs(dx) > 12 ? Math.sign(dx) : 0;
           lookY = Math.abs(dy) > 14 ? Math.sign(dy) : 0;
+        } else if (ambientLink?.theme === 'bubbles' && ambientLink.bubbleTarget) {
+          const dx = ambientLink.bubbleTarget.x - a.x;
+          const dy = baseFloorY - ambientLink.bubbleTarget.y - (baseFloorY - a.y - 16);
+          lookX = Math.abs(dx) > 10 ? Math.sign(dx) : 0;
+          lookY = Math.abs(dy) > 12 ? Math.sign(dy) : -1;
         }
       }
 
-      const movingFast = Math.abs(a.vx) > 20 || a.behavior === 'chase_ball' || a.behavior === 'chase_food' || a.behavior === 'chase_mouse';
+      const movingFast =
+        Math.abs(a.vx) > 20 ||
+        a.behavior === 'chase_ball' ||
+        a.behavior === 'chase_food' ||
+        a.behavior === 'chase_mouse' ||
+        a.behavior === 'chase_ambient';
       const animHz = isDragged
         ? 9.5
         : movingFast
-          ? 6.8
+          ? 7.2
           : skitActive || a.behavior === 'work'
             ? derived.overclock
               ? 6.8
-              : 5.0
+              : 5.2
             : Math.abs(a.vx) > 2
-              ? 5.0
+              ? 5.4
               : 1.75;
       const frameIdx = isReducedMotion()
         ? 0
         : Math.floor((tSec + a.animPhase) * animHz) % sp.frames.length;
 
+      const sitPose =
+        !isDragged &&
+        a.y <= 0.5 &&
+        Math.abs(a.vx) <= 2 &&
+        (a.behavior === 'sit' ||
+          (a.behavior === 'social' &&
+            (a.socialKind === 'cuddle_nap' || (a.socialKind === 'rain_huddle' && a.socialPhase > 0))));
+      const strideHop =
+        !isReducedMotion() && !isDragged && a.y <= 0.1 && Math.abs(a.vx) > 8 && frameIdx % 2 === 1
+          ? -1
+          : 0;
       const breathe =
-        isReducedMotion() || resolvedExpr === 'sleep' || isDragged || a.y > 0.5
+        isReducedMotion() || resolvedExpr === 'sleep' || isDragged || a.y > 0.5 || strideHop !== 0
           ? 0
           : derived.mood === 'streaming' || derived.mood === 'celebrate'
             ? Math.round(Math.abs(Math.sin((tSec + a.animPhase) * (derived.overclock ? 8.5 : 5.5))) * -2)
             : Math.round(Math.sin((tSec + a.animPhase) * 2.3) * 0.55);
 
-      const drawY = baseFloorY - a.y + breathe;
+      const drawY = baseFloorY - a.y + breathe + strideHop;
 
       const box = drawSprite(ctx, sp, lightMode, drawX, drawY, pixel, frameIdx, {
         flipX: flip,
@@ -2206,10 +2514,15 @@ export function createPetRenderer(
         scaleY: 1 - a.squash * 0.18,
         blink: isBlinking && resolvedExpr === 'normal',
         expr: resolvedExpr,
+        sitPose,
         dizzy: (derived.mood === 'error' && id === 0 && !skitActive) || isKnocked,
         hatless: a.hatless,
         overclock: derived.overclock && id === 0,
-        alert: (nowMs < slashAlertUntil && id === 0) || a.behavior === 'chase_mouse' || fileDragActive,
+        alert:
+          (nowMs < slashAlertUntil && id === 0) ||
+          a.behavior === 'chase_mouse' ||
+          a.behavior === 'chase_ambient' ||
+          fileDragActive,
         lookX,
         lookY,
         shadowY: contactShadowY,
@@ -2227,7 +2540,7 @@ export function createPetRenderer(
       }
 
       if (id === 0) {
-        drawMoodProps(ctx, drawX, box.topY, drawY, isReducedMotion() ? 0 : tSec, nowMs, getLeadPropDir());
+        drawMoodProps(ctx, drawX, box.topY, drawY, isReducedMotion() ? 0 : tSec, nowMs, workPropDir);
       }
 
       if (ambientLink?.theme) {
@@ -2243,7 +2556,8 @@ export function createPetRenderer(
           lightMode,
           ambientLink,
           derived.nightCoffee,
-          derived.mood === 'idle'
+          derived.mood === 'idle',
+          id === 0 ? resolveLeadHandheldDir(flip) : flip ? -1 : 1
         );
       }
     }
@@ -2253,23 +2567,62 @@ export function createPetRenderer(
       drawToy(ctx, activeToy, baseFloorY, nowMs, lightMode);
     }
 
-    // Soft muted particles
+    // Parabolic flying pixel props (tossed pots, hats, snowballs, code blocks)
+    if (flyingProps.length > 0) {
+      drawFlyingProps(ctx, flyingProps, lightMode);
+    }
+
+    // Crisp pure-pixel particles
     for (const pt of particles) {
-      const alpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.78);
+      const alpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.86);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = pt.color;
       const px = Math.round(pt.x);
       const py = Math.round(pt.y);
       if (pt.kind === 'heart') {
-        ctx.fillRect(px - 2, py - 1, 2, 2);
-        ctx.fillRect(px + 1, py - 1, 2, 2);
-        ctx.fillRect(px - 1, py + 1, 3, 2);
+        ctx.fillRect(px - 3, py - 2, 2, 2);
+        ctx.fillRect(px + 1, py - 2, 2, 2);
+        ctx.fillRect(px - 3, py, 6, 2);
+        ctx.fillRect(px - 1, py + 2, 2, 2);
+      } else if (pt.kind === 'star') {
+        ctx.fillRect(px, py - 2, 2, 6);
+        ctx.fillRect(px - 2, py, 6, 2);
+      } else if (pt.kind === 'sweat') {
+        ctx.fillRect(px, py - 2, 2, 2);
+        ctx.fillRect(px - 1, py, 4, 2);
+        ctx.fillRect(px, py + 2, 2, 2);
       } else if (pt.kind === 'zzz') {
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(pt.life > 0.7 ? 'Z' : 'z', px, py);
+        // Pure-pixel Z glyph (no blurry fillText)
+        const big = pt.life > 0.65;
+        if (big) {
+          ctx.fillRect(px, py, 6, 2);
+          ctx.fillRect(px + 2, py + 2, 2, 2);
+          ctx.fillRect(px, py + 4, 6, 2);
+        } else {
+          ctx.fillRect(px, py, 4, 1);
+          ctx.fillRect(px + 2, py + 1, 1, 1);
+          ctx.fillRect(px + 1, py + 2, 1, 1);
+          ctx.fillRect(px, py + 3, 4, 1);
+        }
       } else if (pt.kind === 'code') {
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(Math.floor(pt.x) % 2 === 0 ? '{}' : '<>', px, py);
+        // Crisp pixel <> chevron
+        ctx.fillRect(px - 2, py, 2, 2);
+        ctx.fillRect(px, py - 2, 2, 2);
+        ctx.fillRect(px, py + 2, 2, 2);
+        ctx.fillRect(px + 4, py - 2, 2, 2);
+        ctx.fillRect(px + 6, py, 2, 2);
+        ctx.fillRect(px + 4, py + 2, 2, 2);
+      } else if (pt.kind === 'note') {
+        // Crisp pixel eighth-note
+        ctx.fillRect(px, py + 2, 3, 2);
+        ctx.fillRect(px + 2, py - 3, 2, 6);
+        ctx.fillRect(px + 4, py - 3, 2, 2);
+      } else if (pt.kind === 'snow') {
+        ctx.fillRect(px, py - 2, 2, 6);
+        ctx.fillRect(px - 2, py, 6, 2);
+      } else if (pt.kind === 'dust') {
+        const shrink = pt.life > pt.maxLife * 0.55 ? 2 : 3;
+        ctx.fillRect(px - 1, py - 1, shrink, shrink);
       } else {
         ctx.fillRect(px, py, pt.size, pt.size);
       }
@@ -2300,7 +2653,7 @@ export function createPetRenderer(
       updateWorkChoreography(dt, nowMs);
     }
 
-    // 3. Autonomous idle micro-social scheduler (6–12s)
+    // 3. Autonomous idle micro-social scheduler (5-9.5s, physical-first silent interactions)
     if (
       derived.mood === 'idle' &&
       !skitActive &&
@@ -2311,8 +2664,60 @@ export function createPetRenderer(
       count >= 2 &&
       nowMs >= nextSocialAtMs
     ) {
-      nextSocialAtMs = nowMs + 6_500 + Math.random() * 5_500;
+      nextSocialAtMs = nowMs + 5_200 + Math.random() * 4_300;
       triggerMicroSocial(nowMs);
+    }
+
+    // 3b. Active ambient interaction: idle tuxedo cat (or lead in solo) chases & pounces fireflies/bubbles!
+    if (
+      derived.mood === 'idle' &&
+      !skitActive &&
+      !activeToy &&
+      dragActor === null &&
+      !obstructed &&
+      nowMs >= teaseUntilMs &&
+      nowMs >= nextAmbientChaseAtMs &&
+      !isReducedMotion()
+    ) {
+      const target =
+        ambientLink?.theme === 'fireflies'
+          ? ambientLink.fireflyTarget
+          : ambientLink?.theme === 'bubbles'
+            ? ambientLink.bubbleTarget ?? null
+            : null;
+      if (target && target.y <= 54) {
+        const hunter = actors[count >= 2 ? 1 : 0];
+        if (hunter.behavior === 'stand' || hunter.behavior === 'sit' || hunter.behavior === 'wander') {
+          const clampedX = Math.max(minX, Math.min(maxX, target.x));
+          if (Math.abs(clampedX - target.x) < 42) {
+            hunter.behavior = 'chase_ambient';
+            hunter.targetX = clampedX;
+            hunter.behaviorUntil = nowMs + 2_200;
+            nextAmbientChaseAtMs = nowMs + 5_500 + Math.random() * 4_000;
+            wakeActive(2_400);
+          }
+        }
+      }
+    }
+
+    // 3c. Ambient theme periodic subtle sensory delight (e.g., snow shake-off or cozy coffee steam)
+    if (
+      derived.mood === 'idle' &&
+      !skitActive &&
+      !isReducedMotion() &&
+      nowMs - lastLeadThemeSparkAt > 7_500
+    ) {
+      if (ambientLink?.theme === 'winter' && Math.random() < dt * 0.25) {
+        lastLeadThemeSparkAt = nowMs;
+        const a = actors[Math.floor(Math.random() * count)];
+        if (a.y <= 0.1 && a.behavior !== 'dragged') {
+          triggerActorSquash(a, 0.22);
+          spawnParticles('snow', 3, a.x, PET_CANVAS_H - 30);
+        }
+      } else if (ambientLink?.theme === 'coffee' && Math.random() < dt * 0.22) {
+        lastLeadThemeSparkAt = nowMs;
+        spawnParticles('note', 1, actors[0].x, PET_CANVAS_H - 42);
+      }
     }
 
     // 4. Per-actor independent blink, gravity, toss collision, tease, and autonomous wander
@@ -2336,6 +2741,7 @@ export function createPetRenderer(
 
       // Gravity & vertical bounce for all non-dragged actors
       if (a.y > 0 || a.vy !== 0) {
+        const wasFallingFast = a.vy < -110;
         a.vy -= 760 * dt;
         a.y += a.vy * dt;
         if (a.y <= 0) {
@@ -2343,12 +2749,39 @@ export function createPetRenderer(
           if (Math.abs(a.vy) > 90) {
             a.vy = -a.vy * 0.34;
             triggerActorSquash(a, 0.22);
+            if (wasFallingFast) {
+              spawnParticles(ambientLink?.theme === 'winter' ? 'snow' : 'dust', 2, a.x, PET_CANVAS_H - 15);
+            }
           } else {
             a.vy = 0;
-            if (a.behavior === 'tossed') triggerActorSquash(a, 0.12);
+            if (a.behavior === 'tossed') {
+              triggerActorSquash(a, 0.12);
+              spawnParticles('dust', 2, a.x, PET_CANVAS_H - 15);
+            }
           }
         }
       }
+
+      // Subtle sprint & sharp-turn footstep dust puffs
+      if (
+        a.y <= 0.1 &&
+        Math.abs(a.vx) > 58 &&
+        nowMs - a.lastDustAt > 260 &&
+        a.behavior !== 'tossed'
+      ) {
+        a.lastDustAt = nowMs;
+        spawnParticles(
+          ambientLink?.theme === 'winter' ? 'snow' : 'dust',
+          1,
+          a.x - a.facing * 8,
+          PET_CANVAS_H - 15
+        );
+      }
+      if (a.facing !== a.prevFacing && Math.abs(a.vx) > 36 && a.y <= 0.1 && nowMs - a.lastDustAt > 180) {
+        a.lastDustAt = nowMs;
+        spawnParticles('dust', 2, a.x, PET_CANVAS_H - 15);
+      }
+      a.prevFacing = a.facing;
 
       if (a.behavior === 'tossed') {
         a.x += a.vx * dt;
@@ -2555,13 +2988,50 @@ export function createPetRenderer(
         continue;
       }
 
-      // Individual autonomous idle life: stand / wander / sleepy penguin nap
+      if (a.behavior === 'chase_ambient') {
+        const liveTarget =
+          ambientLink?.theme === 'fireflies'
+            ? ambientLink.fireflyTarget
+            : ambientLink?.theme === 'bubbles'
+              ? ambientLink.bubbleTarget ?? null
+              : null;
+        if (liveTarget) {
+          a.targetX = Math.max(minX, Math.min(maxX, liveTarget.x));
+        }
+        const dx = a.targetX - a.x;
+        if (nowMs >= a.behaviorUntil || !liveTarget) {
+          a.vx = 0;
+          a.behavior = 'stand';
+          a.behaviorUntil = nowMs + 1_400 + Math.random() * 1_800;
+        } else if (Math.abs(dx) > 10) {
+          const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * 0.92;
+          const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
+          a.x += step;
+          a.vx = step / Math.max(0.001, dt);
+          a.facing = dx >= 0 ? 1 : -1;
+        } else {
+          a.vx = 0;
+          if (a.y <= 0.1) {
+            a.vy = 155;
+            a.y = 1;
+            a.expr = 'happy';
+            a.exprUntil = nowMs + 900;
+            triggerActorSquash(a, -0.22);
+            spawnParticles(ambientLink?.theme === 'bubbles' ? 'spark' : 'star', 3, a.x, PET_CANVAS_H - 42);
+            a.behavior = 'stand';
+            a.behaviorUntil = nowMs + 1_600;
+          }
+        }
+        continue;
+      }
+
+      // Individual autonomous idle life: stand / sit / wander / sleepy penguin nap
       if (a.behavior === 'wander') {
         const dx = a.targetX - a.x;
         if (Math.abs(dx) <= 2.5 || nowMs >= a.behaviorUntil) {
           a.vx = 0;
-          a.behavior = 'stand';
-          a.behaviorUntil = nowMs + 2_000 + Math.random() * 2_800;
+          a.behavior = Math.random() < 0.38 ? 'sit' : 'stand';
+          a.behaviorUntil = nowMs + 2_200 + Math.random() * 2_800;
         } else {
           const spd = PET_ACTOR_PROFILES[a.id].walkSpeed;
           const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
@@ -2575,19 +3045,37 @@ export function createPetRenderer(
           spawnParticles('zzz', 1, a.x + 8, PET_CANVAS_H - 36);
         }
         if (nowMs >= a.behaviorUntil) {
-          a.behavior = 'stand';
-          a.behaviorUntil = nowMs + 1_600 + Math.random() * 2_000;
-          triggerActorSquash(a, -0.12);
+          a.behavior = 'sit';
+          a.behaviorUntil = nowMs + 1_400 + Math.random() * 1_600;
+          triggerActorSquash(a, -0.14);
+        }
+      } else if (a.behavior === 'sit') {
+        a.vx = 0;
+        if (nowMs >= a.behaviorUntil && !isReducedMotion()) {
+          const roll = Math.random();
+          if (roll < 0.3) {
+            a.facing = a.facing === 1 ? -1 : 1;
+            a.behaviorUntil = nowMs + 1_800 + Math.random() * 2_000;
+          } else {
+            a.behavior = 'stand';
+            a.behaviorUntil = nowMs + 1_100 + Math.random() * 1_400;
+            triggerActorSquash(a, -0.1);
+          }
         }
       } else {
         a.vx = 0;
         if (nowMs >= a.behaviorUntil && !isReducedMotion()) {
           const roll = Math.random();
           const profile = PET_ACTOR_PROFILES[a.id];
-          if (roll < profile.napBias * 0.55) {
+          if (roll < profile.napBias * 0.45) {
             a.behavior = 'nap';
             a.behaviorUntil = nowMs + 4_500 + Math.random() * 3_500;
-          } else if (roll < 0.85) {
+          } else if (roll < profile.napBias * 0.45 + 0.24) {
+            // Cozy awake sitting/loafing posture
+            a.behavior = 'sit';
+            a.behaviorUntil = nowMs + 3_000 + Math.random() * 2_800;
+            triggerActorSquash(a, 0.1);
+          } else if (roll < 0.88) {
             // Pick a fresh wander spot that doesn't overlap teammates
             let candidate = minX + Math.random() * Math.max(12, maxX - minX);
             for (let tries = 0; tries < 4; tries += 1) {
@@ -2605,6 +3093,41 @@ export function createPetRenderer(
             a.facing = a.facing === 1 ? -1 : 1;
             a.behaviorUntil = nowMs + 1_800 + Math.random() * 2_000;
           }
+        }
+      }
+    }
+
+    // 4b. Parabolic flying pixel props integration & landing impacts
+    for (let i = flyingProps.length - 1; i >= 0; i -= 1) {
+      const fp = flyingProps[i];
+      fp.t += dt;
+      const u = Math.min(1, fp.t / fp.dur);
+      fp.x = fp.fromX + (fp.toX - fp.fromX) * u;
+      fp.y = fp.fromY + (fp.toY - fp.fromY) * u - Math.sin(u * Math.PI) * fp.peakY;
+      if (u >= 1) {
+        flyingProps.splice(i, 1);
+        const hitActor = fp.targetActor !== undefined ? actors[fp.targetActor] : null;
+        if (fp.onLand === 'snow') {
+          spawnParticles('snow', 5, fp.toX, fp.toY);
+          if (hitActor) {
+            hitActor.expr = 'shock';
+            hitActor.exprUntil = nowMs + 1_100;
+            hitActor.vy = Math.max(hitActor.vy, 95);
+            hitActor.y = Math.max(hitActor.y, 1);
+            triggerActorSquash(hitActor, 0.24);
+          }
+        } else if (fp.onLand === 'bonk') {
+          spawnParticles('star', 3, fp.toX, fp.toY);
+          if (hitActor) {
+            hitActor.expr = 'shock';
+            hitActor.exprUntil = nowMs + 950;
+            hitActor.vy = Math.max(hitActor.vy, 90);
+            hitActor.y = Math.max(hitActor.y, 1);
+            triggerActorSquash(hitActor, 0.22);
+          }
+        } else if (fp.onLand === 'spark') {
+          spawnParticles(fp.kind === 'code_block' ? 'code' : 'spark', 2, fp.toX, fp.toY);
+          if (hitActor) triggerActorSquash(hitActor, 0.12);
         }
       }
     }
@@ -2647,12 +3170,49 @@ export function createPetRenderer(
       }
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
-      if (pt.kind === 'burst' || pt.kind === 'sweat') {
-        pt.vy += 65 * dt;
+      if (pt.kind === 'burst' || pt.kind === 'sweat' || pt.kind === 'crumb' || pt.kind === 'snow') {
+        pt.vy += (pt.kind === 'snow' ? 35 : 75) * dt;
       }
     }
 
     syncHitboxes();
+  };
+
+  const resolveFrameInterval = (): { highPhysics: boolean; frameInterval: number } => {
+    const highPhysics =
+      dragActor !== null ||
+      activeToy !== null ||
+      planes.length > 0 ||
+      flyingProps.length > 0 ||
+      actors.some(
+        (a) =>
+          a.behavior === 'tossed' ||
+          a.behavior === 'chase_mouse' ||
+          a.behavior === 'chase_ambient' ||
+          a.y > 0.5 ||
+          Math.abs(a.squash) > 0.025
+      );
+    const activeMotion =
+      skitActive ||
+      actors.some(
+        (a) =>
+          Math.abs(a.vx) > 2 ||
+          a.behavior === 'work' ||
+          a.behavior === 'social' ||
+          a.behavior === 'revenge'
+      );
+    const frameInterval = isPerfReliefActive()
+      ? highPhysics
+        ? 48
+        : activeMotion
+          ? 76
+          : 135
+      : highPhysics
+        ? 24
+        : activeMotion
+          ? 32
+          : 68;
+    return { highPhysics, frameInterval };
   };
 
   const loop = (nowMs: number) => {
@@ -2661,18 +3221,7 @@ export function createPetRenderer(
       return;
     }
 
-    const highPhysics =
-      dragActor !== null ||
-      activeToy !== null ||
-      planes.length > 0 ||
-      actors.some(
-        (a) =>
-          a.behavior === 'tossed' ||
-          a.behavior === 'chase_mouse' ||
-          a.y > 0.5 ||
-          Math.abs(a.squash) > 0.025
-      );
-    const frameInterval = isPerfReliefActive() ? (highPhysics ? 48 : 140) : highPhysics ? 24 : 70;
+    const { highPhysics, frameInterval } = resolveFrameInterval();
     const sinceDraw = lastDrawMs > 0 ? nowMs - lastDrawMs : frameInterval;
 
     // Allow one 120Hz VSync frame tolerance so paceTimer wakeups draw on their first rAF instead of spinning an extra empty frame.
@@ -2721,18 +3270,7 @@ export function createPetRenderer(
       window.clearTimeout(wakeTimer);
       wakeTimer = null;
     }
-    const highPhysics =
-      dragActor !== null ||
-      activeToy !== null ||
-      planes.length > 0 ||
-      actors.some(
-        (a) =>
-          a.behavior === 'tossed' ||
-          a.behavior === 'chase_mouse' ||
-          a.y > 0.5 ||
-          Math.abs(a.squash) > 0.025
-      );
-    const frameInterval = isPerfReliefActive() ? (highPhysics ? 48 : 140) : highPhysics ? 24 : 70;
+    const { highPhysics, frameInterval } = resolveFrameInterval();
     // Keep the existing paceTimer intact if we are still within its throttle window during normal motion.
     if (
       paceTimer !== null &&
@@ -2973,9 +3511,19 @@ export function createPetRenderer(
       ambientLink = link;
       if (disposed || !config.enabled || !visible) return;
       if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
+        if (prevPetalSig !== nextPetalSig && (link?.theme === 'sakura' || link?.theme === 'osmanthus')) {
+          const now = performance.now();
+          for (let i = 0; i < activeActorCount(); i += 1) {
+            if ((link.headPetalUntil[i] ?? 0) > now + 4_500 && actors[i].y <= 0.1) {
+              actors[i].expr = 'happy';
+              actors[i].exprUntil = now + 1_100;
+              triggerActorSquash(actors[i], 0.14);
+            }
+          }
+        }
         drawScene(performance.now());
         wakeActive(700);
-      } else if (link?.theme === 'fireflies') {
+      } else if (link?.theme === 'fireflies' || link?.theme === 'bubbles') {
         drawScene(performance.now());
       }
     },
@@ -3052,7 +3600,13 @@ export function createPetRenderer(
       return dragMoved;
     },
 
-    endDrag(): { dragged: boolean; comboTriggered: boolean; wokeUp: boolean; actor: 0 | 1 | 2 } {
+    endDrag(): {
+      dragged: boolean;
+      comboTriggered: boolean;
+      wokeUp: boolean;
+      patLevel?: 1 | 2 | 3;
+      actor: 0 | 1 | 2;
+    } {
       const hit = dragActor ?? 0;
       if (dragActor === null) return { dragged: false, comboTriggered: false, wokeUp: false, actor: hit };
       const a = actors[hit];
@@ -3089,13 +3643,18 @@ export function createPetRenderer(
         return { dragged: false, comboTriggered: false, wokeUp: true, actor: hit };
       }
 
-      clickCombo = now - lastClickMs < 900 ? clickCombo + 1 : 1;
+      clickCombo = now - lastClickMs < 950 ? clickCombo + 1 : 1;
       lastClickMs = now;
-      a.patUntil = now + 950;
-      triggerActorSquash(a, 0.25);
-      a.vy = Math.max(a.vy, 95);
+      if (a.behavior === 'sit') a.behavior = 'stand';
+      a.patUntil = now + 1_050;
+      triggerActorSquash(a, clickCombo >= 3 ? 0.3 : 0.24);
+      a.vy = Math.max(a.vy, clickCombo >= 3 ? 120 : 95);
       a.y = Math.max(a.y, 1);
-      spawnParticles('heart', 3, a.x, PET_CANVAS_H - 38);
+      spawnParticles('heart', clickCombo >= 3 ? 4 : 3, a.x, PET_CANVAS_H - 38);
+      if (clickCombo === 3) {
+        a.spinUntil = now + 620;
+        spawnParticles('note', 2, a.x, PET_CANVAS_H - 42);
+      }
 
       if (clickCombo >= 5) {
         clickCombo = 0;
@@ -3107,9 +3666,15 @@ export function createPetRenderer(
         }
         spawnParticles('burst', 9, a.x, PET_CANVAS_H - 40);
         wakeActive(2_200);
-        return { dragged: false, comboTriggered: true, wokeUp: false, actor: hit };
+        return { dragged: false, comboTriggered: true, wokeUp: false, patLevel: 3, actor: hit };
       }
-      return { dragged: false, comboTriggered: false, wokeUp: false, actor: hit };
+      return {
+        dragged: false,
+        comboTriggered: false,
+        wokeUp: false,
+        patLevel: clickCombo >= 3 ? 2 : 1,
+        actor: hit,
+      };
     },
 
     triggerPat(actor: 0 | 1 | 2 = 0) {
@@ -3219,186 +3784,122 @@ export function createPetRenderer(
       const now = performance.now();
       const count = activeActorCount();
       const reduced = isReducedMotion();
+      const each = (fn: (a: ActorEntity, i: number) => void) => {
+        for (let i = 0; i < count; i += 1) {
+          if (actors[i].behavior !== 'dragged') fn(actors[i], i);
+        }
+      };
+      const hop = (a: ActorEntity, vy: number, y = 1) => {
+        if (!reduced) {
+          a.vy = vy;
+          a.y = Math.max(a.y, y);
+        }
+      };
+      const setMood = (a: ActorEntity, expr: PetActorExpr, ms: number, prop?: PetActorProp, pMs = ms) => {
+        a.expr = expr;
+        a.exprUntil = now + ms;
+        if (prop !== undefined) {
+          a.prop = prop;
+          a.propUntil = prop ? now + pMs : 0;
+        }
+      };
 
       if (kind === 'typing_fever') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 1_600;
+        each((a, i) => {
+          setMood(a, 'happy', 1_600);
           triggerActorSquash(a, -0.2);
-          if (!reduced && a.y <= 0.1) {
-            a.vy = 85 + i * 14;
-            a.y = 1;
-          }
-        }
+          if (a.y <= 0.1) hop(a, 85 + i * 14);
+        });
         spawnParticles('spark', 6, actors[0].x, PET_CANVAS_H - 40);
       } else if (kind === 'hesitate') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a, i) => {
           a.vx = 0;
-          a.expr = i === 0 ? 'shock' : 'normal';
-          a.exprUntil = now + 1_600;
-          a.prop = 'sweat';
-          a.propUntil = now + 1_600;
-          if (count >= 2 && i > 0) {
-            a.facing = actors[0].x >= a.x ? 1 : -1;
-          }
+          setMood(a, i === 0 ? 'shock' : 'normal', 1_600, 'sweat');
+          if (count >= 2 && i > 0) a.facing = actors[0].x >= a.x ? 1 : -1;
           triggerActorSquash(a, 0.14);
-        }
+        });
         spawnParticles('sweat', 2, actors[0].x + 10, PET_CANVAS_H - 36);
       } else if (kind === 'prompt_praise') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 2_200;
-          a.prop = 'heart';
-          a.propUntil = now + 2_000;
-          if (!reduced) {
-            a.vy = 125 + i * 16;
-            a.y = 2;
-          }
+        each((a, i) => {
+          setMood(a, 'happy', 2_200, 'heart', 2_000);
+          hop(a, 125 + i * 16, 2);
           triggerActorSquash(a, -0.24);
           spawnParticles('heart', 3, a.x, PET_CANVAS_H - 38);
-        }
+        });
       } else if (kind === 'prompt_bug') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = i === 0 ? 'angry' : 'shock';
-          a.exprUntil = now + 1_800;
-          a.prop = i === 0 ? 'anger' : 'sweat';
-          a.propUntil = now + 1_700;
-          if (!reduced) {
-            a.vy = 95 + i * 10;
-            a.y = 1;
-          }
-        }
+        each((a, i) => {
+          setMood(a, i === 0 ? 'angry' : 'shock', 1_800, i === 0 ? 'anger' : 'sweat', 1_700);
+          hop(a, 95 + i * 10);
+        });
         spawnParticles('spark', 4, actors[0].x, PET_CANVAS_H - 42);
       } else if (kind === 'prompt_scold') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'shock';
-          a.exprUntil = now + 2_000;
-          a.prop = 'sweat';
-          a.propUntil = now + 1_900;
-          triggerActorSquash(a, 0.34); // Deep apologetic bow!
-          if (!reduced) {
-            a.vy = 60;
-            a.y = 1;
-          }
+        each((a) => {
+          setMood(a, 'shock', 2_000, 'sweat', 1_900);
+          triggerActorSquash(a, 0.34);
+          hop(a, 60);
           spawnParticles('sweat', 2, a.x + 8, PET_CANVAS_H - 34);
-        }
+        });
       } else if (kind === 'prompt_summon') {
         const leadX = actors[0].x;
         const summonDir: 1 | -1 = leadX < trackW * 0.35 ? 1 : -1;
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 2_000;
-          a.prop = 'heart';
-          a.propUntil = now + 1_800;
+        each((a, i) => {
+          setMood(a, 'happy', 2_000, 'heart', 1_800);
           if (i > 0) {
             a.behavior = 'wander';
             a.targetX = Math.max(28, Math.min(trackW - 28, leadX + summonDir * i * 32));
             a.behaviorUntil = now + 2_400;
           }
-          if (!reduced) {
-            a.vy = 130 + i * 12;
-            a.y = 2;
-          }
-        }
+          hop(a, 130 + i * 12, 2);
+        });
         spawnParticles('heart', 4, leadX, PET_CANVAS_H - 40);
       } else if (kind === 'file_drag') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          if (!reduced && a.y <= 0.1) {
-            a.vy = 75;
-            a.y = 1;
-          }
-        }
+        each((a) => {
+          if (a.y <= 0.1) hop(a, 75);
+        });
       } else if (kind === 'file_drop') {
         fileDragActive = false;
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 1_900;
-          if (!reduced) {
-            a.vy = 130 + i * 12;
-            a.y = 2;
-          }
+        each((a, i) => {
+          setMood(a, 'happy', 1_900);
+          hop(a, 130 + i * 12, 2);
           triggerActorSquash(a, -0.22);
-        }
+        });
         spawnParticles('burst', 7, fileDragX, PET_CANVAS_H - 42);
       } else if (kind === 'copy_code') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 1_900;
-          a.prop = 'flag';
-          a.propUntil = now + 1_900;
-          if (!reduced) {
-            a.vy = 120 + i * 10;
-            a.y = 1;
-          }
+        each((a, i) => {
+          setMood(a, 'happy', 1_900, 'flag');
+          hop(a, 120 + i * 10);
           triggerActorSquash(a, -0.2);
-        }
+        });
         spawnParticles('star', 5, actors[0].x, PET_CANVAS_H - 42);
       } else if (kind === 'stop_brake') {
         stopSkit();
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a, i) => {
           const slideDir = a.facing >= 0 ? 1 : -1;
           a.behavior = 'tossed';
           a.vx = slideDir * (135 + i * 18);
           a.vy = 70;
           a.y = 1;
-          a.expr = 'shock';
-          a.exprUntil = now + 1_750;
-          a.prop = 'sweat';
-          a.propUntil = now + 1_750;
+          setMood(a, 'shock', 1_750, 'sweat');
           triggerActorSquash(a, 0.3);
-          spawnParticles('steam', 2, a.x - slideDir * 10, PET_CANVAS_H - 18);
-        }
+          spawnParticles('dust', 2, a.x - slideDir * 10, PET_CANVAS_H - 16);
+        });
       } else if (kind === 'model_switch') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          if (!reduced) {
-            a.spinUntil = now + 950;
-            a.vy = 125 + i * 12;
-            a.y = 2;
-          }
-          a.expr = 'happy';
-          a.exprUntil = now + 1_800;
+        each((a, i) => {
+          if (!reduced) a.spinUntil = now + 950;
+          hop(a, 125 + i * 12, 2);
+          setMood(a, 'happy', 1_800);
           spawnParticles('star', 3, a.x, PET_CANVAS_H - 42);
-        }
+        });
       } else if (kind === 'session_switch') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a, i) => {
           a.slideIn = 22 + i * 6;
-          if (!reduced) {
-            a.vy = 85;
-            a.y = 1;
-          }
-          a.expr = 'happy';
-          a.exprUntil = now + 1_200;
-        }
+          hop(a, 85);
+          setMood(a, 'happy', 1_200);
+        });
         spawnParticles('spark', 3, actors[0].x, PET_CANVAS_H - 38);
       } else if (kind === 'fast_scroll') {
         const gustDir = opts?.dir ?? -1;
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a, i) => {
           a.behavior = 'tossed';
           a.vx = gustDir * (95 + i * 16);
           a.vy = 60 + i * 12;
@@ -3406,59 +3907,38 @@ export function createPetRenderer(
           a.knockedUntil = now + 1_100;
           a.prop = 'sweat';
           a.propUntil = now + 1_400;
-          spawnParticles('steam', 2, a.x, PET_CANVAS_H - 28);
-        }
+          spawnParticles('dust', 2, a.x, PET_CANVAS_H - 22);
+        });
       } else if (kind === 'welcome_back') {
         const mid = Math.max(84, Math.min(trackW - 84, trackW * 0.65));
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a, i) => {
           a.behavior = 'wander';
           a.targetX = Math.max(28, Math.min(trackW - 28, mid + (i - 1) * 36));
           a.behaviorUntil = now + 3_000;
-          a.expr = 'happy';
-          a.exprUntil = now + 2_400;
-          a.prop = i === 2 ? 'flag' : 'heart';
-          a.propUntil = now + 2_200;
-          if (!reduced) {
-            a.vy = 135 + i * 14;
-            a.y = 2;
-          }
+          setMood(a, 'happy', 2_400, i === 2 ? 'flag' : 'heart', 2_200);
+          hop(a, 135 + i * 14, 2);
           spawnParticles('heart', 2, a.x, PET_CANVAS_H - 40);
-        }
+        });
       } else if (kind === 'theme_light' || kind === 'theme_dark') {
-        for (let i = 0; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
+        each((a) => {
           if (kind === 'theme_light') {
             a.blinkUntil = now + 650;
-            a.expr = 'shock';
-            a.exprUntil = now + 1_200;
+            setMood(a, 'shock', 1_200);
           } else {
-            a.expr = 'happy';
-            a.exprUntil = now + 1_500;
+            setMood(a, 'happy', 1_500);
             spawnParticles('star', 2, a.x, PET_CANVAS_H - 40);
           }
-          if (!reduced) {
-            a.vy = 85;
-            a.y = 1;
-          }
-        }
+          hop(a, 85);
+        });
       } else if (kind === 'break_care') {
         const carrier = actors[count >= 3 ? 2 : 0];
-        carrier.prop = 'coffee';
-        carrier.propUntil = now + 3_200;
-        carrier.expr = 'happy';
-        carrier.exprUntil = now + 2_600;
+        setMood(carrier, 'happy', 2_600, 'coffee', 3_200);
         if (carrier.id !== 0) {
           carrier.behavior = 'wander';
           carrier.targetX = Math.max(28, Math.min(trackW - 28, actors[0].x - 30));
           carrier.behaviorUntil = now + 3_200;
         }
-        if (!reduced) {
-          carrier.vy = 85;
-          carrier.y = 1;
-        }
+        hop(carrier, 85);
         spawnParticles('steam', 2, carrier.x + 12, PET_CANVAS_H - 28);
         spawnParticles('heart', 2, carrier.x, PET_CANVAS_H - 42);
       }
@@ -3471,88 +3951,53 @@ export function createPetRenderer(
       const now = performance.now();
       const count = activeActorCount();
       const reduced = isReducedMotion();
+      const setA = (
+        id: 0 | 1 | 2,
+        expr: PetActorExpr | null,
+        prop: PetActorProp | undefined,
+        ms: number,
+        vy = 0
+      ) => {
+        if (id >= count) return;
+        const a = actors[id];
+        if (a.behavior === 'dragged') return;
+        if (expr) {
+          a.expr = expr;
+          a.exprUntil = now + ms;
+        }
+        if (prop !== undefined) {
+          a.prop = prop;
+          a.propUntil = prop ? now + ms - 200 : 0;
+        }
+        if (vy > 0 && !reduced) {
+          a.vy = vy;
+          a.y = Math.max(a.y, vy > 120 ? 2 : 1);
+        }
+      };
 
       if (kind === 'error') {
-        const lead = actors[0];
-        if (lead.behavior !== 'dragged') {
-          lead.expr = 'dizzy';
-          lead.exprUntil = now + 2_600;
-          lead.prop = 'flame';
-          lead.propUntil = now + 2_400;
-          lead.knockedUntil = now + 2_200;
-          triggerActorSquash(lead, 0.28);
-          spawnParticles('steam', 3, lead.x, PET_CANVAS_H - 42);
+        setA(0, 'dizzy', 'flame', 2_600);
+        if (actors[0].behavior !== 'dragged') {
+          actors[0].knockedUntil = now + 2_200;
+          triggerActorSquash(actors[0], 0.28);
+          spawnParticles('steam', 3, actors[0].x, PET_CANVAS_H - 42);
         }
-        if (count >= 2 && actors[1].behavior !== 'dragged') {
-          actors[1].expr = 'shock';
-          actors[1].exprUntil = now + 2_400;
-          actors[1].prop = 'sweat';
-          actors[1].propUntil = now + 2_200;
-          if (!reduced) {
-            actors[1].vy = 110;
-            actors[1].y = 1;
-          }
-        }
-        if (count >= 3 && actors[2].behavior !== 'dragged') {
-          actors[2].expr = 'normal';
-          actors[2].exprUntil = now + 2_600;
-          actors[2].prop = 'coffee';
-          actors[2].propUntil = now + 2_600;
-          actors[2].facing = actors[0].x >= actors[2].x ? 1 : -1;
-        }
+        setA(1, 'shock', 'sweat', 2_400, 110);
+        setA(2, 'normal', 'coffee', 2_600);
+        if (count >= 3) actors[2].facing = actors[0].x >= actors[2].x ? 1 : -1;
       } else if (kind === 'error_recovered') {
-        const lead = actors[0];
-        if (lead.behavior !== 'dragged') {
-          lead.expr = 'smug';
-          lead.exprUntil = now + 2_800;
-          lead.prop = 'shades';
-          lead.propUntil = now + 2_800;
-          if (!reduced) {
-            lead.vy = 145;
-            lead.y = 2;
-          }
-          triggerActorSquash(lead, -0.25);
-        }
-        for (let i = 1; i < count; i += 1) {
-          const a = actors[i];
-          if (a.behavior === 'dragged') continue;
-          a.expr = 'happy';
-          a.exprUntil = now + 2_400;
-          a.prop = i === 2 ? 'flag' : 'heart';
-          a.propUntil = now + 2_400;
-          if (!reduced) {
-            a.vy = 125 + i * 12;
-            a.y = 2;
-          }
-        }
-        spawnParticles('burst', 9, lead.x, PET_CANVAS_H - 44);
+        setA(0, 'smug', 'shades', 2_800, 145);
+        if (actors[0].behavior !== 'dragged') triggerActorSquash(actors[0], -0.25);
+        setA(1, 'happy', 'heart', 2_400, 137);
+        setA(2, 'happy', 'flag', 2_400, 149);
+        spawnParticles('burst', 9, actors[0].x, PET_CANVAS_H - 44);
       } else if (kind === 'long_thinking') {
-        if (count >= 2 && actors[1].behavior !== 'dragged') {
-          actors[1].expr = 'smug';
-          actors[1].exprUntil = now + 2_400;
-          actors[1].prop = 'sweat';
-          actors[1].propUntil = now + 2_200;
-          triggerActorSquash(actors[1], 0.14);
-        }
-        if (count >= 3 && actors[2].behavior !== 'dragged') {
-          actors[2].prop = 'coffee';
-          actors[2].propUntil = now + 2_600;
-          if (!reduced) {
-            actors[2].vy = 75;
-            actors[2].y = 1;
-          }
-        }
+        setA(1, 'smug', 'sweat', 2_400);
+        if (count >= 2 && actors[1].behavior !== 'dragged') triggerActorSquash(actors[1], 0.14);
+        setA(2, null, 'coffee', 2_600, 75);
       } else if (kind === 'ctx_heavy') {
-        actors[0].prop = 'sweat';
-        actors[0].propUntil = now + 2_600;
-        if (count >= 2 && actors[1].behavior !== 'dragged') {
-          actors[1].prop = 'megaphone';
-          actors[1].propUntil = now + 2_400;
-          if (!reduced) {
-            actors[1].vy = 95;
-            actors[1].y = 1;
-          }
-        }
+        setA(0, null, 'sweat', 2_600);
+        setA(1, null, 'megaphone', 2_400, 95);
       }
       wakeActive(2_800);
     },
@@ -3581,6 +4026,8 @@ export function createPetRenderer(
         hitCooldownUntil: now + 220,
         lastHitter: null,
         hits: 0,
+        eatenBy: null,
+        eatUntil: 0,
       };
       spawnParticles('star', 3, spawnX, PET_CANVAS_H - 56);
       wakeActive(12_000);
@@ -3639,6 +4086,17 @@ export function createPetRenderer(
             a.vy = cue.hop;
             a.y = Math.max(a.y, 1);
           }
+          if (cue.toss && cue.toss.toActor < count) {
+            const dest = actors[cue.toss.toActor];
+            launchFlyingProp(
+              cue.toss.kind,
+              a.x,
+              PET_CANVAS_H - 34,
+              dest.x,
+              PET_CANVAS_H - 34,
+              { dur: 0.34, peakY: 32, targetActor: cue.toss.toActor, onLand: 'bonk' }
+            );
+          }
           if (cue.prop === 'heart') {
             spawnParticles('heart', 3, a.x, PET_CANVAS_H - 38);
           } else if (cue.prop === 'sweat') {
@@ -3680,6 +4138,7 @@ export function createPetRenderer(
       activeToy = null;
       planes.length = 0;
       particles.length = 0;
+      flyingProps.length = 0;
     },
   };
 }

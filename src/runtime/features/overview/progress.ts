@@ -606,13 +606,6 @@ function fillStepPopoverDom(
     const leftWrap = document.createElement('span');
     leftWrap.className = 'agt-op-pop-foot-left';
     for (let i = 0; i < leftParts.length; i += 1) {
-      if (i > 0) {
-        const sep = document.createElement('span');
-        sep.className = 'agt-op-pop-sep';
-        sep.setAttribute('aria-hidden', 'true');
-        sep.textContent = '·';
-        leftWrap.appendChild(sep);
-      }
       leftWrap.appendChild(leftParts[i]);
     }
     footNodes.push(leftWrap);
@@ -731,11 +724,13 @@ function formatHeroSingleLine(
     snapshot.subtitle &&
     snapshot.subtitle !== strings.waitingConfirmSubtitle
   ) {
-    const text = `${strings.waitingTitle} · ${snapshot.subtitle}`;
+    const sep = /[\u4e00-\u9fff]/.test(strings.waitingTitle) ? '：' : ': ';
+    const text = `${strings.waitingTitle}${sep}${snapshot.subtitle}`;
     return { text, tooltip: text };
   }
   if (snapshot.phase === 'error' && snapshot.subtitle) {
-    const text = `${snapshot.statusTitle} · ${snapshot.subtitle}`;
+    const sep = /[\u4e00-\u9fff]/.test(snapshot.statusTitle) ? '：' : ': ';
+    const text = `${snapshot.statusTitle}${sep}${snapshot.subtitle}`;
     return { text, tooltip: text };
   }
   return {
@@ -765,7 +760,7 @@ function formatCollapsedSummary(
   return {
     showDot: false,
     dotKind: 'active',
-    text: snapshot.elapsedMs > 0 ? `${strings.doneTitle} · ${clock}` : strings.doneTitle,
+    text: snapshot.elapsedMs > 0 ? `${strings.doneTitle} ${clock}` : strings.doneTitle,
   };
 }
 

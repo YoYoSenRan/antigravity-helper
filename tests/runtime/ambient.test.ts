@@ -1230,7 +1230,7 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       cornerNow += 80;
     }
 
-    // 2c. Long typing softens corner grow cleanly (~0.28 floor) without hiding corner animations completely
+    // 2c. Long typing never weakens or fades diagonal corner animations (consistent full strength)
     editor.textContent = 'abcdefghijklmnopqrstuvwxyz123456';
     editor.dispatch('input');
     for (let f = 0; f < 6; f += 1) {
@@ -1238,13 +1238,16 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       const q = rafQueue.splice(0, rafQueue.length);
       for (const fn of q) fn(cornerNow);
     }
+    const cornerCanvasEl = stage.children[0]?.children[0];
+    assert.notEqual(cornerCanvasEl?.style.opacity, '0.280');
+    assert.notEqual(cornerCanvasEl?.style.opacity, '0.060');
     const cornerWhileTyping = cornerDrawCalls;
     handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'ginkgo', corners: true }));
     cornerNow += 80;
     for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
     assert.ok(
       cornerDrawCalls > cornerWhileTyping,
-      'corners remain softly visible and animated even with 24+ typed characters'
+      'corners remain consistently animated at full strength even with 24+ typed characters'
     );
     editor.textContent = '';
     editor.dispatch('input');

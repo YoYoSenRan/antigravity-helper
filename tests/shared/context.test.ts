@@ -369,7 +369,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
 
   const triggerHtml = renderTriggerHtml(null, ctx, false);
   assert.match(triggerHtml, /agt-toolbar-perf-divider/);
-  assert.match(triggerHtml, /data-warn="true".*Cache.*42\.00%.*·.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
+  assert.match(triggerHtml, /data-warn="true".*Cache.*42\.00%.*153<\/span><span class="agt-toolbar-lbl">tok\/s/);
   assert.doesNotMatch(triggerHtml, /[\u4e00-\u9fff]/);
 
   const aria = formatTriggerAriaLabel(null, ctx, null);
@@ -391,9 +391,9 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     new Map()
   );
   assert.match(cardHtml, /agt-ctx-legend-tail has-perf/);
-  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val"[^>]*>42\.00%<\/b>.*·.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
-  assert.match(cardHtml, /Latest 152\.9 tok\/s · Recent avg 128\.4 tok\/s · TTFT 5\.4s · Last 12 outputs/);
-  assert.match(cardHtml, /Cache hit 42\.00% · Hit 42K \/ Input 100K · New 58K · Last 15 reqs/);
+  assert.match(cardHtml, /Cache<\/span><b class="agt-ctx-perf-val"[^>]*>42\.00%<\/b>.*153<\/b><span class="agt-ctx-perf-lbl">tok\/s/);
+  assert.match(cardHtml, /Latest 152\.9 tok\/s, Recent avg 128\.4 tok\/s, TTFT 5\.4s, Last 12 outputs/);
+  assert.match(cardHtml, /Cache hit 42\.00%, Hit 42K \/ Input 100K, New 58K, Last 15 reqs/);
   assert.match(cardHtml, /agt-ctx-perf-item" data-perf-kind="cache" data-warn="true"/);
   assert.match(cardHtml, /Recent Cache Hit.*Last 15 reqs.*42K \/ 100K.*Low hit rate/);
   assert.match(cardHtml, /Output Throughput.*Last 12 outputs.*152\.9 tok\/s.*128\.4 tok\/s.*5\.4s/);
@@ -428,10 +428,10 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
     [],
     new Map()
   );
-  assert.match(zhCardHtml, /最近 152\.9 tok\/s · 近期均速 128\.4 tok\/s · 首字 5\.4s · 近 12 次有效输出/);
-  assert.match(zhCardHtml, /缓存命中 42\.00% · 命中 42K \/ 总输入 100K · 新增 58K · 近 15 次请求/);
+  assert.match(zhCardHtml, /最近 152\.9 tok\/s，近期平均速度 128\.4 tok\/s，首字延迟 5\.4s，近 12 次有效输出/);
+  assert.match(zhCardHtml, /缓存命中 42\.00%，命中 42K \/ 总输入 100K，新增 58K，近 15 次请求/);
   assert.match(zhCardHtml, /近期缓存命中率.*近 15 次请求.*命中偏低/);
-  assert.match(zhCardHtml, /模型输出速率.*近 12 次有效输出.*平均首字 \(TTFT\)/);
+  assert.match(zhCardHtml, /模型输出速率.*近 12 次有效输出.*平均首字延迟/);
 
   // Without perf, neither trigger nor card renders perf elements
   const noPerfCtx = parseContextSnapshot({ estimatedTokensUsed: 10_000, maxContextTokens: 512_000 });
@@ -543,7 +543,7 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
   assert.match(cardHtml, /agt-ctx-leg-pct"[^>]*>21\.7%/);
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.match(cardHtml, /Session Cache Hit.*12 reqs/);
-  assert.match(cardHtml, /Latest request.*92\.85% · \+20\.5K/);
+  assert.match(cardHtml, /Latest request.*92\.85%\u2003\+20\.5K/);
   assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
@@ -572,7 +572,7 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
   assert.match(zhCardHtml, /已压缩 3 次/);
   assert.doesNotMatch(zhCardHtml, /本步缓存/);
   assert.match(zhCardHtml, /全会话缓存命中率.*共 12 次请求/);
-  assert.match(zhCardHtml, /最近 1 次请求.*92\.85% · 新增 20\.5K/);
+  assert.match(zhCardHtml, /最近 1 次请求.*92\.85%\u2003新增 20\.5K/);
 
   // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache
   const compactedSnap = parseContextSnapshot(
@@ -681,8 +681,8 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     new Map()
   );
   assert.match(cardZh, /缓存<\/span><b class="agt-ctx-perf-val"[^>]*>98\.01%<\/b>/);
-  assert.match(cardZh, /缓存命中 98\.01% · 命中 31\.9M \/ 总输入 32\.6M · 新增 647K · 共 134 次请求/);
-  assert.match(cardZh, /最近 137\.5 tok\/s · 会话均速 138\.0 tok\/s · 首字 8\.6s · 共 92 次有效输出/);
+  assert.match(cardZh, /缓存命中 98\.01%，命中 31\.9M \/ 总输入 32\.6M，新增 647K，共 134 次请求/);
+  assert.match(cardZh, /最近 137\.5 tok\/s，会话平均速度 138\.0 tok\/s，首字延迟 8\.6s，共 92 次有效输出/);
 
   const cardEn = renderCardHtml(
     null,
@@ -697,8 +697,8 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     [],
     new Map()
   );
-  assert.match(cardEn, /Cache hit 98\.01% · Hit 31\.9M \/ Input 32\.6M · New 647K · 134 reqs/);
-  assert.match(cardEn, /Latest 137\.5 tok\/s · Session avg 138\.0 tok\/s · TTFT 8\.6s · 92 outputs/);
+  assert.match(cardEn, /Cache hit 98\.01%, Hit 31\.9M \/ Input 32\.6M, New 647K, 134 reqs/);
+  assert.match(cardEn, /Latest 137\.5 tok\/s, Session avg 138\.0 tok\/s, TTFT 8\.6s, 92 outputs/);
 });
 
 test('aggregateTokenGroups maps WORKFLOWS (8) and FLOWS (10) into skills bucket', () => {

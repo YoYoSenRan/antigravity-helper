@@ -140,7 +140,7 @@ test('buildStatsMetaHtml places start time & model on left, thinking/reply & ste
   const rows = [...html.matchAll(/<div class="agt-stats-meta-left[^"]*"[^>]*>(.*?)<\/div><div class="agt-stats-meta-right">(.*?)<\/div>/g)];
   assert.equal(rows.length, 2);
   assert.equal(rows[0]?.[1], expectedClock);
-  assert.match(rows[0]?.[2] ?? '', /思考 6\.9K · 回答 13\.4K/);
+  assert.match(rows[0]?.[2] ?? '', /思考 6\.9K\u2003回答 13\.4K/);
   assert.equal(rows[1]?.[1], 'Gemini 4 Neon Extra High');
   assert.match(rows[1]?.[2] ?? '', /共 1441 步/);
 });
@@ -202,9 +202,9 @@ test('buildSpeedSparklineHtml, buildDurationStripHtml, and buildStatsMetaHtml re
     't1'
   );
   assert.match(spark, /agt-stats-spark/);
-  assert.match(spark, /#3 · 63\.2 tok\/s/);
+  assert.match(spark, /#3\u200363\.2 tok\/s/);
   assert.match(spark, /gemini-4-neon/);
-  assert.match(spark, /data-agt-spark-idx="1"[^>]*data-val="#2 · 112\.6 tok\/s"/);
+  assert.match(spark, /data-agt-spark-idx="1"[^>]*data-val="#2\u2003112\.6 tok\/s"/);
 
   const durHtml = buildDurationStripHtml(
     makeSnap({ modelTimeSec: 252, toolTimeSec: 68, avgTtftSec: 1.2 }),
@@ -812,7 +812,7 @@ test('compact speed sparkline renders inside toolbar card while preserving stack
   const compactSpark = buildSpeedSparklineHtml(samples, {
     compact: true,
     title: '近期吞吐走势',
-    summaryMeta: '均 139 · 峰 159',
+    summaryMeta: '平均 139\u2003峰值 159',
     className: 'agt-toolbar-spark',
   });
   assert.ok(compactSpark.includes('agt-stats-spark-compact'));
@@ -821,7 +821,7 @@ test('compact speed sparkline renders inside toolbar card while preserving stack
   assert.ok(compactSpark.includes('class="agt-stats-spark-dot"'));
   assert.ok(compactSpark.includes('data-def-x="100.000%"'));
   assert.ok(compactSpark.includes('近期吞吐走势'));
-  assert.ok(compactSpark.includes('#2 · 159.0 tok/s'));
+  assert.ok(compactSpark.includes('#2\u2003159.0 tok/s'));
   assert.equal(buildSpeedSparklineHtml(samples.slice(0, 1), { compact: true }), '');
 
   const html = renderCardHtml(
@@ -904,9 +904,10 @@ test('compact speed sparkline renders inside toolbar card while preserving stack
   );
   assert.ok(html.includes('agt-toolbar-spark'));
   assert.ok(html.includes('近期吞吐走势'));
+  assert.ok(html.includes('平均 139\u2003峰值 159\u2003首字延迟 6.6s'));
   // 5h & 7d stacked full-width meters preserved intact
-  assert.ok(html.includes('5h 窗口'));
-  assert.ok(html.includes('7d 窗口'));
+  assert.ok(html.includes('5 小时窗口'));
+  assert.ok(html.includes('7 天窗口'));
   assert.equal((html.match(/class="agt-quota-meter"/g) ?? []).length, 2);
 });
 

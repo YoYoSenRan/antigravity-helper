@@ -359,4 +359,5 @@ export interface PetAmbientLinkState {
   readonly theme: AmbientThemeId | null;
   readonly headPetalUntil: readonly [number, number, number];
   readonly fireflyTarget: { readonly x: number; readonly y: number } | null;
+  readonly bubbleTarget?: { readonly x: number; readonly y: number } | null;
 }

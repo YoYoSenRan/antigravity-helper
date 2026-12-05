@@ -41,6 +41,7 @@ import {
   type UpdateStatusSnapshot,
 } from '../../../shared/core/rpc.ts';
 import { buildSpeedSparklineHtml } from '../../../shared/ui/sparkline.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
   formatTelemetryTokens,
   type ConversationTelemetrySnapshot,
@@ -164,6 +165,8 @@ export interface ToolbarStrings {
   ctxRemaining: (rem: string) => string;
   window5h: string;
   window7d: string;
+  window5hShort: string;
+  window7dShort: string;
   currentBadge: string;
   otherPoolsTitle: string;
   otherPoolsCount: (n: number) => string;
@@ -230,7 +233,7 @@ const EN_STRINGS: ToolbarStrings = {
   actErrorFallbackTitle: 'Action failed, please retry',
   actConfirmFallback: 'Confirm?',
   actConfirmTitle: 'Click again to confirm',
-  quotaDisabledMeta: 'Weekly limit reached · Unavailable',
+  quotaDisabledMeta: 'Weekly limit reached, unavailable',
   quotaFullMeta: 'Full',
   quotaResetIn: (cd) => `Resets in ${cd}`,
   quotaDisabledFallbackTitle: 'Weekly quota exhausted; window unavailable',
@@ -246,14 +249,14 @@ const EN_STRINGS: ToolbarStrings = {
   paceProjectedTokens: 'Est. full tokens',
   paceProjectedTokensVal: (tok, pct) => `≈${tok} (at ${pct}% used)`,
   paceLowThresholdNote: 'Under 5% used; full capacity projects automatically once more is spent',
-  paceHeadline: (timePct, quotaPct) => `Time left ${timePct}% · Quota left ${quotaPct}`,
+  paceHeadline: (timePct, quotaPct) => `Time left ${timePct}%${METRIC_GAP}Quota left ${quotaPct}`,
   paceUnderMin: '<1m',
   paceExhaustSub: (eta) => `At current pace, runs out in ~${eta} (before reset)`,
   paceTightSub: (pct) => `At current pace, ~${pct}% left at reset`,
   paceIdleSub: 'Window just started; too early to project',
   paceOkSub: (pct) => `On track through reset, est. ${pct}% left`,
   sharedModelsAria: (n, list) => `${n} shared models: ${list}`,
-  sharedModelsHead: (n) => `Shared models · ${n}`,
+  sharedModelsHead: (n) => `Shared models (${n})`,
   sharedModelsTitle: (list) => `Shared models: ${list}`,
   cachePopSessionTitle: 'Session Cache Hit',
   cachePopRecentTitle: 'Recent Cache Hit',
@@ -261,7 +264,7 @@ const EN_STRINGS: ToolbarStrings = {
   cachePopAddedLabel: 'Uncached input',
   cachePopWriteLabel: 'Cache write',
   cachePopLatestReqLabel: 'Latest request',
-  cachePopLatestReqVal: (pct, fresh) => `${pct} · +${fresh}`,
+  cachePopLatestReqVal: (pct, fresh) => `${pct}${METRIC_GAP}+${fresh}`,
   cachePopNoteOk: 'Reuses prior context prefix; higher hits save quota and speed up responses.',
   cachePopNoteWarn: 'Low hit rate (<50%), often after prefix changes, model switches, or compaction.',
   speedPopTitle: 'Output Throughput',
@@ -272,7 +275,7 @@ const EN_STRINGS: ToolbarStrings = {
   speedPopNote: 'Measured over valid streamed replies (≥1s) for the active model.',
   sparkTitle: 'Throughput',
   sparkSummary: (avg, peak, ttft) =>
-    ttft ? `Avg ${avg} · Peak ${peak} · TTFT ${ttft}` : `Avg ${avg} · Peak ${peak}`,
+    ttft ? `Avg ${avg}${METRIC_GAP}Peak ${peak}${METRIC_GAP}TTFT ${ttft}` : `Avg ${avg}${METRIC_GAP}Peak ${peak}`,
   ctxTitle: 'Session Context',
   ctxCompactedChip: (n) => `Compacted ×${n}`,
   ctxCompactedTitle: (n) => `Compacted ${n} time(s) in this session`,
@@ -280,11 +283,13 @@ const EN_STRINGS: ToolbarStrings = {
   ctxSuggestCompact: 'Try /compact',
   ctxWarnHigh: 'High',
   ctxCatSegTitle: (label, tok, pct, detail) =>
-    `${label}: ${tok} (${pct}%)${detail ? ` · ${detail}` : ''}`,
+    `${label}: ${tok} (${pct}%)${detail ? `; ${detail}` : ''}`,
   ctxCatLegendTitle: (text, pct) => `${text} (${pct}% of window)`,
   ctxRemaining: (rem) => `Left ${rem}`,
   window5h: '5h window',
   window7d: '7d window',
+  window5hShort: '5h',
+  window7dShort: '7d',
   currentBadge: 'Active',
   otherPoolsTitle: 'Other Pools',
   otherPoolsCount: (n) => `${n} pools`,
@@ -301,7 +306,7 @@ const EN_STRINGS: ToolbarStrings = {
   updateStageManifest: 'Checking manifest…',
   updateStageDownload: (ver, pct) => {
     const label = ver ? `Downloading v${ver}` : 'Downloading update';
-    return pct !== null ? `${label} · ${pct}%` : `${label}…`;
+    return pct !== null ? `${label} (${pct}%)` : `${label}…`;
   },
   updateStageVerify: 'Verifying SHA-256…',
   updateStageDeploy: 'Installing & restarting…',
@@ -318,9 +323,9 @@ const EN_STRINGS: ToolbarStrings = {
 const ZH_STRINGS: ToolbarStrings = {
   cacheShort: '缓存',
   perfLatest: (tps) => `最近 ${tps} tok/s`,
-  perfAvg: (tps) => `近期均速 ${tps} tok/s`,
-  perfSessionAvg: (tps) => `会话均速 ${tps} tok/s`,
-  perfTtft: (dur) => `首字 ${dur}`,
+  perfAvg: (tps) => `近期平均速度 ${tps} tok/s`,
+  perfSessionAvg: (tps) => `会话平均速度 ${tps} tok/s`,
+  perfTtft: (dur) => `首字延迟 ${dur}`,
   perfRateSamples: (n) => `近 ${n} 次有效输出`,
   perfSessionRateSamples: (n) => `共 ${n} 次有效输出`,
   perfCacheHit: (pct) => `缓存命中 ${pct}`,
@@ -355,11 +360,11 @@ const ZH_STRINGS: ToolbarStrings = {
   actErrorFallbackTitle: '执行失败，请重试',
   actConfirmFallback: '确认执行？',
   actConfirmTitle: '再次点击确认执行',
-  quotaDisabledMeta: '周限耗尽 · 暂不可用',
+  quotaDisabledMeta: '每周限额已耗尽，暂不可用',
   quotaFullMeta: '已满额',
   quotaResetIn: (cd) => `${cd} 后重置`,
   quotaDisabledFallbackTitle: '周限额已耗尽，当前窗口暂不可用',
-  budgetNoUsage: '本窗暂无消耗',
+  budgetNoUsage: '当前窗口暂无消耗',
   budgetNoLocal: '本机暂无消耗记录',
   budgetUsedLabel: '已用',
   budgetFullLabel: '满额',
@@ -367,18 +372,18 @@ const ZH_STRINGS: ToolbarStrings = {
   paceWindowSpent: '本周期消耗',
   paceReqCount: (n) => `${n.toLocaleString('en-US')} 次`,
   paceProjectedFullRem: '推算满额 / 剩余',
-  paceRemainingParen: (rem) => `（剩 ≈${rem}）`,
+  paceRemainingParen: (rem) => `（剩余 ≈${rem}）`,
   paceProjectedTokens: '推算满额 Token',
   paceProjectedTokensVal: (tok, pct) => `≈${tok}（按已用 ${pct}% 折算）`,
   paceLowThresholdNote: '已用比例低于 5%，待消耗更多后自动推算满额容量',
-  paceHeadline: (timePct, quotaPct) => `剩余时间 ${timePct}% · 剩余额度 ${quotaPct}`,
+  paceHeadline: (timePct, quotaPct) => `剩余时间 ${timePct}%${METRIC_GAP}剩余额度 ${quotaPct}`,
   paceUnderMin: '1 分钟内',
-  paceExhaustSub: (eta) => `按当前均速约 ${eta} 后耗尽（早于重置）`,
-  paceTightSub: (pct) => `按当前均速重置时预计仅剩 ${pct}%`,
+  paceExhaustSub: (eta) => `按当前平均速度约 ${eta} 后耗尽（早于重置）`,
+  paceTightSub: (pct) => `按当前平均速度重置时预计仅剩 ${pct}%`,
   paceIdleSub: '周期刚开始，暂不预估耗尽时间',
-  paceOkSub: (pct) => `按当前均速可撑至重置，预计剩 ${pct}%`,
+  paceOkSub: (pct) => `按当前平均速度可撑至重置，预计剩余 ${pct}%`,
   sharedModelsAria: (n, list) => `共享模型共 ${n} 个：${list}`,
-  sharedModelsHead: (n) => `共享模型 · ${n}`,
+  sharedModelsHead: (n) => `共享模型（${n}）`,
   sharedModelsTitle: (list) => `共享模型：${list}`,
   cachePopSessionTitle: '全会话缓存命中率',
   cachePopRecentTitle: '近期缓存命中率',
@@ -386,18 +391,18 @@ const ZH_STRINGS: ToolbarStrings = {
   cachePopAddedLabel: '新增未命中',
   cachePopWriteLabel: '缓存写入',
   cachePopLatestReqLabel: '最近 1 次请求',
-  cachePopLatestReqVal: (pct, fresh) => `${pct} · 新增 ${fresh}`,
+  cachePopLatestReqVal: (pct, fresh) => `${pct}${METRIC_GAP}新增 ${fresh}`,
   cachePopNoteOk: '复用历史前缀，命中越高越省额度、响应越快。',
   cachePopNoteWarn: '命中偏低（<50%），可能因前缀变动、切换模型或刚压缩会话触发重算。',
   speedPopTitle: '模型输出速率',
   speedPopLatestLabel: '最近一次',
-  speedPopSessionAvgLabel: '全会话均速',
-  speedPopRecentAvgLabel: '近期均速',
-  speedPopTtftLabel: '平均首字 (TTFT)',
+  speedPopSessionAvgLabel: '全会话平均速度',
+  speedPopRecentAvgLabel: '近期平均速度',
+  speedPopTtftLabel: '平均首字延迟',
   speedPopNote: '仅统计当前模型流式耗时 ≥ 1s 的有效输出，排除极短工具调用波动。',
   sparkTitle: '近期吞吐走势',
   sparkSummary: (avg, peak, ttft) =>
-    ttft ? `均 ${avg} · 峰 ${peak} · TTFT ${ttft}` : `均 ${avg} · 峰 ${peak}`,
+    ttft ? `平均 ${avg}${METRIC_GAP}峰值 ${peak}${METRIC_GAP}首字延迟 ${ttft}` : `平均 ${avg}${METRIC_GAP}峰值 ${peak}`,
   ctxTitle: '当前会话上下文',
   ctxCompactedChip: (n) => `已压缩 ${n} 次`,
   ctxCompactedTitle: (n) => `本会话已累计压缩 ${n} 次`,
@@ -405,11 +410,13 @@ const ZH_STRINGS: ToolbarStrings = {
   ctxSuggestCompact: '建议 /compact',
   ctxWarnHigh: '较高',
   ctxCatSegTitle: (label, tok, pct, detail) =>
-    `${label}：${tok}（${pct}%）${detail ? ` · ${detail}` : ''}`,
+    `${label}：${tok}（${pct}%）${detail ? `；${detail}` : ''}`,
   ctxCatLegendTitle: (text, pct) => `${text}（占窗口 ${pct}%）`,
   ctxRemaining: (rem) => `剩余 ${rem}`,
-  window5h: '5h 窗口',
-  window7d: '7d 窗口',
+  window5h: '5 小时窗口',
+  window7d: '7 天窗口',
+  window5hShort: '5 小时',
+  window7dShort: '7 天',
   currentBadge: '当前',
   otherPoolsTitle: '其他模型池',
   otherPoolsCount: (n) => `${n} 组`,
@@ -419,14 +426,14 @@ const ZH_STRINGS: ToolbarStrings = {
   updateAvailableVer: (v) => `发现新版本 v${v}`,
   updateAvailable: '发现新版本',
   updateCurrentVer: (v) => `当前 v${v}`,
-  updateDismiss: '忽略此版',
+  updateDismiss: '忽略此版本',
   updateApplying: '更新中…',
   updateApply: '立即更新',
   updateRetry: '重试',
   updateStageManifest: '正在检查清单…',
   updateStageDownload: (ver, pct) => {
     const label = ver ? `下载 v${ver}` : '下载更新包';
-    return pct !== null ? `${label} · ${pct}%` : `${label}…`;
+    return pct !== null ? `${label}（${pct}%）` : `${label}…`;
   },
   updateStageVerify: '正在解压并校验…',
   updateStageDeploy: '正在部署并重启…',
@@ -537,7 +544,7 @@ function buildActionIconSvg(icon: QuickActionIcon, phase: ActionUiPhase): string
   );
 }
 
-function renderQuotaTriggerParts(group: QuotaGroup): string {
+function renderQuotaTriggerParts(group: QuotaGroup, s: ToolbarStrings): string {
   const parts: string[] = [];
   if (group.fiveHour) {
     const b = group.fiveHour;
@@ -545,7 +552,7 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
     const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span class="agt-toolbar-lbl">5h</span>` +
+        `<span class="agt-toolbar-lbl">${escHtml(s.window5hShort)}</span>` +
         `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:5h" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
@@ -556,12 +563,12 @@ function renderQuotaTriggerParts(group: QuotaGroup): string {
     const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
     parts.push(
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span class="agt-toolbar-lbl">7d</span>` +
+        `<span class="agt-toolbar-lbl">${escHtml(s.window7dShort)}</span>` +
         `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:7d" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
-  return parts.join(`<span class="agt-toolbar-sep" aria-hidden="true">·</span>`);
+  return parts.join('');
 }
 
 function resolvePrimaryTps(perf: SessionPerfSnapshot): number | null {
@@ -584,7 +591,7 @@ function formatPerfRateTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): stri
       isSession ? s.perfSessionRateSamples(perf.rateSamples) : s.perfRateSamples(perf.rateSamples)
     );
   }
-  return parts.join(' · ');
+  return parts.join(s.listSep);
 }
 
 function formatPerfCacheTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): string {
@@ -606,7 +613,7 @@ function formatPerfCacheTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): str
       ? s.perfSessionCacheRequests(perf.cacheRequests)
       : s.perfCacheRequests(perf.cacheRequests)
   );
-  return parts.join(' · ');
+  return parts.join(s.listSep);
 }
 
 function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStrings): string {
@@ -631,7 +638,7 @@ function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStri
         `</span>`
     );
   }
-  return parts.join(`<span class="agt-toolbar-perf-sep" aria-hidden="true">·</span>`);
+  return parts.join('');
 }
 
 function renderCachePopoverHtml(
@@ -773,7 +780,7 @@ function renderContextPerfInline(
     );
   }
   if (parts.length === 0) return '';
-  return `<span class="agt-ctx-perf">${parts.join(`<span class="agt-ctx-perf-sep" aria-hidden="true">·</span>`)}</span>`;
+  return `<span class="agt-ctx-perf">${parts.join('')}</span>`;
 }
 
 export function renderTriggerHtml(
@@ -794,7 +801,7 @@ export function renderTriggerHtml(
       `<span class="agt-toolbar-ctx" data-level="${context.level}" data-agt-roll-key="tb-bar:ctx-pct" data-agt-roll-val="${ctxVal.toFixed(2)}">${pctLabel}</span>`;
     const quotaHtml = group
       ? `<span class="agt-toolbar-divider" aria-hidden="true"></span>` +
-        `<span class="agt-toolbar-quota">${renderQuotaTriggerParts(group)}</span>`
+        `<span class="agt-toolbar-quota">${renderQuotaTriggerParts(group, s)}</span>`
       : '';
     const perfParts = renderPerfTriggerParts(context.perf ?? null, s);
     const perfHtml = perfParts
@@ -807,7 +814,7 @@ export function renderTriggerHtml(
   if (!group) return '';
   const tight = getTightestBucket(group);
   const overallLevel = tight ? classifyQuotaLevel(tight.pct, tight.disabled) : 'ok';
-  return buildGaugeSvg(tight?.pct ?? 100, overallLevel) + renderQuotaTriggerParts(group) + dotHtml;
+  return buildGaugeSvg(tight?.pct ?? 100, overallLevel) + renderQuotaTriggerParts(group, s) + dotHtml;
 }
 
 export function formatTriggerAriaLabel(
@@ -837,8 +844,8 @@ export function formatTriggerAriaLabel(
   }
   if (group) {
     const parts: string[] = [];
-    if (group.fiveHour) parts.push(`5h ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
-    if (group.weekly) parts.push(`7d ${formatQuotaPct(group.weekly.remainingFraction)}`);
+    if (group.fiveHour) parts.push(`${s.window5hShort} ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
+    if (group.weekly) parts.push(`${s.window7dShort} ${formatQuotaPct(group.weekly.remainingFraction)}`);
     sections.push(s.ariaQuota(group.shortLabel, parts.join(s.listSep)));
   }
   if (updateVersion) {
@@ -941,7 +948,11 @@ function formatBucketMeta(
   const cd = formatQuotaCountdown(bucket.resetMs, bucket.remainingFraction, nowMs);
   if (cd === '—') return s.quotaFullMeta;
   const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs, locale);
-  return clock ? `${cd} · ${clock}` : s.quotaResetIn(cd);
+  return clock
+    ? locale === 'zh'
+      ? `${cd}（${clock}）`
+      : `${cd} (${clock})`
+    : s.quotaResetIn(cd);
 }
 
 function renderQuotaBudgetLine(
@@ -973,7 +984,7 @@ function renderQuotaBudgetLine(
     return (
       `<div class="agt-quota-budget">` +
       `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
-      `<span class="agt-quota-budget-dot" aria-hidden="true">·</span><span${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
+      `<span class="agt-quota-budget-tok"${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
       `<span class="agt-quota-budget-right agt-quota-budget-muted">${escHtml(s.budgetLowThresholdShort)}</span>` +
       `</div>`
     );
@@ -986,7 +997,7 @@ function renderQuotaBudgetLine(
   return (
     `<div class="agt-quota-budget">` +
     `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
-    `<span class="agt-quota-budget-dot" aria-hidden="true">·</span><span${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
+    `<span class="agt-quota-budget-tok"${tokRollAttrs}>${escHtml(tokText)}</span></span>` +
     `<span class="agt-quota-budget-right">${escHtml(s.budgetFullLabel)} <b class="agt-quota-budget-val"${fullRollAttrs}>${escHtml(fullText)}</b></span>` +
     `</div>`
   );
@@ -1006,7 +1017,7 @@ function renderQuotaPaceBudgetDetails(
   const rows: string[] = [
     `<div class="agt-quota-pace-row">` +
       `<span class="agt-quota-pace-rk">${escHtml(s.paceWindowSpent)}</span>` +
-      `<span class="agt-quota-pace-rv">${escHtml(`${spentText} · ${tokText} · ${reqText}`)}</span>` +
+      `<span class="agt-quota-pace-rv">${escHtml(`${spentText}${METRIC_GAP}${tokText}${METRIC_GAP}${reqText}`)}</span>` +
       `</div>`,
   ];
 
@@ -1224,7 +1235,7 @@ function renderContextSection(
             const catPct = ((cat.tokens / context.maxTokens) * 100).toFixed(1);
             const detail = cat.items
               .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
-              .join(' · ');
+              .join(s.listSep);
             const tip = s.ctxCatSegTitle(cat.label, formatTokenCount(cat.tokens), catPct, detail);
             return `<span class="agt-ctx-seg" data-cat="${cat.key}" style="flex-grow:${cat.tokens}" title="${escHtml(tip)}"></span>`;
           })
@@ -1237,7 +1248,7 @@ function renderContextSection(
       const catPct = ((cat.tokens / context.maxTokens) * 100).toFixed(1);
       const detail = cat.items
         .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
-        .join(' · ');
+        .join(s.listSep);
       const tip = s.ctxCatLegendTitle(detail || cat.label, catPct);
       return (
         `<span class="agt-ctx-leg-item" data-cat-row="${cat.key}" title="${escHtml(tip)}">` +
@@ -1267,7 +1278,7 @@ function renderContextSection(
     legendTailHtml +
     `</div>`;
 
-  const summaryMeta = `${narrowMeta} · ${s.ctxRemaining(formatTokenCount(context.remainingTokens))}`;
+  const summaryMeta = `${narrowMeta}${METRIC_GAP}${s.ctxRemaining(formatTokenCount(context.remainingTokens))}`;
   const syncHtml = hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '';
   const actionsWrapHtml = inlineActionsHtml
     ? `<div class="agt-ctx-actions">${inlineActionsHtml}</div>`
@@ -1340,7 +1351,7 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
     const valPct = Math.max(0, Math.min(100, h5.remainingFraction * 100)).toFixed(2);
     numParts.push(
       `<span class="agt-quota-pstat" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span>5h</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:5h`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(h5.remainingFraction)}</b>` +
+        `<span>${escHtml(s.window5hShort)}</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:5h`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(h5.remainingFraction)}</b>` +
         `</span>`
     );
   }
@@ -1348,7 +1359,7 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
     const valPct = Math.max(0, Math.min(100, d7.remainingFraction * 100)).toFixed(2);
     numParts.push(
       `<span class="agt-quota-pstat" data-level="${d7Lvl}"${d7.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span>7d</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:7d`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(d7.remainingFraction)}</b>` +
+        `<span>${escHtml(s.window7dShort)}</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:7d`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(d7.remainingFraction)}</b>` +
         `</span>`
     );
   }

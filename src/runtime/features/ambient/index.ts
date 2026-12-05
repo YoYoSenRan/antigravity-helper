@@ -401,7 +401,6 @@ function drawCornerTwinkles(
   pts: ReadonlyArray<readonly [number, number, number]>,
   t: number,
   scale: number,
-  grow: number,
   rgb: string,
   baseAlpha: number,
   speed: number,
@@ -410,7 +409,7 @@ function drawCornerTwinkles(
   for (let i = 0; i < pts.length; i += 1) {
     const [x, y, r] = pts[i];
     const tw = 0.42 + 0.58 * Math.sin(t * speed + i * 1.7 + x * 0.08);
-    const col = rgba(rgb, baseAlpha * tw * grow);
+    const col = rgba(rgb, baseAlpha * tw);
     if (star) {
       drawFourPointStar(ctx, x * scale, y * scale, r * scale, col);
     } else {
@@ -557,8 +556,6 @@ export function mountAmbient(
   let lastActivity: AmbientActivityState = 'idle';
   let wasComposerRunning = false;
 
-  let targetGrow = 1;
-  let currentGrow = 1;
   let lastEditorTextLen = 0;
   let lastTypePuffMs = 0;
   let lastClearBurstMs = 0;
@@ -573,7 +570,6 @@ export function mountAmbient(
   let discoverTimer: number | null = null;
   let lastFrameMs = 0;
   let lastDrawMs = 0;
-  let lastWinterCornerDrawMs = 0;
   let lastComposerCheckMs = 0;
   let cachedComposerRunning = false;
   let lastFootprintSampleMs = 0;
@@ -591,7 +587,9 @@ export function mountAmbient(
   let cornerStaticCacheKey = '';
 
   const headPetalUntil: [number, number, number] = [0, 0, 0];
+  const prevActorY: [number, number, number] = [0, 0, 0];
   let lastFireflyTarget: { x: number; y: number } | null = null;
+  let lastBubbleTarget: { x: number; y: number } | null = null;
 
   let unsubBodyDom: (() => void) | null = null;
   let unsubRootAttrs: (() => void) | null = null;
@@ -654,6 +652,7 @@ export function mountAmbient(
       theme: resolvedTheme,
       headPetalUntil: [headPetalUntil[0], headPetalUntil[1], headPetalUntil[2]],
       fireflyTarget: resolvedTheme === 'fireflies' ? lastFireflyTarget : null,
+      bubbleTarget: resolvedTheme === 'bubbles' ? lastBubbleTarget : null,
     });
   };
 
@@ -1306,13 +1305,12 @@ export function mountAmbient(
     sx: number,
     sy: number,
     scale: number,
-    grow: number,
     t: number,
     cornerRadius: number,
     pass: 'all' | 'static' | 'dynamic' = 'all'
   ) => {
     const light = lightMode;
-    const radius = Math.min(cw * 0.42, 175) * scale * (0.34 + 0.66 * grow);
+    const radius = Math.min(cw * 0.42, 175) * scale;
     if (radius <= 2) return;
     const drawStatic = pass !== 'dynamic';
     const drawDynamic = pass !== 'static';
@@ -1334,8 +1332,8 @@ export function mountAmbient(
 
     if (drawStatic) {
       const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-      g.addColorStop(0, rgba(palH, 0.18 * grow));
-      g.addColorStop(0.48, rgba(palH, 0.07 * grow));
+      g.addColorStop(0, rgba(palH, 0.18));
+      g.addColorStop(0.48, rgba(palH, 0.07));
       g.addColorStop(1, `rgba(${palH},0)`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, radius, radius);
@@ -1350,7 +1348,7 @@ export function mountAmbient(
         ctx.fillStyle = `rgb(${palD})`;
         for (const sp of frostSpecksCache) {
           if (sp.d * scale > radius) continue;
-          ctx.globalAlpha = Math.min(0.42, (1 - (sp.d * scale) / radius) * sp.a * 1.15 * grow);
+          ctx.globalAlpha = Math.min(0.42, (1 - (sp.d * scale) / radius) * sp.a * 1.15);
           ctx.fillRect(sp.x * scale, sp.y * scale, sp.sz, sp.sz);
         }
         ctx.strokeStyle = `rgb(${palD})`;
@@ -1365,8 +1363,8 @@ export function mountAmbient(
             Math.PI / 2 + (rand() - 0.5) * 0.8,
             (6 + 24 * Math.pow(near, 1.25)) * scale,
             0,
-            (0.14 + 0.34 * near) * grow,
-            Math.min(1, grow * 1.55)
+            0.14 + 0.34 * near,
+            1
           );
         }
         for (let y = startEdge; y < radius * 0.52; y += 11) {
@@ -1379,8 +1377,8 @@ export function mountAmbient(
             (rand() - 0.5) * 0.8,
             (6 + 19 * Math.pow(near, 1.25)) * scale,
             0,
-            (0.14 + 0.32 * near) * grow,
-            Math.min(1, grow * 1.55)
+            0.14 + 0.32 * near,
+            1
           );
         }
         for (let k = 0; k < 2; k += 1) {
@@ -1395,14 +1393,14 @@ export function mountAmbient(
             arcAng + Math.PI + (rand() - 0.5) * 0.4,
             (14 + 10 * rand()) * scale,
             0,
-            0.38 * grow,
-            Math.min(1, grow * 1.6)
+            0.38,
+            1
           );
         }
         ctx.globalAlpha = 1;
       }
       if (drawDynamic) {
-        drawCornerTwinkles(ctx, CORNER_PTS.winter, t + phaseOff, scale, grow, palR, 0.78, 1.7, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.winter, t + phaseOff, scale, palR, 0.78, 1.7, true);
       }
     } else if (resolvedTheme === 'rain') {
       if (drawDynamic) {
@@ -1412,7 +1410,7 @@ export function mountAmbient(
           const dx = d.x * scale;
           const dy = d.y * scale;
           if (dx > radius * 0.94 || dy > radius * 0.84) continue;
-          const a = Math.min(1, grow * d.alpha * 1.15);
+          const a = Math.min(1, d.alpha * 1.15);
           if (d.trail > 2) {
             ctx.strokeStyle = rgba(palD, 0.22 * a);
             ctx.lineWidth = d.r * 0.72;
@@ -1438,7 +1436,7 @@ export function mountAmbient(
         ctx.translate(-2, 10);
         ctx.rotate(sway);
         ctx.translate(2, -10);
-        ctx.strokeStyle = rgba(light ? '110,48,74' : '218,162,190', (light ? 0.5 : 0.46) * grow);
+        ctx.strokeStyle = rgba(light ? '110,48,74' : '218,162,190', light ? 0.5 : 0.46);
         ctx.lineCap = 'round';
         ctx.lineWidth = 1.8 * scale;
         ctx.beginPath();
@@ -1463,9 +1461,9 @@ export function mountAmbient(
           [radius * 0.54, 27, 4.4],
         ];
         flowers.forEach(([bx, by, br], fi) => {
-          ctx.fillStyle = rgba(palH, 0.28 * grow);
+          ctx.fillStyle = rgba(palH, 0.28);
           fillDot(ctx, bx, by, br * 1.18);
-          ctx.fillStyle = rgba(palD, 0.58 * grow);
+          ctx.fillStyle = rgba(palD, 0.58);
           for (let k = 0; k < 5; k += 1) {
             const a = (k / 5) * Math.PI * 2 + 0.15;
             ctx.beginPath();
@@ -1481,7 +1479,7 @@ export function mountAmbient(
             ctx.fill();
           }
           const glow = 0.65 + 0.35 * Math.sin(t * 1.9 + fi * 1.3 + phaseOff);
-          ctx.fillStyle = rgba('253,224,71', 0.88 * glow * grow);
+          ctx.fillStyle = rgba('253,224,71', 0.88 * glow);
           fillDot(ctx, bx, by, 1.45);
         });
         ctx.restore();
@@ -1494,7 +1492,6 @@ export function mountAmbient(
           ],
           t + phaseOff,
           scale,
-          grow,
           palR,
           0.74,
           1.8,
@@ -1514,8 +1511,8 @@ export function mountAmbient(
           ctx.save();
           ctx.translate(fx * scale, fy * scale);
           ctx.rotate(frot + Math.sin(t * 1.15 + fi * 1.35 + phaseOff) * 0.065);
-          ctx.fillStyle = rgba(palD, fa * grow);
-          ctx.strokeStyle = rgba(palR, (fa + 0.22) * grow);
+          ctx.fillStyle = rgba(palD, fa);
+          ctx.strokeStyle = rgba(palR, fa + 0.22);
           ctx.lineWidth = 0.95;
           ctx.beginPath();
           ctx.moveTo(0, 0);
@@ -1523,7 +1520,7 @@ export function mountAmbient(
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
-          ctx.globalAlpha = 0.52 * grow;
+          ctx.globalAlpha = 0.52;
           for (const va of [-0.55, -0.28, 0, 0.28, 0.55]) {
             ctx.beginPath();
             ctx.moveTo(0, 0);
@@ -1532,14 +1529,14 @@ export function mountAmbient(
           }
           ctx.restore();
         });
-        drawCornerTwinkles(ctx, CORNER_PTS.ginkgo, t + phaseOff, scale, grow, palR, 0.78, 1.9, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.ginkgo, t + phaseOff, scale, palR, 0.78, 1.9, true);
       }
     } else if (resolvedTheme === 'cyber') {
       ctx.lineJoin = 'round';
       const period = lastActivity === 'streaming' ? 2.4 : lastActivity === 'thinking' ? 3.4 : 6.2;
       CYBER_TRACES.forEach((tr, ti) => {
         if (drawStatic) {
-          ctx.strokeStyle = rgba(palD, 0.38 * grow);
+          ctx.strokeStyle = rgba(palD, 0.38);
           ctx.lineWidth = 0.95;
           ctx.beginPath();
           tr.forEach(([px, py], pi) => {
@@ -1551,12 +1548,12 @@ export function mountAmbient(
           const end = tr[tr.length - 1];
           const vx = end[0] * scale;
           const vy = end[1] * scale;
-          ctx.strokeStyle = rgba(palR, 0.58 * grow);
+          ctx.strokeStyle = rgba(palR, 0.58);
           ctx.lineWidth = 0.95;
           ctx.beginPath();
           ctx.arc(vx, vy, 2.4 * scale, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = rgba(palH, 0.44 * grow);
+          ctx.fillStyle = rgba(palH, 0.44);
           fillDot(ctx, vx, vy, 0.95 * scale);
         }
 
@@ -1570,15 +1567,15 @@ export function mountAmbient(
             const bPt = tr[si + 1];
             const gx = (aPt[0] + (bPt[0] - aPt[0]) * st) * scale;
             const gy = (aPt[1] + (bPt[1] - aPt[1]) * st) * scale;
-            drawGlow(ctx, sprites.cyberPulseGlow, gx, gy, 6, Math.sin(p * Math.PI) * grow);
+            drawGlow(ctx, sprites.cyberPulseGlow, gx, gy, 6, Math.sin(p * Math.PI));
           }
         }
       });
       if (drawStatic && scale > 0.7) {
-        ctx.strokeStyle = rgba(palR, 0.42 * grow);
+        ctx.strokeStyle = rgba(palR, 0.42);
         ctx.lineWidth = 0.85;
         ctx.strokeRect(78, 8, 16, 10);
-        ctx.fillStyle = rgba(palR, 0.52 * grow);
+        ctx.fillStyle = rgba(palR, 0.52);
         for (let k = 0; k < 4; k += 1) {
           ctx.fillRect(80 + k * 3.6, 5.5, 1.8, 2.2);
           ctx.fillRect(80 + k * 3.6, 18.2, 1.8, 2.2);
@@ -1586,7 +1583,7 @@ export function mountAmbient(
       }
     } else if (resolvedTheme === 'stardust') {
       if (drawStatic) {
-        ctx.strokeStyle = rgba(palR, 0.3 * grow);
+        ctx.strokeStyle = rgba(palR, 0.3);
         ctx.lineWidth = 0.8;
         for (const rr of [34, 68, 104]) {
           ctx.beginPath();
@@ -1602,7 +1599,7 @@ export function mountAmbient(
           ctx.lineTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
           ctx.stroke();
         }
-        ctx.strokeStyle = rgba(palD, 0.3 * grow);
+        ctx.strokeStyle = rgba(palD, 0.3);
         ctx.beginPath();
         ctx.moveTo(26 * scale, 16 * scale);
         ctx.lineTo(52 * scale, 22 * scale);
@@ -1612,12 +1609,12 @@ export function mountAmbient(
         ctx.stroke();
       }
       if (drawDynamic) {
-        drawCornerTwinkles(ctx, CORNER_PTS.starMaj, t + phaseOff, scale, grow, palR, 0.84, 2.0, true);
-        drawCornerTwinkles(ctx, CORNER_PTS.starMin, t + phaseOff + 0.9, scale, grow, palR, 0.76, 2.2, false);
+        drawCornerTwinkles(ctx, CORNER_PTS.starMaj, t + phaseOff, scale, palR, 0.84, 2.0, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.starMin, t + phaseOff + 0.9, scale, palR, 0.76, 2.2, false);
       }
     } else if (resolvedTheme === 'christmas') {
       if (drawStatic) {
-        ctx.strokeStyle = rgba(palR, 0.52 * grow);
+        ctx.strokeStyle = rgba(palR, 0.52);
         ctx.lineCap = 'round';
         ctx.lineWidth = 1.65 * scale;
         ctx.beginPath();
@@ -1631,7 +1628,7 @@ export function mountAmbient(
         ctx.stroke();
 
         ctx.lineWidth = 0.9 * scale;
-        ctx.strokeStyle = rgba(palR, 0.44 * grow);
+        ctx.strokeStyle = rgba(palR, 0.44);
         for (let i = 1; i <= 9; i += 1) {
           const f = i / 10;
           const bx = 4 + f * radius * 0.72;
@@ -1646,19 +1643,19 @@ export function mountAmbient(
         }
         for (const [bx, by, br] of [[20, 15, 2.7], [25.5, 18.5, 2.4], [18, 21.5, 2.3]] as const) {
           const r = br * scale;
-          ctx.fillStyle = rgba(palH, 0.92 * grow);
+          ctx.fillStyle = rgba(palH, 0.92);
           fillDot(ctx, bx * scale, by * scale, r);
-          ctx.fillStyle = rgba('255,255,255', 0.78 * grow);
+          ctx.fillStyle = rgba('255,255,255', 0.78);
           fillDot(ctx, bx * scale - r * 0.32, by * scale - r * 0.32, Math.max(0.6, r * 0.28));
         }
       }
       if (drawDynamic) {
-        drawCornerTwinkles(ctx, CORNER_PTS.xmas, t + phaseOff, scale, grow, palD, 0.78, 2.1, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.xmas, t + phaseOff, scale, palD, 0.78, 2.1, true);
       }
     } else if (resolvedTheme === 'lantern') {
       const u = 11 * scale;
       if (drawStatic) {
-        ctx.strokeStyle = rgba(palR, 0.5 * grow);
+        ctx.strokeStyle = rgba(palR, 0.5);
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(u * 6.5, u * 0.9);
@@ -1674,8 +1671,8 @@ export function mountAmbient(
       }
       if (drawDynamic) {
         const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.5 + phaseOff));
-        drawGlow(ctx, sprites.lanternGoldGlow, u * 2.1, u * 2.1, 24 * scale, (light ? 0.22 : 0.34) * pulse * grow);
-        drawCornerTwinkles(ctx, CORNER_PTS.lantern, t + phaseOff, scale, grow, palR, 0.78, 2.0, true);
+        drawGlow(ctx, sprites.lanternGoldGlow, u * 2.1, u * 2.1, 24 * scale, (light ? 0.22 : 0.34) * pulse);
+        drawCornerTwinkles(ctx, CORNER_PTS.lantern, t + phaseOff, scale, palR, 0.78, 2.0, true);
       }
     } else if (resolvedTheme === 'osmanthus') {
       if (drawDynamic) {
@@ -1684,7 +1681,7 @@ export function mountAmbient(
         ctx.translate(-2, 12);
         ctx.rotate(sway);
         ctx.translate(2, -12);
-        ctx.strokeStyle = rgba(light ? '110,82,36' : '210,188,128', (light ? 0.48 : 0.44) * grow);
+        ctx.strokeStyle = rgba(light ? '110,82,36' : '210,188,128', light ? 0.48 : 0.44);
         ctx.lineWidth = 1.45 * scale;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -1707,12 +1704,12 @@ export function mountAmbient(
             const ox2 = cx2 + (rand() - 0.5) * 14;
             const oy2 = cy2 + (rand() - 0.5) * 10;
             const tw = 0.62 + 0.38 * Math.sin(t * 2.0 + ci * 1.6 + k * 0.95 + phaseOff);
-            ctx.fillStyle = rgba(palR, 0.72 * tw * grow);
+            ctx.fillStyle = rgba(palR, 0.72 * tw);
             fillDot(ctx, ox2, oy2, 2.0);
           }
         });
         ctx.restore();
-        drawCornerTwinkles(ctx, CORNER_PTS.osmanthus, t + phaseOff, scale, grow, palR, 0.74, 1.9, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.osmanthus, t + phaseOff, scale, palR, 0.74, 1.9, true);
       }
     } else if (resolvedTheme === 'bubbles') {
       if (drawDynamic) {
@@ -1724,11 +1721,11 @@ export function mountAmbient(
           const ry = (6 + (i % 2) * 3) * scale;
           const rot = 0.3 + i * 0.4 + Math.sin(t * 0.7 + i) * 0.08;
           const pulse = 0.72 + 0.28 * Math.sin(t * 1.5 + i * 1.4);
-          ctx.strokeStyle = rgba(palD, 0.38 * pulse * grow);
+          ctx.strokeStyle = rgba(palD, 0.38 * pulse);
           ctx.beginPath();
           ctx.ellipse(cx2, cy2, rx, ry, rot, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.strokeStyle = rgba('255,255,255', 0.46 * pulse * grow);
+          ctx.strokeStyle = rgba('255,255,255', 0.46 * pulse);
           ctx.beginPath();
           ctx.ellipse(cx2, cy2, rx * 0.76, ry * 0.76, rot, Math.PI * 1.05, Math.PI * 1.52);
           ctx.stroke();
@@ -1736,7 +1733,7 @@ export function mountAmbient(
       }
     } else if (resolvedTheme === 'fireflies') {
       if (drawDynamic) {
-        ctx.strokeStyle = rgba(palR, 0.38 * grow);
+        ctx.strokeStyle = rgba(palR, 0.38);
         ctx.lineWidth = 1.1;
         for (let i = 0; i < 6; i += 1) {
           const bx = 6 + i * 13 * scale;
@@ -1751,14 +1748,14 @@ export function mountAmbient(
           const px = (fx + Math.sin(t * 0.9 + fi) * 2.2) * scale;
           const py = (fy + Math.cos(t * 0.8 + fi * 1.3) * 1.8) * scale;
           const spr = fi % 2 === 0 ? sprites.fireflyWarmGlow : sprites.fireflyCoolGlow;
-          drawGlow(ctx, spr, px, py, fr * 5.2 * scale, glow * grow * 0.78);
-          ctx.fillStyle = rgba(palD, 0.88 * glow * grow);
+          drawGlow(ctx, spr, px, py, fr * 5.2 * scale, glow * 0.78);
+          ctx.fillStyle = rgba(palD, 0.88 * glow);
           fillDot(ctx, px, py, fr * scale);
         });
       }
     } else if (resolvedTheme === 'coffee') {
       if (drawStatic) {
-        ctx.strokeStyle = rgba(palR, 0.24 * grow);
+        ctx.strokeStyle = rgba(palR, 0.24);
         ctx.lineWidth = 0.95;
         for (const rr of [20, 34, 52]) {
           ctx.beginPath();
@@ -1769,7 +1766,7 @@ export function mountAmbient(
       if (drawDynamic) {
         [20, 34, 52].forEach((rr, ri) => {
           const pulse = 0.5 + 0.5 * Math.sin(t * 1.35 - ri * 1.05 + phaseOff);
-          ctx.strokeStyle = rgba(palD, 0.32 * pulse * grow);
+          ctx.strokeStyle = rgba(palD, 0.32 * pulse);
           ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.arc(6, 6, rr * scale, 0.06, Math.PI * 0.46);
@@ -1780,7 +1777,7 @@ export function mountAmbient(
           const p = (t * 0.22 + w * 0.5 + phaseOff * 0.1) % 1;
           const bx = (22 + w * 22) * scale;
           const by = (14 + w * 10 + p * 18) * scale;
-          ctx.strokeStyle = rgba(palD, Math.sin(p * Math.PI) * 0.26 * grow);
+          ctx.strokeStyle = rgba(palD, Math.sin(p * Math.PI) * 0.26);
           ctx.lineWidth = 1.8 * scale;
           ctx.beginPath();
           ctx.moveTo(bx, by);
@@ -1797,7 +1794,7 @@ export function mountAmbient(
       if (drawDynamic) {
         for (let r = 0; r < 2; r += 1) {
           const wave = Math.sin(t * 1.1 + r * 2.0 + phaseOff);
-          ctx.strokeStyle = rgba(r === 0 ? palH : palR, (0.22 + 0.12 * (0.5 + 0.5 * wave)) * grow);
+          ctx.strokeStyle = rgba(r === 0 ? palH : palR, 0.22 + 0.12 * (0.5 + 0.5 * wave));
           ctx.lineWidth = (5.5 - r * 1.8) * scale;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -1810,14 +1807,14 @@ export function mountAmbient(
           );
           ctx.stroke();
         }
-        drawCornerTwinkles(ctx, CORNER_PTS.aurMaj, t + phaseOff, scale, grow, palD, 0.78, 1.8, true);
-        drawCornerTwinkles(ctx, CORNER_PTS.aurMin, t + phaseOff + 1.1, scale, grow, palD, 0.7, 2.0, false);
+        drawCornerTwinkles(ctx, CORNER_PTS.aurMaj, t + phaseOff, scale, palD, 0.78, 1.8, true);
+        drawCornerTwinkles(ctx, CORNER_PTS.aurMin, t + phaseOff + 1.1, scale, palD, 0.7, 2.0, false);
       }
     }
 
     if (drawStatic) {
       const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.92);
-      rimGrad.addColorStop(0, rgba(palR, 0.58 * grow));
+      rimGrad.addColorStop(0, rgba(palR, 0.58));
       rimGrad.addColorStop(1, `rgba(${palR},0)`);
       ctx.strokeStyle = rimGrad;
       ctx.lineWidth = 1.15;
@@ -1832,27 +1829,13 @@ export function mountAmbient(
     ctx.restore();
   };
 
-  const syncReducedMotionCornerOpacity = () => {
-    if (!cornerCanvas) return;
-    if (isReducedMotion()) {
-      cornerCanvas.style.transition = 'opacity 220ms ease';
-      cornerCanvas.style.opacity = targetGrow.toFixed(3);
-    } else {
-      cornerCanvas.style.transition = '';
-      cornerCanvas.style.opacity = '1';
-    }
-  };
-
   const drawCorners = (t = 0) => {
     if (!cornerCtx) return;
     cornerCtx.clearRect(0, 0, cw, ch);
-    const effectiveGrow = isReducedMotion() ? 1 : currentGrow;
-    if (!ambientConfig.corners || effectiveGrow < 0.01) return;
+    if (!ambientConfig.corners) return;
 
-    const settled = isReducedMotion() || Math.abs(targetGrow - currentGrow) <= 0.003;
-    if (settled && typeof cornerCtx.drawImage === 'function') {
-      const gKey = Math.round(effectiveGrow * 100);
-      const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}:${gKey}`;
+    if (typeof cornerCtx.drawImage === 'function') {
+      const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}`;
       if (key !== cornerStaticCacheKey || !cornerStaticCanvas) {
         try {
           if (!cornerStaticCanvas) {
@@ -1861,8 +1844,8 @@ export function mountAmbient(
           const sctx = setupCanvas(cornerStaticCanvas, cw, ch);
           if (sctx) {
             sctx.clearRect(0, 0, cw, ch);
-            drawCornerMicroArt(sctx, cw, 0, -1, 1, 1, effectiveGrow, 0, lastTopRightRadius, 'static');
-            drawCornerMicroArt(sctx, 0, ch, 1, -1, 0.62, effectiveGrow, 0, lastBottomLeftRadius, 'static');
+            drawCornerMicroArt(sctx, cw, 0, -1, 1, 1, 0, lastTopRightRadius, 'static');
+            drawCornerMicroArt(sctx, 0, ch, 1, -1, 0.62, 0, lastBottomLeftRadius, 'static');
             cornerStaticCacheKey = key;
           } else {
             cornerStaticCanvas = null;
@@ -1873,14 +1856,14 @@ export function mountAmbient(
       }
       if (cornerStaticCanvas && cornerStaticCacheKey === key) {
         cornerCtx.drawImage(cornerStaticCanvas, 0, 0, cw, ch);
-        drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, effectiveGrow, t, lastTopRightRadius, 'dynamic');
-        drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, effectiveGrow, t, lastBottomLeftRadius, 'dynamic');
+        drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, t, lastTopRightRadius, 'dynamic');
+        drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, t, lastBottomLeftRadius, 'dynamic');
         return;
       }
     }
 
-    drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, effectiveGrow, t, lastTopRightRadius, 'all');
-    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, effectiveGrow, t, lastBottomLeftRadius, 'all');
+    drawCornerMicroArt(cornerCtx, cw, 0, -1, 1, 1, t, lastTopRightRadius, 'all');
+    drawCornerMicroArt(cornerCtx, 0, ch, 1, -1, 0.62, t, lastBottomLeftRadius, 'all');
   };
 
   const triggerPuff = (
@@ -2063,7 +2046,11 @@ export function mountAmbient(
     headPetalUntil[0] = 0;
     headPetalUntil[1] = 0;
     headPetalUntil[2] = 0;
+    prevActorY[0] = 0;
+    prevActorY[1] = 0;
+    prevActorY[2] = 0;
     lastFireflyTarget = null;
+    lastBubbleTarget = null;
 
     const counts: Record<AmbientThemeId, number> = {
       winter: 30,
@@ -2177,21 +2164,66 @@ export function mountAmbient(
         }
       }
 
-      // Fireflies: feed closest firefly track-local position to pets for real eye tracking
-      if (resolvedTheme === 'fireflies' && nowPerf - lastFireflySyncMs > 180) {
+      // Landing impact reactions across all ambient themes when any pet touches down after a hop/toss
+      for (const a of linkedActors) {
+        const landed = prevActorY[a.id] > 4 && a.y <= 1;
+        prevActorY[a.id] = a.y;
+        if (!landed) continue;
+        const ax = a.x + trackOffset;
+        if (resolvedTheme === 'winter') {
+          footprints.push({ x: ax, depth: 3.2, age: 0 });
+          triggerPuff(4, 0.56, ax, RIDGE_Y - 2);
+        } else if (resolvedTheme === 'rain') {
+          ripples.push({
+            x: ax,
+            y: RIDGE_Y - 0.5,
+            r: 1.5,
+            maxR: 11,
+            life: 0,
+            maxLife: 0.36,
+            color: light ? '36,138,198' : '196,228,255',
+          });
+        } else if (resolvedTheme === 'sakura' || resolvedTheme === 'osmanthus') {
+          triggerPuff(3, 0.52, ax, RIDGE_Y - 2);
+        } else if (resolvedTheme === 'bubbles') {
+          ripples.push({
+            x: ax,
+            y: RIDGE_Y - 1,
+            r: 2,
+            maxR: 12,
+            life: 0,
+            maxLife: 0.36,
+            color: light ? '14,165,233' : '186,230,253',
+          });
+          triggerPuff(2, 0.42, ax, RIDGE_Y - 2);
+        } else if (resolvedTheme === 'ginkgo') {
+          triggerPuff(3, 0.55, ax, RIDGE_Y - 2);
+        }
+      }
+
+      // Fireflies / Bubbles: feed closest ambient mote to pets for gaze tracking & playful pouncing
+      if (
+        (resolvedTheme === 'fireflies' || resolvedTheme === 'bubbles') &&
+        nowPerf - lastFireflySyncMs > 180
+      ) {
         lastFireflySyncMs = nowPerf;
-        const lead = linkedActors[0];
-        const leadCanvasX = lead.x + trackOffset;
-        let bestDist = 115;
+        const hunter = linkedActors[1] ?? linkedActors[0];
+        const hunterCanvasX = hunter.x + trackOffset;
+        let bestDist = resolvedTheme === 'fireflies' ? 125 : 110;
         let bestTarget: { x: number; y: number } | null = null;
         for (const m of motes) {
-          const d = Math.hypot(m.x - leadCanvasX, m.y - (RIDGE_Y - 20));
+          if (resolvedTheme === 'bubbles' && m.y < RIDGE_Y - 56) continue;
+          const d = Math.hypot(m.x - hunterCanvasX, m.y - (RIDGE_Y - 20));
           if (d < bestDist) {
             bestDist = d;
             bestTarget = { x: m.x - trackOffset, y: Math.max(0, RIDGE_Y - m.y) };
           }
         }
-        lastFireflyTarget = bestTarget;
+        if (resolvedTheme === 'fireflies') {
+          lastFireflyTarget = bestTarget;
+        } else {
+          lastBubbleTarget = bestTarget;
+        }
         syncPetLink();
       }
     }
@@ -2813,6 +2845,19 @@ export function mountAmbient(
             m.vy += (dy / d) * 8 * dt;
           }
         }
+        // Playful dodge when a jumping pet pounces close to a firefly!
+        for (const a of linkedActors) {
+          if (a.y <= 3) continue;
+          const ax = a.x + trackOffset;
+          const ay = RIDGE_Y - 20 - a.y;
+          const pd = Math.hypot(m.x - ax, m.y - ay);
+          if (pd < 20) {
+            m.vx += (m.x >= ax ? 1 : -1) * 42;
+            m.vy = Math.min(m.vy, -46);
+            triggerPuff(2, 0.45, m.x, m.y);
+            break;
+          }
+        }
         m.vx *= 0.985;
         m.vy *= 0.985;
         m.x += m.vx * dt;
@@ -2942,6 +2987,7 @@ export function mountAmbient(
               maxLife: 0.32,
               color: light ? '14,165,233' : '186,230,253',
             });
+            triggerPuff(2, 0.36, m.x, m.y);
             motes[i] = spawnMote(false);
             poppedByPet = true;
             break;
@@ -3160,17 +3206,12 @@ export function mountAmbient(
       return;
     }
     if (isAmbientMotionPaused()) {
-      syncReducedMotionCornerOpacity();
       drawCorners(0);
       drawTopLayer(0, 0, getPetBridge()?.getLiveSnapshot() ?? null);
       return;
     }
 
-    const hasBurst =
-      puffs.length > 0 ||
-      ripples.length > 0 ||
-      (resolvedTheme !== 'winter' && Math.abs(targetGrow - currentGrow) > 0.004) ||
-      resolvedTheme === 'rain';
+    const hasBurst = puffs.length > 0 || ripples.length > 0 || resolvedTheme === 'rain';
     const perfRelief = isPerfReliefActive();
     const minInterval = perfRelief ? (hasBurst ? 33 : 56) : hasBurst ? 16 : 32;
 
@@ -3185,17 +3226,7 @@ export function mountAmbient(
     lastDrawMs = nowMs;
     const t = nowMs / 1000;
 
-    // 1. Update corner micro-art only when animating
-    let cornerDirty = false;
-    const dg = targetGrow - currentGrow;
-    if (Math.abs(dg) > 0.003) {
-      currentGrow += dg * Math.min(1, dt * (dg > 0 ? 1.4 : 4.0));
-      cornerDirty = true;
-    } else if (currentGrow !== targetGrow) {
-      currentGrow = targetGrow;
-      cornerDirty = true;
-    }
-
+    // 1. Update corner micro-art at consistent full strength
     if (ambientConfig.corners) {
       if (resolvedTheme === 'rain') {
         const dropLimitY = Math.max(52, ch - 6);
@@ -3220,14 +3251,7 @@ export function mountAmbient(
           }
         }
       }
-      cornerDirty = true;
-    }
-    if (cornerDirty) {
-      const growingWinter = resolvedTheme === 'winter' && currentGrow !== targetGrow;
-      if (!growingWinter || nowMs - lastWinterCornerDrawMs >= 60) {
-        lastWinterCornerDrawMs = nowMs;
-        drawCorners(t);
-      }
+      drawCorners(t);
     }
 
     // 2. Draw sculptural border + living particles + pet links
@@ -3241,7 +3265,6 @@ export function mountAmbient(
       stopLoop();
       return;
     }
-    syncReducedMotionCornerOpacity();
     if (isAmbientMotionPaused()) {
       stopLoop();
       drawCorners(0);
@@ -3370,7 +3393,6 @@ export function mountAmbient(
         initSculptures();
       }
       lastDrawMs = 0;
-      syncReducedMotionCornerOpacity();
       drawCorners(0);
       if (needTopInit && topCtx) {
         const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
@@ -3395,22 +3417,14 @@ export function mountAmbient(
     });
   };
 
-  const computeTargetGrow = (len: number) => 1 - Math.min(1, len / 24) * 0.72;
-
   const updateEditorTextState = () => {
-    const txt = readEditorPlainText(currentEditorEl);
-    const len = txt.length;
-    lastEditorTextLen = len;
-    targetGrow = computeTargetGrow(len);
-    syncReducedMotionCornerOpacity();
+    lastEditorTextLen = readEditorPlainText(currentEditorEl).length;
   };
 
   const triggerClearOrSendBurst = () => {
     const now = performance.now();
     if (now - lastClearBurstMs < 180) return;
     lastClearBurstMs = now;
-    targetGrow = 1;
-    syncReducedMotionCornerOpacity();
     if (resolvedTheme === 'winter') {
       shakeWinterSnow(22, 0.04, 1.0);
     } else {
@@ -3421,12 +3435,9 @@ export function mountAmbient(
 
   const onEditorInput = () => {
     if (isStale() || !activeRunning) return;
-    const txt = readEditorPlainText(currentEditorEl);
-    const len = txt.length;
+    const len = readEditorPlainText(currentEditorEl).length;
     const prevLen = lastEditorTextLen;
     lastEditorTextLen = len;
-    targetGrow = computeTargetGrow(len);
-    syncReducedMotionCornerOpacity();
 
     const now = performance.now();
     if (len === 0 && prevLen >= 2) {
@@ -3768,7 +3779,6 @@ export function mountAmbient(
 
     lightMode = resolveThemeMode() === 'light';
     resetThemeVisuals();
-    syncReducedMotionCornerOpacity();
 
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onDocKeydown);

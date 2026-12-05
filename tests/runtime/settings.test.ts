@@ -111,7 +111,7 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.wallpaperFits.cover, '铺满');
   assert.equal(zh.wallpaperFits.fill, '拉伸');
   assert.equal(zh.wallpaperFits.tile, '平铺');
-  assert.equal(zh.wallpaperFits.none, '原寸');
+  assert.equal(zh.wallpaperFits.none, '原尺寸');
   assert.equal(zh.wallpaperReplyCardLabel, 'AI 回复卡片');
   assert.ok(zh.wallpaperErrors['unsupported-format'].length > 0);
   assert.equal(zh.updateCheckModes.auto, '自动');

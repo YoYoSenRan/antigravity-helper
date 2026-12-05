@@ -1081,7 +1081,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     assert.equal(iconEl.getAttribute('data-phase'), 'done');
     assert.ok(iconEl.innerHTML.includes('polyline'), 'has checkmark layer ready for crossfade');
     assert.equal(iconEl.innerHtmlWrites, writesAfterInit, 'never rewrites icon innerHTML across phase changes');
-    assert.equal(root.findByClass('agt-op-summary-text')?.textContent, 'Completed · 0:02');
+    assert.equal(root.findByClass('agt-op-summary-text')?.textContent, 'Completed 0:02');
     assert.equal(hooks.intervalCb, null, '1s tick timer stops once idle');
     assert.ok(hooks.clearedIntervals > 0);
 
@@ -1657,7 +1657,7 @@ test('extractTurnProgressSnapshot aligns with live host run status across thinki
   );
   assert.ok(retrySnap);
   assert.equal(retrySnap.phase, 'running');
-  assert.equal(retrySnap.statusTitle, 'Retrying model · 6s (1/3)');
+  assert.equal(retrySnap.statusTitle, 'Retrying model in 6s (1/3)');
 
   const retrySnapZh = extractTurnProgressSnapshot(
     {
@@ -1679,7 +1679,7 @@ test('extractTurnProgressSnapshot aligns with live host run status across thinki
     1504_200,
     { locale: 'zh' }
   );
-  assert.equal(retrySnapZh?.statusTitle, '模型重试中 · 6s (1/3)');
+  assert.equal(retrySnapZh?.statusTitle, '模型重试中 6s (1/3)');
 
   // 6. Active subagents / summary waitingSteps keep status accurate even when main loop is IDLE
   const subagentSnap = extractTurnProgressSnapshot(

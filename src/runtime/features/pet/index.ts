@@ -74,15 +74,15 @@ const STATE_DEBOUNCE_MS = 200;
 const HOVER_CAPSULE_DELAY_MS = 220;
 const HOVER_CAPSULE_LEAVE_MS = 240;
 const TOAST_DEFAULT_MS = 3_100;
-const STATUS_BUBBLE_COOLDOWN_MS = 4_500;
+const STATUS_BUBBLE_COOLDOWN_MS = 6_500;
 const LONG_THINKING_DRAMA_MS = 11_500;
 const PASTE_LARGE_MIN_CHARS = 80;
-// Balanced activity cadence: silent body micro-social runs every 6-12s inside renderer;
-// meme dialogue skits trigger every 13-23s while idle.
-const SKIT_MIN_INTERVAL_MS = 13_000;
-const SKIT_MAX_INTERVAL_MS = 23_000;
-const WORK_BANTER_MIN_MS = 10_500;
-const WORK_BANTER_MAX_MS = 16_500;
+// Physical-first, low-disturbance cadence: silent body micro-social runs every 5-9.5s inside renderer;
+// dialogue skits trigger every 26-42s while idle so action leads over text.
+const SKIT_MIN_INTERVAL_MS = 26_000;
+const SKIT_MAX_INTERVAL_MS = 42_000;
+const WORK_BANTER_MIN_MS = 16_000;
+const WORK_BANTER_MAX_MS = 26_000;
 
 export interface MountPetOptions {
   generation?: number;
@@ -163,7 +163,7 @@ function buildStageDom(isZh: boolean): {
   const compactBtn = document.createElement('button');
   compactBtn.type = 'button';
   compactBtn.className = 'agt-pet-action-bubble';
-  compactBtn.textContent = isZh ? '上下文快满 · 点我压缩' : 'Context high · /compact';
+  compactBtn.textContent = isZh ? '上下文快满，点我压缩' : 'Context high, /compact';
 
   const capsuleEl = document.createElement('div');
   capsuleEl.className = 'agt-pet-capsule';
@@ -568,9 +568,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (!activeRunning || !petConfig.toast || obstructed) return;
     const now = Date.now();
     if (ev.type === 'drag_start') {
-      if (now - lastEventSpeechAt < 900) return;
+      if (now - lastEventSpeechAt < 2_800) return;
       lastEventSpeechAt = now;
-      showSlang(ev.actor, 'drag', 2_800, 'reaction');
+      showSlang(ev.actor, 'drag', 2_600, 'reaction');
     } else if (ev.type === 'drag_dizzy') {
       lastEventSpeechAt = now;
       showSlang(ev.actor, 'drag_dizzy', 3_000, 'reaction', 'warn');
@@ -589,26 +589,26 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         }
       }, 780);
     } else if (ev.type === 'ball_hit') {
-      if (now - lastEventSpeechAt < 2_200) return;
+      if (now - lastEventSpeechAt < 4_500) return;
       lastEventSpeechAt = now;
-      showSlang(ev.actor, 'ball_hit', 2_500, 'reaction');
+      showSlang(ev.actor, 'ball_hit', 2_300, 'reaction');
     } else if (ev.type === 'food_win') {
       lastEventSpeechAt = now;
-      showSlang(ev.winner, 'food_win', 3_100, 'reaction', 'hype');
+      showSlang(ev.winner, 'food_win', 2_900, 'reaction', 'hype');
       if (ev.runnerUp !== null) {
         const missActor = ev.runnerUp;
         foodMissTimer = clearTimer(foodMissTimer);
         foodMissTimer = window.setTimeout(() => {
           foodMissTimer = null;
           if (!isStale() && activeRunning) {
-            showSlang(missActor, 'food_miss', 2_900, 'reaction');
+            showSlang(missActor, 'food_miss', 2_700, 'reaction');
           }
         }, 520);
       }
     } else if (ev.type === 'tease_pounce') {
-      if (now - lastEventSpeechAt < 2_400) return;
+      if (now - lastEventSpeechAt < 5_000) return;
       lastEventSpeechAt = now;
-      showSlang(ev.actor, 'tease', 2_500, 'reaction');
+      showSlang(ev.actor, 'tease', 2_300, 'reaction');
     }
   };
 
@@ -1938,12 +1938,16 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         lastActivityAt = Date.now();
         forceSleepUntil = 0;
         if (res && !res.dragged) {
+          const now = Date.now();
           if (res.wokeUp) {
-            showSlang(res.actor, 'pat_grumpy', 3_100, 'reaction', 'warn');
+            lastEventSpeechAt = now;
+            showSlang(res.actor, 'pat_grumpy', 3_000, 'reaction', 'warn');
           } else if (res.comboTriggered) {
-            showSlang(res.actor, 'combo', 3_300, 'reaction', 'hype');
-          } else {
-            showSlang(res.actor, 'pat', 2_900, 'reaction');
+            lastEventSpeechAt = now;
+            showSlang(res.actor, 'combo', 3_100, 'reaction', 'hype');
+          } else if (res.patLevel === 2 || now - lastEventSpeechAt >= 12_000) {
+            lastEventSpeechAt = now;
+            showSlang(res.actor, 'pat', 2_600, 'reaction');
           }
         }
         scheduleStateSync();

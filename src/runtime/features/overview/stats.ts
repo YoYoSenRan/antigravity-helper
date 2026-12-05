@@ -15,6 +15,7 @@ import {
   handleSparklinePointer,
   resetSparklinePointer,
 } from '../../../shared/ui/sparkline.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
   extractLiveConversationStatus,
   formatClockHms,
@@ -476,7 +477,7 @@ function buildGridHtml(
   currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
 ): string {
   const totalTok = formatTelemetryTokens(snap.totalTokens);
-  const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)} · ${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
+  const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)}${METRIC_GAP}${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
 
   const cacheVal = snap.cacheHitRate !== null ? formatCacheHitPct(snap.cacheHitRate * 100) : '--';
   const cacheLevel = snap.cacheWarn
@@ -488,13 +489,13 @@ function buildGridHtml(
   if (snap.cacheWriteTokens > 0) {
     cacheSubParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
   }
-  const cacheSub = cacheSubParts.join(' · ');
+  const cacheSub = cacheSubParts.join(METRIC_GAP);
 
   const rawCost = formatCostUsd(snap.estimatedCostUsd, currency);
   const costVal = rawCost !== '--' && snap.costEstimated ? `≈ ${rawCost}` : rawCost;
   const reqBase = `${snap.requestCount} ${labels.requestsSuffix}`;
   const costSub =
-    snap.source === 'memory' ? `${reqBase} · ${labels.recentOnlyShort}` : reqBase;
+    snap.source === 'memory' ? `${reqBase}${METRIC_GAP}${labels.recentOnlyShort}` : reqBase;
 
   const hasLatestPeak =
     snap.latestTps !== null &&
@@ -507,11 +508,14 @@ function buildGridHtml(
   const speedLevel = primarySpeed !== null && primarySpeed >= 80 ? 'ok' : 'neutral';
   let speedSub: string;
   if (hasLatestPeak && snap.avgTps !== null) {
-    speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)} · ${labels.peakShort} ${formatTps(snap.peakTps!)}`;
+    speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)}${METRIC_GAP}${labels.peakShort} ${formatTps(snap.peakTps!)}`;
   } else if (snap.peakTps !== null && snap.peakTps !== undefined) {
     speedSub = `${labels.peakShort} ${formatTps(snap.peakTps)} tok/s`;
   } else {
-    speedSub = snap.avgTtftSec !== null ? `TTFT ${formatDurationSec(snap.avgTtftSec)}` : 'TTFT --';
+    speedSub =
+      snap.avgTtftSec !== null
+        ? `${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`
+        : `${labels.ttftLabel} --`;
   }
   const speedTipParts: string[] = [];
   if (snap.latestTps !== null && snap.latestTps !== undefined) {
@@ -524,10 +528,10 @@ function buildGridHtml(
     speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
   }
   if (snap.avgTtftSec !== null) {
-    speedTipParts.push(`TTFT ${formatDurationSec(snap.avgTtftSec)}`);
+    speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`);
   }
   const speedTitleAttr =
-    speedTipParts.length > 0 ? ` title="${escHtml(speedTipParts.join(' · '))}"` : '';
+    speedTipParts.length > 0 ? ` title="${escHtml(speedTipParts.join(isZh ? '，' : ', '))}"` : '';
 
   const gridClass = compact ? 'agt-stats-grid agt-stats-grid-compact' : 'agt-stats-grid';
   const costTitleAttr =
@@ -596,7 +600,7 @@ export function buildDurationStripHtml(
 
 function buildOutputBreakdownText(snap: ConversationTelemetrySnapshot, labels: UiLabels): string {
   if (snap.thinkingOutputTokens > 0) {
-    return `${labels.thinkShort} ${formatTelemetryTokens(snap.thinkingOutputTokens)} · ${labels.replyShort} ${formatTelemetryTokens(snap.responseOutputTokens)}`;
+    return `${labels.thinkShort} ${formatTelemetryTokens(snap.thinkingOutputTokens)}${METRIC_GAP}${labels.replyShort} ${formatTelemetryTokens(snap.responseOutputTokens)}`;
   }
   if (snap.outputTokens > 0) {
     return `${labels.outputLabel} ${formatTelemetryTokens(snap.outputTokens)}`;

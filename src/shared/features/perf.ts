@@ -1,4 +1,5 @@
 import { APP_META } from '../core/meta.ts';
+import { METRIC_GAP } from '../ui/text.ts';
 
 export type PerfLocale = 'en' | 'zh';
 export type PerfAttribution = 'host' | 'extension' | 'layout' | 'unknown';
@@ -978,6 +979,7 @@ export interface PerfStrings {
   layerLabels: Record<PerfProcessLayerId, string>;
   layerSubs: Record<PerfProcessLayerId, string>;
   fdTitle: string;
+  fdShortLabel: string;
   fdStatusLabels: Record<PerfHealthTone, string>;
   fdTotalMeta: (total: string, maxProc: string) => string;
   fdPartsSummary: (files: string, sockets: string, other: string) => string;
@@ -1049,7 +1051,7 @@ const EN_STRINGS: PerfStrings = {
     busy: 'Elevated',
     janky: 'Janky',
   },
-  samplingLive: 'Live sampling · 2s',
+  samplingLive: 'Live sampling (2s)',
   samplingPaused: 'Sampling paused',
   samplingOffline: 'Local mode (daemon unavailable)',
   btnPause: 'Pause',
@@ -1071,22 +1073,22 @@ const EN_STRINGS: PerfStrings = {
   closeTitle: 'Close',
 
   kpiJank: 'Captured jank',
-  kpiJankSub: (host, ext, layout) => `Host ${host} · Ext ${ext} · Layout ${layout}`,
+  kpiJankSub: (host, ext, layout) => `Host ${host}${METRIC_GAP}Ext ${ext}${METRIC_GAP}Layout ${layout}`,
   kpiPeakBlocking: 'Peak blocking',
   kpiPeakBlockingSub: (reflowMs, severe) =>
     severe > 0
-      ? `${severe} severe (>200ms) · Reflow ${reflowMs} ms`
+      ? `${severe} severe (>200ms)${METRIC_GAP}Reflow ${reflowMs} ms`
       : `Max forced reflow ${reflowMs} ms`,
   kpiMemory: 'App memory (RSS)',
-  kpiMemorySub: (jsHeap, embedder) => `JS heap ${jsHeap} · Blink ${embedder}`,
+  kpiMemorySub: (jsHeap, embedder) => `JS heap ${jsHeap}${METRIC_GAP}Blink ${embedder}`,
   kpiMemoryLayersSub: (enginePct, rendererPct, pluginRss) =>
-    `Engine ${enginePct}% · Renderer ${rendererPct}% · Helper ${pluginRss}`,
+    `Engine ${enginePct}%${METRIC_GAP}Renderer ${rendererPct}%${METRIC_GAP}Helper ${pluginRss}`,
   kpiMemoryJsOnlySub: (totalHeap) => `V8 heap allocated ${totalHeap}`,
   kpiDom: 'DOM & listeners',
   kpiDomFd: 'DOM & open FDs',
-  kpiDomSub: (visible, listeners) => `Visible ${visible} · ${listeners} listeners`,
+  kpiDomSub: (visible, listeners) => `Visible ${visible}${METRIC_GAP}${listeners} listeners`,
   kpiDomFdSub: (visible, listeners, maxProcFd) =>
-    `Visible ${visible} · ${listeners} listeners · Peak proc ${maxProcFd} FD`,
+    `Visible ${visible}${METRIC_GAP}${listeners} listeners${METRIC_GAP}Peak proc ${maxProcFd} FD`,
   kpiDomLocalSub: 'Visible DOM nodes (connect daemon for detached count)',
 
   trendTitle: 'Live trend (2 min)',
@@ -1094,14 +1096,14 @@ const EN_STRINGS: PerfStrings = {
   trendCpuTab: 'Main thread',
   trendFdTab: 'Open FDs',
   trendWaiting: 'Collecting live samples…',
-  trendMemorySummary: (rss, heap) => `RSS ${rss} · JS heap ${heap}`,
-  trendMemoryEngineSummary: (rss, engineRss) => `Total ${rss} · Core engine ${engineRss}`,
-  trendCpuSummary: (busyPct, recalcRate) => `Busy ${busyPct} · Style ${recalcRate}/s`,
-  trendFdSummary: (total, peak) => `Open ${total} FDs · Peak ${peak}`,
+  trendMemorySummary: (rss, heap) => `RSS ${rss}${METRIC_GAP}JS heap ${heap}`,
+  trendMemoryEngineSummary: (rss, engineRss) => `Total ${rss}${METRIC_GAP}Core engine ${engineRss}`,
+  trendCpuSummary: (busyPct, recalcRate) => `Busy ${busyPct}${METRIC_GAP}Style ${recalcRate}/s`,
+  trendFdSummary: (total, peak) => `Open ${total} FDs${METRIC_GAP}Peak ${peak}`,
   trendFdUnavailable: 'FD telemetry unavailable on current platform or waiting for samples…',
 
   processTitle: '4-layer process attribution',
-  processMeta: (count, cpuPct) => `${count} procs · CPU ${cpuPct.toFixed(1)}%`,
+  processMeta: (count, cpuPct) => `${count} procs${METRIC_GAP}CPU ${cpuPct.toFixed(1)}%`,
   processFallbackTitle: 'Renderer heap breakdown',
   processFallbackMeta: 'OS process tree unavailable',
   processEmpty: 'Waiting for first process snapshot…',
@@ -1128,13 +1130,14 @@ const EN_STRINGS: PerfStrings = {
     plugin: `${APP_META.appId} local daemon`,
   },
   fdTitle: 'Open File Descriptors (FD)',
+  fdShortLabel: 'FD',
   fdStatusLabels: {
     ok: 'Healthy',
     warn: 'Elevated',
     err: 'Critical',
   },
-  fdTotalMeta: (total, maxProc) => `${total} total · max proc ${maxProc}`,
-  fdPartsSummary: (files, sockets, other) => `Files/DB ${files} · Sockets/Pipes ${sockets} · Other ${other}`,
+  fdTotalMeta: (total, maxProc) => `${total} total${METRIC_GAP}max proc ${maxProc}`,
+  fdPartsSummary: (files, sockets, other) => `Files/DB ${files}${METRIC_GAP}Sockets/Pipes ${sockets}${METRIC_GAP}Other ${other}`,
   fdLimitMeta: (limit) => `Per-proc limit ${limit}`,
   fdUnavailable: 'Open file count unavailable',
   heapPartLabels: {
@@ -1232,7 +1235,7 @@ const ZH_STRINGS: PerfStrings = {
     busy: '偏忙',
     janky: '出现卡顿',
   },
-  samplingLive: '实时采样 · 2s',
+  samplingLive: '实时采样（2s）',
   samplingPaused: '已暂停采样',
   samplingOffline: '离线降级（未连接后台服务）',
   btnPause: '暂停',
@@ -1243,7 +1246,7 @@ const ZH_STRINGS: PerfStrings = {
   btnGc: '回收内存',
   btnGcRunning: '回收中…',
   btnGcFreed: (freed) => `已释放 ${freed}`,
-  btnGcDone: '已完成 GC',
+  btnGcDone: '已完成内存回收',
   btnGcOffline: '未连接后台',
   btnReload: '安全重载',
   btnReloadConfirm: '再次点击重载',
@@ -1254,43 +1257,43 @@ const ZH_STRINGS: PerfStrings = {
   closeTitle: '关闭',
 
   kpiJank: '近期卡顿',
-  kpiJankSub: (host, ext, layout) => `宿主 ${host} · 扩展 ${ext} · 布局 ${layout}`,
+  kpiJankSub: (host, ext, layout) => `宿主 ${host}${METRIC_GAP}扩展 ${ext}${METRIC_GAP}布局 ${layout}`,
   kpiPeakBlocking: '峰值阻塞',
   kpiPeakBlockingSub: (reflowMs, severe) =>
     severe > 0
-      ? `严重卡顿 ${severe} 次 · 强制重排 ${reflowMs} ms`
+      ? `严重卡顿 ${severe} 次${METRIC_GAP}强制重排 ${reflowMs} ms`
       : `最高强制重排 ${reflowMs} ms`,
-  kpiMemory: '应用内存 (RSS)',
-  kpiMemorySub: (jsHeap, embedder) => `JS 堆 ${jsHeap} · Blink ${embedder}`,
+  kpiMemory: '应用物理内存',
+  kpiMemorySub: (jsHeap, embedder) => `JS 堆 ${jsHeap}${METRIC_GAP}Blink ${embedder}`,
   kpiMemoryLayersSub: (enginePct, rendererPct, pluginRss) =>
-    `引擎 ${enginePct}% · 渲染 ${rendererPct}% · 插件 ${pluginRss}`,
+    `引擎 ${enginePct}%${METRIC_GAP}渲染 ${rendererPct}%${METRIC_GAP}插件 ${pluginRss}`,
   kpiMemoryJsOnlySub: (totalHeap) => `V8 已分配堆 ${totalHeap}`,
   kpiDom: 'DOM 与监听器',
   kpiDomFd: 'DOM 与文件句柄',
-  kpiDomSub: (visible, listeners) => `可见 ${visible} · ${listeners} 监听`,
+  kpiDomSub: (visible, listeners) => `可见 ${visible}${METRIC_GAP}${listeners} 监听`,
   kpiDomFdSub: (visible, listeners, maxProcFd) =>
-    `可见 ${visible} · ${listeners} 监听 · 单进程最高 ${maxProcFd} FD`,
+    `可见 ${visible}${METRIC_GAP}${listeners} 监听${METRIC_GAP}单进程最高 ${maxProcFd} 个文件句柄`,
   kpiDomLocalSub: '仅统计可见 DOM（连接后台后显示全量离屏节点）',
 
   trendTitle: '实时趋势（约 2 分钟）',
   trendMemoryTab: '内存',
   trendCpuTab: '主线程',
-  trendFdTab: 'FD 句柄',
+  trendFdTab: '文件句柄',
   trendWaiting: '正在采集实时样本…',
-  trendMemorySummary: (rss, heap) => `整机 ${rss} · JS 堆 ${heap}`,
-  trendMemoryEngineSummary: (rss, engineRss) => `总 RSS ${rss} · 核心引擎 ${engineRss}`,
-  trendCpuSummary: (busyPct, recalcRate) => `忙碌 ${busyPct} · 样式重算 ${recalcRate}/s`,
-  trendFdSummary: (total, peak) => `已打开 ${total} 个句柄 · 峰值 ${peak}`,
+  trendMemorySummary: (rss, heap) => `整机 ${rss}${METRIC_GAP}JS 堆 ${heap}`,
+  trendMemoryEngineSummary: (rss, engineRss) => `总内存 ${rss}${METRIC_GAP}核心引擎 ${engineRss}`,
+  trendCpuSummary: (busyPct, recalcRate) => `忙碌 ${busyPct}${METRIC_GAP}样式重算 ${recalcRate}/s`,
+  trendFdSummary: (total, peak) => `已打开 ${total} 个句柄${METRIC_GAP}峰值 ${peak}`,
   trendFdUnavailable: '当前环境暂未获取到文件句柄样本，或正在采集首帧…',
 
   processTitle: '四层进程归因',
-  processMeta: (count, cpuPct) => `${count} 个进程 · CPU ${cpuPct.toFixed(1)}%`,
+  processMeta: (count, cpuPct) => `${count} 个进程${METRIC_GAP}CPU ${cpuPct.toFixed(1)}%`,
   processFallbackTitle: '渲染进程内存构成',
   processFallbackMeta: '当前环境未提供系统进程列表',
   processEmpty: '等待首次进程快照…',
   roleLabels: {
     renderer: '渲染进程 (Renderer)',
-    language_server: '语言服务 (LangServer)',
+    language_server: '语言服务',
     main: '主进程 (Main)',
     gpu: '图形进程 (GPU)',
     sidecar: 'Sidecar 进程',
@@ -1310,14 +1313,15 @@ const ZH_STRINGS: PerfStrings = {
     main: 'Electron 主程序、GPU 与辅助进程',
     plugin: `${APP_META.appId} 本地守护进程`,
   },
-  fdTitle: '文件打开数 (FD)',
+  fdTitle: '文件打开数',
+  fdShortLabel: '文件句柄',
   fdStatusLabels: {
     ok: '正常',
     warn: '偏高',
     err: '告急',
   },
-  fdTotalMeta: (total, maxProc) => `共 ${total} · 单进程最高 ${maxProc}`,
-  fdPartsSummary: (files, sockets, other) => `文件/库 ${files} · 套接字/管道 ${sockets} · 其他 ${other}`,
+  fdTotalMeta: (total, maxProc) => `共 ${total}${METRIC_GAP}单进程最高 ${maxProc}`,
+  fdPartsSummary: (files, sockets, other) => `文件/库 ${files}${METRIC_GAP}套接字/管道 ${sockets}${METRIC_GAP}其他 ${other}`,
   fdLimitMeta: (limit) => `系统单进程上限 ${limit}`,
   fdUnavailable: '当前环境未提供句柄数',
   heapPartLabels: {
@@ -1383,7 +1387,7 @@ const ZH_STRINGS: PerfStrings = {
     extension: `卡顿归因于 ${APP_META.displayName} 注入脚本，可在设置页排查自定义壁纸模糊、中文翻译或像素宠物开关。`,
     layout:
       '该帧主要消耗在样式重算或强制同步重排，可排查是否开启全窗口壁纸模糊或当前对话历史过长。',
-    unknown: '未定位到具名脚本，可能由浏览器 GC 回收、跨源帧或底层合成阻塞引起。',
+    unknown: '未定位到具名脚本，可能由浏览器垃圾回收、跨源帧或底层合成阻塞引起。',
   },
 
   hintBannerTag: '诊断提示',

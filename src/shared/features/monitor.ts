@@ -5,6 +5,7 @@ import {
 } from './currency.ts';
 import { cleanModelLabel } from './quota.ts';
 import type { ParsedParentReference } from './telemetry.ts';
+import { METRIC_GAP } from '../ui/text.ts';
 
 export type MonitorRange = 'today' | '7d' | '30d' | 'all';
 export type MonitorTab = 'requests' | 'overview';
@@ -881,7 +882,7 @@ export function extractMonitorModelSubLabel(
   else if (/(?:^|[\s(_-])low(?:$|[\s)_-])/i.test(raw)) tier = 'Low';
 
   if (row.isSubagent) {
-    return tier ? `${strings.subagentLabel} · ${tier}` : strings.subagentLabel;
+    return tier ? `${strings.subagentLabel} (${tier})` : strings.subagentLabel;
   }
   if (tier) return tier;
   if (row.thinkingOutputTokens > 0) return 'Thinking';
@@ -1006,7 +1007,7 @@ const ZH_STRINGS: MonitorStrings = {
   colCacheHit: '缓存命中',
   colOutput: '输出',
   colSpeed: '速度',
-  colTtft: '首字',
+  colTtft: '首字延迟',
   colCost: '费用',
   colStatus: '状态',
   burstSpeedHint: '流式耗时不足 1 秒（单包或短突发），不计入输出速率统计',
@@ -1025,7 +1026,7 @@ const ZH_STRINGS: MonitorStrings = {
   errorPrefix: '读取失败：',
   retryBtn: '重试',
   rpcUnavailable: '后台守护进程未连接，请重启 Antigravity 助手守护进程后重试。',
-  pageCaption: (from, to, total) => `显示 ${from}–${to} / 共 ${total} 条 · 点击行查看 Token 拆解与定位会话`,
+  pageCaption: (from, to, total) => `显示 ${from}–${to} / 共 ${total} 条，点击行查看 Token 拆解与定位会话`,
   pageCaptionEmpty: '共 0 条匹配记录',
   prevPage: '上一页',
   nextPage: '下一页',
@@ -1035,25 +1036,25 @@ const ZH_STRINGS: MonitorStrings = {
     '30d': '近 30 天',
     all: '全部',
   },
-  overviewHint: '本地 SQLite 增量缓存 · 仅扫描变更会话',
+  overviewHint: '本地 SQLite 增量缓存，仅扫描变更会话',
   kpiTokens: '总 Token',
   kpiCacheHit: '缓存命中',
   kpiCacheSub: '跨会话加权命中率',
   kpiSpeed: '平均速度',
-  kpiSpeedSub: '模型流式吐字均速',
+  kpiSpeedSub: '模型流式输出平均速度',
   kpiCost: '估算费用',
   kpiCostSub: '按公开阶梯单价估算',
-  kpiCallsSub: (calls, active) => `累计 ${calls} 次 · 活跃 ${active}`,
+  kpiCallsSub: (calls, active) => `累计 ${calls} 次${METRIC_GAP}活跃 ${active}`,
   heatmapTitle: '近 12 周活跃强度',
   heatmapLess: '少',
   heatmapMore: '多',
   heatmapDefaultCaption: '悬停方格查看当日调用与 Token 消耗',
-  heatmapDayCaption: (dayKey, calls, tokens) => `${dayKey} · ${calls} 次请求 · 消耗 ${tokens} Token`,
+  heatmapDayCaption: (dayKey, calls, tokens) => `${dayKey}${METRIC_GAP}${calls} 次请求${METRIC_GAP}消耗 ${tokens} Token`,
   sparklineTitle: '近期输出速度走势',
-  sparklineSummary: (avg, peak) => `均速 ${avg} · 峰值 ${peak}`,
+  sparklineSummary: (avg, peak) => `平均 ${avg}${METRIC_GAP}峰值 ${peak}`,
   sparklineEmpty: '暂无速度采样数据',
   modelsTitle: '模型消耗分布',
-  modelsMeta: 'Token · 费用 · 命中',
+  modelsMeta: 'Token、费用、命中',
   modelsEmpty: '当前范围暂无模型调用记录',
   dropBannerTag: '缓存骤降',
   dropBannerText: (count, maxInput, maxCost) =>
@@ -1070,15 +1071,15 @@ const ZH_STRINGS: MonitorStrings = {
   drawerCost: '估算费用',
   drawerPromptTotal: (v) => `总输入 ${v}`,
   drawerOutput: '总输出',
-  drawerOutputSplit: (think, ans) => `思考 ${think} · 答 ${ans}`,
+  drawerOutputSplit: (think, ans) => `思考 ${think}${METRIC_GAP}回答 ${ans}`,
   drawerPromptBreakdown: '提示词缓存构成',
-  drawerCacheRead: '缓存读',
-  drawerNewInput: '新输入',
-  drawerCacheWrite: '缓存写',
+  drawerCacheRead: '缓存读取',
+  drawerNewInput: '新增输入',
+  drawerCacheWrite: '缓存写入',
   drawerJumpBtn: '跳转到所属会话 →',
   untitledSession: (id) => `会话 ${id}`,
   inlineCount: (n) => `${n} 条`,
-  inlineAvgSpeed: '均速',
+  inlineAvgSpeed: '平均速度',
   inlineCache: '缓存',
   inlineCost: '估算',
 };
@@ -1122,7 +1123,7 @@ const EN_STRINGS: MonitorStrings = {
   retryBtn: 'Retry',
   rpcUnavailable: 'Background daemon RPC is unavailable. Restart the daemon and try again.',
   pageCaption: (from, to, total) =>
-    `Showing ${from}–${to} of ${total} · Click any row for breakdown & session jump`,
+    `Showing ${from}–${to} of ${total}, click any row for breakdown & session jump`,
   pageCaptionEmpty: '0 matching records',
   prevPage: 'Prev',
   nextPage: 'Next',
@@ -1132,7 +1133,7 @@ const EN_STRINGS: MonitorStrings = {
     '30d': '30d',
     all: 'All',
   },
-  overviewHint: 'Incremental SQLite cache · scans changed sessions only',
+  overviewHint: 'Incremental SQLite cache, scans changed sessions only',
   kpiTokens: 'Total Tokens',
   kpiCacheHit: 'Cache Hit',
   kpiCacheSub: 'Weighted across sessions',
@@ -1140,17 +1141,17 @@ const EN_STRINGS: MonitorStrings = {
   kpiSpeedSub: 'Streaming token throughput',
   kpiCost: 'Est. Cost',
   kpiCostSub: 'Public tiered pricing estimate',
-  kpiCallsSub: (calls, active) => `${calls} calls · ${active} active`,
+  kpiCallsSub: (calls, active) => `${calls} calls${METRIC_GAP}${active} active`,
   heatmapTitle: '12-Week Activity',
   heatmapLess: 'Less',
   heatmapMore: 'More',
   heatmapDefaultCaption: 'Hover a day cell to inspect requests and tokens',
-  heatmapDayCaption: (dayKey, calls, tokens) => `${dayKey} · ${calls} calls · ${tokens} tokens`,
+  heatmapDayCaption: (dayKey, calls, tokens) => `${dayKey}${METRIC_GAP}${calls} calls${METRIC_GAP}${tokens} tokens`,
   sparklineTitle: 'Recent Speed Trend',
-  sparklineSummary: (avg, peak) => `Avg ${avg} · Peak ${peak}`,
+  sparklineSummary: (avg, peak) => `Avg ${avg}${METRIC_GAP}Peak ${peak}`,
   sparklineEmpty: 'No speed samples yet',
   modelsTitle: 'Model Breakdown',
-  modelsMeta: 'Tokens · Cost · Hit',
+  modelsMeta: 'Tokens, Cost, Hit',
   modelsEmpty: 'No model calls in this range',
   dropBannerTag: 'Cache Drop',
   dropBannerText: (count, maxInput, maxCost) =>
@@ -1167,7 +1168,7 @@ const EN_STRINGS: MonitorStrings = {
   drawerCost: 'Est. Cost',
   drawerPromptTotal: (v) => `Prompt ${v}`,
   drawerOutput: 'Output',
-  drawerOutputSplit: (think, ans) => `Think ${think} · Ans ${ans}`,
+  drawerOutputSplit: (think, ans) => `Think ${think}${METRIC_GAP}Ans ${ans}`,
   drawerPromptBreakdown: 'Prompt Cache Mix',
   drawerCacheRead: 'Cache read',
   drawerNewInput: 'Uncached',

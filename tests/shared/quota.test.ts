@@ -121,11 +121,11 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
     ],
   });
   const triggerHtml = renderTriggerHtml(triggerGroups[0], null, false, 'zh');
-  assert.match(triggerHtml, /5h<\/span><span class="agt-toolbar-val"[^>]*>87\.45%<\/span>/);
-  assert.match(triggerHtml, /7d<\/span><span class="agt-toolbar-val"[^>]*>60\.0%<\/span>/);
+  assert.match(triggerHtml, /5 小时<\/span><span class="agt-toolbar-val"[^>]*>87\.45%<\/span>/);
+  assert.match(triggerHtml, /7 天<\/span><span class="agt-toolbar-val"[^>]*>60\.0%<\/span>/);
   assert.equal(
     formatTriggerAriaLabel(triggerGroups[0], null, null, 'zh'),
-    'Gemini 额度 5h 87.45%，7d 60.0%'
+    'Gemini 额度 5 小时 87.45%，7 天 60.0%'
   );
 
   const groups = parseQuotaSummary({
@@ -287,7 +287,7 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.equal(tickMatches.length, 2);
   assert.match(html, /--agt-pace-x:36\.7%/);
   assert.doesNotMatch(html, /agt-quota-pace-badge|节奏充裕|消耗偏快|消耗略快|刚起步/);
-  assert.match(html, /Time left 37% · Quota left 89\.0%/);
+  assert.match(html, /Time left 37%\u2003Quota left 89\.0%/);
   assert.match(html, /est\. 83% left/);
   assert.match(html, /At current pace, runs out in ~16h 35m \(before reset\)/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
@@ -307,9 +307,9 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
     [],
     new Map()
   );
-  assert.match(zhHtml, /剩余时间 37% · 剩余额度 89\.0%/);
-  assert.match(zhHtml, /预计剩 83%/);
-  assert.match(zhHtml, /按当前均速约 16h 35m 后耗尽（早于重置）/);
+  assert.match(zhHtml, /剩余时间 37%\u2003剩余额度 89\.0%/);
+  assert.match(zhHtml, /预计剩余 83%/);
+  assert.match(zhHtml, /按当前平均速度约 16h 35m 后耗尽（早于重置）/);
 });
 
 test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {
@@ -481,7 +481,7 @@ test('quota pool classification, window derivation, and budget projection enforc
   );
   assert.match(modelsHtml, /agt-quota-model-more-wrap/);
   assert.match(modelsHtml, /\+3<\/span>/);
-  assert.match(modelsHtml, /Shared models · 6/);
+  assert.match(modelsHtml, /Shared models \(6\)/);
   assert.doesNotMatch(modelsHtml, /[\u4e00-\u9fff]/);
   const popItems = modelsHtml.match(/agt-quota-models-pop-item/g) ?? [];
   assert.equal(popItems.length, 6);
@@ -500,7 +500,7 @@ test('quota pool classification, window derivation, and budget projection enforc
     [],
     new Map()
   );
-  assert.match(modelsHtmlZh, /共享模型 · 6/);
+  assert.match(modelsHtmlZh, /共享模型（6）/);
 });
 
 test('createQuotaPoller backs off on errors, deduplicates wake bursts, and caps expired-bucket retries', async () => {

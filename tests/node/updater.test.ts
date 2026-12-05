@@ -961,7 +961,7 @@ test('applyReleaseUpdate streams tar.gz download progress, maps verify/timeout e
       true
     );
     assert.match(downloadingCard, /data-agt-toolbar-update-progress="true"/);
-    assert.match(downloadingCard, /下载 v0\.10\.2 · 68%/);
+    assert.match(downloadingCard, /下载 v0\.10\.2（68%）/);
     assert.match(downloadingCard, /428 KB \/ 633 KB/);
     assert.match(downloadingCard, /width:57%/);
   } finally {

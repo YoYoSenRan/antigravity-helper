@@ -1475,7 +1475,7 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
   const prevDoc = (globalThis as unknown as Record<string, unknown>).document;
 
   const frameEvents: Array<
-    | { kind: 'ground_glow'; x: number; y: number; rx: number; ry: number }
+    | { kind: 'ground_glow'; x: number; y: number; rx: number; ry: number; startAngle: number; endAngle: number }
     | { kind: 'fill_rect' }
   > = [];
 
@@ -1514,9 +1514,9 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
         fillText() {},
         beginPath() {},
         arc() {},
-        ellipse(x: number, y: number, rx: number, ry: number) {
-          if (recordCanvas && rx === 26 && ry === 9) {
-            frameEvents.push({ kind: 'ground_glow', x, y, rx, ry });
+        ellipse(x: number, y: number, rx: number, ry: number, _rot: number, startAngle: number, endAngle: number) {
+          if (recordCanvas && rx === 26 && ry === 12) {
+            frameEvents.push({ kind: 'ground_glow', x, y, rx, ry, startAngle, endAngle });
           }
         },
         moveTo() {},
@@ -1645,9 +1645,11 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
       `initial glow x (${initialGlow.x}) should match lead pet lantern offset (${initialLead.x + initialLead.facing * 16})`
     );
     assert.ok(
-      initialGlow.y - initialGlow.ry >= 0 && initialGlow.y + initialGlow.ry <= 104,
-      `ground glow y (${initialGlow.y} ± ${initialGlow.ry}) must stay inside PET_CANVAS_H (104)`
+      initialGlow.y - initialGlow.ry >= 0 && initialGlow.y <= 93,
+      `ground glow (${initialGlow.y} - ${initialGlow.ry} .. ${initialGlow.y}) must stay strictly above composer top border (93)`
     );
+    assert.equal(initialGlow.startAngle, Math.PI);
+    assert.equal(initialGlow.endAngle, Math.PI * 2);
 
     // Drag lead pet far to the left under perf-relief: ground glow must follow instead of freezing on the right
     renderer.startDrag(0, initialLead.x, 580);
@@ -1701,6 +1703,267 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
       false,
       'clearing ambient link must stop drawing lantern ground glow'
     );
+
+    renderer.dispose();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('createPetRenderer avoids prop overlap during work, renders pure-pixel particles, chases ambient targets, and supports chomp/toss/pat escalation', () => {
+  const prevWin = (globalThis as unknown as Record<string, unknown>).window;
+  const prevDoc = (globalThis as unknown as Record<string, unknown>).document;
+
+  let fillTextCalls = 0;
+  let lastGroundGlowX: number | null = null;
+  let arcCalls = 0;
+
+  const makeMockEl = (width: number, recordCanvas = false) => ({
+    clientWidth: width,
+    width: 0,
+    height: 0,
+    attrs: new Map<string, string>(),
+    style: {
+      display: '',
+      transform: '',
+      width: '',
+      height: '',
+      setProperty() {},
+    },
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 600, width, height: 80 };
+    },
+    getContext() {
+      return {
+        setTransform() {},
+        clearRect() {
+          if (recordCanvas) lastGroundGlowX = null;
+        },
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        fillRect() {},
+        strokeRect() {},
+        fillText() {
+          if (recordCanvas) fillTextCalls += 1;
+        },
+        beginPath() {},
+        arc() {
+          if (recordCanvas) arcCalls += 1;
+        },
+        ellipse(x: number, _y: number, rx: number, ry: number) {
+          if (recordCanvas && rx === 26 && ry === 12) lastGroundGlowX = x;
+        },
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        closePath() {},
+        fill() {},
+        stroke() {},
+        rotate() {},
+        createRadialGradient() {
+          return { addColorStop() {} };
+        },
+        imageSmoothingEnabled: false,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+        font: '',
+      };
+    },
+  });
+
+  let simNow = performance.now();
+  let nextTimerId = 1;
+  const virtualTimers = new Map<number, { dueAt: number; fn: () => void }>();
+  let nextRafId = 1;
+  const rafQueue = new Map<number, (ts: number) => void>();
+
+  const fakeWin = {
+    devicePixelRatio: 1,
+    setTimeout(fn: () => void, ms: number) {
+      const id = nextTimerId;
+      nextTimerId += 1;
+      virtualTimers.set(id, { dueAt: simNow + Math.max(0, ms), fn });
+      return id;
+    },
+    clearTimeout(id: number) {
+      virtualTimers.delete(id);
+    },
+    requestAnimationFrame(cb: (ts: number) => void) {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  const stepFrames = (count: number, dtMs = 35) => {
+    for (let i = 0; i < count; i += 1) {
+      simNow += dtMs;
+      for (const [id, entry] of Array.from(virtualTimers.entries())) {
+        if (entry.dueAt <= simNow) {
+          virtualTimers.delete(id);
+          entry.fn();
+        }
+      }
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) {
+        cb(simNow);
+      }
+    }
+  };
+
+  const events: Array<{ type: string }> = [];
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).document = { hidden: false };
+
+    const stageEl = makeMockEl(720);
+    const trackEl = makeMockEl(720);
+    const canvas = makeMockEl(720, true);
+    const hitboxes = [makeMockEl(42), makeMockEl(42), makeMockEl(42)] as const;
+
+    const walkCfg = {
+      ...DEFAULT_PET_CONFIG,
+      enabled: true,
+      motion: 'walk' as const,
+      companions: 'trio' as const,
+    };
+    const idleState = derivePetState(baseSignalInput({ config: walkCfg }));
+    const renderer = createPetRenderer(
+      {
+        stageEl: stageEl as unknown as HTMLElement,
+        trackEl: trackEl as unknown as HTMLElement,
+        hitboxes: hitboxes as unknown as readonly [HTMLElement, HTMLElement, HTMLElement],
+        canvas: canvas as unknown as HTMLCanvasElement,
+        onEvent: (ev) => events.push({ type: ev.type }),
+      },
+      walkCfg,
+      'dark',
+      idleState
+    );
+
+    // 1. All 13 ambient themes render pure-pixel accessories with zero smooth arc/fillText calls
+    const allThemes = [
+      'winter',
+      'rain',
+      'sakura',
+      'ginkgo',
+      'fireflies',
+      'christmas',
+      'lantern',
+      'cyber',
+      'stardust',
+      'aurora',
+      'coffee',
+      'bubbles',
+      'osmanthus',
+    ] as const;
+    for (const theme of allThemes) {
+      renderer.setAmbientLink({
+        theme,
+        headPetalUntil: [simNow + 4_000, simNow + 4_000, simNow + 4_000],
+        fireflyTarget: theme === 'fireflies' ? { x: 420, y: 24 } : null,
+        bubbleTarget: theme === 'bubbles' ? { x: 420, y: 24 } : null,
+      });
+      stepFrames(2, 35);
+    }
+    assert.equal(arcCalls, 0, 'pure-pixel ambient accessories should not draw smooth arc curves');
+
+    // 2. Work-prop avoidance: lantern moves to opposite side of tool_edit keyboard so props never collide
+    renderer.setAmbientLink({
+      theme: 'lantern',
+      headPetalUntil: [0, 0, 0],
+      fireflyTarget: null,
+    });
+    const editState = derivePetState(
+      baseSignalInput({
+        config: walkCfg,
+        isComposerRunning: true,
+        agentSignals: {
+          activeToolMood: 'tool_edit',
+          activeToolName: 'edit_file',
+          plannerStreamingText: false,
+          hasWaitingStep: false,
+          hasActiveStep: true,
+          backgroundTasks: 0,
+        },
+      })
+    );
+    renderer.setDerivedState(editState, null);
+    stepFrames(70, 35);
+    const editLead = renderer.getLiveActors()[0];
+    assert.ok(lastGroundGlowX !== null, 'lantern ground glow should still render during tool_edit');
+    // Work dir faces left (-1) on the right side, so lantern should flip to +1 (right/back side)
+    assert.ok(
+      lastGroundGlowX > editLead.x,
+      `lantern glow (${lastGroundGlowX}) should sit on the back side opposite the tool_edit keyboard (lead x=${editLead.x})`
+    );
+    assert.equal(fillTextCalls, 0, 'code/zzz particles must render as crisp pixel glyphs without fillText');
+
+    // 3. Thinking formation keeps >= 40px gap between lead and cat
+    const thinkingState = derivePetState(
+      baseSignalInput({ config: walkCfg, isComposerRunning: true })
+    );
+    renderer.setDerivedState(thinkingState, null);
+    stepFrames(90, 35);
+    const thinkActors = renderer.getLiveActors();
+    assert.ok(
+      Math.abs(thinkActors[0].x - thinkActors[1].x) >= 38,
+      `thinking spacing between lead and cat should prevent prop overlap, got ${Math.abs(thinkActors[0].x - thinkActors[1].x)}`
+    );
+
+    // 4. Return to idle -> snack chomp phase keeps toy visible briefly while munching, then clears
+    renderer.setDerivedState(idleState, null);
+    renderer.setAmbientLink(null);
+    const leadNowX = renderer.getActorX(0);
+    renderer.spawnToy('fish', leadNowX);
+    stepFrames(25, 35);
+    assert.ok(events.some((e) => e.type === 'food_win'), 'expected food_win event for fish snack');
+    assert.equal(renderer.hasActiveToy(), true, 'winner should hold fish during the chomp animation');
+    stepFrames(45, 35);
+    assert.equal(renderer.hasActiveToy(), false, 'fish should disappear cleanly after chomp finishes');
+
+    // 5. Escalating pat combo levels (1 -> 3 spin -> 5 party)
+    const tapActor = () => {
+      const x = renderer.getActorX(0);
+      renderer.startDrag(0, x, 580);
+      return renderer.endDrag();
+    };
+    assert.equal(tapActor().patLevel, 1);
+    assert.equal(tapActor().patLevel, 1);
+    assert.equal(tapActor().patLevel, 2);
+    assert.equal(tapActor().patLevel, 2);
+    const fifth = tapActor();
+    assert.equal(fifth.patLevel, 3);
+    assert.equal(fifth.comboTriggered, true);
+
+    // 6. Skit with physical parabolic prop tossing (pass_pot) runs cleanly
+    const passPot = PET_SKITS.find((s) => s.id === 'pass_pot')!;
+    const lines: string[] = [];
+    assert.equal(
+      renderer.playSkit(passPot, 'zh', (_actor, line) => lines.push(line)),
+      true
+    );
+    stepFrames(320, 35);
+    assert.ok(lines.length >= 4, `expected pass_pot dialogue lines, got ${lines.length}`);
+    assert.equal(fillTextCalls, 0, 'pure-pixel particles must never fall back to fillText');
 
     renderer.dispose();
   } finally {

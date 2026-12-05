@@ -141,7 +141,7 @@ export function formatShortPoolLabel(displayName: string): string {
   if (/claude/i.test(raw) && /gpt/i.test(raw)) return 'Claude';
   const cleaned = raw
     .replace(/\s+models?$/i, '')
-    .replace(/\s*(?:and|&|\/)\s*/gi, ' · ')
+    .replace(/\s*(?:and|&|\/)\s*/gi, ' / ')
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned.length > 18 ? `${cleaned.slice(0, 17)}…` : cleaned || raw;

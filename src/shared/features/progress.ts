@@ -46,12 +46,12 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
   doneTitle: 'Completed',
   initializingHint: 'Initializing',
   retryingModel: (waitSec, suffix) =>
-    waitSec > 0 ? `Retrying model · ${waitSec}s${suffix}` : `Retrying model${suffix}`,
+    waitSec > 0 ? `Retrying model in ${waitSec}s${suffix}` : `Retrying model${suffix}`,
   collapseSteps: 'Show fewer steps',
   expandAllSteps: (n) => `Show all ${n} steps`,
   footerTools: (total, failed) =>
     failed > 0
-      ? `${total} tool calls · ${failed} failed`
+      ? `${total} tool calls (${failed} failed)`
       : total === 1
         ? '1 tool call'
         : `${total} tool calls`,
@@ -77,11 +77,11 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
   doneTitle: '已完成',
   initializingHint: '正在初始化',
   retryingModel: (waitSec, suffix) =>
-    waitSec > 0 ? `模型重试中 · ${waitSec}s${suffix}` : `模型重试中${suffix}`,
+    waitSec > 0 ? `模型重试中 ${waitSec}s${suffix}` : `模型重试中${suffix}`,
   collapseSteps: '收起较早步骤',
   expandAllSteps: (n) => `展开全部 ${n} 条步骤`,
   footerTools: (total, failed) =>
-    failed > 0 ? `工具调用 ${total} · ${failed} 失败` : `工具调用 ${total}`,
+    failed > 0 ? `工具调用 ${total}（${failed} 失败）` : `工具调用 ${total}`,
   footerElapsed: (clock) => `用时 ${clock}`,
   stepStateRunning: '运行中',
   stepStateWaiting: '等待审批',

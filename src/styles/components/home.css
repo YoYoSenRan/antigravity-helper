@@ -301,7 +301,7 @@ html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-ho
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 9px;
+  gap: 6px 14px;
   min-width: 0;
   font-size: 12px;
   line-height: 18px;
@@ -312,8 +312,7 @@ html[data-agt-theme='light'][data-agt-wallpaper='on']:not([data-agt-wallpaper-ho
   color: var(--agt-home-text);
 }
 
-.agt-home-collapsed-muted,
-.agt-home-collapsed-sep {
+.agt-home-collapsed-muted {
   color: var(--agt-home-muted);
 }
 

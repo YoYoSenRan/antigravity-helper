@@ -1,6 +1,7 @@
 import type { PerfReliefOptions, ThemeConfig } from '../../../shared/core/config.ts';
 import { resolveUiLocale } from '../../../shared/features/i18n.ts';
 import { APP_META } from '../../../shared/core/meta.ts';
+import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import { MONITOR_NAV_BTN_ID } from '../../../shared/features/monitor.ts';
 import {
   buildSanitizedPerfReport,
@@ -346,22 +347,22 @@ function buildTrendSvg(
       const rw = Math.min(W - rx, segW);
       let readout: string;
       if (mode === 'fd') {
-        readout = `${formatPerfClock(s.timestampMs)} · ${strings.trendFdSummary(
+        readout = `${formatPerfClock(s.timestampMs)}${METRIC_GAP}${strings.trendFdSummary(
           formatPerfCount(s.fdTotal),
           formatPerfCount(peakPrimary)
         )}`;
       } else if (mode === 'memory') {
         readout = hasEngineSeries
-          ? `${formatPerfClock(s.timestampMs)} · ${strings.trendMemoryEngineSummary(
+          ? `${formatPerfClock(s.timestampMs)}${METRIC_GAP}${strings.trendMemoryEngineSummary(
               s.totalRssMb !== null ? `${s.totalRssMb} MB` : '—',
               s.engineRssMb !== null ? `${s.engineRssMb} MB` : '—'
             )}`
-          : `${formatPerfClock(s.timestampMs)} · ${strings.trendMemorySummary(
+          : `${formatPerfClock(s.timestampMs)}${METRIC_GAP}${strings.trendMemorySummary(
               s.totalRssMb !== null ? `${s.totalRssMb} MB` : '—',
               s.jsHeapMb !== null ? `${s.jsHeapMb} MB` : '—'
             )}`;
       } else {
-        readout = `${formatPerfClock(s.timestampMs)} · ${strings.trendCpuSummary(
+        readout = `${formatPerfClock(s.timestampMs)}${METRIC_GAP}${strings.trendCpuSummary(
           s.busyPct !== null ? `${s.busyPct.toFixed(1)}%` : '—',
           s.recalcPerSec !== null ? `${s.recalcPerSec.toFixed(1)}` : '—'
         )}`;
@@ -948,7 +949,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             );
       const memTitle =
         totalRssBytes !== null
-          ? `${memSub} · ${strings.kpiMemorySub(formatPerfBytes(jsHeapBytes), formatPerfBytes(embedderBytes))}`
+          ? `${memSub}${METRIC_GAP}${strings.kpiMemorySub(formatPerfBytes(jsHeapBytes), formatPerfBytes(embedderBytes))}`
           : memSub;
       const domLabel = fdSnap ? strings.kpiDomFd : strings.kpiDom;
       const domMain =
@@ -970,7 +971,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
               : fdTone === 'warn'
                 ? 'agt-perf-pill-warn'
                 : 'agt-perf-pill-ok'
-          }">FD ${escapeHtml(formatPerfCount(fdSnap.total))}</span>`
+          }">${escapeHtml(`${strings.fdShortLabel} ${formatPerfCount(fdSnap.total)}`)}</span>`
         : '';
       const domState =
         fdTone === 'err'
@@ -1159,7 +1160,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           }
           const subRightParts = [`CPU ${l.cpuPct.toFixed(1)}%`];
           if (l.fdCount !== null) {
-            subRightParts.push(`FD ${formatPerfCount(l.fdCount)}`);
+            subRightParts.push(`${strings.fdShortLabel} ${formatPerfCount(l.fdCount)}`);
           }
 
           const childrenHtml = isExpanded
@@ -1167,12 +1168,13 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
               l.items
                 .map((item) => {
                   const pidStr = item.pid !== null ? `PID ${item.pid}` : '';
-                  const fdStr = item.fdCount !== null ? `FD ${formatPerfCount(item.fdCount)}` : '';
+                  const fdStr =
+                    item.fdCount !== null ? `${strings.fdShortLabel} ${formatPerfCount(item.fdCount)}` : '';
                   const metaParts = [pidStr, `CPU ${item.cpuPct.toFixed(1)}%`, fdStr].filter(Boolean);
                   return (
                     `<div class="agt-perf-layer-child">` +
                     `<span class="agt-perf-layer-child-name" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</span>` +
-                    `<span class="agt-perf-layer-child-meta">${escapeHtml(metaParts.join(' · '))}</span>` +
+                    `<span class="agt-perf-layer-child-meta">${escapeHtml(metaParts.join(METRIC_GAP))}</span>` +
                     `<strong class="agt-perf-layer-child-rss">${escapeHtml(formatPerfBytes(item.rssBytes))}</strong>` +
                     `</div>`
                   );
@@ -1193,13 +1195,13 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             )}</span>${countTag ? `<span class="agt-perf-proc-cnt">${escapeHtml(countTag)}</span>` : ''}</span>` +
             `<span class="agt-perf-proc-vals"><strong>${escapeHtml(
               l.count > 0 ? formatPerfBytes(l.rssBytes) : '—'
-            )}</strong> · ${pctNum.toFixed(pctNum < 10 && pctNum > 0 ? 1 : 0)}%${
+            )}</strong>${METRIC_GAP}${pctNum.toFixed(pctNum < 10 && pctNum > 0 ? 1 : 0)}%${
               canExpand ? `<span class="agt-perf-layer-chev" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>` : ''
             }</span>` +
             `</div>` +
             `<div class="agt-perf-layer-sub">` +
             `<span class="agt-perf-layer-sub-left" title="${escapeHtml(subLeft)}">${escapeHtml(subLeft)}</span>` +
-            `<span class="agt-perf-layer-sub-right">${escapeHtml(subRightParts.join(' · '))}</span>` +
+            `<span class="agt-perf-layer-sub-right">${escapeHtml(subRightParts.join(METRIC_GAP))}</span>` +
             `</div>` +
             childrenHtml +
             `</div>`
@@ -1297,7 +1299,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           `<div class="agt-perf-proc-row">` +
           `<div class="agt-perf-proc-top">` +
           `<span class="agt-perf-proc-name"><span class="agt-perf-dot" style="background:${p.color}"></span>${escapeHtml(p.label)}</span>` +
-          `<span class="agt-perf-proc-vals"><strong>${escapeHtml(formatPerfBytes(p.bytes))}</strong> · ${share}%</span>` +
+          `<span class="agt-perf-proc-vals"><strong>${escapeHtml(formatPerfBytes(p.bytes))}</strong>${METRIC_GAP}${share}%</span>` +
           `</div>` +
           `<div class="agt-perf-bar-track"><div class="agt-perf-bar-fill" style="width:${share}%;background:${p.color}"></div></div>` +
           `</div>`
@@ -1386,8 +1388,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     const bodyEl = getEl('drawer-body');
     if (!mask || !drawer || !titleEl || !subEl || !bodyEl) return;
 
-    titleEl.textContent = `${strings.kindLabels[ev.kind]} · ${formatPerfMs(ev.durationMs)}`;
-    subEl.textContent = `${formatPerfClock(ev.timestampMs)} · ${strings.attrLabels[ev.attribution]}`;
+    titleEl.textContent = `${strings.kindLabels[ev.kind]} ${formatPerfMs(ev.durationMs)}`;
+    subEl.textContent = `${formatPerfClock(ev.timestampMs)}${METRIC_GAP}${strings.attrLabels[ev.attribution]}`;
 
     const total = Math.max(1, ev.durationMs);
     const totalScriptMs = ev.scripts.reduce((acc, s) => acc + s.durationMs, 0);
@@ -1406,7 +1408,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             .map((s) => {
               const name = s.invoker || s.invokerType || 'script';
               const metaParts = [s.invokerType, s.sourceLabel, s.fnName ? `fn:${s.fnName}` : ''].filter(Boolean);
-              const forcedStr = s.forcedLayoutMs > 0 ? ` · ${strings.colReflow} ${s.forcedLayoutMs}ms` : '';
+              const forcedStr = s.forcedLayoutMs > 0 ? `${METRIC_GAP}${strings.colReflow} ${s.forcedLayoutMs}ms` : '';
               return (
                 `<div class="agt-perf-script-item">` +
                 `<div class="agt-perf-script-top">` +
@@ -1414,7 +1416,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
                 `<span class="${attrBadgeClass(s.source)}">${escapeHtml(strings.attrLabels[s.source])}</span>` +
                 `</div>` +
                 `<div class="agt-perf-script-meta">` +
-                `<span title="${escapeHtml(metaParts.join(' · '))}">${escapeHtml(metaParts.join(' · ') || '—')}</span>` +
+                `<span title="${escapeHtml(metaParts.join(METRIC_GAP))}">${escapeHtml(metaParts.join(METRIC_GAP) || '—')}</span>` +
                 `<strong>${escapeHtml(formatPerfMs(s.durationMs))}${escapeHtml(forcedStr)}</strong>` +
                 `</div>` +
                 `</div>`
