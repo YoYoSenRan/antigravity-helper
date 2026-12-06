@@ -551,17 +551,6 @@ function buildActionIconSvg(icon: QuickActionIcon, phase: ActionUiPhase): string
 
 function renderQuotaTriggerParts(group: QuotaGroup, s: ToolbarStrings): string {
   const parts: string[] = [];
-  if (group.fiveHour) {
-    const b = group.fiveHour;
-    const lvl = classifyQuotaLevel(b.pct, b.disabled);
-    const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
-    parts.push(
-      `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span class="agt-toolbar-lbl">${escHtml(s.window5hShort)}</span>` +
-        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:5h" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
-        `</span>`
-    );
-  }
   if (group.weekly) {
     const b = group.weekly;
     const lvl = classifyQuotaLevel(b.pct, b.disabled);
@@ -570,6 +559,17 @@ function renderQuotaTriggerParts(group: QuotaGroup, s: ToolbarStrings): string {
       `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
         `<span class="agt-toolbar-lbl">${escHtml(s.window7dShort)}</span>` +
         `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:7d" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
+        `</span>`
+    );
+  }
+  if (group.fiveHour) {
+    const b = group.fiveHour;
+    const lvl = classifyQuotaLevel(b.pct, b.disabled);
+    const valPct = Math.max(0, Math.min(100, b.remainingFraction * 100)).toFixed(2);
+    parts.push(
+      `<span class="agt-toolbar-item" data-level="${lvl}"${b.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span class="agt-toolbar-lbl">${escHtml(s.window5hShort)}</span>` +
+        `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:quota:5h" data-agt-roll-val="${valPct}">${formatQuotaPct(b.remainingFraction)}</span>` +
         `</span>`
     );
   }
@@ -849,8 +849,8 @@ export function formatTriggerAriaLabel(
   }
   if (group) {
     const parts: string[] = [];
-    if (group.fiveHour) parts.push(`${s.window5hShort} ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
     if (group.weekly) parts.push(`${s.window7dShort} ${formatQuotaPct(group.weekly.remainingFraction)}`);
+    if (group.fiveHour) parts.push(`${s.window5hShort} ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
     sections.push(s.ariaQuota(group.shortLabel, parts.join(s.listSep)));
   }
   if (updateVersion) {
@@ -1356,14 +1356,6 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
       : '';
 
   const numParts: string[] = [];
-  if (h5) {
-    const valPct = Math.max(0, Math.min(100, h5.remainingFraction * 100)).toFixed(2);
-    numParts.push(
-      `<span class="agt-quota-pstat" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
-        `<span>${escHtml(s.window5hShort)}</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:5h`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(h5.remainingFraction)}</b>` +
-        `</span>`
-    );
-  }
   if (d7) {
     const valPct = Math.max(0, Math.min(100, d7.remainingFraction * 100)).toFixed(2);
     numParts.push(
@@ -1372,20 +1364,28 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
         `</span>`
     );
   }
-
-  const barParts: string[] = [];
   if (h5) {
-    const w = Math.max(0, Math.min(100, h5.remainingFraction * 100));
-    barParts.push(
-      `<div class="agt-quota-mini-track" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
-        `<div class="agt-quota-mini-fill" style="width:${w.toFixed(1)}%"></div>` +
-        `</div>`
+    const valPct = Math.max(0, Math.min(100, h5.remainingFraction * 100)).toFixed(2);
+    numParts.push(
+      `<span class="agt-quota-pstat" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
+        `<span>${escHtml(s.window5hShort)}</span><b data-agt-roll-key="${escHtml(`tb:quota:${group.shortLabel}:5h`)}" data-agt-roll-val="${valPct}">${formatQuotaPct(h5.remainingFraction)}</b>` +
+        `</span>`
     );
   }
+
+  const barParts: string[] = [];
   if (d7) {
     const w = Math.max(0, Math.min(100, d7.remainingFraction * 100));
     barParts.push(
       `<div class="agt-quota-mini-track" data-level="${d7Lvl}"${d7.disabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-quota-mini-fill" style="width:${w.toFixed(1)}%"></div>` +
+        `</div>`
+    );
+  }
+  if (h5) {
+    const w = Math.max(0, Math.min(100, h5.remainingFraction * 100));
+    barParts.push(
+      `<div class="agt-quota-mini-track" data-level="${h5Lvl}"${h5.disabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-quota-mini-fill" style="width:${w.toFixed(1)}%"></div>` +
         `</div>`
     );
@@ -1451,19 +1451,6 @@ function renderQuotaSection(
   const hasQuotaUsage = Boolean(quotaUsage);
 
   const renderGroupMeters = (group: QuotaGroup): string =>
-    (group.fiveHour
-      ? renderFluidMeter(
-          s.window5h,
-          group.fiveHour,
-          nowMs,
-          resolveBucketBudget(group, group.fiveHour, quotaUsage),
-          hasQuotaUsage,
-          config.currency,
-          locale,
-          s,
-          `tb:quota:${group.shortLabel}:5h`
-        )
-      : '') +
     (group.weekly
       ? renderFluidMeter(
           s.window7d,
@@ -1475,6 +1462,19 @@ function renderQuotaSection(
           locale,
           s,
           `tb:quota:${group.shortLabel}:7d`
+        )
+      : '') +
+    (group.fiveHour
+      ? renderFluidMeter(
+          s.window5h,
+          group.fiveHour,
+          nowMs,
+          resolveBucketBudget(group, group.fiveHour, quotaUsage),
+          hasQuotaUsage,
+          config.currency,
+          locale,
+          s,
+          `tb:quota:${group.shortLabel}:5h`
         )
       : '');
 

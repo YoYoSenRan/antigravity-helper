@@ -121,11 +121,17 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
     ],
   });
   const triggerHtml = renderTriggerHtml(triggerGroups[0], null, false, 'zh');
-  assert.match(triggerHtml, /5 小时<\/span><span class="agt-toolbar-val"[^>]*>87\.45%<\/span>/);
   assert.match(triggerHtml, /7 天<\/span><span class="agt-toolbar-val"[^>]*>60\.0%<\/span>/);
+  assert.match(triggerHtml, /5 小时<\/span><span class="agt-toolbar-val"[^>]*>87\.45%<\/span>/);
+  const trigger7dIdx = triggerHtml.indexOf('7 天');
+  const trigger5hIdx = triggerHtml.indexOf('5 小时');
+  assert.ok(
+    trigger7dIdx >= 0 && trigger5hIdx > trigger7dIdx,
+    '7d quota should render before 5h quota in trigger pill'
+  );
   assert.equal(
     formatTriggerAriaLabel(triggerGroups[0], null, null, 'zh'),
-    'Gemini 额度 5 小时 87.45%，7 天 60.0%'
+    'Gemini 额度 7 天 60.0%，5 小时 87.45%'
   );
 
   const groups = parseQuotaSummary({
@@ -823,6 +829,12 @@ test('renderCardHtml emits active pool, pace status, imminent reset, cache quali
 
   assert.match(html, /agt-quota-col agt-quota-col-left" data-active="true"/);
   assert.match(html, /agt-quota-col agt-quota-col-right" data-active="false"/);
+  const meter7dIdx = html.indexOf('7 天窗口');
+  const meter5hIdx = html.indexOf('5 小时窗口');
+  assert.ok(
+    meter7dIdx >= 0 && meter5hIdx > meter7dIdx,
+    '7d meter should render before 5h meter in quota card'
+  );
   assert.match(html, /agt-quota-pace-mark" data-pace="exhaust"/);
   assert.match(html, /agt-quota-pace-mark" data-pace="ok"/);
   assert.match(html, /agt-quota-meter-meta" data-imminent="true">12m/);
