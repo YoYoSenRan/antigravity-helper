@@ -450,6 +450,8 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(opBlock[0], /contain:\s*layout style paint/);
   assert.match(opBlock[0], /transform:\s*translateZ\(0\)/);
   assert.match(progressCss, /\.agt-op\[data-collapsed='true'\]\s+\.agt-op-summary-dot/);
+  assert.doesNotMatch(progressCss, /mask-image\s*:/);
+  assert.doesNotMatch(progressCss, /\.agt-op-popover\b/);
 
   const petCss = fs.readFileSync(path.resolve('src/styles/components/pet.css'), 'utf8');
   assert.doesNotMatch(petCss, /\.agt-pet-beam\b/);

@@ -423,7 +423,7 @@ test('wallpaper.css uses scoped host token indirection without destructive shell
   assert.doesNotMatch(css, /user-message-bubble/);
   assert.doesNotMatch(css, /data-hover-card-popup/);
   // Helper's own floating portals track the unified elevated surface token
-  assert.match(css, /\.agt-op-popover/);
+  assert.doesNotMatch(css, /\.agt-op-popover/);
   assert.match(css, /\.agt-sub-tooltip/);
   assert.match(css, /\.agt-home-popover/);
   assert.match(css, /\.agt-home-tip/);

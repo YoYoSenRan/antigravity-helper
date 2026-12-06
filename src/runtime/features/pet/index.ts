@@ -1248,7 +1248,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const rawState = subscribedProvider?.getState?.() ?? null;
     if (rawState !== lastParsedRawState) {
       lastParsedRawState = rawState;
-      lastParsedProgress = extractTurnProgressSnapshot(rawState, nowMs);
+      lastParsedProgress = extractTurnProgressSnapshot(rawState, nowMs, { includeTrace: false });
       lastParsedSignals = extractAgentPetSignals(rawState);
     }
     const progress = lastParsedProgress;

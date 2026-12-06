@@ -5,13 +5,13 @@ import {
   MAX_COLLAPSED_STEPS,
   mountOverviewProgress,
   OVERVIEW_PROGRESS_ID,
-  OVERVIEW_PROGRESS_POPOVER_ID,
 } from '../../src/runtime/features/overview/progress.ts';
 import type { AgentStateProvider } from '../../src/runtime/host/adapter.ts';
 import { DEFAULT_CONFIG } from '../../src/shared/core/config.ts';
 import { createTextTranslator } from '../../src/shared/features/i18n.ts';
 import {
   extractPlanProgress,
+  extractProgressNodeDetail,
   extractTurnProgressSnapshot,
   formatProgressClockTime,
   formatProgressStepDuration,
@@ -963,14 +963,21 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     assert.ok(iconEl.innerHTML.includes('agt-op-dots'), 'uses native 4-dot indicator while running');
     const writesAfterInit = iconEl.innerHtmlWrites;
 
-    // Live 1s tick must NOT rewrite iconEl.innerHTML (prevents CSS animation reset)
+    // Live 1s tick must NOT rewrite iconEl.innerHTML or re-render list children (zero-allocation fast path)
+    const listEl = root.findByClass('agt-op-list')!;
+    let listReplaceCalls = 0;
+    const origReplace = listEl.replaceChildren.bind(listEl);
+    listEl.replaceChildren = (...nodes: Parameters<typeof origReplace>) => {
+      listReplaceCalls += 1;
+      origReplace(...nodes);
+    };
     assert.ok(hooks.intervalCb, '1s tick timer started while running');
     hooks.intervalCb();
     hooks.intervalCb();
     assert.equal(iconEl.innerHtmlWrites, writesAfterInit);
+    assert.equal(listReplaceCalls, 0, '1s tick fast path updates clock/duration in place without DOM churn');
 
     // Default shows last MAX_COLLAPSED_STEPS (5) steps + expand button
-    const listEl = root.findByClass('agt-op-list')!;
     const expandBtn = root.findByClass('agt-op-expand')!;
     assert.equal(listEl.children.length, MAX_COLLAPSED_STEPS);
     assert.equal(expandBtn.hidden, false);
@@ -985,8 +992,6 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     assert.equal(expandBtn.textContent, 'Show fewer steps');
     assert.equal(root.getAttribute('data-expanded'), 'true');
     assert.equal(listEl.scrollTop, 136);
-    assert.equal(listEl.getAttribute('data-fade-top'), 'true');
-    assert.equal(listEl.getAttribute('data-fade-bottom'), 'false');
 
     // Header collapse toggles smooth grid collapse container & collapsed summary
     const headBtn = root.findByClass('agt-op-head')!;
@@ -1039,22 +1044,21 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
       },
     };
     hooks.listener?.();
-    assert.equal(root.getAttribute('data-mode'), 'plan');
-    assert.equal(root.findByClass('agt-op-badge')?.textContent, '2/4');
-    assert.equal(root.findByClass('agt-op-pct')?.textContent, '50%');
-    assert.equal(root.findByClass('agt-op-bar')?.hidden, false);
+    // Underlying tools stay visible in main stream; plan checklist sits cleanly in the on-demand footer drawer
+    assert.equal(root.findByClass('agt-op-badge')?.textContent, '1');
+    assert.equal(listEl.children.length, 1);
+
+    const planWrap = root.findByClass('agt-op-plan-wrap')!;
+    const footerCountBtn = root.findByClass('agt-op-footer-count')!;
+    assert.equal(footerCountBtn.children[0]?.textContent, 'Plan 2/4');
+    assert.equal(planWrap.getAttribute('data-open'), 'false');
+    footerCountBtn.click();
+    assert.equal(planWrap.getAttribute('data-open'), 'true');
+    assert.equal(footerCountBtn.getAttribute('aria-expanded'), 'true');
     assert.equal(root.findByClass('agt-op-bar-fill')?.style.width, '50%');
     assert.equal(root.findByClass('agt-op-plan-list')?.children.length, 4);
-
-    // Inline tool drawer starts closed in plan mode and opens on footer click
-    const toolsWrap = root.findByClass('agt-op-tools-wrap')!;
-    const footerCountBtn = root.findByClass('agt-op-footer-count')!;
-    assert.equal(toolsWrap.getAttribute('data-open'), 'false');
     footerCountBtn.click();
-    assert.equal(toolsWrap.getAttribute('data-open'), 'true');
-    assert.equal(footerCountBtn.getAttribute('aria-expanded'), 'true');
-    footerCountBtn.click();
-    assert.equal(toolsWrap.getAttribute('data-open'), 'false');
+    assert.equal(planWrap.getAttribute('data-open'), 'false');
 
     // Transition to done stops 1s tick timer and crossfades icon without rewriting innerHTML
     currentState = {
@@ -1077,7 +1081,6 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
     };
     hooks.listener?.();
     assert.equal(root.getAttribute('data-phase'), 'done');
-    assert.equal(root.getAttribute('data-mode'), 'tools');
     assert.equal(iconEl.getAttribute('data-phase'), 'done');
     assert.ok(iconEl.innerHTML.includes('polyline'), 'has checkmark layer ready for crossfade');
     assert.equal(iconEl.innerHtmlWrites, writesAfterInit, 'never rewrites icon innerHTML across phase changes');
@@ -1928,7 +1931,177 @@ test('extractTurnProgressSnapshot populates step popover metadata and normalizes
   assert.equal(formatProgressClockTime(null), '');
 });
 
-test('mountOverviewProgress opens, updates, and dismisses the step hover popover cleanly', () => {
+test('extractTurnProgressSnapshot extracts underlying ReAct rounds, cache drops, retries, checkpoints, and lazy node details', () => {
+  const rawState = {
+    backgroundCommands: [{ id: 'bg-1' }],
+    activeHook: { hookName: 'pre_edit' },
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(2_000_000_000) } },
+        // Round 1: high cache hit (90%), dispatches 2 parallel tools
+        {
+          step: { case: 'plannerResponse', value: {} },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            createdAt: ts(2_000_000_000),
+            viewableAt: ts(2_000_000_001, 200_000_000),
+            finishedGeneratingAt: ts(2_000_000_006, 200_000_000),
+            modelLabel: 'Gemini 4 (High)',
+            modelUsage: {
+              inputTokens: 10_000,
+              cacheReadTokens: 90_000,
+              cacheWriteTokens: 0,
+              outputTokens: 500,
+              thinkingOutputTokens: 300,
+              responseOutputTokens: 200,
+            },
+            sourceTrajectoryStepInfo: { stepIndex: 10 },
+          },
+        },
+        {
+          step: { case: 'generic', value: { args: { Path: '/repo/src/a.ts', StartLine: 1, EndLine: 40 } } },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            toolCall: { name: 'read_file' },
+            createdAt: ts(2_000_000_006),
+            startedAt: ts(2_000_000_006, 200_000_000),
+            completedAt: ts(2_000_000_008),
+            sourceTrajectoryStepInfo: { stepIndex: 11 },
+          },
+        },
+        {
+          step: { case: 'generic', value: { args: { Path: '/repo/src/b.ts' } } },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            toolCall: { name: 'read_file' },
+            createdAt: ts(2_000_000_006, 100_000_000),
+            startedAt: ts(2_000_000_006, 200_000_000),
+            completedAt: ts(2_000_000_007, 500_000_000),
+            sourceTrajectoryStepInfo: { stepIndex: 12 },
+          },
+        },
+        // Checkpoint compaction divider
+        {
+          step: { case: 'checkpoint', value: { summary: 'Compacted context summary' } },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            createdAt: ts(2_000_000_008),
+            completedAt: ts(2_000_000_011),
+            sourceTrajectoryStepInfo: { stepIndex: 13 },
+          },
+        },
+        // Round 2: cache drop (90% -> 30%) + 1 silent retry
+        {
+          step: { case: 'plannerResponse', value: {} },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            createdAt: ts(2_000_000_011),
+            viewableAt: ts(2_000_000_014),
+            finishedGeneratingAt: ts(2_000_000_018),
+            modelLabel: 'Gemini 4',
+            retryInfos: [{ error: '429' }, { usage: { outputTokens: 400 } }],
+            modelUsage: {
+              inputTokens: 70_000,
+              cacheReadTokens: 30_000,
+              cacheWriteTokens: 0,
+              outputTokens: 400,
+              thinkingOutputTokens: 250,
+              responseOutputTokens: 150,
+            },
+            sourceTrajectoryStepInfo: { stepIndex: 14 },
+          },
+        },
+        {
+          step: {
+            case: 'runCommand',
+            value: {
+              commandLine: 'pnpm typecheck',
+              cwd: '/repo/antigravity-theme',
+              exitCode: 0,
+              combinedOutput: { full: '\x1b[32mok\x1b[0m\nline 2\nline 3' },
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-trace',
+            toolCall: { name: 'run_command', argumentsJson: '{"CommandLine":"pnpm typecheck"}' },
+            createdAt: ts(2_000_000_018),
+            startedAt: ts(2_000_000_018, 300_000_000),
+            completedAt: ts(2_000_000_021),
+            sourceTrajectoryStepInfo: { stepIndex: 15 },
+          },
+        },
+      ],
+    },
+  };
+
+  const snap = extractTurnProgressSnapshot(rawState, 2_000_000_022_000, { locale: 'zh' });
+  assert.ok(snap);
+  assert.equal(snap.roundCount, 2);
+  assert.equal(snap.toolCount, 3);
+  assert.equal(snap.signals.compactionCount, 1);
+  assert.equal(snap.signals.retryCount, 1);
+  assert.equal(snap.signals.backgroundCount, 1);
+  assert.deepEqual(snap.signals.cacheDrop, { prevPct: 90, currPct: 30 });
+  assert.equal(snap.signals.cacheDropRoundId, 'round-14');
+
+  // Parallel tools (step 11 & 12) overlap in [6.2s, 8.0s] -> merged toolMs must be ~4.5s, never double-counted
+  assert.equal(snap.timing.llmMs, 13_200);
+  assert.equal(snap.timing.toolMs, 4_500);
+  assert.equal(snap.timing.waitMs, 3_000);
+  assert.equal(snap.timing.waitKind, 'compacting');
+
+  const round1 = snap.timeline.find((e) => e.kind === 'round' && e.id === 'round-10');
+  assert.ok(round1 && round1.kind === 'round');
+  assert.equal(round1.round.parallelCount, 2);
+  assert.equal(round1.round.cacheHitPct, 90);
+  assert.equal(round1.round.cacheDrop, null);
+
+  const round2 = snap.timeline.find((e) => e.kind === 'round' && e.id === 'round-14');
+  assert.ok(round2 && round2.kind === 'round');
+  assert.deepEqual(round2.round.cacheDrop, { prevPct: 90, currPct: 30 });
+  assert.equal(round2.round.retryCount, 1);
+
+  const cp = snap.timeline.find((e) => e.kind === 'sys' && e.id === 'sys-13');
+  assert.ok(cp && cp.kind === 'sys');
+  assert.equal(cp.event.kind, 'checkpoint');
+  assert.equal(cp.event.durationMs, 3_000);
+
+  // includeTrace: false fast path for pet skips timeline construction
+  const petFast = extractTurnProgressSnapshot(rawState, 2_000_000_022_000, { includeTrace: false });
+  assert.ok(petFast);
+  assert.equal(petFast.timeline.length, 0);
+  assert.equal(petFast.roundCount, 0);
+  assert.equal(petFast.toolCount, 3);
+
+  // Lazy per-node detail extraction
+  const r2Detail = extractProgressNodeDetail(rawState, 'round-14', { locale: 'zh' });
+  assert.ok(r2Detail);
+  assert.equal(r2Detail.kind, 'round');
+  assert.match(r2Detail.warnNote, /90%.*30%/);
+  assert.match(r2Detail.warnNote, /静默重试 1 次/);
+  assert.ok(r2Detail.summaryLines[0].includes('首字延迟'));
+  assert.ok(!r2Detail.summaryLines.join(' ').includes('TTFT'));
+  assert.ok(!r2Detail.summaryLines.join(' ').includes('·'));
+
+  const cmdDetail = extractProgressNodeDetail(rawState, 'step-15', { locale: 'zh' });
+  assert.ok(cmdDetail);
+  assert.equal(cmdDetail.kind, 'step');
+  assert.match(cmdDetail.timingMeta, /exit 0/);
+  assert.match(cmdDetail.timingMeta, /排队 0\.3s/);
+  assert.match(cmdDetail.timingMeta, /执行 2\.7s/);
+  assert.match(cmdDetail.outputText, /pnpm typecheck/);
+  assert.match(cmdDetail.outputText, /line 3/);
+  assert.ok(!cmdDetail.outputText.includes('\x1b['), 'ANSI stripped from detail output');
+  assert.match(cmdDetail.argsJson, /"CommandLine": "pnpm typecheck"/);
+});
+
+test('mountOverviewProgress toggles single inline detail drawer with args/output switch and copy without body portals', () => {
   class MiniEl {
     nodeType = 1;
     tagName: string;
@@ -2056,14 +2229,19 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
       for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
     }
 
-    getBoundingClientRect() {
-      return { left: 960, right: 1240, top: 240, bottom: 266, width: 280, height: 26 };
-    }
-
     findByClass(cls: string): MiniEl | null {
       if (this.className.split(/\s+/).includes(cls)) return this;
       for (const c of this.children) {
         const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    findByAttr(attr: string, val: string): MiniEl | null {
+      if (this.getAttribute(attr) === val) return this;
+      for (const c of this.children) {
+        const hit = c.findByAttr(attr, val);
         if (hit) return hit;
       }
       return null;
@@ -2092,9 +2270,6 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
     MutationObserver: globalThis.MutationObserver,
   };
 
-  let nextTimerId = 1;
-  const timers = new Map<number, () => void>();
-
   class FakeObserver {
     observe() {}
     disconnect() {}
@@ -2104,16 +2279,8 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
   }
 
   const fakeWindow = {
-    innerWidth: 1280,
-    innerHeight: 800,
-    setTimeout: (cb: () => void) => {
-      const id = nextTimerId++;
-      timers.set(id, cb);
-      return id;
-    },
-    clearTimeout: (id: number) => {
-      timers.delete(id);
-    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
     requestAnimationFrame: (cb: () => void) => {
@@ -2151,35 +2318,35 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
         stepsInSlice: [
           { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1_700_000_000) } },
           {
-            step: {
-              case: 'generic',
-              value: {
-                result: {
-                  stepRenderInfo: {
-                    titlePrefix: 'Analyzing',
-                    titleParts: [{ part: { case: 'file', value: { uri: 'file:///repo/tests/relaunch.test.ts' } } }],
-                  },
-                },
-              },
-            },
-            status: 7,
-            error: { userErrorMessage: 'ENOENT: missing file' },
+            step: { case: 'plannerResponse', value: {} },
+            status: 3,
             metadata: {
               executionId: 'e-h',
-              toolCall: { name: 'read_file' },
-              createdAt: ts(1_700_000_001),
-              completedAt: ts(1_700_000_003),
+              createdAt: ts(1_700_000_000),
+              viewableAt: ts(1_700_000_001),
+              finishedGeneratingAt: ts(1_700_000_003),
+              modelLabel: 'Gemini 4',
+              modelUsage: { inputTokens: 12_000, cacheReadTokens: 8_000, outputTokens: 200 },
               sourceTrajectoryStepInfo: { stepIndex: 1 },
             },
           },
           {
-            step: { case: 'runCommand', value: { commandLine: 'pnpm test', cwd: '/repo/antigravity-theme' } },
-            status: 3,
+            step: {
+              case: 'runCommand',
+              value: {
+                commandLine: 'pnpm test',
+                cwd: '/repo/antigravity-theme',
+                exitCode: 1,
+                combinedOutput: { full: '✖ failed case' },
+              },
+            },
+            status: 7,
+            error: { userErrorMessage: 'ERR_FAIL: suite failed' },
             metadata: {
               executionId: 'e-h',
-              toolCall: { name: 'run_command' },
+              toolCall: { name: 'run_command', argumentsJson: '{"CommandLine":"pnpm test"}' },
               createdAt: ts(1_700_000_003),
-              completedAt: ts(1_700_000_004),
+              completedAt: ts(1_700_000_005),
               sourceTrajectoryStepInfo: { stepIndex: 2 },
             },
           },
@@ -2190,49 +2357,51 @@ test('mountOverviewProgress opens, updates, and dismisses the step hover popover
     const provider: AgentStateProvider = { getState: () => state };
     const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: false } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
-      resolveProvider: () => ({ conversationId: 'conv-hover', provider }),
+      resolveProvider: () => ({ conversationId: 'conv-inline', provider }),
     });
 
-    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID);
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
     assert.ok(root);
-    const listEl = root.findByClass('agt-op-list');
-    assert.ok(listEl);
+    assert.equal(docBody.children.length, 1, 'mounts zero extra body portals');
+    assert.equal(root.findByClass('agt-op-badge')?.textContent, '1R 1T');
+    const splitEl = root.findByClass('agt-op-split')!;
+    assert.equal(splitEl.hidden, false);
+    assert.match(splitEl.collectText(), /Model 3\.0s/);
+    assert.match(splitEl.collectText(), /Tools 2\.0s/);
+
+    const listEl = root.findByClass('agt-op-list')!;
+    assert.equal(listEl.children.length, 2, 'renders round row + indented tool step row');
+    const roundRow = listEl.findByAttr('data-node-id', 'round-1')!;
+    const stepRow = listEl.findByAttr('data-node-id', 'step-2')!;
+    assert.equal(stepRow.getAttribute('data-indented'), 'true');
+
+    // Click round row -> expands single inline detail drawer with LLM metrics
+    listEl.dispatch('click', { target: roundRow });
+    assert.equal(listEl.children.length, 3);
+    const detailEl = listEl.findByClass('agt-op-detail')!;
+    assert.ok(detailEl);
+    assert.match(detailEl.collectText(), /TTFT 1\.0s/);
+    assert.match(detailEl.collectText(), /Gemini 4/);
+
+    // Click tool row -> moves single detail drawer to tool row (only 1 open at a time)
+    listEl.dispatch('click', { target: stepRow });
+    assert.equal(listEl.children.length, 3);
+    assert.equal(roundRow.getAttribute('aria-expanded'), 'false');
+    assert.equal(stepRow.getAttribute('aria-expanded'), 'true');
+    assert.match(detailEl.collectText(), /ERR_FAIL/);
+    assert.match(detailEl.collectText(), /failed case/);
+
+    // Toggle Args view inside detail drawer
+    const toggleArgsBtn = detailEl.findByAttr('data-agt-detail-act', 'toggle-args')!;
+    listEl.dispatch('click', { target: toggleArgsBtn });
+    assert.match(detailEl.collectText(), /"CommandLine": "pnpm test"/);
+
+    // Click same row again -> collapses detail drawer cleanly
+    listEl.dispatch('click', { target: stepRow });
     assert.equal(listEl.children.length, 2);
-    assert.equal(listEl.children[0].title, '', 'native title cleared so custom popover does not clash');
+    assert.equal(stepRow.getAttribute('aria-expanded'), 'false');
 
-    // Hover first (error) row -> opens after delay
-    listEl.dispatch('mouseover', { target: listEl.children[0] });
-    assert.equal(docBody.children.some((c) => c.id === OVERVIEW_PROGRESS_POPOVER_ID), false);
-    for (const [id, cb] of [...timers]) {
-      timers.delete(id);
-      cb();
-    }
-
-    const popover = docBody.children.find((c) => c.id === OVERVIEW_PROGRESS_POPOVER_ID);
-    assert.ok(popover, 'popover mounted to document.body on hover');
-    assert.equal(popover.getAttribute('data-open'), 'true');
-    assert.equal(popover.getAttribute('data-state'), 'error');
-    const errText = popover.collectText();
-    assert.ok(errText.includes('Analyze relaunch.test.ts'));
-    assert.ok(errText.includes('ENOENT'));
-    assert.ok(errText.includes('missing file'));
-    assert.ok(errText.includes('Failed'));
-    assert.ok(!/[\u4e00-\u9fff]/.test(errText), 'English mode popover leaks zero CJK');
-
-    // Moving to second row while open switches immediately without waiting for timer
-    listEl.dispatch('mouseover', { target: listEl.children[1] });
-    assert.equal(popover.getAttribute('data-state'), 'done');
-    const cmdText = popover.collectText();
-    assert.ok(cmdText.includes('pnpm test'));
-    assert.ok(cmdText.includes('run_command'));
-
-    // Scrolling dismisses immediately
-    listEl.dispatch('wheel');
-    assert.equal(popover.getAttribute('data-open'), 'false');
-
-    // Dispose removes popover from document.body
     handle.dispose();
-    assert.equal(docBody.children.some((c) => c.id === OVERVIEW_PROGRESS_POPOVER_ID), false);
   } finally {
     Object.assign(globalThis, origGlobal);
   }

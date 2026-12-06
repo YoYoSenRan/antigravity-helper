@@ -1,5 +1,5 @@
 const STREAMING_CONTENT_SELECTOR =
-  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-op-popover, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root';
+  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root';
 const FLOATING_PORTAL_SELECTOR =
   '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="tooltip"], [role="listbox"], #a11y-live-announcer';
 const SIDEBAR_LIST_SELECTOR = '[data-testid="conversation-list-sidebar"]';

@@ -234,7 +234,6 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu-toast,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card,
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-op-popover,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-sub-tooltip,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-popover,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-tip,
