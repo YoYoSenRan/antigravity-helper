@@ -430,10 +430,11 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(perfCss, /#agt-wallpaper-root\s+\.agt-wp-media/);
 
   const baseCss = fs.readFileSync(path.resolve('src/styles/themes/base.css'), 'utf8');
-  assert.doesNotMatch(baseCss, /background-position\s*:/);
-  assert.match(baseCss, /@keyframes\s+agt-shimmer-mask/);
-  assert.match(baseCss, /@keyframes\s+agt-shimmer-track/);
-  assert.match(baseCss, /transform:\s*translate3d\(-50%,\s*0,\s*0\)/);
+  assert.match(baseCss, /@keyframes\s+agt-shimmer-accent/);
+  assert.match(baseCss, /animation-timing-function:\s*steps\(32,\s*end\)/);
+  assert.match(baseCss, /contain:\s*layout style paint/);
+  assert.match(baseCss, /transform:\s*translateZ\(0\)/);
+  assert.doesNotMatch(baseCss, /will-change:\s*background-position/);
 
   const statsCss = fs.readFileSync(path.resolve('src/styles/components/session-stats.css'), 'utf8');
   const ovStatsBlock = statsCss.match(/\.agt-ov-stats\s*\{[^}]*\}/);

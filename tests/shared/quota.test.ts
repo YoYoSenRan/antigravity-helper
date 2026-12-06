@@ -183,33 +183,98 @@ test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and bound
   assert.ok(fast.exhaustInMs !== null);
   assert.equal(formatQuotaDuration(fast.exhaustInMs), '16h 35m');
 
-  // Tight but not exhausting: 5h window, 2h elapsed (40%), 50% used -> paceRatio 1.25 -> exhaust (toZero=2h < 3h*0.95)
-  // For tight without early exhaust: 3h elapsed (60%), 52% used? No, pace > 1.18 means used/elapsed > 1.18 => toZero < leftMs unless used < 6% or near boundary.
-  // Actually with floor damping: 5h window, 10m elapsed (3.33%), 5.5% used (< 6% exhaust floor, >= 5% tight floor) -> tight!
+  // Mid-cycle tight with positive remaining: 5h window, 2h30m elapsed (50%), 46% used -> tight, 8% left
   const tight = computeQuotaPacing(
-    { window: '5h', remainingFraction: 0.945, pct: 95, resetMs: now + 290 * 60_000 },
+    { window: '5h', remainingFraction: 0.54, pct: 54, resetMs: now + 150 * 60_000 },
     now
   );
   assert.ok(tight);
   assert.equal(tight.status, 'tight');
+  assert.equal(tight.projectedEndPct, 8);
   assert.equal(tight.exhaustInMs, null);
 
-  // Cold-start (< 3m elapsed) returns idle without wild extrapolation, while keeping tick inside [2, 98]
+  // Mid-cycle razor-edge burn (1.00 <= paceRatio < 1.053): must be tight (not ok with 0%)
+  const razorEdge = computeQuotaPacing(
+    { window: '5h', remainingFraction: 0.49, pct: 49, resetMs: now + 150 * 60_000 },
+    now
+  );
+  assert.ok(razorEdge);
+  assert.equal(razorEdge.status, 'tight');
+  assert.equal(razorEdge.projectedEndPct, 0);
+  assert.equal(razorEdge.exhaustInMs, null);
+
+  // Post-reset cold-start on 7d window (3h34m elapsed, 2.15% used): returns idle instead of ok/0%
+  const earlyReset7d = computeQuotaPacing(
+    { window: 'weekly', remainingFraction: 0.9785, pct: 98, resetMs: now + (7 * DAY - 214 * 60_000) },
+    now
+  );
+  assert.ok(earlyReset7d);
+  assert.equal(earlyReset7d.status, 'idle');
+  assert.equal(earlyReset7d.exhaustInMs, null);
+
+  // Cold-start right after reset (< 3m elapsed or > 98% time left) returns idle instead of disappearing
   const cold = computeQuotaPacing(
     { window: 'weekly', remainingFraction: 0.95, pct: 95, resetMs: now + (7 * DAY - 2 * 60_000) },
     now
   );
-  // 2m elapsed on 7d is 99.98% time left (> 98% edge threshold) -> hidden
-  assert.equal(cold, null);
+  assert.ok(cold);
+  assert.equal(cold.status, 'idle');
+  assert.ok(cold.timeLeftPct > 98);
 
-  // Cold-start inside [2, 98]: 5h window, 2m elapsed -> 99.3% (> 98%) hidden; 7m elapsed with 0.3% used -> idle with tick
+  // Slight clock skew (resetMs up to +2m over span) gracefully falls into idle
+  const slightSkew = computeQuotaPacing(
+    { window: '5h', remainingFraction: 0.97, pct: 97, resetMs: now + 5 * HOUR + 30_000 },
+    now
+  );
+  assert.ok(slightSkew);
+  assert.equal(slightSkew.status, 'idle');
+
+  // Heavy burn early in 7d window (4h elapsed, 8% used) uses 12h damping floor -> exhaust in 5d 18h
+  const earlyHeavy7d = computeQuotaPacing(
+    { window: 'weekly', remainingFraction: 0.92, pct: 92, resetMs: now + (7 * DAY - 4 * HOUR) },
+    now
+  );
+  assert.ok(earlyHeavy7d);
+  assert.equal(earlyHeavy7d.status, 'exhaust');
+  assert.ok(earlyHeavy7d.exhaustInMs !== null);
+  assert.equal(formatQuotaDuration(earlyHeavy7d.exhaustInMs), '5d 18h');
+
+  // Post-damping low usage (14h elapsed on 7d, 2.15% used) stays calm and positive
+  const steadyLow7d = computeQuotaPacing(
+    { window: 'weekly', remainingFraction: 0.9785, pct: 98, resetMs: now + (7 * DAY - 14 * HOUR) },
+    now
+  );
+  assert.ok(steadyLow7d);
+  assert.equal(steadyLow7d.status, 'ok');
+  assert.equal(steadyLow7d.projectedEndPct, 74);
+
+  // Full guard (>= 0.995) returns null
   const tinyUsed = computeQuotaPacing(
     { window: '5h', remainingFraction: 0.996, pct: 100, resetMs: now + 280 * 60_000 },
     now
   );
-  assert.equal(tinyUsed, null); // >= 0.995 full guard
+  assert.equal(tinyUsed, null);
 
-  // Disabled, full, empty, null reset, expired, and edge (<2% / >98%) all return null
+  // Invariant: status === 'ok' must never report projectedEndPct <= 0 across any valid point
+  for (const win of ['5h', 'weekly'] as const) {
+    const span = win === '5h' ? 5 * HOUR : 7 * DAY;
+    for (const fracElapsed of [0.005, 0.02, 0.03, 0.06, 0.1, 0.25, 0.5, 0.75, 0.95]) {
+      for (const used of [0.01, 0.02, 0.04, 0.05, 0.06, 0.1, 0.3, 0.5, 0.51, 0.8, 0.95]) {
+        const res = computeQuotaPacing(
+          { window: win, remainingFraction: 1 - used, pct: Math.round((1 - used) * 100), resetMs: now + span * (1 - fracElapsed) },
+          now
+        );
+        if (res && res.status === 'ok') {
+          assert.ok(
+            res.projectedEndPct > 0,
+            `Unexpected ok with 0% projected end for ${win} elapsed=${fracElapsed} used=${used}`
+          );
+        }
+      }
+    }
+  }
+
+  // Disabled, full, empty, null reset, expired, imminent (<2%), and severe clock skew all return null
   assert.equal(
     computeQuotaPacing({ window: '5h', remainingFraction: 0.5, pct: 50, resetMs: now + 2 * HOUR, disabled: true }, now),
     null
@@ -230,7 +295,7 @@ test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and bound
     computeQuotaPacing({ window: '5h', remainingFraction: 0.5, pct: 50, resetMs: now + 3 * 60_000 }, now),
     null // 1% time left < 2% edge guard
   );
-  // Clock skew (resetMs > now + spanMs) clamps to 100% (> 98% edge guard) -> null
+  // Severe clock skew (resetMs > now + spanMs + 2m) -> null
   assert.equal(
     computeQuotaPacing({ window: '5h', remainingFraction: 0.5, pct: 50, resetMs: now + 6 * HOUR }, now),
     null
@@ -310,6 +375,67 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.match(zhHtml, /剩余时间 37%\u2003剩余额度 89\.0%/);
   assert.match(zhHtml, /预计剩余 83%/);
   assert.match(zhHtml, /按当前平均速度约 16h 35m 后耗尽（早于重置）/);
+});
+
+test('renderCardHtml renders cold-start idle and razor-edge tight pacing without 0% contradictions', () => {
+  const HOUR = 3600_000;
+  const DAY = 24 * HOUR;
+  const now = 1_700_000_000_000;
+  const groups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          {
+            window: '5h',
+            remaining: { case: 'remainingFraction', value: 0.49 },
+            resetTime: { seconds: Math.floor((now + 150 * 60_000) / 1000) },
+          },
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.9785 },
+            resetTime: { seconds: Math.floor((now + (7 * DAY - 60 * 60_000)) / 1000) },
+          },
+        ],
+      },
+    ],
+  });
+
+  const zhHtml = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(zhHtml, /--agt-pace-x:98\.0%/);
+  assert.match(zhHtml, /剩余时间 99%\u2003剩余额度 97\.85%/);
+  assert.match(zhHtml, /周期刚开始，暂不预估剩余额度/);
+  assert.match(zhHtml, /按当前平均速度重置前接近用尽/);
+  assert.doesNotMatch(zhHtml, /预计剩余 0%|预计仅剩 0%/);
+
+  const enHtml = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(enHtml, /Window just started; too early to project/);
+  assert.match(enHtml, /At current pace, nearly exhausted by reset/);
+  assert.doesNotMatch(enHtml, /est\. 0% left|~0% left/);
 });
 
 test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {

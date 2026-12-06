@@ -12,104 +12,80 @@ html[data-agt-theme] ::selection {
   }
 }
 
-@keyframes agt-shimmer-mask {
+@keyframes agt-shimmer-accent {
   0% {
-    transform: translate3d(-50%, 0, 0);
+    background-position: 100% 0;
+    animation-timing-function: steps(32, end);
   }
-  70%,
+  68%,
   100% {
-    transform: translate3d(0, 0, 0);
+    background-position: 0% 0;
   }
 }
 
-@keyframes agt-shimmer-track {
-  0% {
-    transform: translate3d(50%, 0, 0);
-  }
-  70%,
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-/* Crisp GPU-composited accent-tinted shimmer wave for active status text (pure transform, zero main-thread paint) */
+/* Native-tempo default-colored text with theme-accent shimmer wave (isolated layer + stepped paint throttle) */
 html[data-agt-theme] .animate-shimmer-text,
 html[data-agt-theme] .animate-shimmer-text.text-muted-foreground {
   --agt-shimmer-accent: var(--primary, var(--agt-accent));
   --agt-shimmer-base: var(--muted-foreground, var(--agt-muted));
-  --agt-shimmer-peak: color-mix(in srgb, var(--agt-shimmer-accent) 44%, #ffffff);
-  color: color-mix(in srgb, var(--agt-shimmer-peak) 68%, var(--agt-shimmer-base));
+  --agt-shimmer-peak: color-mix(in srgb, var(--agt-shimmer-accent) 45%, #ffffff);
+  color: var(--agt-shimmer-base);
 }
 
 html[data-agt-theme='light'] .animate-shimmer-text,
 html[data-agt-theme='light'] .animate-shimmer-text.text-muted-foreground {
   --agt-shimmer-peak: var(--agt-shimmer-accent);
-  color: color-mix(in srgb, var(--agt-shimmer-accent) 72%, var(--agt-shimmer-base));
 }
 
 html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask {
   display: block;
-  width: 400%;
-  -webkit-mask-image: linear-gradient(
-    105deg,
-    rgba(0, 0, 0, 0.56) 0%,
-    rgba(0, 0, 0, 0.56) 27%,
-    rgba(0, 0, 0, 0.86) 33.5%,
-    #000 37.5%,
-    rgba(0, 0, 0, 0.86) 41.5%,
-    rgba(0, 0, 0, 0.56) 48%,
-    rgba(0, 0, 0, 0.56) 100%
-  );
-  mask-image: linear-gradient(
-    105deg,
-    rgba(0, 0, 0, 0.56) 0%,
-    rgba(0, 0, 0, 0.56) 27%,
-    rgba(0, 0, 0, 0.86) 33.5%,
-    #000 37.5%,
-    rgba(0, 0, 0, 0.86) 41.5%,
-    rgba(0, 0, 0, 0.56) 48%,
-    rgba(0, 0, 0, 0.56) 100%
-  );
-  -webkit-mask-size: 100% 100%;
-  mask-size: 100% 100%;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  animation: agt-shimmer-mask 2.1s linear infinite;
-  will-change: transform;
+  width: auto;
+  max-width: 100%;
+  -webkit-mask-image: none;
+  mask-image: none;
+  animation: none;
+  will-change: auto;
 }
 
 html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track {
   display: block;
-  width: 100%;
-  animation: agt-shimmer-track 2.1s linear infinite;
-  will-change: transform;
+  width: auto;
+  max-width: 100%;
+  animation: none;
+  transform: none;
+  will-change: auto;
 }
 
-html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content {
-  display: inline-block;
-  max-width: 25%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: top;
-  color: inherit;
-  animation: agt-shimmer-track 2.1s linear infinite;
-  will-change: transform;
-}
-
+html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content,
 html[data-agt-theme]
   .animate-shimmer-text
   > .shimmer-text-mask
   > .shimmer-text-track
   > .shimmer-text-content {
   display: inline-block;
-  max-width: 25%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: top;
+  contain: layout style paint;
+  transform: translateZ(0);
   color: inherit;
-  animation: none;
-  transform: none;
-  will-change: auto;
+  background-image: linear-gradient(
+    90deg,
+    var(--agt-shimmer-base) 0%,
+    var(--agt-shimmer-base) 38%,
+    var(--agt-shimmer-accent) 45%,
+    var(--agt-shimmer-peak) 50%,
+    var(--agt-shimmer-accent) 55%,
+    var(--agt-shimmer-base) 62%,
+    var(--agt-shimmer-base) 100%
+  );
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: agt-shimmer-accent 1.9s linear infinite;
 }
 
 html[data-agt-theme] .animate-shimmer-text .text-muted-foreground,
@@ -118,10 +94,6 @@ html[data-agt-theme] .animate-shimmer-text .text-foreground {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-agt-theme] .animate-shimmer-text,
-  html[data-agt-theme] .animate-shimmer-text.text-muted-foreground {
-    color: var(--agt-shimmer-base);
-  }
   html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask,
   html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track,
   html[data-agt-theme] .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-content,
@@ -131,19 +103,14 @@ html[data-agt-theme] .animate-shimmer-text .text-foreground {
     > .shimmer-text-track
     > .shimmer-text-content {
     display: contents;
-    width: auto;
-    max-width: 100%;
     animation: none;
     transform: none;
-    will-change: auto;
-    -webkit-mask-image: none;
-    mask-image: none;
+    contain: none;
+    background-image: none;
+    background-clip: border-box;
+    -webkit-background-clip: border-box;
+    -webkit-text-fill-color: currentColor;
   }
-}
-
-html[data-agt-theme] .no-animations .animate-shimmer-text,
-html[data-agt-theme] .no-animations .animate-shimmer-text.text-muted-foreground {
-  color: var(--agt-shimmer-base);
 }
 
 html[data-agt-theme] .no-animations .animate-shimmer-text > .shimmer-text-mask,
@@ -156,13 +123,13 @@ html[data-agt-theme]
   > .shimmer-text-track
   > .shimmer-text-content {
   display: contents;
-  width: auto;
-  max-width: 100%;
   animation: none;
   transform: none;
-  will-change: auto;
-  -webkit-mask-image: none;
-  mask-image: none;
+  contain: none;
+  background-image: none;
+  background-clip: border-box;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: currentColor;
 }
 
 /* ===== Per-Digit Mechanical Slot Roll (Pure Transform) ===== */

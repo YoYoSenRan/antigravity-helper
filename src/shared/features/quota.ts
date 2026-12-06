@@ -62,13 +62,15 @@ const QUOTA_WINDOW_SPAN_MS: Readonly<Record<QuotaWindow, number>> = {
 };
 
 const QUOTA_PACE_FLOOR_MS: Readonly<Record<QuotaWindow, number>> = {
-  '5h': 15 * 60 * 1000,
-  weekly: 2 * 60 * 60 * 1000,
+  '5h': 20 * 60 * 1000,
+  weekly: 12 * 60 * 60 * 1000,
 };
 
 const QUOTA_PACE_MIN_ELAPSED_MS = 3 * 60 * 1000;
-const QUOTA_PACE_MIN_MARK_PCT = 2;
-const QUOTA_PACE_MAX_MARK_PCT = 98;
+const QUOTA_PACE_CLOCK_SKEW_TOLERANCE_MS = 2 * 60 * 1000;
+const QUOTA_PACE_TIGHT_END_PCT = 10;
+export const QUOTA_PACE_MIN_MARK_PCT = 2;
+export const QUOTA_PACE_MAX_MARK_PCT = 98;
 
 export interface QuotaBucket {
   window: QuotaWindow;
@@ -464,7 +466,7 @@ export function formatQuotaCountdown(
 
 /**
  * Computes the remaining-time tick position and damped burn-rate forecast for a quota bucket.
- * Stateless O(1) math using only existing bucket fields; returns null when full, exhausted, disabled, or near edges.
+ * Stateless O(1) math using only existing bucket fields; returns null when full, exhausted, disabled, expired, or resetting imminently.
  */
 export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPacing | null {
   if (
@@ -478,19 +480,23 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
   const rem = bucket.remainingFraction;
   if (!Number.isFinite(rem) || rem >= 0.995 || rem <= 0) return null;
 
-  const rawLeft = bucket.resetMs - nowMs;
-  if (rawLeft <= 0) return null;
-
   const spanMs = QUOTA_WINDOW_SPAN_MS[bucket.window];
+  const rawLeft = bucket.resetMs - nowMs;
+  if (rawLeft <= 0 || rawLeft > spanMs + QUOTA_PACE_CLOCK_SKEW_TOLERANCE_MS) return null;
+
   const leftMs = Math.min(spanMs, rawLeft);
   const elapsedMs = Math.max(0, spanMs - leftMs);
   const timeLeftPct = (leftMs / spanMs) * 100;
-  if (timeLeftPct < QUOTA_PACE_MIN_MARK_PCT || timeLeftPct > QUOTA_PACE_MAX_MARK_PCT) {
+  if (timeLeftPct < QUOTA_PACE_MIN_MARK_PCT) {
     return null;
   }
 
   const used = Math.max(0, 1 - rem);
-  if (used < 0.005 || elapsedMs < QUOTA_PACE_MIN_ELAPSED_MS) {
+  const floorMs = QUOTA_PACE_FLOOR_MS[bucket.window];
+  if (
+    elapsedMs < QUOTA_PACE_MIN_ELAPSED_MS ||
+    (elapsedMs < floorMs && used < QUOTA_BUDGET_MIN_USED_FRACTION)
+  ) {
     return {
       timeLeftPct,
       leftMs,
@@ -502,13 +508,16 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
     };
   }
 
-  const burnRate = used / Math.max(elapsedMs, QUOTA_PACE_FLOOR_MS[bucket.window]);
-  const idealUsed = elapsedMs / spanMs;
-  const paceRatio = used / Math.max(idealUsed, 0.02);
+  const effectiveElapsedMs = Math.max(elapsedMs, floorMs);
+  const burnRate = used / effectiveElapsedMs;
+  const projectedAdditionalUse = burnRate * leftMs;
+  const paceRatio = used + projectedAdditionalUse;
   const toZeroMs = burnRate > 0 ? rem / burnRate : Number.POSITIVE_INFINITY;
-  const endRem = Math.max(0, Math.min(rem, rem - burnRate * leftMs));
-  const willExhaust = Number.isFinite(toZeroMs) && toZeroMs < leftMs * 0.95 && used >= 0.06;
-  const isTight = !willExhaust && paceRatio > 1.18 && used >= 0.05;
+  const endRem = Math.max(0, Math.min(rem, rem - projectedAdditionalUse));
+  const projectedEndPct = Math.round(endRem * 100);
+  const willExhaust = Number.isFinite(toZeroMs) && toZeroMs < leftMs * 0.95;
+  const isTight =
+    !willExhaust && (projectedEndPct <= QUOTA_PACE_TIGHT_END_PCT || toZeroMs <= leftMs);
   const status: QuotaPaceStatus = willExhaust ? 'exhaust' : isTight ? 'tight' : 'ok';
 
   return {
@@ -517,7 +526,7 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
     elapsedMs,
     paceRatio: Math.round(paceRatio * 100) / 100,
     status,
-    projectedEndPct: Math.round(endRem * 100),
+    projectedEndPct,
     exhaustInMs: willExhaust ? Math.max(0, Math.round(toZeroMs)) : null,
   };
 }

@@ -26,6 +26,8 @@ import {
   formatQuotaDuration,
   formatQuotaPct,
   formatQuotaResetClock,
+  QUOTA_PACE_MAX_MARK_PCT,
+  QUOTA_PACE_MIN_MARK_PCT,
   type QuotaBucket,
   type QuotaBudgetEstimate,
   type QuotaGroup,
@@ -132,6 +134,7 @@ export interface ToolbarStrings {
   paceUnderMin: string;
   paceExhaustSub: (eta: string) => string;
   paceTightSub: (pct: number) => string;
+  paceTightZeroSub: string;
   paceIdleSub: string;
   paceOkSub: (pct: number) => string;
   sharedModelsAria: (n: number, list: string) => string;
@@ -253,6 +256,7 @@ const EN_STRINGS: ToolbarStrings = {
   paceUnderMin: '<1m',
   paceExhaustSub: (eta) => `At current pace, runs out in ~${eta} (before reset)`,
   paceTightSub: (pct) => `At current pace, ~${pct}% left at reset`,
+  paceTightZeroSub: 'At current pace, nearly exhausted by reset',
   paceIdleSub: 'Window just started; too early to project',
   paceOkSub: (pct) => `On track through reset, est. ${pct}% left`,
   sharedModelsAria: (n, list) => `${n} shared models: ${list}`,
@@ -380,7 +384,8 @@ const ZH_STRINGS: ToolbarStrings = {
   paceUnderMin: '1 分钟内',
   paceExhaustSub: (eta) => `按当前平均速度约 ${eta} 后耗尽（早于重置）`,
   paceTightSub: (pct) => `按当前平均速度重置时预计仅剩 ${pct}%`,
-  paceIdleSub: '周期刚开始，暂不预估耗尽时间',
+  paceTightZeroSub: '按当前平均速度重置前接近用尽',
+  paceIdleSub: '周期刚开始，暂不预估剩余额度',
   paceOkSub: (pct) => `按当前平均速度可撑至重置，预计剩余 ${pct}%`,
   sharedModelsAria: (n, list) => `共享模型共 ${n} 个：${list}`,
   sharedModelsHead: (n) => `共享模型（${n}）`,
@@ -1060,13 +1065,17 @@ function renderQuotaPaceOverlay(
   s: ToolbarStrings
 ): string {
   if (!pacing && !budget) return '';
-  const leftStr = pacing ? `${pacing.timeLeftPct.toFixed(1)}%` : '50%';
+  const markPct = pacing
+    ? Math.max(QUOTA_PACE_MIN_MARK_PCT, Math.min(QUOTA_PACE_MAX_MARK_PCT, pacing.timeLeftPct))
+    : 50;
+  const leftStr = pacing ? `${markPct.toFixed(1)}%` : '50%';
   let paceHeadHtml = '';
   let aria = '';
 
   if (pacing) {
+    const headlineTimePct = Math.max(1, Math.min(99, Math.round(pacing.timeLeftPct)));
     const headline = s.paceHeadline(
-      Math.round(pacing.timeLeftPct),
+      headlineTimePct,
       formatQuotaPct(bucket.remainingFraction)
     );
     let sub: string;
@@ -1077,7 +1086,7 @@ function renderQuotaPaceOverlay(
           : s.paceUnderMin;
       sub = s.paceExhaustSub(eta);
     } else if (pacing.status === 'tight') {
-      sub = s.paceTightSub(pacing.projectedEndPct);
+      sub = pacing.projectedEndPct > 0 ? s.paceTightSub(pacing.projectedEndPct) : s.paceTightZeroSub;
     } else if (pacing.status === 'idle') {
       sub = s.paceIdleSub;
     } else {
