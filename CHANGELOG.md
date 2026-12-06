@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 优化
+- 模型选择器中的思考强度档位保留英文原名（如 Minimal / Low / Medium / High / Extra High），与模型名称展示更统一
+
 ## [0.15.1] - 2026-12-06
 
 ### 修复

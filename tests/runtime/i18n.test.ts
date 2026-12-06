@@ -52,7 +52,7 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(BASE_ZH_CN_DICT['Pin'], '置顶');
   assert.equal(BASE_ZH_CN_DICT['Unpin'], '取消置顶');
   assert.equal(BASE_ZH_CN_DICT['Pin Tab'], '固定标签页');
-  assert.equal(BASE_ZH_CN_DICT['Extra High'], '极高');
+  assert.equal(BASE_ZH_CN_DICT['Extra High'], undefined);
   assert.equal(BASE_ZH_CN_DICT['Earlier'], '更早');
   assert.equal(BASE_ZH_CN_DICT['Worked'], '已执行');
   assert.equal(BASE_ZH_CN_DICT['Waiting on you'], '等待您处理');
@@ -418,7 +418,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const outsideOfSpan = mkEl('SPAN');
   const outsideOfText = mkText(' of', outsideOfSpan);
 
-  // Thinking effort contextual translation (inside model selector vs outside)
+  // Model thinking effort labels remain untranslated English across model selector surfaces
   const modelTrigger = mkEl('BUTTON', { matchTokens: ['[data-testid="model-selector-trigger"]'] });
   const effortTriggerSpan = mkEl('SPAN', { parent: modelTrigger });
   const effortTriggerText = mkText('Extra High', effortTriggerSpan);
@@ -649,9 +649,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(customizeGoalsText.nodeValue, '任务目标');
     assert.equal(overviewItemGoalsText.nodeValue, '目标');
     assert.equal(outsideGoalsText.nodeValue, '目标');
-    assert.equal(effortTriggerText.nodeValue, '极高');
-    assert.equal(effortOptionText.nodeValue, '极简');
-    assert.equal(effortListPillText.nodeValue, '高');
+    assert.equal(effortTriggerText.nodeValue, 'Extra High');
+    assert.equal(effortOptionText.nodeValue, 'Minimal');
+    assert.equal(effortListPillText.nodeValue, 'High');
     assert.equal(outsideHighText.nodeValue, 'High');
     assert.equal(sidebarNowText.nodeValue, '刚刚');
     assert.equal(outsideNowText.nodeValue, 'now');

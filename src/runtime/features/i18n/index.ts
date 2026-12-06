@@ -101,15 +101,6 @@ const OVERVIEW_ITEM_ROW_SELECTOR =
   '[data-testid="artifact-row"], [data-testid="changed-file-row"], [data-testid^="accumulated-item-"], [data-testid^="overview-panel-row-"]';
 const OVERVIEW_CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块)$/i;
 
-const THINKING_EFFORT_LABELS: Readonly<Record<string, string>> = {
-  Minimal: '极简',
-  Low: '低',
-  Medium: '中',
-  High: '高',
-  Extra: '极高',
-  'Extra High': '极高',
-  Max: '最高',
-};
 const SIDEBAR_NOW_ROW_SELECTOR =
   '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid="inbox-row"], time';
 
@@ -227,17 +218,6 @@ function isOverviewCustomizeMenuItem(el: Element): boolean {
   return OVERVIEW_CUSTOMIZE_HEADING_RE.test(heading);
 }
 
-function isModelEffortElement(el: Element): boolean {
-  if (el.closest('[data-testid="model-selector-trigger"], [data-testid="model-selector-effort-option"]')) {
-    return true;
-  }
-  const prev = el.previousElementSibling;
-  if (prev && typeof prev.getAttribute === 'function') {
-    return prev.getAttribute('data-testid') === 'model-selector-effort-group';
-  }
-  return false;
-}
-
 function isAutomationScheduleSentence(el: Element): boolean {
   return (
     el.tagName === 'P' &&
@@ -259,10 +239,7 @@ function resolveContextualTranslation(
 
   if (el && typeof el.closest === 'function') {
     if (!isAttr) {
-      const effortLabel = THINKING_EFFORT_LABELS[trimmed];
-      if (effortLabel && isModelEffortElement(el)) {
-        candidate = raw.replace(trimmed, () => effortLabel);
-      } else if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
+      if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
         candidate = raw.replace(trimmed, () => '刚刚');
       } else if (trimmed === 'Runs' && isAutomationScheduleSentence(el)) {
         candidate = raw.replace(trimmed, () => '运行于');
