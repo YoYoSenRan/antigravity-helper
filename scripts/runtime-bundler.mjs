@@ -21,6 +21,8 @@ const CORE_MOD_BRIDGES = {
   'src/shared/ui/digit-roll.ts': 'sharedDigitRoll',
   'src/shared/core/config.ts': 'sharedConfig',
   'src/shared/core/meta.ts': 'sharedMeta',
+  'src/shared/core/rpc.ts': 'sharedRpc',
+  'src/shared/features/file-menu.ts': 'sharedFileMenu',
   'src/shared/features/progress.ts': 'sharedProgress',
   'src/shared/features/sidebar.ts': 'sharedSidebar',
   'src/shared/features/wallpaper.ts': 'sharedWallpaper',

@@ -37,9 +37,15 @@ export interface ProgressStrings {
   waitCompactLabel: string;
   waitGenericLabel: string;
   cacheHitLabel: (pct: number) => string;
-  cacheDropShort: (currPct: number) => string;
+  cacheDropShort: (currPct: number, reasonText?: string, expected?: boolean) => string;
   cacheDropFlag: string;
+  cacheDropReasons: Record<CacheDropReason, string>;
+  cacheDropSingleJump: (roundNum: number, reasonText: string) => string;
+  cacheDropMultiFlag: (count: number) => string;
+  cacheDropCycleFlag: (idx: number, total: number, roundNum: number) => string;
   retryFlag: (count: number) => string;
+  retryCycleFlag: (idx: number, total: number, roundNum: number) => string;
+  backToBottomAction: string;
   parallelTag: (count: number) => string;
   compactedFlag: (count: number) => string;
   backgroundFlag: (count: number) => string;
@@ -89,9 +95,25 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
   waitCompactLabel: 'Compact',
   waitGenericLabel: 'Wait',
   cacheHitLabel: (pct) => `Cache ${pct}%`,
-  cacheDropShort: (currPct) => `Cache ${currPct}% ↓`,
+  cacheDropShort: (currPct, reasonText, expected) =>
+    expected
+      ? `Cache ${currPct}%${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`
+      : `Cache ${currPct}% ↓${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`,
   cacheDropFlag: 'Cache drop',
+  cacheDropReasons: {
+    compacted: 'Compacted',
+    model_switched: 'Model switch',
+    ttl_expired: 'Expired',
+    retried: 'Retry',
+    prefix_changed: 'Prefix',
+    server_miss: 'Miss',
+  },
+  cacheDropSingleJump: (roundNum, reasonText) => `R${roundNum} Cache drop (${reasonText})`,
+  cacheDropMultiFlag: (n) => `Cache drop ×${n}`,
+  cacheDropCycleFlag: (idx, total, roundNum) => `Cache drop ${idx}/${total} R${roundNum}`,
   retryFlag: (n) => `Retry ×${n}`,
+  retryCycleFlag: (idx, total, roundNum) => `Retry ${idx}/${total} R${roundNum}`,
+  backToBottomAction: 'Back to bottom ↓',
   parallelTag: (n) => `Parallel ×${n}`,
   compactedFlag: (n) => `Compact ×${n}`,
   backgroundFlag: (n) => `Bg ${n}`,
@@ -137,9 +159,25 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
   waitCompactLabel: '压缩',
   waitGenericLabel: '等待',
   cacheHitLabel: (pct) => `缓存 ${pct}%`,
-  cacheDropShort: (currPct) => `缓存 ${currPct}% ↓`,
+  cacheDropShort: (currPct, reasonText, expected) =>
+    expected
+      ? `缓存 ${currPct}%${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`
+      : `缓存 ${currPct}% ↓${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`,
   cacheDropFlag: '缓存骤降',
+  cacheDropReasons: {
+    compacted: '压缩重建',
+    model_switched: '切模型',
+    ttl_expired: '过期',
+    retried: '重试',
+    prefix_changed: '前缀变动',
+    server_miss: '未命中',
+  },
+  cacheDropSingleJump: (roundNum, reasonText) => `第 ${roundNum} 轮缓存骤降（${reasonText}）`,
+  cacheDropMultiFlag: (n) => `缓存骤降 ×${n}`,
+  cacheDropCycleFlag: (idx, total, roundNum) => `缓存骤降 ${idx}/${total} 第 ${roundNum} 轮`,
   retryFlag: (n) => `重试 ×${n}`,
+  retryCycleFlag: (idx, total, roundNum) => `重试 ${idx}/${total} 第 ${roundNum} 轮`,
+  backToBottomAction: '回到底部 ↓',
   parallelTag: (n) => `并行 ×${n}`,
   compactedFlag: (n) => `压缩 ×${n}`,
   backgroundFlag: (n) => `后台 ${n}`,
@@ -214,9 +252,27 @@ export interface ProgressStepItem {
   roundId?: string | null;
 }
 
+export type CacheDropReason =
+  | 'compacted'
+  | 'model_switched'
+  | 'ttl_expired'
+  | 'retried'
+  | 'prefix_changed'
+  | 'server_miss';
+
 export interface ProgressRoundCacheDrop {
   prevPct: number;
   currPct: number;
+  reason: CacheDropReason;
+  expected: boolean;
+  prevCacheRead: number;
+  currCacheRead: number;
+  prevPrompt: number;
+  currPrompt: number;
+  recomputedInput: number;
+  gapMs: number | null;
+  prevModel?: string;
+  currModel?: string;
 }
 
 export interface ProgressRoundItem {
@@ -260,7 +316,11 @@ export interface TurnTimingBreakdown {
 export interface TurnUnderlyingSignals {
   cacheDrop: ProgressRoundCacheDrop | null;
   cacheDropRoundId: string | null;
+  cacheDropRoundIds: string[];
+  cacheDropRoundNumbers: number[];
   retryCount: number;
+  retryRoundIds: string[];
+  retryRoundNumbers: number[];
   compactionCount: number;
   backgroundCount: number;
   activeHook: string;
@@ -271,6 +331,8 @@ export interface ProgressNodeDetail {
   kind: 'round' | 'step' | 'sys';
   summaryLines: string[];
   warnNote: string;
+  warnEvidence?: string;
+  warnTone?: 'warn' | 'muted';
   errorCode: string;
   errorMessage: string;
   timingMeta: string;
@@ -1507,6 +1569,11 @@ function isCanceledOrInterruptedStatus(status: unknown): boolean {
 const CACHE_DROP_MIN_PROMPT = 20_000;
 const CACHE_DROP_MIN_PREV_RATE = 0.5;
 const CACHE_DROP_MIN_DELTA = 0.25;
+const CACHE_DROP_TTL_GAP_MS = 5 * 60_000;
+const CACHE_DROP_DILUTION_KEEP_RATIO = 0.85;
+const CACHE_DROP_SHRINK_RATIO = 0.7;
+const MODEL_EFFORT_TAIL_RE =
+  /(?:\s*\((?:minimal|low|medium|high|extra\s+high|extra|max)\)|\s+(?:minimal|low|medium|high|extra\s+high|extra|max))$/i;
 const MIN_ROUND_RATE_MS = 1_000;
 const MAX_SANE_ROUND_TPS = 5_000;
 const PARALLEL_GAP_MS = 1_500;
@@ -1619,13 +1686,47 @@ function hasConflictingRetryOut(
   return attempts.some((info) => parseUsageInt(info.usage.outputTokens) !== targetOut);
 }
 
+interface CacheTrackState {
+  prev: {
+    prompt: number;
+    cacheRead: number;
+    rate: number;
+    modelKey: string;
+    modelName: string;
+    endMs: number | null;
+  } | null;
+  sawCheckpoint: boolean;
+  sawSystemMsg: boolean;
+}
+
+function normalizeCacheModelName(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(MODEL_EFFORT_TAIL_RE, '').trim() || trimmed;
+}
+
+function recordInterRoundStep(track: CacheTrackState, step: Record<string, unknown>, stepCase: string): void {
+  if (stepCase === 'checkpoint') {
+    const val = getStepValue(step);
+    if (val?.intentOnly !== true) track.sawCheckpoint = true;
+    return;
+  }
+  if (
+    stepCase === 'systemMessage' ||
+    stepCase === 'ephemeralMessage' ||
+    (stepCase !== 'userInput' && stepCase !== 'plannerResponse' && stepCase !== 'errorMessage' && !isToolStep(step))
+  ) {
+    track.sawSystemMsg = true;
+  }
+}
+
 function extractRoundFromPlannerStep(
   step: Record<string, unknown>,
   turnIdx: number,
   roundNumber: number,
   nowMs: number,
   isIdle: boolean,
-  prevCache: { prompt: number; rate: number } | null
+  track: CacheTrackState
 ) {
   const meta = isRecord(step.metadata) ? step.metadata : null;
   const usage = meta && isRecord(meta.modelUsage) ? meta.modelUsage : null;
@@ -1659,19 +1760,70 @@ function extractRoundFromPlannerStep(
   const rawOut = usage ? parseUsageInt(usage.outputTokens) : 0;
   const output = rawOut > 0 ? rawOut : respOut + thinkOut;
 
+  const retryCount = extractRetryCountFromMeta(meta);
+  const rawModel = readTrimmedString(meta?.modelLabel) || readTrimmedString(meta?.generatorModel);
+  const modelLabel = rawModel ? cleanModelLabel(rawModel) || rawModel : '';
+  const modelName = normalizeCacheModelName(modelLabel);
+  const modelKey = modelName.toLowerCase();
+
   const prompt = input + cRead + cWrite;
   const rate = prompt > 0 ? cRead / prompt : null;
   const cacheHitPct = rate !== null ? Math.round(rate * 100) : null;
-  const cacheDrop: ProgressRoundCacheDrop | null =
-    prevCache &&
+
+  let cacheDrop: ProgressRoundCacheDrop | null = null;
+  let cacheDiluted: { prevCacheRead: number; currCacheRead: number; addedPrompt: number } | null = null;
+  const prev = track.prev;
+  if (
+    prev &&
     rate !== null &&
-    prevCache.prompt >= CACHE_DROP_MIN_PROMPT &&
-    prevCache.rate >= CACHE_DROP_MIN_PREV_RATE &&
-    prompt >= CACHE_DROP_MIN_PROMPT &&
-    prevCache.rate - rate >= CACHE_DROP_MIN_DELTA
-      ? { prevPct: Math.round(prevCache.rate * 100), currPct: Math.round(rate * 100) }
-      : null;
-  const nextCache = rate !== null && prompt > 0 ? { prompt, rate } : prevCache;
+    prev.prompt >= CACHE_DROP_MIN_PROMPT &&
+    prev.rate >= CACHE_DROP_MIN_PREV_RATE &&
+    (prompt >= CACHE_DROP_MIN_PROMPT || track.sawCheckpoint) &&
+    prev.rate - rate >= CACHE_DROP_MIN_DELTA
+  ) {
+    if (prev.cacheRead > 0 && cRead >= prev.cacheRead * CACHE_DROP_DILUTION_KEEP_RATIO && prompt > prev.prompt) {
+      cacheDiluted = {
+        prevCacheRead: prev.cacheRead,
+        currCacheRead: cRead,
+        addedPrompt: prompt - prev.prompt,
+      };
+    } else {
+      const gapMs = prev.endMs !== null && created !== null && created >= prev.endMs ? created - prev.endMs : null;
+      let reason: CacheDropReason = 'server_miss';
+      let expected = false;
+      if (track.sawCheckpoint || prompt < prev.prompt * CACHE_DROP_SHRINK_RATIO) {
+        reason = 'compacted';
+        expected = true;
+      } else if (prev.modelKey && modelKey && prev.modelKey !== modelKey) {
+        reason = 'model_switched';
+        expected = true;
+      } else if (gapMs !== null && gapMs >= CACHE_DROP_TTL_GAP_MS) {
+        reason = 'ttl_expired';
+      } else if (retryCount > 0) {
+        reason = 'retried';
+      } else if (track.sawSystemMsg || (cRead > 0 && prev.cacheRead > 0 && cRead < prev.cacheRead * 0.5)) {
+        reason = 'prefix_changed';
+      }
+      cacheDrop = {
+        prevPct: Math.round(prev.rate * 100),
+        currPct: Math.round(rate * 100),
+        reason,
+        expected,
+        prevCacheRead: prev.cacheRead,
+        currCacheRead: cRead,
+        prevPrompt: prev.prompt,
+        currPrompt: prompt,
+        recomputedInput: input + cWrite,
+        gapMs,
+        ...(reason === 'model_switched' ? { prevModel: prev.modelName, currModel: modelName } : {}),
+      };
+    }
+  }
+  if (rate !== null && prompt > 0) {
+    track.prev = { prompt, cacheRead: cRead, rate, modelKey, modelName, endMs };
+    track.sawCheckpoint = false;
+    track.sawSystemMsg = false;
+  }
 
   let tps: number | null = null;
   if (usage && output > 0 && genMs !== null && genMs >= MIN_ROUND_RATE_MS && !hasConflictingRetryOut(meta, usage)) {
@@ -1679,12 +1831,10 @@ function extractRoundFromPlannerStep(
     if (Number.isFinite(r) && r > 0 && r <= MAX_SANE_ROUND_TPS) tps = r;
   }
 
-  const retryCount = extractRetryCountFromMeta(meta);
-  const rawModel = readTrimmedString(meta?.modelLabel) || readTrimmedString(meta?.generatorModel);
   const round: ProgressRoundItem = {
     id: resolveStepNodeId(step, 'round', turnIdx),
     roundNumber,
-    modelLabel: rawModel ? cleanModelLabel(rawModel) || rawModel : '',
+    modelLabel,
     state,
     durationMs,
     ttftMs,
@@ -1699,10 +1849,10 @@ function extractRoundFromPlannerStep(
 
   return {
     round,
+    cacheDiluted,
     tokens: { input, cRead, cWrite, thinkOut, output },
     hasIntrinsicData: Boolean(usage || isRunning || retryCount > 0 || hasError || (durationMs ?? 0) > 0),
     interval: created !== null && endMs !== null && endMs > created ? ([created, endMs] as [number, number]) : null,
-    nextCache,
   };
 }
 
@@ -1770,7 +1920,7 @@ export function extractProgressNodeDetail(
   const topStatus = normalizeRunStatus(rawState.status);
   const isIdle = (loopStatus !== 'unspecified' ? loopStatus : topStatus) === 'idle' && rawState.fullyIdle === true;
 
-  let prevCache: { prompt: number; rate: number } | null = null;
+  const cacheTrack: CacheTrackState = { prev: null, sawCheckpoint: false, sawSystemMsg: false };
   let roundCounter = 0;
 
   for (let i = 0; i < turnSteps.length; i += 1) {
@@ -1782,11 +1932,10 @@ export function extractProgressNodeDetail(
     if (stepCase === 'plannerResponse') {
       const id = resolveStepNodeId(step, 'round', i);
       roundCounter += 1;
-      const parsed = extractRoundFromPlannerStep(step, i, roundCounter, nowMs, isIdle, prevCache);
-      prevCache = parsed.nextCache;
+      const parsed = extractRoundFromPlannerStep(step, i, roundCounter, nowMs, isIdle, cacheTrack);
       if (id !== nodeId) continue;
 
-      const { round: r, tokens: tk } = parsed;
+      const { round: r, tokens: tk, cacheDiluted } = parsed;
       const l1: string[] = [];
       if (r.ttftMs !== null) l1.push(`${isZh ? '首字延迟' : 'TTFT'} ${formatProgressStepDuration(r.ttftMs)}`);
       if (r.genMs !== null) l1.push(`${isZh ? '生成' : 'Gen'} ${formatProgressStepDuration(r.genMs)}`);
@@ -1801,14 +1950,62 @@ export function extractProgressNodeDetail(
       if (tk.output > 0) l2.push(`${isZh ? '输出' : 'Out'} ${formatTokenCount(tk.output)}`);
 
       const warns: string[] = [];
+      let warnEvidence = '';
+      let warnTone: 'warn' | 'muted' = 'warn';
       if (r.cacheDrop) {
-        warns.push(
-          isZh
-            ? `缓存命中从 ${r.cacheDrop.prevPct}% 降至 ${r.cacheDrop.currPct}%`
-            : `Cache hit dropped from ${r.cacheDrop.prevPct}% to ${r.cacheDrop.currPct}%`
-        );
+        const d = r.cacheDrop;
+        const pctSpan = `${d.prevPct}% → ${d.currPct}%`;
+        const gapStr = formatProgressStepDuration(d.gapMs);
+        warnTone = d.expected ? 'muted' : 'warn';
+        if (d.reason === 'compacted') {
+          warns.push(isZh ? `上下文压缩重建：缓存命中 ${pctSpan}` : `Context compacted: cache hit ${pctSpan}`);
+          warnEvidence = isZh
+            ? `总上下文 ${formatTokenCount(d.prevPrompt)} → ${formatTokenCount(d.currPrompt)}${METRIC_GAP}缓存读取 ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`
+            : `Prompt ${formatTokenCount(d.prevPrompt)} → ${formatTokenCount(d.currPrompt)}${METRIC_GAP}Cache read ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`;
+        } else if (d.reason === 'model_switched') {
+          const pair = d.prevModel && d.currModel ? `${d.prevModel} → ${d.currModel}` : '';
+          warns.push(
+            isZh
+              ? `切换模型${pair ? `（${pair}）` : ''}：缓存重建 ${pctSpan}`
+              : `Model switched${pair ? ` (${pair})` : ''}: cache rebuilt ${pctSpan}`
+          );
+          const ev: string[] = [];
+          if (d.recomputedInput > 0) ev.push(`${isZh ? '重算输入' : 'Recomputed'} ${formatTokenCount(d.recomputedInput)}`);
+          if (gapStr) ev.push(`${isZh ? '间隔' : 'Gap'} ${gapStr}`);
+          warnEvidence = ev.join(METRIC_GAP);
+        } else {
+          if (d.reason === 'ttl_expired') {
+            warns.push(isZh ? `间隔 ${gapStr} 缓存过期：缓存命中 ${pctSpan}` : `Cache expired after ${gapStr}: hit ${pctSpan}`);
+          } else if (d.reason === 'retried') {
+            warns.push(isZh ? `请求重试后未命中：缓存命中 ${pctSpan}` : `Cache miss after retry: hit ${pctSpan}`);
+          } else if (d.reason === 'prefix_changed') {
+            warns.push(isZh ? `前缀变动：缓存命中 ${pctSpan}` : `Prefix changed: cache hit ${pctSpan}`);
+          } else {
+            warns.push(isZh ? `服务端未命中：缓存命中 ${pctSpan}` : `Server cache miss: hit ${pctSpan}`);
+          }
+          const ev: string[] = [
+            `${isZh ? '缓存读取' : 'Cache read'} ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`,
+          ];
+          if (d.recomputedInput > 0) {
+            ev.push(`${isZh ? '重算输入' : 'Recomputed'} ${formatTokenCount(d.recomputedInput)}`);
+          }
+          if (d.reason !== 'ttl_expired' && gapStr) {
+            const note = d.reason === 'server_miss' ? (isZh ? '（无压缩/切模型）' : ' (no compact/model switch)') : '';
+            ev.push(`${isZh ? '间隔' : 'Gap'} ${gapStr}${note}`);
+          } else if (d.reason === 'server_miss') {
+            ev.push(isZh ? '无压缩/切模型' : 'No compact/model switch');
+          }
+          warnEvidence = ev.join(METRIC_GAP);
+        }
+      } else if (cacheDiluted) {
+        warnTone = 'muted';
+        warns.push(isZh ? '前缀未失效（新增输入拉低占比）' : 'Prefix intact (added input diluted hit rate)');
+        warnEvidence = isZh
+          ? `缓存读取 ${formatTokenCount(cacheDiluted.prevCacheRead)} → ${formatTokenCount(cacheDiluted.currCacheRead)}${METRIC_GAP}新增输入 +${formatTokenCount(cacheDiluted.addedPrompt)}`
+          : `Cache read ${formatTokenCount(cacheDiluted.prevCacheRead)} → ${formatTokenCount(cacheDiluted.currCacheRead)}${METRIC_GAP}Added +${formatTokenCount(cacheDiluted.addedPrompt)}`;
       }
       if (r.retryCount > 0) {
+        warnTone = 'warn';
         warns.push(
           isZh
             ? `底层模型请求静默重试 ${r.retryCount} 次`
@@ -1821,6 +2018,8 @@ export function extractProgressNodeDetail(
         kind: 'round',
         summaryLines: [l1.join(METRIC_GAP), l2.join(METRIC_GAP)].filter(Boolean),
         warnNote: warns.join(METRIC_GAP),
+        warnEvidence,
+        warnTone: warns.length > 0 ? warnTone : undefined,
         errorCode: err.code,
         errorMessage: err.message,
         timingMeta: '',
@@ -1830,6 +2029,8 @@ export function extractProgressNodeDetail(
         hasOutput: false,
       };
     }
+
+    recordInterRoundStep(cacheTrack, step, stepCase);
 
     if (stepCase === 'checkpoint' || stepCase === 'errorMessage') {
       const id = resolveStepNodeId(step, 'sys', i);
@@ -2047,7 +2248,11 @@ export function extractTurnProgressSnapshot(
   let sysEventCount = 0;
   let latestCacheDrop: ProgressRoundCacheDrop | null = null;
   let latestCacheDropRoundId: string | null = null;
-  let prevCache: { prompt: number; rate: number } | null = null;
+  const cacheDropRoundIds: string[] = [];
+  const cacheDropRoundNumbers: number[] = [];
+  const retryRoundIds: string[] = [];
+  const retryRoundNumbers: number[] = [];
+  const cacheTrack: CacheTrackState = { prev: null, sawCheckpoint: false, sawSystemMsg: false };
 
   let pendingRound: {
     round: ProgressRoundItem;
@@ -2069,11 +2274,18 @@ export function extractTurnProgressSnapshot(
     roundCount += 1;
     pendingRound.round.roundNumber = roundCount;
     if (pendingRound.interval) llmIntervals.push(pendingRound.interval);
-    if (pendingRound.round.cacheDrop) {
-      latestCacheDrop = pendingRound.round.cacheDrop;
+    const drop = pendingRound.round.cacheDrop;
+    if (drop && !drop.expected) {
+      latestCacheDrop = drop;
       latestCacheDropRoundId = pendingRound.round.id;
+      cacheDropRoundIds.push(pendingRound.round.id);
+      cacheDropRoundNumbers.push(pendingRound.round.roundNumber);
     }
-    if (pendingRound.round.retryCount > 0) retryCountTotal += pendingRound.round.retryCount;
+    if (pendingRound.round.retryCount > 0) {
+      retryCountTotal += pendingRound.round.retryCount;
+      retryRoundIds.push(pendingRound.round.id);
+      retryRoundNumbers.push(pendingRound.round.roundNumber);
+    }
     timeline.push({ kind: 'round', id: pendingRound.round.id, round: pendingRound.round });
   };
 
@@ -2091,13 +2303,14 @@ export function extractTurnProgressSnapshot(
         roundCount + 1,
         nowMs,
         isExplicitlyFullyIdle,
-        prevCache
+        cacheTrack
       );
-      prevCache = parsed.nextCache;
       pendingRound = { round: parsed.round, interval: parsed.interval, committed: false, toolWindows: [] };
       if (parsed.hasIntrinsicData) commitPendingRound();
       continue;
     }
+
+    if (includeTrace) recordInterRoundStep(cacheTrack, step, stepCase);
 
     if (includeTrace && stepCase === 'checkpoint') {
       const val = getStepValue(step);
@@ -2354,7 +2567,11 @@ export function extractTurnProgressSnapshot(
     signals: {
       cacheDrop: latestCacheDrop,
       cacheDropRoundId: latestCacheDropRoundId,
+      cacheDropRoundIds,
+      cacheDropRoundNumbers,
       retryCount: retryCountTotal,
+      retryRoundIds,
+      retryRoundNumbers,
       compactionCount,
       backgroundCount: Math.max(rawBgCmds, summaryBgCnt, movedBgCount),
       activeHook: extractActiveHookName(rawState, isExplicitlyFullyIdle),

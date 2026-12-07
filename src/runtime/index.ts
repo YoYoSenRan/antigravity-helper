@@ -4,10 +4,12 @@ import type { ThemeConfig } from '../shared/core/config.ts';
 import * as sharedContext from '../shared/features/context.ts';
 import * as sharedCurrency from '../shared/features/currency.ts';
 import * as sharedDigitRoll from '../shared/ui/digit-roll.ts';
+import * as sharedFileMenu from '../shared/features/file-menu.ts';
 import type { I18nDict, TextTranslator } from '../shared/features/i18n.ts';
 import * as sharedMeta from '../shared/core/meta.ts';
 import * as sharedProgress from '../shared/features/progress.ts';
-import { extractLiveConfigSnapshot, type UpdateStatusSnapshot } from '../shared/core/rpc.ts';
+import * as sharedRpc from '../shared/core/rpc.ts';
+import type { UpdateStatusSnapshot } from '../shared/core/rpc.ts';
 import {
   getActiveRuntimeSlices,
   ON_DEMAND_RUNTIME_SLICE_NAMES,
@@ -70,8 +72,10 @@ declare global {
         sharedContext: typeof sharedContext;
         sharedCurrency: typeof sharedCurrency;
         sharedDigitRoll: typeof sharedDigitRoll;
+        sharedFileMenu: typeof sharedFileMenu;
         sharedMeta: typeof sharedMeta;
         sharedProgress: typeof sharedProgress;
+        sharedRpc: typeof sharedRpc;
         sharedSidebar: typeof sharedSidebar;
         sharedWallpaper: typeof sharedWallpaper;
       }
@@ -138,8 +142,10 @@ function createRuntimeShell(): void {
     sharedContext,
     sharedCurrency,
     sharedDigitRoll,
+    sharedFileMenu,
     sharedMeta,
     sharedProgress,
+    sharedRpc,
     sharedSidebar,
     sharedWallpaper,
   };
@@ -294,7 +300,7 @@ function createRuntimeShell(): void {
           reduceVisualEffects: config.perf.reduceVisualEffects,
           idleAutoGc: config.perf.idleAutoGc,
         },
-        extractLiveConfigSnapshot(config)
+        sharedRpc.extractLiveConfigSnapshot(config)
       )
     );
     if (rpcDispose) cleanups.push(rpcDispose);

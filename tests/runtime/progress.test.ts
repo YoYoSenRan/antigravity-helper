@@ -2046,9 +2046,13 @@ test('extractTurnProgressSnapshot extracts underlying ReAct rounds, cache drops,
   assert.equal(snap.toolCount, 3);
   assert.equal(snap.signals.compactionCount, 1);
   assert.equal(snap.signals.retryCount, 1);
+  assert.deepEqual(snap.signals.retryRoundIds, ['round-14']);
+  assert.deepEqual(snap.signals.retryRoundNumbers, [2]);
   assert.equal(snap.signals.backgroundCount, 1);
-  assert.deepEqual(snap.signals.cacheDrop, { prevPct: 90, currPct: 30 });
-  assert.equal(snap.signals.cacheDropRoundId, 'round-14');
+  // Post-checkpoint compaction rebuild is expected and denoised from top summary alerts.
+  assert.equal(snap.signals.cacheDrop, null);
+  assert.equal(snap.signals.cacheDropRoundId, null);
+  assert.deepEqual(snap.signals.cacheDropRoundIds, []);
 
   // Parallel tools (step 11 & 12) overlap in [6.2s, 8.0s] -> merged toolMs must be ~4.5s, never double-counted
   assert.equal(snap.timing.llmMs, 13_200);
@@ -2064,7 +2068,10 @@ test('extractTurnProgressSnapshot extracts underlying ReAct rounds, cache drops,
 
   const round2 = snap.timeline.find((e) => e.kind === 'round' && e.id === 'round-14');
   assert.ok(round2 && round2.kind === 'round');
-  assert.deepEqual(round2.round.cacheDrop, { prevPct: 90, currPct: 30 });
+  assert.equal(round2.round.cacheDrop?.prevPct, 90);
+  assert.equal(round2.round.cacheDrop?.currPct, 30);
+  assert.equal(round2.round.cacheDrop?.reason, 'compacted');
+  assert.equal(round2.round.cacheDrop?.expected, true);
   assert.equal(round2.round.retryCount, 1);
 
   const cp = snap.timeline.find((e) => e.kind === 'sys' && e.id === 'sys-13');
@@ -2083,8 +2090,11 @@ test('extractTurnProgressSnapshot extracts underlying ReAct rounds, cache drops,
   const r2Detail = extractProgressNodeDetail(rawState, 'round-14', { locale: 'zh' });
   assert.ok(r2Detail);
   assert.equal(r2Detail.kind, 'round');
+  assert.match(r2Detail.warnNote, /上下文压缩重建/);
   assert.match(r2Detail.warnNote, /90%.*30%/);
   assert.match(r2Detail.warnNote, /静默重试 1 次/);
+  assert.match(r2Detail.warnEvidence ?? '', /总上下文 100K → 100K/);
+  assert.ok(!(r2Detail.warnEvidence ?? '').includes('·'));
   assert.ok(r2Detail.summaryLines[0].includes('首字延迟'));
   assert.ok(!r2Detail.summaryLines.join(' ').includes('TTFT'));
   assert.ok(!r2Detail.summaryLines.join(' ').includes('·'));
@@ -2400,6 +2410,409 @@ test('mountOverviewProgress toggles single inline detail drawer with args/output
     listEl.dispatch('click', { target: stepRow });
     assert.equal(listEl.children.length, 2);
     assert.equal(stepRow.getAttribute('aria-expanded'), 'false');
+
+    handle.dispose();
+  } finally {
+    Object.assign(globalThis, origGlobal);
+  }
+});
+
+test('extractTurnProgressSnapshot classifies cache drop causes, excludes input dilution, and denoises expected rebuilds', () => {
+  const mkRound = (
+    idx: number,
+    createdSec: number,
+    finishedSec: number,
+    modelLabel: string,
+    usage: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens?: number; outputTokens?: number },
+    retryInfos?: unknown[]
+  ) => ({
+    step: { case: 'plannerResponse', value: {} },
+    status: 3,
+    metadata: {
+      executionId: 'e-causes',
+      createdAt: ts(createdSec),
+      viewableAt: ts(createdSec + 1),
+      finishedGeneratingAt: ts(finishedSec),
+      modelLabel,
+      ...(retryInfos ? { retryInfos } : {}),
+      modelUsage: { outputTokens: 200, cacheWriteTokens: 0, ...usage },
+      sourceTrajectoryStepInfo: { stepIndex: idx },
+    },
+  });
+
+  const rawState = {
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(2_000_000_000) } },
+        // R1: baseline 94% on Gemini 4 Neon (High)
+        mkRound(1, 2_000_000_000, 2_000_000_004, 'Gemini 4 Neon (High)', { inputTokens: 5_000, cacheReadTokens: 80_000 }),
+        {
+          step: { case: 'generic', value: { args: { Path: '/repo/src/a.ts' } } },
+          status: 3,
+          metadata: {
+            executionId: 'e-causes',
+            toolCall: { name: 'read_file' },
+            createdAt: ts(2_000_000_004),
+            completedAt: ts(2_000_000_005),
+            sourceTrajectoryStepInfo: { stepIndex: 101 },
+          },
+        },
+        // R2: input dilution (cacheRead 80K -> 82K, added 60K input -> 57%), NOT a cache drop
+        mkRound(2, 2_000_000_006, 2_000_000_010, 'Gemini 4 Neon', { inputTokens: 63_000, cacheReadTokens: 82_000 }),
+        // R3: back to 98%
+        mkRound(3, 2_000_000_012, 2_000_000_016, 'Gemini 4 Neon', { inputTokens: 3_000, cacheReadTokens: 147_000 }),
+        // R4: model switched (Neon -> Hydrogen) -> expected rebuild, denoised from top signals
+        mkRound(4, 2_000_000_020, 2_000_000_026, 'Gemini 4 Hydrogen', { inputTokens: 155_000, cacheReadTokens: 0 }),
+        // R5: warm again at 98% on Hydrogen
+        mkRound(5, 2_000_000_028, 2_000_000_032, 'Gemini 4 Hydrogen', { inputTokens: 3_000, cacheReadTokens: 155_000 }),
+        // R6: TTL expired (+360s gap) -> unexpected drop #1
+        mkRound(6, 2_000_000_392, 2_000_000_400, 'Gemini 4 Hydrogen', { inputTokens: 160_000, cacheReadTokens: 0 }),
+        // R7: warm again at 99%
+        mkRound(7, 2_000_000_402, 2_000_000_406, 'Gemini 4 Hydrogen', { inputTokens: 2_000, cacheReadTokens: 162_000 }),
+        // R8: ephemeral/system message inserted + partial prefix kept (26K) -> unexpected drop #2 (prefix_changed)
+        { step: { case: 'ephemeralMessage', value: {} }, status: 3, metadata: { createdAt: ts(2_000_000_408) } },
+        mkRound(8, 2_000_000_410, 2_000_000_418, 'Gemini 4 Hydrogen', { inputTokens: 140_000, cacheReadTokens: 26_000 }),
+        // R9: warm again at 99%
+        mkRound(9, 2_000_000_420, 2_000_000_424, 'Gemini 4 Hydrogen', { inputTokens: 2_000, cacheReadTokens: 168_000 }),
+        // R10: retried miss -> unexpected drop #3 (retried)
+        mkRound(
+          10,
+          2_000_000_428,
+          2_000_000_436,
+          'Gemini 4 Hydrogen',
+          { inputTokens: 172_000, cacheReadTokens: 0 },
+          [{ error: '503' }, { usage: { outputTokens: 200 } }]
+        ),
+        // R11: warm again at 99%
+        mkRound(11, 2_000_000_440, 2_000_000_444, 'Gemini 4 Hydrogen', { inputTokens: 2_000, cacheReadTokens: 174_000 }),
+        // R12: same model, short gap (6s), no compaction/retry/system msg, cacheRead = 0 -> unexpected drop #4 (server_miss)
+        mkRound(12, 2_000_000_450, 2_000_000_460, 'Gemini 4 Hydrogen', { inputTokens: 178_000, cacheReadTokens: 0 }),
+      ],
+    },
+  };
+
+  const snap = extractTurnProgressSnapshot(rawState, 2_000_000_465_000, { locale: 'zh' });
+  assert.ok(snap);
+  const byId = (id: string) => {
+    const found = snap.timeline.find((e) => e.kind === 'round' && e.id === id);
+    assert.ok(found && found.kind === 'round', `missing ${id}`);
+    return found.round;
+  };
+
+  assert.equal(byId('round-2').cacheDrop, null, 'input dilution must not flag cacheDrop');
+  const d2 = extractProgressNodeDetail(rawState, 'round-2', { locale: 'zh' });
+  assert.equal(d2?.warnTone, 'muted');
+  assert.match(d2?.warnNote ?? '', /前缀未失效/);
+
+  assert.equal(byId('round-4').cacheDrop?.reason, 'model_switched');
+  assert.equal(byId('round-4').cacheDrop?.expected, true);
+  const d4 = extractProgressNodeDetail(rawState, 'round-4', { locale: 'zh' });
+  assert.equal(d4?.warnTone, 'muted');
+  assert.match(d4?.warnNote ?? '', /Gemini 4 Neon → Gemini 4 Hydrogen/);
+
+  assert.equal(byId('round-6').cacheDrop?.reason, 'ttl_expired');
+  assert.equal(byId('round-8').cacheDrop?.reason, 'prefix_changed');
+  assert.equal(byId('round-10').cacheDrop?.reason, 'retried');
+  assert.equal(byId('round-12').cacheDrop?.reason, 'server_miss');
+
+  assert.deepEqual(snap.signals.cacheDropRoundIds, ['round-6', 'round-8', 'round-10', 'round-12']);
+  assert.deepEqual(snap.signals.cacheDropRoundNumbers, [6, 8, 10, 12]);
+  assert.equal(snap.signals.cacheDropRoundId, 'round-12');
+  assert.equal(snap.signals.cacheDrop?.reason, 'server_miss');
+  assert.deepEqual(snap.signals.retryRoundIds, ['round-10']);
+
+  const d12 = extractProgressNodeDetail(rawState, 'round-12', { locale: 'zh' });
+  assert.equal(d12?.warnTone, 'warn');
+  assert.match(d12?.warnNote ?? '', /服务端未命中/);
+  assert.match(d12?.warnEvidence ?? '', /无压缩\/切模型/);
+  assert.ok(!(d12?.warnEvidence ?? '').includes('·'));
+});
+
+test('mountOverviewProgress cycles multi-drop top links, locates folded rounds inside listEl, and restores bottom pin', () => {
+  class LocMiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    title = '';
+    hidden = false;
+    disabled = false;
+    type = '';
+    scrollTop = 0;
+    scrollHeight = 520;
+    clientHeight = 210;
+    offsetTop = 0;
+    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: LocMiniEl[] = [];
+    parentElement: LocMiniEl | null = null;
+    listeners = new Map<string, Array<(e?: unknown) => void>>();
+    classList = {
+      contains: (c: string) => this.className.split(/\s+/).includes(c),
+    };
+    private _text = '';
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+
+    get isConnected(): boolean {
+      let cur: LocMiniEl | null = this;
+      while (cur.parentElement) cur = cur.parentElement;
+      return cur.tagName === 'BODY';
+    }
+
+    get textContent(): string {
+      return this._text;
+    }
+
+    set textContent(v: string) {
+      this._text = String(v ?? '');
+    }
+
+    set innerHTML(_v: string) {}
+
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+      if (k === 'class') this.className = String(v);
+      if (k === 'id') this.id = String(v);
+    }
+
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+
+    appendChild(child: LocMiniEl): LocMiniEl {
+      if (child.parentElement) {
+        const idx = child.parentElement.children.indexOf(child);
+        if (idx >= 0) child.parentElement.children.splice(idx, 1);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+
+    append(...nodes: LocMiniEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+
+    replaceChildren(...nodes: LocMiniEl[]): void {
+      for (const c of this.children) c.parentElement = null;
+      this.children = [];
+      for (let i = 0; i < nodes.length; i += 1) {
+        nodes[i].offsetTop = i * 32;
+        this.appendChild(nodes[i]);
+      }
+    }
+
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+
+    scrollTo(opts: { top?: number }): void {
+      if (typeof opts?.top === 'number') this.scrollTop = opts.top;
+    }
+
+    addEventListener(type: string, fn: (e?: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+
+    removeEventListener(type: string, fn: (e?: unknown) => void): void {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    dispatch(type: string, event: Record<string, unknown> = {}): void {
+      for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+    }
+
+    findByClass(cls: string): LocMiniEl | null {
+      if (this.className.split(/\s+/).includes(cls)) return this;
+      for (const c of this.children) {
+        const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    findByAttr(attr: string, val: string): LocMiniEl | null {
+      if (this.getAttribute(attr) === val) return this;
+      for (const c of this.children) {
+        const hit = c.findByAttr(attr, val);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    collectText(): string {
+      if (this.hidden) return '';
+      const kids = this.children.map((c) => c.collectText()).filter(Boolean);
+      return [this._text, ...kids].filter(Boolean).join(' ');
+    }
+  }
+
+  const docBody = new LocMiniEl('body');
+  const overviewPanel = new LocMiniEl('div');
+  overviewPanel.setAttribute('data-testid', 'overview-panel');
+  const scrollContainer = new LocMiniEl('div');
+  scrollContainer.className = 'flex flex-col overflow-y-auto gap-2';
+  overviewPanel.appendChild(scrollContainer);
+  docBody.appendChild(overviewPanel);
+
+  const origGlobal = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    MutationObserver: globalThis.MutationObserver,
+  };
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  const timers: Array<() => void> = [];
+  const fakeWindow = {
+    setTimeout: (cb: () => void) => {
+      timers.push(cb);
+      return timers.length;
+    },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const fakeDocument = {
+    body: docBody,
+    hidden: false,
+    createElement: (tag: string) => new LocMiniEl(tag),
+    createElementNS: (_ns: string, tag: string) => new LocMiniEl(tag),
+    getElementById: (id: string) =>
+      docBody.children.find((c) => c.id === id) ??
+      scrollContainer.children.find((c) => c.id === id) ??
+      null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  Object.assign(globalThis, {
+    document: fakeDocument,
+    window: fakeWindow,
+    HTMLElement: LocMiniEl,
+    MutationObserver: FakeObserver,
+  });
+
+  try {
+    const mkPlanner = (idx: number, sec: number, inputTokens: number, cacheReadTokens: number, modelLabel = 'Gemini 4 Neon') => ({
+      step: { case: 'plannerResponse', value: {} },
+      status: 3,
+      metadata: {
+        executionId: 'e-loc',
+        createdAt: ts(sec),
+        viewableAt: ts(sec + 1),
+        finishedGeneratingAt: ts(sec + 3),
+        modelLabel,
+        modelUsage: { inputTokens, cacheReadTokens, cacheWriteTokens: 0, outputTokens: 200 },
+        sourceTrajectoryStepInfo: { stepIndex: idx },
+      },
+    });
+    const mkTool = (idx: number, sec: number, pathName: string) => ({
+      step: { case: 'generic', value: { args: { Path: `/repo/${pathName}` } } },
+      status: 3,
+      metadata: {
+        executionId: 'e-loc',
+        toolCall: { name: 'read_file' },
+        createdAt: ts(sec),
+        completedAt: ts(sec + 1),
+        sourceTrajectoryStepInfo: { stepIndex: idx },
+      },
+    });
+
+    // 7 tool steps so earlier rounds (R1..R2) are folded by default behind MAX_COLLAPSED_STEPS=5
+    const state = {
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1_700_000_000) } },
+          mkPlanner(1, 1_700_000_000, 2_000, 148_000),
+          mkTool(2, 1_700_000_003, 'a.ts'),
+          // R2: TTL expired (+360s) -> drop #1 (folded initially)
+          mkPlanner(3, 1_700_000_363, 152_000, 0),
+          mkTool(4, 1_700_000_366, 'b.ts'),
+          // R3: warm 99%
+          mkPlanner(5, 1_700_000_368, 2_000, 154_000),
+          mkTool(6, 1_700_000_371, 'c.ts'),
+          // R4: model switched (expected -> denoised from top button)
+          mkPlanner(7, 1_700_000_374, 160_000, 0, 'Gemini 4 Hydrogen'),
+          mkTool(8, 1_700_000_377, 'd.ts'),
+          // R5: warm 99%
+          mkPlanner(9, 1_700_000_380, 2_000, 162_000, 'Gemini 4 Hydrogen'),
+          mkTool(10, 1_700_000_383, 'e.ts'),
+          // R6: server miss -> drop #2
+          mkPlanner(11, 1_700_000_386, 166_000, 0, 'Gemini 4 Hydrogen'),
+          mkTool(12, 1_700_000_389, 'f.ts'),
+          mkTool(13, 1_700_000_391, 'g.ts'),
+        ],
+      },
+    };
+
+    const provider: AgentStateProvider = { getState: () => state };
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: true } }, {
+      findPanel: () => overviewPanel as unknown as HTMLElement,
+      resolveProvider: () => ({ conversationId: 'conv-loc', provider }),
+    });
+
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+    const splitLine = root.findByClass('agt-op-split-line')!;
+    const listEl = root.findByClass('agt-op-list')!;
+    const backBottomBtn = root.findByClass('agt-op-back-bottom')!;
+
+    // Initially collapsed: round-3 (R2 drop #1) is folded, top shows 缓存骤降 ×2, back-to-bottom hidden
+    assert.equal(listEl.findByAttr('data-node-id', 'round-3'), null);
+    assert.equal(backBottomBtn.hidden, true);
+    const jumpBtn1 = splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')!;
+    assert.equal(jumpBtn1.textContent, '缓存骤降 ×2');
+
+    // Click #1 -> unfolds list, opens most recent drop (R6 / round-11), shows cycle 1/2, unlocks back-to-bottom
+    splitLine.dispatch('click', { target: jumpBtn1 });
+    assert.equal(root.getAttribute('data-expanded'), 'true');
+    assert.equal(listEl.findByAttr('data-node-id', 'round-11')?.getAttribute('aria-expanded'), 'true');
+    assert.equal(listEl.findByAttr('data-node-id', 'round-11')?.getAttribute('data-located'), 'true');
+    assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 1/2 第 6 轮');
+    assert.equal(backBottomBtn.hidden, false);
+
+    // Click #2 -> cycles backward to folded earlier drop (R2 / round-3) and scrolls listEl near its offsetTop
+    const jumpBtn2 = splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')!;
+    splitLine.dispatch('click', { target: jumpBtn2 });
+    const r2Row = listEl.findByAttr('data-node-id', 'round-3')!;
+    assert.equal(r2Row.getAttribute('aria-expanded'), 'true');
+    assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 2/2 第 2 轮');
+    assert.equal(listEl.scrollTop, Math.max(0, r2Row.offsetTop - listEl.offsetTop - 4));
+    const detailEl = listEl.findByClass('agt-op-detail')!;
+    assert.match(detailEl.collectText(), /缓存过期/);
+    assert.match(detailEl.collectText(), /缓存读取 148K → 0/);
+
+    // Click back-to-bottom -> closes detail, resets cycle label, scrolls to bottom, hides back-to-bottom
+    backBottomBtn.dispatch('click', {});
+    assert.equal(r2Row.getAttribute('aria-expanded'), 'false');
+    assert.equal(backBottomBtn.hidden, true);
+    assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 ×2');
+    assert.equal(listEl.scrollTop, listEl.scrollHeight - listEl.clientHeight);
 
     handle.dispose();
   } finally {

@@ -1043,7 +1043,8 @@ export interface PerfStrings {
   hintEnableAutoGcCta: string;
 }
 
-const EN_STRINGS: PerfStrings = {
+function buildEnPerfStrings(): PerfStrings {
+  return {
   navLabel: 'App Performance',
   pageTitle: 'App Performance',
   statusLabels: {
@@ -1225,9 +1226,11 @@ const EN_STRINGS: PerfStrings = {
   hintForcedReflow: (count) =>
     `${count} frames contained heavy forced synchronous layout reflow.`,
   hintEnableAutoGcCta: 'Enable idle GC',
-};
+  };
+}
 
-const ZH_STRINGS: PerfStrings = {
+function buildZhPerfStrings(): PerfStrings {
+  return {
   navLabel: '应用性能诊断',
   pageTitle: '应用性能诊断',
   statusLabels: {
@@ -1405,8 +1408,15 @@ const ZH_STRINGS: PerfStrings = {
     `检测到 ${count} 次卡顿归因于本扩展脚本，可按需在设置页关闭部分视觉特效验证。`,
   hintForcedReflow: (count) => `捕获到 ${count} 次较重的强制同步重排，可能影响滚动与点击跟手度。`,
   hintEnableAutoGcCta: '开启空闲回收',
-};
+  };
+}
+
+let cachedEnPerfStrings: PerfStrings | null = null;
+let cachedZhPerfStrings: PerfStrings | null = null;
 
 export function getPerfStrings(locale: PerfLocale): PerfStrings {
-  return locale === 'zh' ? ZH_STRINGS : EN_STRINGS;
+  if (locale === 'zh') {
+    return (cachedZhPerfStrings ??= buildZhPerfStrings());
+  }
+  return (cachedEnPerfStrings ??= buildEnPerfStrings());
 }
