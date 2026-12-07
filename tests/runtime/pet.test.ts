@@ -425,6 +425,9 @@ test('mountPet stays dormant when disabled, mounts cleanly on .surface-composer 
     tagName: string;
     id = '';
     className = '';
+    classList = {
+      contains: (c: string) => this.className.split(/\s+/).includes(c),
+    };
     textContent = '';
     innerHTML = '';
     width = 0;
@@ -1969,5 +1972,520 @@ test('createPetRenderer avoids prop overlap during work, renders pure-pixel part
   } finally {
     (globalThis as unknown as Record<string, unknown>).window = prevWin;
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('mountPet drag lifecycle releases cleanly on window pointerup, buttons=0 move, lostpointercapture, blur, hidden, contextmenu, Escape, and config shrink', () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevMo = globalThis.MutationObserver;
+  const prevRo = globalThis.ResizeObserver;
+  const prevIo = globalThis.IntersectionObserver;
+
+  type Listener = (e: Record<string, unknown>) => void;
+  const createEventHub = () => {
+    const map = new Map<string, Set<Listener>>();
+    return {
+      map,
+      add(type: string, fn: Listener) {
+        let set = map.get(type);
+        if (!set) {
+          set = new Set();
+          map.set(type, set);
+        }
+        set.add(fn);
+      },
+      remove(type: string, fn: Listener) {
+        map.get(type)?.delete(fn);
+      },
+      emit(type: string, ev: Record<string, unknown> = {}) {
+        const list = Array.from(map.get(type) ?? []);
+        for (const fn of list) fn(ev);
+      },
+      count(type: string) {
+        return map.get(type)?.size ?? 0;
+      },
+    };
+  };
+
+  class DragMiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    classList = {
+      contains: (c: string) => this.className.split(/\s+/).includes(c),
+    };
+    textContent = '';
+    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: DragMiniEl[] = [];
+    parentElement: DragMiniEl | null = null;
+    events = createEventHub();
+    capturedPointers = new Set<number>();
+    width = 0;
+    height = 0;
+    clientWidth = 720;
+    rect = { left: 100, top: 600, width: 720, height: 110, right: 820, bottom: 710 };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      let cur: DragMiniEl | null = this;
+      while (cur) {
+        if (cur === body) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get previousElementSibling(): DragMiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    appendChild(child: DragMiniEl) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes: DragMiniEl[]) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    addEventListener(type: string, fn: Listener) {
+      this.events.add(type, fn);
+    }
+    removeEventListener(type: string, fn: Listener) {
+      this.events.remove(type, fn);
+    }
+    setPointerCapture(pid: number) {
+      this.capturedPointers.add(pid);
+    }
+    hasPointerCapture(pid: number) {
+      return this.capturedPointers.has(pid);
+    }
+    releasePointerCapture(pid: number) {
+      this.capturedPointers.delete(pid);
+    }
+    getBoundingClientRect() {
+      return this.rect;
+    }
+    getContext() {
+      return {
+        setTransform() {},
+        clearRect() {},
+        fillRect() {},
+        strokeRect() {},
+        fillText() {},
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        rotate() {},
+        beginPath() {},
+        arc() {},
+        fill() {},
+        stroke() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        closePath() {},
+        ellipse() {},
+        createLinearGradient() {
+          return { addColorStop() {} };
+        },
+        createRadialGradient() {
+          return { addColorStop() {} };
+        },
+      };
+    }
+    matches(sel: string): boolean {
+      const parts = sel.split(',').map((s) => s.trim());
+      for (const p of parts) {
+        if (p === '.surface-composer' && this.className.includes('surface-composer')) return true;
+        if (p === '[data-testid="agent-input-box"]' && this.attrs.get('data-testid') === 'agent-input-box') return true;
+      }
+      return false;
+    }
+    closest(sel: string): DragMiniEl | null {
+      let cur: DragMiniEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): DragMiniEl | null {
+      for (const ch of this.children) {
+        if (ch.matches(sel)) return ch;
+        const deep = ch.querySelector(sel);
+        if (deep) return deep;
+      }
+      return null;
+    }
+    querySelectorAll(sel: string): DragMiniEl[] {
+      const out: DragMiniEl[] = [];
+      const walk = (node: DragMiniEl) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    contains(target: unknown): boolean {
+      if (target === this) return true;
+      return this.children.some((ch) => ch.contains(target));
+    }
+  }
+
+  const body = new DragMiniEl('body');
+  const docElem = new DragMiniEl('html');
+  const surface = new DragMiniEl('div');
+  surface.className = 'surface-composer';
+  const box = new DragMiniEl('div');
+  box.setAttribute('data-testid', 'agent-input-box');
+  box.appendChild(surface);
+  body.appendChild(box);
+
+  const findById = (root: DragMiniEl, id: string): DragMiniEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const winEvents = createEventHub();
+  const docEvents = createEventHub();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const fakeWin = {
+    devicePixelRatio: 2,
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: { pathname: '/' },
+    setTimeout(fn: () => void, ms: number) {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+      return id as unknown as number;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id as unknown as ReturnType<typeof setTimeout>);
+      clearTimeout(id);
+    },
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    addEventListener(type: string, fn: Listener) {
+      winEvents.add(type, fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      winEvents.remove(type, fn);
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  const fakeDoc = {
+    body,
+    documentElement: docElem,
+    hidden: false,
+    activeElement: null,
+    createElement: (tag: string) => new DragMiniEl(tag),
+    getElementById: (id: string) => findById(body, id),
+    querySelector: (sel: string) => body.querySelector(sel),
+    querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    addEventListener(type: string, fn: Listener) {
+      docEvents.add(type, fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      docEvents.remove(type, fn);
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = DragMiniEl;
+    (globalThis as unknown as Record<string, unknown>).document = fakeDoc;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    const handle = mountPet(normalizeConfig({ pet: { enabled: true, companions: 'trio', interact: true } }));
+    const stage = findById(body, PET_STAGE_ID);
+    assert.ok(stage);
+    const track = stage.children.find((ch) => ch.className === 'agt-pet-track')!;
+    const hitboxes = track.children.filter((ch) => ch.className === 'agt-pet-hitbox');
+    assert.equal(hitboxes.length, 3);
+
+    const beginDrag = (actorIdx: 0 | 1 | 2, pid: number) => {
+      const hb = hitboxes[actorIdx];
+      hb.events.emit('pointerdown', {
+        button: 0,
+        pointerId: pid,
+        clientX: 240,
+        clientY: 580,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+      assert.equal(hb.getAttribute('data-dragging'), 'true');
+      assert.equal(winEvents.count('pointerup'), 1);
+      winEvents.emit('pointermove', {
+        pointerId: pid,
+        pointerType: 'mouse',
+        buttons: 1,
+        clientX: 280,
+        clientY: 540,
+      });
+      return hb;
+    };
+
+    const assertDragCleared = (hb: DragMiniEl, label: string) => {
+      assert.equal(hb.getAttribute('data-dragging'), 'false', `${label}: data-dragging must reset to false`);
+      assert.equal(winEvents.count('pointermove'), 0, `${label}: window pointermove must detach`);
+      assert.equal(winEvents.count('pointerup'), 0, `${label}: window pointerup must detach`);
+      assert.equal(winEvents.count('pointercancel'), 0, `${label}: window pointercancel must detach`);
+      assert.equal(winEvents.count('mouseup'), 0, `${label}: window mouseup must detach`);
+      assert.equal(hb.capturedPointers.size, 0, `${label}: pointer capture must release`);
+    };
+
+    // 1. Normal window capture pointerup releases drag
+    const hb0 = beginDrag(0, 11);
+    winEvents.emit('pointerup', { pointerId: 11, button: 0 });
+    assertDragCleared(hb0, 'window pointerup');
+
+    // 2. Mouse released outside window -> first pointermove with buttons === 0 releases drag
+    beginDrag(0, 12);
+    winEvents.emit('pointermove', {
+      pointerId: 12,
+      pointerType: 'mouse',
+      buttons: 0,
+      clientX: 300,
+      clientY: 540,
+    });
+    assertDragCleared(hb0, 'pointermove buttons=0');
+
+    // 3. Pointer capture revoked unexpectedly -> lostpointercapture releases drag
+    beginDrag(0, 13);
+    hb0.capturedPointers.delete(13);
+    hb0.events.emit('lostpointercapture', { pointerId: 13 });
+    assertDragCleared(hb0, 'lostpointercapture');
+
+    // 4. Window blur releases drag
+    beginDrag(0, 14);
+    winEvents.emit('blur', {});
+    assertDragCleared(hb0, 'window blur');
+
+    // 5. Document hidden releases drag
+    beginDrag(0, 15);
+    fakeDoc.hidden = true;
+    docEvents.emit('visibilitychange', {});
+    fakeDoc.hidden = false;
+    docEvents.emit('visibilitychange', {});
+    assertDragCleared(hb0, 'visibilitychange hidden');
+
+    // 6. Right-click contextmenu while dragging releases drag cleanly
+    beginDrag(0, 16);
+    hb0.events.emit('contextmenu', {
+      clientX: 280,
+      clientY: 540,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assertDragCleared(hb0, 'contextmenu');
+
+    // 7. Escape key releases drag
+    beginDrag(0, 17);
+    docEvents.emit('keydown', { key: 'Escape' });
+    assertDragCleared(hb0, 'Escape key');
+
+    // 8. Companion count shrinking while dragging actor 1 releases drag cleanly
+    const hb1 = beginDrag(1, 18);
+    handle.setConfig({ ...DEFAULT_PET_CONFIG, enabled: true, companions: 'solo', interact: true });
+    assertDragCleared(hb1, 'companions shrink');
+
+    handle.dispose();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMo;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRo;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIo;
+  }
+});
+
+test('createPetRenderer never strands a dragged actor mid-air on overlapping startDrag, obstruction, visibility loss, cancel, or reduced motion', () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevPerf = globalThis.performance;
+
+  let reducedMotion = false;
+  let nowMs = 10_000;
+  let rafQueue: Array<(t: number) => void> = [];
+  const nextFrame = (stepMs = 34) => {
+    nowMs += stepMs;
+    const batch = rafQueue;
+    rafQueue = [];
+    for (const cb of batch) cb(nowMs);
+  };
+  const stepFrames = (n: number, stepMs = 34) => {
+    for (let i = 0; i < n; i += 1) nextFrame(stepMs);
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).performance = { now: () => nowMs };
+    (globalThis as unknown as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      setTimeout: (fn: () => void) => {
+        rafQueue.push(() => fn());
+        return 1;
+      },
+      clearTimeout() {},
+      requestAnimationFrame(cb: (t: number) => void) {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({
+        get matches() {
+          return reducedMotion;
+        },
+      }),
+    };
+    (globalThis as unknown as Record<string, unknown>).document = { hidden: false };
+
+    const stageEl = {
+      clientWidth: 640,
+      style: {} as Record<string, string>,
+      setAttribute() {},
+      getBoundingClientRect: () => ({ left: 0, top: 500, width: 640, height: 104 }),
+    } as unknown as HTMLElement;
+    const trackEl = {
+      clientWidth: 640,
+      style: {} as Record<string, string>,
+      setAttribute() {},
+      getBoundingClientRect: () => ({ left: 0, top: 500, width: 640, height: 104 }),
+    } as unknown as HTMLElement;
+    const canvas = {
+      clientWidth: 640,
+      width: 640,
+      height: 104,
+      style: {} as Record<string, string>,
+      getContext: () => ({
+        setTransform() {},
+        clearRect() {},
+        fillRect() {},
+        strokeRect() {},
+        fillText() {},
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        rotate() {},
+        beginPath() {},
+        arc() {},
+        fill() {},
+        stroke() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        closePath() {},
+        ellipse() {},
+        createLinearGradient: () => ({ addColorStop() {} }),
+        createRadialGradient: () => ({ addColorStop() {} }),
+      }),
+    } as unknown as HTMLCanvasElement;
+    const mkHb = () => ({ style: {} as Record<string, string>, setAttribute() {} }) as unknown as HTMLElement;
+
+    const dragCfg = { ...DEFAULT_PET_CONFIG, enabled: true, companions: 'trio' as const, motion: 'walk' as const, interact: true };
+    const renderer = createPetRenderer(
+      {
+        stageEl,
+        trackEl,
+        canvas,
+        hitboxes: [mkHb(), mkHb(), mkHb()],
+      },
+      dragCfg,
+      'dark',
+      derivePetState(baseSignalInput({ config: dragCfg }))
+    );
+
+    // 1. Overlapping startDrag on actor 1 while actor 0 is lifted must release actor 0 so gravity drops it
+    const a0Start = renderer.getActorX(0);
+    renderer.startDrag(0, a0Start, 580);
+    renderer.moveDrag(a0Start + 40, 535);
+    assert.ok(renderer.getLiveActors()[0].y > 20, 'actor 0 should be lifted mid-air');
+
+    const a1Start = renderer.getActorX(1);
+    renderer.startDrag(1, a1Start, 580);
+    renderer.endDrag(true);
+    stepFrames(60, 34);
+    assert.equal(renderer.getLiveActors()[0].y, 0, 'actor 0 must drop to ground instead of freezing mid-air');
+
+    // 2. Obstruction during active drag drops actor cleanly
+    renderer.startDrag(1, renderer.getActorX(1), 580);
+    renderer.moveDrag(renderer.getActorX(1) + 30, 530);
+    assert.ok(renderer.getLiveActors()[1].y > 20);
+    renderer.setObstructed(true);
+    stepFrames(60, 34);
+    assert.equal(renderer.getLiveActors()[1].y, 0, 'obstructed actor must fall to ground');
+    renderer.setObstructed(false);
+
+    // 3. Visibility loss drops actor immediately to ground
+    renderer.startDrag(0, renderer.getActorX(0), 580);
+    renderer.moveDrag(renderer.getActorX(0) + 30, 530);
+    assert.ok(renderer.getLiveActors()[0].y > 20);
+    renderer.setVisible(false);
+    assert.equal(renderer.getLiveActors()[0].y, 0, 'hidden stage must ground dragged actor immediately');
+    renderer.setVisible(true);
+
+    // 4. Cancel without drag movement must not trigger a fake pat
+    renderer.startDrag(0, renderer.getActorX(0), 580);
+    const cancelRes = renderer.endDrag(true);
+    assert.equal(cancelRes.dragged, false);
+    assert.equal(cancelRes.wokeUp, false);
+    assert.equal(cancelRes.comboTriggered, false);
+    assert.equal(cancelRes.patLevel, undefined);
+
+    // 5. Reduced motion drag release lands actor immediately at y=0
+    reducedMotion = true;
+    renderer.startDrag(0, renderer.getActorX(0), 580);
+    renderer.moveDrag(renderer.getActorX(0) + 30, 530);
+    assert.ok(renderer.getLiveActors()[0].y > 20);
+    const rmRes = renderer.endDrag();
+    assert.equal(rmRes.dragged, true);
+    assert.equal(renderer.getLiveActors()[0].y, 0, 'reduced-motion release must ground actor immediately');
+
+    renderer.dispose();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).performance = prevPerf;
   }
 });

@@ -301,7 +301,12 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let hoveringActor: PetActorId | null = null;
   let capsuleAnchorActor: PetActorId = 0;
   let hoveringCapsule = false;
-  let dragging = false;
+  let activeDrag: {
+    actor: PetActorId;
+    hitboxEl: HTMLDivElement;
+    pointerId: number;
+  } | null = null;
+  let dragWindowListenersAttached = false;
   let forceSleepUntil = 0;
   let compactDismissedUntil = 0;
   let lastTypeAt = 0;
@@ -619,7 +624,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   };
 
   const triggerNextSkit = (manual = false): boolean => {
-    if (!activeRunning || !renderer || !stageRefs || obstructed || dragging || document.hidden) {
+    if (!activeRunning || !renderer || !stageRefs || obstructed || activeDrag !== null || document.hidden) {
       return false;
     }
     if (!manual && (!petConfig.toast || lastMood !== 'idle' || renderer.hasActiveToy())) {
@@ -724,6 +729,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const persistPetPatch = (patch: Partial<PetConfig>) => {
     petConfig = normalizePetConfig({ ...petConfig, ...patch });
+    cancelDragIfConfigInvalid();
     renderer?.setConfig(petConfig);
     if (!petConfig.toast && stageRefs) {
       stopActiveSkit();
@@ -983,6 +989,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const onDocKeydown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      if (activeDrag) endActiveDrag(false);
       closeMenu();
       if (activeRunning && (wasTurnActive || isComposerRunning(currentComposerBox))) {
         fireUserReaction('stop_brake', { urgent: true, durationMs: 2_800 });
@@ -1057,7 +1064,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   };
 
   const onDocWheel = (e: WheelEvent) => {
-    if (isStale() || !activeRunning || obstructed || dragging) return;
+    if (isStale() || !activeRunning || obstructed || activeDrag !== null) return;
     const target = e.target instanceof Element ? e.target : null;
     if (!target || !target.closest(SELECTORS.conversationView)) return;
     const now = Date.now();
@@ -1084,6 +1091,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const onWindowBlur = () => {
     if (!activeRunning) return;
+    if (activeDrag) endActiveDrag(false);
     if (awaySinceMs === 0) awaySinceMs = Date.now();
   };
 
@@ -1094,6 +1102,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
   const onVisibilityChange = () => {
     if (!activeRunning) return;
+    if (document.hidden && activeDrag) endActiveDrag(false);
     renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
     if (document.hidden) {
       if (awaySinceMs === 0) awaySinceMs = Date.now();
@@ -1485,11 +1494,89 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }, STATE_DEBOUNCE_MS);
   };
 
+  const setDragWindowListeners = (attach: boolean) => {
+    if (dragWindowListenersAttached === attach) return;
+    dragWindowListenersAttached = attach;
+    const fn = attach ? window.addEventListener : window.removeEventListener;
+    fn.call(window, 'pointermove', onDragPointerMove as EventListener, true);
+    fn.call(window, 'pointerup', onDragPointerUp as EventListener, true);
+    fn.call(window, 'pointercancel', onDragPointerCancel as EventListener, true);
+    fn.call(window, 'mouseup', onDragMouseUp as EventListener, true);
+  };
+
+  const cancelDragIfConfigInvalid = () => {
+    if (!activeDrag) return;
+    const maxCount = petConfig.companions === 'solo' ? 1 : petConfig.companions === 'duo' ? 2 : 3;
+    if (!petConfig.interact || activeDrag.actor >= maxCount) {
+      endActiveDrag(false);
+    }
+  };
+
+  const endActiveDrag = (triggerPat = true, releaseCapture = true) => {
+    if (!activeDrag) return;
+    const drag = activeDrag;
+    activeDrag = null;
+    setDragWindowListeners(false);
+    drag.hitboxEl.setAttribute('data-dragging', 'false');
+    if (releaseCapture) {
+      try {
+        if (drag.hitboxEl.hasPointerCapture?.(drag.pointerId)) {
+          drag.hitboxEl.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Ignore pointer release errors.
+      }
+    }
+    const res = renderer?.endDrag(!triggerPat);
+    lastActivityAt = Date.now();
+    forceSleepUntil = 0;
+    if (triggerPat && res && !res.dragged) {
+      const now = Date.now();
+      if (res.wokeUp) {
+        lastEventSpeechAt = now;
+        showSlang(res.actor, 'pat_grumpy', 3_000, 'reaction', 'warn');
+      } else if (res.comboTriggered) {
+        lastEventSpeechAt = now;
+        showSlang(res.actor, 'combo', 3_100, 'reaction', 'hype');
+      } else if (res.patLevel === 2 || now - lastEventSpeechAt >= 12_000) {
+        lastEventSpeechAt = now;
+        showSlang(res.actor, 'pat', 2_600, 'reaction');
+      }
+    }
+    scheduleStateSync();
+  };
+
+  const onDragPointerMove = (e: PointerEvent) => {
+    if (!activeDrag || (typeof e.pointerId === 'number' && e.pointerId !== activeDrag.pointerId)) return;
+    const pt = e.pointerType;
+    if ((pt === 'mouse' || pt === 'pen' || !pt) && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+      endActiveDrag(false);
+      return;
+    }
+    renderer?.moveDrag(e.clientX, e.clientY);
+  };
+
+  const onDragPointerUp = (e: PointerEvent) => {
+    if (!activeDrag || (typeof e.pointerId === 'number' && e.pointerId !== activeDrag.pointerId)) return;
+    endActiveDrag(true);
+  };
+
+  const onDragPointerCancel = (e: PointerEvent) => {
+    if (!activeDrag || (typeof e.pointerId === 'number' && e.pointerId !== activeDrag.pointerId)) return;
+    endActiveDrag(false);
+  };
+
+  const onDragMouseUp = (e: MouseEvent) => {
+    if (!activeDrag || e.button !== 0) return;
+    endActiveDrag(true);
+  };
+
   const setStageAnchored = (anchored: boolean) => {
     if (!stageRefs) return;
     stageAnchored = anchored;
     stageRefs.stageEl.setAttribute('data-anchored', anchored ? 'true' : 'false');
     if (!anchored) {
+      if (activeDrag) endActiveDrag(false);
       stopActiveSkit();
       stageRefs.capsuleEl.setAttribute('data-visible', 'false');
       stageRefs.compactBtn.setAttribute('data-visible', 'false');
@@ -1611,6 +1698,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         const nextObs = isDynamicUpperSlotObstructing(currentUpperSlotEl, upperSlotBaselineH);
         if (nextObs !== obstructed) {
           obstructed = nextObs;
+          if (obstructed && activeDrag) endActiveDrag(false);
           renderer?.setObstructed(obstructed);
           if (obstructed && stageRefs) {
             stageRefs.capsuleEl.setAttribute('data-visible', 'false');
@@ -1632,6 +1720,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
             const entry = entries[0];
             if (!entry) return;
             surfaceInViewport = entry.isIntersecting;
+            if (!surfaceInViewport && activeDrag) endActiveDrag(false);
             renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
             if (surfaceInViewport) scheduleRectSync();
           },
@@ -1903,57 +1992,29 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         if (e.button !== 0 || !petConfig.interact) return;
         e.preventDefault();
         e.stopPropagation();
+        if (activeDrag) endActiveDrag(false);
         closeMenu();
-        dragging = true;
+        const pointerId = typeof e.pointerId === 'number' ? e.pointerId : 0;
+        activeDrag = { actor: actorId, hitboxEl, pointerId };
+        setDragWindowListeners(true);
         hoveringCapsule = false;
         hoverTimer = clearTimer(hoverTimer);
         hoverLeaveTimer = clearTimer(hoverLeaveTimer);
         hitboxEl.setAttribute('data-dragging', 'true');
         capsuleEl.setAttribute('data-visible', 'false');
         try {
-          hitboxEl.setPointerCapture(e.pointerId);
+          hitboxEl.setPointerCapture?.(pointerId);
         } catch {
           // Ignore synthetic events without active pointer capture.
         }
         renderer?.startDrag(actorId, e.clientX, e.clientY);
       });
 
-      hitboxEl.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        renderer?.moveDrag(e.clientX, e.clientY);
+      hitboxEl.addEventListener('lostpointercapture', (e) => {
+        if (!activeDrag || activeDrag.hitboxEl !== hitboxEl) return;
+        if (typeof e.pointerId === 'number' && e.pointerId !== activeDrag.pointerId) return;
+        endActiveDrag(false, false);
       });
-
-      const finishPointer = (e: PointerEvent) => {
-        if (!dragging) return;
-        dragging = false;
-        hitboxEl.setAttribute('data-dragging', 'false');
-        try {
-          if (hitboxEl.hasPointerCapture(e.pointerId)) {
-            hitboxEl.releasePointerCapture(e.pointerId);
-          }
-        } catch {
-          // Ignore pointer release errors.
-        }
-        const res = renderer?.endDrag();
-        lastActivityAt = Date.now();
-        forceSleepUntil = 0;
-        if (res && !res.dragged) {
-          const now = Date.now();
-          if (res.wokeUp) {
-            lastEventSpeechAt = now;
-            showSlang(res.actor, 'pat_grumpy', 3_000, 'reaction', 'warn');
-          } else if (res.comboTriggered) {
-            lastEventSpeechAt = now;
-            showSlang(res.actor, 'combo', 3_100, 'reaction', 'hype');
-          } else if (res.patLevel === 2 || now - lastEventSpeechAt >= 12_000) {
-            lastEventSpeechAt = now;
-            showSlang(res.actor, 'pat', 2_600, 'reaction');
-          }
-        }
-        scheduleStateSync();
-      };
-      hitboxEl.addEventListener('pointerup', finishPointer);
-      hitboxEl.addEventListener('pointercancel', finishPointer);
 
       hitboxEl.addEventListener('pointerenter', () => {
         hoveringActor = actorId;
@@ -1964,7 +2025,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           hoverTimer = null;
           if (
             (hoveringActor !== null || hoveringCapsule) &&
-            !dragging &&
+            activeDrag === null &&
             !obstructed &&
             stageRefs &&
             stageRefs.compactBtn.getAttribute('data-visible') !== 'true'
@@ -1986,6 +2047,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
       hitboxEl.addEventListener('contextmenu', (e) => {
         if (!petConfig.interact || !menuEl) return;
+        if (activeDrag) endActiveDrag(false);
         e.preventDefault();
         e.stopPropagation();
         capsuleEl.setAttribute('data-visible', 'false');
@@ -2183,6 +2245,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     unsubStore = () => {};
     hostStore = null;
 
+    setDragWindowListeners(false);
+    activeDrag = null;
     document.removeEventListener('pointermove', onPointerMove);
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKeydown);
@@ -2211,7 +2275,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     obstructed = false;
     hoveringActor = null;
     hoveringCapsule = false;
-    dragging = false;
+    activeDrag = null;
     lastStateSig = '';
     lastDerived = null;
     prevCtxNeedsCompact = false;
@@ -2246,6 +2310,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       startActive();
       return;
     }
+    cancelDragIfConfigInvalid();
     renderer?.setConfig(petConfig);
     if (!petConfig.toast && stageRefs) {
       stopActiveSkit();

@@ -19,6 +19,7 @@ const CORE_MOD_BRIDGES = {
   'src/shared/features/context.ts': 'sharedContext',
   'src/shared/features/currency.ts': 'sharedCurrency',
   'src/shared/ui/digit-roll.ts': 'sharedDigitRoll',
+  'src/shared/core/config.ts': 'sharedConfig',
   'src/shared/core/meta.ts': 'sharedMeta',
   'src/shared/features/progress.ts': 'sharedProgress',
   'src/shared/features/sidebar.ts': 'sharedSidebar',

@@ -1,5 +1,6 @@
 import * as sharedAmbient from '../shared/features/ambient.ts';
-import { normalizeConfig, type ThemeConfig } from '../shared/core/config.ts';
+import * as sharedConfig from '../shared/core/config.ts';
+import type { ThemeConfig } from '../shared/core/config.ts';
 import * as sharedContext from '../shared/features/context.ts';
 import * as sharedCurrency from '../shared/features/currency.ts';
 import * as sharedDigitRoll from '../shared/ui/digit-roll.ts';
@@ -65,6 +66,7 @@ declare global {
         wallpaperCache: typeof hostWallpaperCache;
         composerRim: typeof featureComposerRim;
         sharedAmbient: typeof sharedAmbient;
+        sharedConfig: typeof sharedConfig;
         sharedContext: typeof sharedContext;
         sharedCurrency: typeof sharedCurrency;
         sharedDigitRoll: typeof sharedDigitRoll;
@@ -114,7 +116,7 @@ function createRuntimeShell(): void {
   const boot = globalThis.__AGT_BOOT__;
   if (!boot) return;
 
-  let activeConfig = normalizeConfig(boot.config);
+  let activeConfig = sharedConfig.normalizeConfig(boot.config);
   if (!activeConfig.enabled) {
     hostWallpaperCache.clearWallpaperBlobCache();
     resetSharedTelemetryStore();
@@ -132,6 +134,7 @@ function createRuntimeShell(): void {
     wallpaperCache: hostWallpaperCache,
     composerRim: featureComposerRim,
     sharedAmbient,
+    sharedConfig,
     sharedContext,
     sharedCurrency,
     sharedDigitRoll,
@@ -213,7 +216,7 @@ function createRuntimeShell(): void {
   ): boolean => {
     if (disposed) return false;
     if (nextConfig) {
-      activeConfig = normalizeConfig(nextConfig);
+      activeConfig = sharedConfig.normalizeConfig(nextConfig);
     }
     if (wallpaperMedia !== undefined) {
       activeWallpaperMedia = wallpaperMedia;
@@ -230,7 +233,7 @@ function createRuntimeShell(): void {
 
   const syncSlices = (nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null): void => {
     if (disposed) return;
-    activeConfig = normalizeConfig(nextConfig);
+    activeConfig = sharedConfig.normalizeConfig(nextConfig);
     if (wallpaperMedia !== undefined) {
       activeWallpaperMedia = wallpaperMedia;
     }

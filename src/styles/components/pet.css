@@ -82,6 +82,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   width: 42px;
   height: 40px;
   pointer-events: auto;
+  touch-action: none;
   cursor: grab;
   border-radius: 8px;
 }

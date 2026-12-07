@@ -200,7 +200,7 @@ export interface PetRenderer {
   setAmbientLink: (link: PetAmbientLinkState | null) => void;
   startDrag: (actor: 0 | 1 | 2, clientX: number, clientY: number) => void;
   moveDrag: (clientX: number, clientY: number) => boolean;
-  endDrag: () => {
+  endDrag: (cancel?: boolean) => {
     dragged: boolean;
     comboTriggered: boolean;
     wokeUp: boolean;
@@ -1258,6 +1258,25 @@ export function createPetRenderer(
   const clearSkitTimers = () => {
     for (const id of skitTimers) window.clearTimeout(id);
     skitTimers = [];
+  };
+
+  const releaseDraggedActor = (dropToGround = false) => {
+    const ground = dropToGround || isReducedMotion();
+    dragActor = null;
+    dragMoved = false;
+    let released = false;
+    for (const a of actors) {
+      if (a.behavior !== 'dragged') continue;
+      released = true;
+      a.vx = 0;
+      a.vy = 0;
+      a.behavior = ground ? 'stand' : 'tossed';
+      if (ground) a.y = 0;
+    }
+    if (released) {
+      syncHitboxes();
+      if (!ground && visible && !document.hidden) wakeActive(2_600);
+    }
   };
 
   const clearTransientExpressions = (a: ActorEntity) => {
@@ -2736,7 +2755,8 @@ export function createPetRenderer(
       a.squash += a.squashV * dt;
 
       if (a.behavior === 'dragged') {
-        continue;
+        if (dragActor === i) continue;
+        a.behavior = 'tossed';
       }
 
       // Gravity & vertical bounce for all non-dragged actors
@@ -3327,10 +3347,14 @@ export function createPetRenderer(
         };
       }
       if (!config.enabled) {
+        releaseDraggedActor(true);
         stopSkit();
         activeToy = null;
         stopLoops();
         return;
+      }
+      if (!config.interact || (dragActor !== null && dragActor >= activeActorCount())) {
+        releaseDraggedActor();
       }
       drawScene(performance.now());
       wakeActive(1_600);
@@ -3403,6 +3427,7 @@ export function createPetRenderer(
       if (next === obstructed) return;
       obstructed = next;
       if (obstructed) {
+        releaseDraggedActor();
         stopSkit();
         activeToy = null;
       }
@@ -3414,6 +3439,7 @@ export function createPetRenderer(
       if (next === visible) return;
       visible = next;
       if (!visible) {
+        releaseDraggedActor(true);
         stopSkit();
         stopLoops();
       } else {
@@ -3529,6 +3555,9 @@ export function createPetRenderer(
     },
 
     startDrag(actor: 0 | 1 | 2, clientX: number, clientY: number) {
+      if (dragActor !== null) {
+        releaseDraggedActor();
+      }
       stopSkit();
       if (actor === 0) reanchorWorkOnLeadLand = false;
       actors[actor].revengeTarget = null;
@@ -3600,7 +3629,7 @@ export function createPetRenderer(
       return dragMoved;
     },
 
-    endDrag(): {
+    endDrag(cancel = false): {
       dragged: boolean;
       comboTriggered: boolean;
       wokeUp: boolean;
@@ -3610,18 +3639,33 @@ export function createPetRenderer(
       const hit = dragActor ?? 0;
       if (dragActor === null) return { dragged: false, comboTriggered: false, wokeUp: false, actor: hit };
       const a = actors[hit];
+      const wasDragged = dragMoved || a.behavior === 'dragged';
       dragActor = null;
+      dragMoved = false;
 
-      if (dragMoved) {
-        a.behavior = 'tossed';
+      if (wasDragged) {
         if (hit === 0 && isWorkMood()) {
           reanchorWorkOnLeadLand = true;
         }
-        const recent = performance.now() - dragLastSampleMs < 90;
+        if (isReducedMotion()) {
+          a.behavior = 'stand';
+          a.y = 0;
+          a.vx = 0;
+          a.vy = 0;
+          syncHitboxes();
+          drawScene(performance.now());
+          return { dragged: true, comboTriggered: false, wokeUp: false, actor: hit };
+        }
+        a.behavior = 'tossed';
+        const recent = !cancel && performance.now() - dragLastSampleMs < 90;
         a.vx = recent ? dragVelX : 0;
-        a.vy = recent ? Math.max(30, dragVelY * 0.7) : 20;
+        a.vy = recent ? Math.max(30, dragVelY * 0.7) : cancel ? 0 : 20;
         wakeActive(2_600);
         return { dragged: true, comboTriggered: false, wokeUp: false, actor: hit };
+      }
+
+      if (cancel) {
+        return { dragged: false, comboTriggered: false, wokeUp: false, actor: hit };
       }
 
       const now = performance.now();
