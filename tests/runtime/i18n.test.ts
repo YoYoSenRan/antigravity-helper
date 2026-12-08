@@ -292,6 +292,30 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
     tr.translate('MyBundle. Managed by your organization.'),
     'MyBundle。由您所在的组织托管。'
   );
+  // Schedule / cron / timer / status bar / browser & timeline step templates
+  assert.equal(tr.translate('cron (*/5 * * * *)'), '定时任务 (*/5 * * * *)');
+  assert.equal(tr.translate('timer (60s)'), '计时器 (60s)');
+  assert.equal(tr.translate('Waiting for 2 timers'), '正在等待 2 个计时器');
+  assert.equal(
+    tr.translate('Waiting for timer, 2 subagents running, 1 blocked'),
+    '正在等待计时器，2 个子 Agent 运行中，1 项已阻塞'
+  );
+  assert.equal(tr.translate('Every 15 minutes on weekdays'), '每 15 分钟（工作日）');
+  assert.equal(tr.translate('Daily at 9:00 AM'), '每天 9:00 AM');
+  assert.equal(tr.translate('Monthly on the 1st at 9:00 AM'), '每月 1 日 9:00 AM');
+  assert.equal(tr.translate('Today 10:30 AM'), '今天 10:30 AM');
+  assert.equal(tr.translate('Clicked element "Submit"'), '已点击元素“Submit”');
+  assert.equal(tr.translate('Scrolling down in Browser'), '正在浏览器中向下滚动');
+  assert.equal(tr.translate('Took Screenshot'), '已截取屏幕');
+  assert.equal(tr.translate('Checkpoint #3 (Steps 1–12) (Intent Only)'), '检查点 #3（第 1–12 步）（仅意图）');
+  assert.equal(tr.translate('Scroll to Bottom (4 unread)'), '滚动到底部（4 条未读）');
+  assert.equal(tr.translate('Still thinking, 18 seconds'), '仍在思考，已用 18 秒');
+  assert.equal(tr.translate('Used MCP tool: github/get_issue'), '已调用 MCP 工具：github/get_issue');
+  assert.equal(tr.translate('3 Files With Changes'), '3 个变更文件');
+  assert.equal(tr.translate('2 questions'), '2 个问题');
+  assert.equal(tr.translate('Showing 2 of 5 instances'), '当前显示 2/5 个实例');
+  assert.equal(tr.translate("Couldn't connect to GitHub"), '无法连接到 GitHub');
+  assert.equal(tr.translate('Demo (Archived)'), 'Demo（已归档）');
   // Generic verb rules must not partially mangle full English prose sentences
   assert.equal(tr.translate('Open the file and check it.'), null);
   assert.equal(tr.translate('Reading this sentence ends cleanly.'), null);
@@ -343,6 +367,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     nodeValue: string;
     parentElement: MockEl;
     parentNode: MockEl;
+    previousSibling?: MockText | null;
     isConnected: boolean;
   }
 
@@ -407,13 +432,14 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     return el;
   };
 
-  const mkText = (text: string, parent: MockEl): MockText => {
+  const mkText = (text: string, parent: MockEl, prevSibling?: MockText | null): MockText => {
     parent.textContent = text;
     return {
       nodeType: 3,
       nodeValue: text,
       parentElement: parent,
       parentNode: parent,
+      previousSibling: prevSibling ?? null,
       isConnected: true,
     };
   };
@@ -516,6 +542,13 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const threadSummary = mkEl('DIV', { matchTokens: ['[data-testid="topic-feed-thread-summary"]'] });
   const threadSummaryText = mkText('Settings', threadSummary);
 
+  // React split numeric-unit text nodes ("3" + " subagents") vs standalone "subagents"
+  const subagentCountSpan = mkEl('SPAN');
+  const subagentNumText = mkText('3', subagentCountSpan);
+  const subagentUnitText = mkText(' subagents', subagentCountSpan, subagentNumText);
+  const bareSubagentsSpan = mkEl('SPAN');
+  const bareSubagentsText = mkText('subagents', bareSubagentsSpan);
+
   const allEls = [
     normalBtn,
     dialog,
@@ -551,6 +584,8 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     threadUserTitle,
     threadUntitled,
     threadSummary,
+    subagentCountSpan,
+    bareSubagentsSpan,
   ];
   const allTexts = [
     normalText,
@@ -577,6 +612,8 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     threadUserTitleText,
     threadUntitledText,
     threadSummaryText,
+    subagentUnitText,
+    bareSubagentsText,
   ];
   const walkSequence: Array<MockEl | MockText> = [
     normalBtn,
@@ -630,6 +667,10 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     threadUntitledText,
     threadSummary,
     threadSummaryText,
+    subagentCountSpan,
+    subagentUnitText,
+    bareSubagentsSpan,
+    bareSubagentsText,
   ];
 
   const bodyEl = mkEl('BODY');
@@ -736,6 +777,8 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(threadUserTitleText.nodeValue, 'Settings');
     assert.equal(threadUntitledText.nodeValue, '未命名话题');
     assert.equal(threadSummaryText.nodeValue, 'Settings');
+    assert.equal(subagentUnitText.nodeValue, ' 个子 Agent');
+    assert.equal(bareSubagentsText.nodeValue, 'subagents');
     // Bare "New" badge stays "New" in model/menu badges, while standalone action button translates to "新建"
     assert.equal(modelNewBadgeText.nodeValue, 'New');
     assert.equal(sidecarNewBtnText.nodeValue, '新建');
@@ -763,6 +806,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(customizeGoalsText.nodeValue, 'Goals');
     assert.equal(autoRunsText.nodeValue, 'Runs');
     assert.equal(threadUntitledText.nodeValue, 'Untitled thread');
+    assert.equal(subagentUnitText.nodeValue, ' subagents');
     assert.equal(ctxUsageOfText.nodeValue, ' of');
     assert.equal(normalAriaBtn.getAttribute('aria-label'), 'More options');
     assert.equal(normalAriaBtn.getAttribute('title'), 'Settings');

@@ -234,18 +234,40 @@ function isAutomationScheduleSentence(el: Element): boolean {
   );
 }
 
+const NUMERIC_UNIT_SUFFIX_ZH: Readonly<Record<string, string>> = {
+  subagent: '个子 Agent',
+  subagents: '个子 Agent',
+  question: '个问题',
+  questions: '个问题',
+  selected: '项已选',
+  timer: '个计时器',
+  timers: '个计时器',
+};
+
+function isPrecededByNumberText(textNode: Text | undefined): boolean {
+  const prev = textNode?.previousSibling;
+  return Boolean(prev && prev.nodeType === 3 && /^\s*\d+\s*$/.test(prev.nodeValue ?? ''));
+}
+
 function resolveContextualTranslation(
   raw: string,
   el: Element | null,
   translator: TextTranslator,
-  isAttr: boolean
+  isAttr: boolean,
+  textNode?: Text
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
   let candidate: string | null = null;
 
-  if (el && typeof el.closest === 'function') {
+  if (!isAttr && textNode && Object.prototype.hasOwnProperty.call(NUMERIC_UNIT_SUFFIX_ZH, trimmed.toLowerCase())) {
+    if (isPrecededByNumberText(textNode)) {
+      candidate = raw.replace(trimmed, () => NUMERIC_UNIT_SUFFIX_ZH[trimmed.toLowerCase()]!);
+    }
+  }
+
+  if (candidate === null && el && typeof el.closest === 'function') {
     if (!isAttr) {
       if (trimmed === 'now' && el.closest(SIDEBAR_NOW_ROW_SELECTOR)) {
         candidate = raw.replace(trimmed, () => '刚刚');
@@ -513,7 +535,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     if (!rec && prevMiss && prevMiss.raw === cur && prevMiss.parent === parent) return;
     if (isNodeCircuitTripped(node)) return;
 
-    const nextVal = resolveContextualTranslation(cur, parent, translator, false);
+    const nextVal = resolveContextualTranslation(cur, parent, translator, false, node);
     if (nextVal !== null) {
       missTextMap.delete(node);
       if (node.nodeValue !== nextVal) {

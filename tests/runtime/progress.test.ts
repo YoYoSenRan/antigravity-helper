@@ -595,9 +595,31 @@ test('extractTurnProgressSnapshot localizes prefixes, tool names, and overrides 
           },
         },
         {
+          step: { case: 'runCommand', value: { commandLine: 'gh run watch' } },
+          status: 3,
+          metadata: {
+            executionId: 'e6',
+            toolCall: { name: 'run_command' },
+            toolSummary: 'Watch GitHub Actions release workflow',
+            createdAt: ts(715),
+            completedAt: ts(716),
+          },
+        },
+        {
           step: { case: 'generic', value: {} },
           status: 3,
-          metadata: { executionId: 'e6', createdAt: ts(715), completedAt: ts(716) },
+          metadata: {
+            executionId: 'e6',
+            toolCall: { name: 'schedule' },
+            toolSummary: 'cron (*/5 * * * *)',
+            createdAt: ts(716),
+            completedAt: ts(717),
+          },
+        },
+        {
+          step: { case: 'generic', value: {} },
+          status: 3,
+          metadata: { executionId: 'e6', createdAt: ts(717), completedAt: ts(718) },
         },
       ],
     },
@@ -623,6 +645,8 @@ test('extractTurnProgressSnapshot localizes prefixes, tool names, and overrides 
       '读取 progress.ts',
       '搜索 cacheHit',
       'mcp_agy-fast_fast_apply_edits',
+      '监听 GitHub Actions release workflow',
+      '定时任务 (*/5 * * * *)',
       '工具调用',
     ]
   );

@@ -553,7 +553,12 @@ const { verbZh: PROGRESS_ACTION_VERB_ZH, gerundBase: PROGRESS_ERROR_GERUND_TO_BA
     'open|打开;browse|浏览;navigate|导航;build,built,building|构建;test|测试;install|安装;start|启动;' +
     'stop,stopped,stopping|停止;restart|重启;fix|修复;add|添加;copy,copied,copying|复制;move|移动;' +
     'rename|重命名;download|下载;upload|上传;query,queried,querying|查询;scan,scanned,scanning|扫描;' +
-    'parse|解析;compare|对比;sample|采样';
+    'parse|解析;compare|对比;sample|采样;watch|监听;wait|等待;monitor|监控;sync|同步;push|推送;pull|拉取;' +
+    'commit,committed,committing|提交;merge|合并;clone|克隆;publish|发布;release|发布;clean|清理;lint|检查;' +
+    'format,formatted,formatting|格式化;compile|编译;extract|提取;generate|生成;validate|校验;audit|审计;' +
+    'review|审查;trigger|触发;restore|恢复;reset,reset,resetting|重置;revert|回退;diff|比对;export|导出;' +
+    'import|导入;save|保存;load|加载;refresh|刷新;kill|终止;cancel|取消;retry,retried,retrying|重试;' +
+    'resume|恢复;pause|暂停;configure|配置;upgrade|升级;schedule|调度';
   const verbZh: Record<string, string> = {};
   const gerundBase: Record<string, string> = {};
   for (const row of specs.split(';')) {
