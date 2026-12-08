@@ -134,6 +134,19 @@ export interface SettingsStrings {
   toolbarOtherPoolsDesc: string;
   toolbarActionsLabel: string;
   toolbarActionsDesc: string;
+  secInputAssist: string;
+  inputAssistEnabledLabel: string;
+  inputAssistEnabledDesc: string;
+  inputAssistImageCompressLabel: string;
+  inputAssistImageCompressDesc: string;
+  inputAssistPasteCollapseLabel: string;
+  inputAssistPasteCollapseDesc: string;
+  inputAssistFileLinkLabel: string;
+  inputAssistFileLinkDesc: string;
+  inputAssistImageBatchLabel: string;
+  inputAssistImageBatchDesc: string;
+  inputAssistSshParseLabel: string;
+  inputAssistSshParseDesc: string;
   menuEnabledLabel: string;
   menuEnabledDesc: string;
   menuFileEnabledLabel: string;
@@ -169,8 +182,6 @@ export interface SettingsStrings {
   monitorEnabledDesc: string;
   perfEnabledLabel: string;
   perfEnabledDesc: string;
-  perfReliefLabel: string;
-  perfReliefDesc: string;
   perfIdleAutoGcLabel: string;
   perfIdleAutoGcDesc: string;
 
@@ -224,6 +235,10 @@ export interface SettingsStrings {
 
   cdpAutoRelaunchLabel: string;
   cdpAutoRelaunchDesc: string;
+  cdpGoMemLimitLabel: string;
+  cdpGoMemLimitDesc: string;
+  cdpGoMemLimitOff: string;
+  cdpGoMemLimitGb: (gb: number) => string;
   cdpFallbackPortLabel: string;
   cdpFallbackPortDesc: string;
   cdpPortFileLabel: string;
@@ -279,7 +294,7 @@ const EN_STRINGS: SettingsStrings = {
     perf: {
       navLabel: 'Performance',
       title: 'Performance',
-      subtitle: 'Manage the performance monitor, frosted blur reduction, and idle memory cleanup.',
+      subtitle: 'Manage the performance monitor and idle memory cleanup.',
     },
     connection: {
       navLabel: 'Connection',
@@ -446,6 +461,25 @@ const EN_STRINGS: SettingsStrings = {
   toolbarOtherPoolsDesc: 'Include non-active model quota pools in the hover card.',
   toolbarActionsLabel: 'Quick actions',
   toolbarActionsDesc: 'Show quick buttons such as one-click /compact inside the card.',
+  secInputAssist: 'Input & Paste Assist',
+  inputAssistEnabledLabel: 'Enable input & paste assist',
+  inputAssistEnabledDesc:
+    'Optimize pasting large images, long text, non-image attachments, and SSH commands.',
+  inputAssistImageCompressLabel: 'High-clarity image compression (>1 MB)',
+  inputAssistImageCompressDesc:
+    'Compress pasted or dropped images above 1 MB in-browser while keeping native vision upload intact.',
+  inputAssistPasteCollapseLabel: 'Save long pasted text to local file',
+  inputAssistPasteCollapseDesc:
+    'Auto-save pasted text over 2,000 characters to a local file and insert its path to prevent context overflow.',
+  inputAssistFileLinkLabel: 'Convert large & media files to local paths',
+  inputAssistFileLinkDesc:
+    'Insert local paths for videos, audio, PDFs, spreadsheets, archives, or non-image files over 2 MB.',
+  inputAssistImageBatchLabel: 'Convert >9 batch images to absolute paths',
+  inputAssistImageBatchDesc:
+    'When pasting or dropping more than 9 images at once, insert their local paths instead of uploading all.',
+  inputAssistSshParseLabel: 'Extract target from SSH commands',
+  inputAssistSshParseDesc:
+    'Automatically extract user@host:port when pasting a full ssh command into a remote host field.',
   menuEnabledLabel: 'Right-click quick menu',
   menuEnabledDesc: 'Open a compact action menu on the toolbar and blank conversation areas.',
   menuFileEnabledLabel: 'File context menu',
@@ -487,9 +521,6 @@ const EN_STRINGS: SettingsStrings = {
   perfEnabledLabel: 'App performance monitor',
   perfEnabledDesc:
     'Add a sidebar entry to inspect UI jank, forced reflows, DOM growth, and process memory on demand.',
-  perfReliefLabel: 'Disable large frosted blur',
-  perfReliefDesc:
-    'Replace real-time backdrop-filter blur on overlays and large cards with solid surfaces while preserving pulse, shimmer, and loading animations.',
   perfIdleAutoGcLabel: 'Idle automatic garbage collection',
   perfIdleAutoGcDesc:
     'Trigger low-frequency memory cleanup only when no AI turn is running, the user is idle, and JS heap exceeds 512 MB (15 min cooldown).',
@@ -560,6 +591,11 @@ const EN_STRINGS: SettingsStrings = {
   cdpAutoRelaunchLabel: 'Auto-enable debug port on launch',
   cdpAutoRelaunchDesc:
     'Relaunch once on cold starts without a debug port when no chat is running.',
+  cdpGoMemLimitLabel: 'Core engine memory cap (GOMEMLIMIT)',
+  cdpGoMemLimitDesc:
+    'Inject a Go soft heap limit for language_server when relaunching Antigravity (applies on next launch).',
+  cdpGoMemLimitOff: 'Off',
+  cdpGoMemLimitGb: (gb) => `${gb} GB`,
   cdpFallbackPortLabel: 'Fallback debug port',
   cdpFallbackPortDesc: 'Port used when DevToolsActivePort cannot be found (1–65535).',
   cdpPortFileLabel: 'Custom port file path',
@@ -615,7 +651,7 @@ const ZH_STRINGS: SettingsStrings = {
     perf: {
       navLabel: '性能优化',
       title: '性能优化',
-      subtitle: '管理应用性能诊断入口、大面积毛玻璃减负与空闲自动内存回收。',
+      subtitle: '管理应用性能诊断入口与空闲自动内存回收。',
     },
     connection: {
       navLabel: '调试连接',
@@ -777,6 +813,23 @@ const ZH_STRINGS: SettingsStrings = {
   toolbarOtherPoolsDesc: '在悬浮详情卡中同时展示非当前模型的配额池。',
   toolbarActionsLabel: '快捷操作',
   toolbarActionsDesc: '在卡片内提供一键 /compact 等常用操作。',
+  secInputAssist: '输入粘贴增强',
+  inputAssistEnabledLabel: '启用粘贴与输入增强',
+  inputAssistEnabledDesc: '优化聊天输入框粘贴大图、超长文本、大文件与 SSH 命令时的体验。',
+  inputAssistImageCompressLabel: '大图无感高清压缩',
+  inputAssistImageCompressDesc:
+    '粘贴或拖入超过 1 MB 的图片时自动高清缩放压缩，保留原生识图体验并加速响应。',
+  inputAssistPasteCollapseLabel: '超长文本转本地文件',
+  inputAssistPasteCollapseDesc:
+    '粘贴超过 2000 字的文本或日志时自动保存为本地文件并插入路径，防止撑爆上下文。',
+  inputAssistFileLinkLabel: '大文件与音视频转路径',
+  inputAssistFileLinkDesc:
+    '粘贴或拖入视频、音频、文档、压缩包或超过 2 MB 的非图片文件时直接插入本地路径。',
+  inputAssistImageBatchLabel: '批量多图转绝对路径',
+  inputAssistImageBatchDesc:
+    '单次粘贴或拖入超过 9 张图片时自动转为本机绝对路径，避免多图占满上下文。',
+  inputAssistSshParseLabel: 'SSH 命令自动提取地址',
+  inputAssistSshParseDesc: '在远程主机输入框粘贴完整 ssh 命令时自动提取 user@host:port。',
   menuEnabledLabel: '右键快捷菜单',
   menuEnabledDesc: '在工具条与会话空白区域右键呼出快捷操作菜单。',
   menuFileEnabledLabel: '文件右键菜单',
@@ -815,8 +868,6 @@ const ZH_STRINGS: SettingsStrings = {
   monitorEnabledDesc: '在左侧栏添加入口，查看跨会话请求明细与缓存骤降。',
   perfEnabledLabel: '应用性能诊断',
   perfEnabledDesc: '在左侧栏添加入口，被动捕获卡顿长帧并按需查看进程内存、DOM 增长与归因。',
-  perfReliefLabel: '关闭大面积毛玻璃模糊',
-  perfReliefDesc: '移除原应用浮层与大卡片的实时 backdrop-filter 模糊改为实色背景，完整保留脉冲、流光与加载动画。',
   perfIdleAutoGcLabel: '空闲自动内存回收',
   perfIdleAutoGcDesc: '仅在无运行中对话、用户空闲且 JS 堆超过 512 MB 时后台低频回收内存（至少间隔 15 分钟）。',
 
@@ -883,6 +934,11 @@ const ZH_STRINGS: SettingsStrings = {
 
   cdpAutoRelaunchLabel: '启动时自动启用调试端口',
   cdpAutoRelaunchDesc: '客户端启动未带调试端口且无活跃会话时，自动重启一次建立连接。',
+  cdpGoMemLimitLabel: '核心引擎内存上限',
+  cdpGoMemLimitDesc:
+    '冷启动或重启客户端时为 language_server 注入 Go 软内存上限，减缓长时内存增长（下次重启生效）。',
+  cdpGoMemLimitOff: '不限制',
+  cdpGoMemLimitGb: (gb) => `${gb} GB`,
   cdpFallbackPortLabel: '备用调试端口',
   cdpFallbackPortDesc: '无法读取 DevToolsActivePort 时的备用端口（1–65535）。',
   cdpPortFileLabel: '自定义端口文件路径',
@@ -942,7 +998,7 @@ export interface CdpDraftError {
 export function validateCdpDraft(
   fallbackPortRaw: string,
   portFileRaw: string,
-  current: ThemeConfig['cdp']
+  current: Pick<ThemeConfig['cdp'], 'fallbackPort' | 'portFile'>
 ): CdpDraftValidation | CdpDraftError {
   const trimmedPort = String(fallbackPortRaw || '').trim();
   if (!/^\d+$/.test(trimmedPort)) {

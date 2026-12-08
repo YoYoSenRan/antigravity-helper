@@ -131,10 +131,16 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
     }
   };
 
+  let closeEpoch = 0;
+
   const ensureStoreOpen = async (
     dbPath: string
   ): Promise<{ db: LocalSqliteDb | null; DatabaseSync: DatabaseSyncCtor | null; error?: string }> => {
+    const startEpoch = closeEpoch;
     const DatabaseSync = await loadDatabaseSync();
+    if (closeEpoch !== startEpoch) {
+      return { db: null, DatabaseSync: null, error: 'Usage store closed' };
+    }
     if (!DatabaseSync) {
       return { db: null, DatabaseSync: null, error: 'node:sqlite unavailable' };
     }
@@ -145,6 +151,9 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
     try {
       if (dbPath !== ':memory:') {
         await fs.promises.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+        if (closeEpoch !== startEpoch) {
+          return { db: null, DatabaseSync: null, error: 'Usage store closed' };
+        }
       }
       const db = openLocalWritableDb(DatabaseSync, dbPath, {
         timeoutMs: 2_000,
@@ -155,6 +164,10 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       } catch (err) {
         closeLocalWritableDb(db);
         throw err;
+      }
+      if (closeEpoch !== startEpoch) {
+        closeLocalWritableDb(db);
+        return { db: null, DatabaseSync: null, error: 'Usage store closed' };
       }
       activeDb = db;
       activeDbPath = dbPath;
@@ -368,6 +381,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       }
 
       lastDirSig = await readDirSignatureAsync(conversationsDir);
+      if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
       lastStatAtMs = Date.now();
       return { ok: true };
     })();
@@ -375,12 +389,17 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
     inflightRefresh = run;
     try {
       const res = await run;
-      return res.ok ? { ok: true, db: storeDb } : { ok: false, error: res.error };
+      if (!res.ok || activeDb !== storeDb) {
+        return { ok: false, error: res.error || 'Usage store closed' };
+      }
+      return { ok: true, db: storeDb };
     } finally {
       if (inflightRefresh === run) {
         inflightRefresh = null;
       }
-      touchIdleEviction();
+      if (activeDb === storeDb) {
+        touchIdleEviction();
+      }
     }
   };
 
@@ -415,6 +434,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
   };
 
   const reset = () => {
+    closeEpoch += 1;
     clearIdleTimer();
     closeActiveDb();
     activeDbPath = '';

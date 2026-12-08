@@ -972,11 +972,6 @@ html[data-agt-theme='light'] .agt-s-select-menu {
   }
 }
 
-html[data-agt-perf-relief='true'] .agt-s-up-prog-dot[data-pulse='true'],
-html[data-agt-perf-relief='true'] .agt-s-up-prog-sheen {
-  animation: none;
-}
-
 /* Collapsible Advanced toggle & inputs */
 .agt-s-advanced-wrap {
   display: flex;

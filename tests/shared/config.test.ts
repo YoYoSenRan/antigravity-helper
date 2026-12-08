@@ -42,7 +42,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       maskConversationTitles: true,
     },
     overview: { progress: false },
-    perf: { enabled: false, reduceVisualEffects: true },
+    perf: { enabled: false, idleAutoGc: true },
     updates: { mode: 'MANUAL' },
     cdp: { portFile: ' /tmp/port ', fallbackPort: 9333, autoRelaunch: false },
   });
@@ -76,7 +76,8 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(cfg.sidebar.maskConversationTitles, true);
   assert.equal(cfg.overview.progress, false);
   assert.equal(cfg.perf.enabled, false);
-  assert.equal(cfg.perf.reduceVisualEffects, true);
+  assert.equal(cfg.perf.idleAutoGc, true);
+  assert.equal('reduceVisualEffects' in cfg.perf, false);
   assert.equal(cfg.updates.mode, 'manual');
   assert.equal('checkInterval' in cfg.updates, false);
   assert.equal('quota' in cfg, false);
@@ -108,7 +109,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       maskConversationTitles: 1,
     },
     overview: { progress: 'nope' },
-    perf: { enabled: 'nope', reduceVisualEffects: 'yes' },
+    perf: { enabled: 'nope', idleAutoGc: 'yes' },
     updates: { mode: 'hourly' },
     cdp: { fallbackPort: 99999, autoRelaunch: 'yes' },
   });
@@ -136,7 +137,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
   assert.equal(fallbackCfg.sidebar.maskConversationTitles, false);
   assert.equal(fallbackCfg.overview.progress, true);
   assert.equal(fallbackCfg.perf.enabled, true);
-  assert.equal(fallbackCfg.perf.reduceVisualEffects, false);
+  assert.equal(fallbackCfg.perf.idleAutoGc, false);
   assert.equal(fallbackCfg.updates.mode, 'auto');
   assert.equal(fallbackCfg.cdp.fallbackPort, 9222);
   assert.equal(fallbackCfg.cdp.autoRelaunch, true);

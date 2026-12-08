@@ -462,4 +462,20 @@ test('wallpaper.css uses scoped host token indirection without destructive shell
   );
   assert.ok(replyCardBlock, 'expected reply-card rule block');
   assert.doesNotMatch(replyCardBlock[1]!, /backdrop-filter:/);
+  // Composer outer frame and inner input card restore opaque host tokens over wallpaper
+  assert.match(
+    css,
+    /html\[data-agt-wallpaper='on'\]:not\(\[data-agt-wallpaper-hole='1'\]\)\s+\.surface-composer,\s*html\[data-agt-wallpaper='on'\]:not\(\[data-agt-wallpaper-hole='1'\]\)\s+\[data-testid='agent-input-box'\]\s*\{[\s\S]*?--card:\s*var\(--agt-host-card\);[\s\S]*?--onyx-frame:\s*var\(--agt-host-onyx-frame\);[\s\S]*?--onyx-raised:\s*var\(--agt-host-onyx-raised\);/
+  );
+  // Home work intensity panel stays opaque without wallpaper backdrop-filter
+  const homeCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../../src/styles/components/home.css'),
+    'utf8'
+  );
+  assert.match(homeCss, /--agt-home-bg:\s*var\(--agt-host-card,\s*var\(--card,\s*var\(--agt-surface\)\)\);/);
+  const homeWpBlock = homeCss.match(
+    /html\[data-agt-wallpaper='on'\]:not\(\[data-agt-wallpaper-hole='1'\]\)\s+\.agt-home-panel\s*\{([^}]*)\}/
+  );
+  assert.ok(homeWpBlock, 'expected home wallpaper panel rule');
+  assert.doesNotMatch(homeWpBlock[1]!, /backdrop-filter:|color-mix\(/);
 });

@@ -628,8 +628,17 @@ export function uninstallBackgroundService(
   stopDaemonByPidFile(paths.pidFile);
 }
 
-export function relaunchAntigravityWithDebugPort(port = 0, force = false): void {
-  const result = relaunchAntigravitySafely({ paths: resolvePaths(), port, force });
+export function relaunchAntigravityWithDebugPort(
+  port = 0,
+  force = false,
+  goMemLimitGb?: number
+): void {
+  const result = relaunchAntigravitySafely({
+    paths: resolvePaths(),
+    port,
+    force,
+    goMemLimitGb,
+  });
   if (!result.ok) {
     throw new Error(result.error || 'Failed to relaunch Antigravity');
   }

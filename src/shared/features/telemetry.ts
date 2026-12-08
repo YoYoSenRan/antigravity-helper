@@ -69,6 +69,8 @@ export const SPEED_DELTA_DEADBAND_PCT = 8;
 export const TTFT_FASTER_THRESHOLD_PCT = -10;
 export const TTFT_SLOWER_THRESHOLD_PCT = 15;
 export const INTRA_SLOWDOWN_ALERT_PCT = 12;
+export const MIN_CACHE_COMPARE_SAMPLES = 6;
+export const CACHE_HIT_DEADBAND_PP = 2;
 
 export interface ResolvedModelSpeedCompare {
   curTps: number | null;
@@ -77,6 +79,9 @@ export interface ResolvedModelSpeedCompare {
   curTtftSec: number | null;
   baseTtftSec: number | null;
   ttftDeltaPct: number | null;
+  curCacheHitRate: number | null;
+  baseCacheHitRate: number | null;
+  cacheDeltaPp: number | null;
   intraSlowPct: number | null;
 }
 
@@ -98,6 +103,22 @@ export function computeSpeedDeltaPct(cur: number | null, base: number | null): n
   return Math.round(((cur - base) / base) * 100);
 }
 
+export function computeCacheDeltaPp(cur: number | null, base: number | null): number | null {
+  if (
+    cur === null ||
+    base === null ||
+    !Number.isFinite(cur) ||
+    !Number.isFinite(base) ||
+    cur < 0 ||
+    cur > 1 ||
+    base < 0 ||
+    base > 1
+  ) {
+    return null;
+  }
+  return Math.round((cur - base) * 1000) / 10;
+}
+
 export function resolveModelSpeedCompare(
   entry: ModelSpeedComparison,
   dim: SpeedCompareDim
@@ -116,6 +137,13 @@ export function resolveModelSpeedCompare(
           : entry.baselines?.all;
   const baseTps = basePoint?.avgTps ?? null;
   const baseTtftSec = basePoint?.avgTtftSec ?? null;
+  const curCacheHitRate = entry.cacheHitRate ?? null;
+  const curCacheSamples = entry.cacheSamples ?? 0;
+  const baseCacheHitRate = basePoint?.cacheHitRate ?? null;
+  const cacheDeltaPp =
+    curCacheSamples >= MIN_CACHE_COMPARE_SAMPLES
+      ? computeCacheDeltaPp(curCacheHitRate, baseCacheHitRate)
+      : null;
   return {
     curTps: entry.avgTps,
     baseTps,
@@ -123,6 +151,9 @@ export function resolveModelSpeedCompare(
     curTtftSec: entry.avgTtftSec,
     baseTtftSec,
     ttftDeltaPct: computeSpeedDeltaPct(entry.avgTtftSec, baseTtftSec),
+    curCacheHitRate,
+    baseCacheHitRate,
+    cacheDeltaPp,
     intraSlowPct,
   };
 }
@@ -132,6 +163,8 @@ export interface SpeedBaselinePoint {
   avgTtftSec: number | null;
   rateSamples: number;
   ttftSamples: number;
+  cacheHitRate?: number | null;
+  cacheSamples?: number;
 }
 
 export interface ModelSpeedBaselines {
@@ -150,6 +183,8 @@ export interface ModelSpeedComparison {
   avgTtftSec: number | null;
   rateSamples: number;
   ttftSamples: number;
+  cacheHitRate?: number | null;
+  cacheSamples?: number;
   intraRecentTps: number | null;
   intraFirstHalfTps: number | null;
   intraRecentTtftSec: number | null;
@@ -232,6 +267,9 @@ export interface ModelSpeedAccumulator {
   latestTps: number | null;
   sumTtftSec: number;
   ttftSamples: number;
+  cacheReadTokens: number;
+  cachePromptTokens: number;
+  cacheSamples: number;
   rateOuts: number[];
   rateSecs: number[];
   ttftPoints: number[];
@@ -1191,6 +1229,9 @@ function cloneModelSpeedAcc(src: ModelSpeedAccumulator): ModelSpeedAccumulator {
     latestTps: src.latestTps,
     sumTtftSec: src.sumTtftSec,
     ttftSamples: src.ttftSamples,
+    cacheReadTokens: src.cacheReadTokens,
+    cachePromptTokens: src.cachePromptTokens,
+    cacheSamples: src.cacheSamples,
     rateOuts: src.rateOuts.slice(),
     rateSecs: src.rateSecs.slice(),
     ttftPoints: src.ttftPoints.slice(),
@@ -1246,6 +1287,9 @@ function getOrCreateModelAcc(acc: TelemetryAccumulator, model: string): ModelSpe
       latestTps: null,
       sumTtftSec: 0,
       ttftSamples: 0,
+      cacheReadTokens: 0,
+      cachePromptTokens: 0,
+      cacheSamples: 0,
       rateOuts: [],
       rateSecs: [],
       ttftPoints: [],
@@ -1360,6 +1404,12 @@ export function ingestGenMetadataRow(
   if (modelAcc) {
     acc.activeModel = canonicalModel;
     modelAcc.calls += 1;
+    const rowPrompt = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+    if (rowPrompt > 0) {
+      modelAcc.cacheReadTokens += row.cacheReadTokens;
+      modelAcc.cachePromptTokens += rowPrompt;
+      modelAcc.cacheSamples += 1;
+    }
   }
 
   if (row.streamSec !== null && row.streamSec >= 0 && row.streamSec <= MAX_SANE_STREAM_SEC) {
@@ -1472,6 +1522,8 @@ export function finalizeTelemetrySnapshot(
       avgTtftSec: m.ttftSamples > 0 ? m.sumTtftSec / m.ttftSamples : null,
       rateSamples: m.rateSamples,
       ttftSamples: m.ttftSamples,
+      cacheHitRate: m.cachePromptTokens > 0 ? m.cacheReadTokens / m.cachePromptTokens : null,
+      cacheSamples: m.cacheSamples,
       intraRecentTps: intraTps.recent,
       intraFirstHalfTps: intraTps.firstHalf,
       intraRecentTtftSec: intraTtft.recent,

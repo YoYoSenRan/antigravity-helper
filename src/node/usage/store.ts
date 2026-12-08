@@ -77,6 +77,7 @@ export interface UsageStore {
 export function createUsageStore(options?: UsageStoreOptions): UsageStore {
   const engine = createUsageDbEngine(options);
   let bgRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let storeClosedEpoch = 0;
 
   const cancelBgRefresh = () => {
     if (bgRefreshTimer) {
@@ -85,10 +86,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
     }
   };
 
-  const scheduleBgRefresh = (conversationsDir: string, cacheFile?: string) => {
-    if (bgRefreshTimer) return;
+  const scheduleBgRefresh = (conversationsDir: string, cacheFile: string | undefined, epoch: number) => {
+    if (epoch !== storeClosedEpoch || bgRefreshTimer) return;
     bgRefreshTimer = setTimeout(() => {
       bgRefreshTimer = null;
+      if (epoch !== storeClosedEpoch) return;
       void engine.ensureRefreshed(conversationsDir, cacheFile, false).catch(() => {});
     }, 50);
     bgRefreshTimer.unref?.();
@@ -101,7 +103,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       cacheFile?: string,
       nowMs = Date.now()
     ): Promise<MonitorRequestsResponse> {
+      const epoch = storeClosedEpoch;
       const refresh = await engine.ensureRefreshed(conversationsDir, cacheFile, Boolean(query?.force));
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, snapshot: null, error: 'Usage store closed' };
+      }
       if (!refresh.ok || !refresh.db) {
         return { ok: false, snapshot: null, error: refresh.error };
       }
@@ -118,7 +124,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       cacheFile?: string,
       nowMs = Date.now()
     ): Promise<MonitorOverviewResponse> {
+      const epoch = storeClosedEpoch;
       const refresh = await engine.ensureRefreshed(conversationsDir, cacheFile, Boolean(req?.force));
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, snapshot: null, error: 'Usage store closed' };
+      }
       if (!refresh.ok || !refresh.db) {
         return { ok: false, snapshot: null, error: refresh.error };
       }
@@ -135,7 +145,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       cacheFile?: string,
       nowMs = Date.now()
     ): Promise<HomeAnalyticsResponse> {
+      const epoch = storeClosedEpoch;
       const refresh = await engine.ensureRefreshed(conversationsDir, cacheFile, false);
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, snapshot: null, error: 'Usage store closed' };
+      }
       if (!refresh.ok || !refresh.db) {
         return { ok: false, snapshot: null, error: refresh.error };
       }
@@ -152,7 +166,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       cacheFile?: string,
       nowMs = Date.now()
     ): Promise<{ ok: boolean; snapshot: QuotaUsageSnapshot | null; error?: string }> {
+      const epoch = storeClosedEpoch;
       const refresh = await engine.ensureRefreshed(conversationsDir, cacheFile, false);
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, snapshot: null, error: 'Usage store closed' };
+      }
       if (!refresh.ok || !refresh.db) {
         return { ok: false, snapshot: null, error: refresh.error };
       }
@@ -171,7 +189,11 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       nowMs = Date.now(),
       options?: SpeedBaselineQueryOptions
     ): Promise<SpeedBaselineQueryResult> {
+      const epoch = storeClosedEpoch;
       const fast = await engine.openForFastRead(conversationsDir, cacheFile);
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, baselines: {}, error: 'Usage store closed' };
+      }
       if (!fast.ok || !fast.db) {
         return { ok: false, baselines: {}, error: fast.error };
       }
@@ -182,7 +204,7 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
           fast.db.exec('PRAGMA shrink_memory;');
         } catch {}
         if (fast.stale) {
-          scheduleBgRefresh(conversationsDir, cacheFile);
+          scheduleBgRefresh(conversationsDir, cacheFile, epoch);
         }
         return { ok: true, baselines };
       }
@@ -199,6 +221,9 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
           }),
         ]);
         if (timer) clearTimeout(timer);
+        if (epoch !== storeClosedEpoch) {
+          return { ok: false, baselines: {}, error: 'Usage store closed' };
+        }
         if (raced.kind === 'timeout') {
           void refreshTask.catch(() => {});
           return { ok: true, baselines: {}, pendingSync: true };
@@ -214,6 +239,9 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       }
 
       const refresh = await refreshTask;
+      if (epoch !== storeClosedEpoch) {
+        return { ok: false, baselines: {}, error: 'Usage store closed' };
+      }
       if (!refresh.ok || !refresh.db) {
         return { ok: false, baselines: {}, error: refresh.error };
       }
@@ -225,11 +253,13 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
     },
 
     clear() {
+      storeClosedEpoch += 1;
       cancelBgRefresh();
       engine.clear();
     },
 
     close() {
+      storeClosedEpoch += 1;
       cancelBgRefresh();
       engine.close();
     },

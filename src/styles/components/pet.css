@@ -33,7 +33,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-pet-stage {
   display: none !important;
 }
 
-[data-agt-wp-peeking='true'] #agt-pet-stage {
+html[data-agt-wp-peek-active='true'] #agt-pet-stage {
   opacity: 0.06 !important;
 }
 

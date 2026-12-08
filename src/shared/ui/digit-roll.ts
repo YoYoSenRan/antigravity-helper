@@ -39,7 +39,12 @@ const ROLL_CLEANUP_BUFFER_MS = 90;
 
 const containerCaches = new WeakMap<Element, ContainerRollCache>();
 const elementRollTokens = new WeakMap<Element, number>();
+const activeRollStates = new WeakMap<Element, { wrap: HTMLElement; targetText: string }>();
 let globalRollTokenSeq = 0;
+
+function getFirstChildNode(el: HTMLElement): unknown {
+  return 'firstChild' in el ? el.firstChild : (el as unknown as { children?: unknown[] }).children?.[0];
+}
 
 function isAsciiDigit(ch: string): boolean {
   return ch.length === 1 && ch >= '0' && ch <= '9';
@@ -258,14 +263,13 @@ export function buildDigitRollPlan(
 }
 
 /**
- * Returns true when reduced motion, host animation suppression, perf relief, or hidden tab disables digit roll.
+ * Returns true when reduced motion, host animation suppression, or hidden tab disables digit roll.
  */
 export function isDigitRollDisabled(): boolean {
   if (typeof document === 'undefined') return true;
   if (document.hidden) return true;
   const html = document.documentElement;
   if (!html) return true;
-  if (html.getAttribute('data-agt-perf-relief') === 'true') return true;
   if (html.classList?.contains('no-animations') || document.body?.classList?.contains('no-animations')) {
     return true;
   }
@@ -339,12 +343,13 @@ function mountRollAnimation(el: HTMLElement, nextText: string, plan: DigitRollPl
 
   el.textContent = '';
   el.appendChild(wrap);
+  activeRollStates.set(el, { wrap, targetText: nextText });
 
   // Restore pure plain text right after animation completes so copy-paste and a11y stay clean.
   const restorePlainText = () => {
     if (!el.isConnected || elementRollTokens.get(el) !== token) return;
-    const activeFirst = 'firstChild' in el ? el.firstChild : (el as unknown as { children?: unknown[] }).children?.[0];
-    if (activeFirst !== wrap) return;
+    if (getFirstChildNode(el) !== wrap) return;
+    activeRollStates.delete(el);
     el.textContent = nextText;
   };
 
@@ -378,7 +383,21 @@ export function applyDigitRoll(
     const key = el.getAttribute('data-agt-roll-key');
     if (!key) continue;
 
-    const nextText = (el.textContent ?? '').trim();
+    const activeRoll = activeRollStates.get(el);
+    const hasInFlightWrap = Boolean(activeRoll && getFirstChildNode(el) === activeRoll.wrap);
+    if (activeRoll && !hasInFlightWrap) {
+      // Caller already overwrote DOM content; invalidate any pending cleanup timer.
+      activeRollStates.delete(el);
+      elementRollTokens.set(el, ++globalRollTokenSeq);
+    }
+
+    const nextText = hasInFlightWrap ? activeRoll!.targetText : (el.textContent ?? '').trim();
+    if (hasInFlightWrap && !canAnimate) {
+      activeRollStates.delete(el);
+      elementRollTokens.set(el, ++globalRollTokenSeq);
+      el.textContent = nextText;
+    }
+
     const nextNum = parseDigitRollNumber(el.getAttribute('data-agt-roll-val'), nextText);
     const prev = cache.values.get(key);
     cache.values.set(key, { text: nextText, num: nextNum });

@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAppPerfCollector } from '../../src/node/features/perf.ts';
+import {
+  isClosableWebviewTarget,
+  isLocalPreviewTarget,
+  normalizeWebviewDedupKey,
+  selectWebviewsToPurge,
+  summarizeClosableWebviews,
+  sweepLiveTargetMemory,
+} from '../../src/node/features/cdp-purge.ts';
 import { computeCoreReloadSignature, createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
-import {
-  mountPerfAccelerators,
-  mountPerfRelief,
-  PERF_RELIEF_ATTR,
-} from '../../src/runtime/features/perf/index.ts';
+import { mountPerfAccelerators } from '../../src/runtime/features/perf/index.ts';
 import {
   getBodyChildListSubscriberCount,
   subscribeBodyChildList,
@@ -375,14 +379,14 @@ test('filterPerfEvents, evaluatePerfHealth, and buildSanitizedPerfReport summari
 
 test('createAppPerfCollector, RPC handlers, default config, and settings copy integrate cleanly', async () => {
   assert.equal(DEFAULT_CONFIG.perf.enabled, true);
-  assert.equal(DEFAULT_CONFIG.perf.reduceVisualEffects, false);
+  assert.equal(DEFAULT_CONFIG.perf.idleAutoGc, false);
   assert.equal(isRpcMethod('perf.snapshot'), true);
   assert.equal(isRpcMethod('perf.stop'), true);
   assert.equal(isRpcMethod('perf.gc'), true);
   assert.ok(getSettingsStrings('en').perfEnabledLabel.length > 0);
   assert.ok(getSettingsStrings('zh').perfEnabledLabel.length > 0);
-  assert.ok(getSettingsStrings('en').perfReliefLabel.length > 0);
-  assert.ok(getSettingsStrings('zh').perfReliefLabel.length > 0);
+  assert.ok(getSettingsStrings('en').perfIdleAutoGcLabel.length > 0);
+  assert.ok(getSettingsStrings('zh').perfIdleAutoGcLabel.length > 0);
 
   let clock = 100_000;
   let cdpCalls = 0;
@@ -482,58 +486,23 @@ test('createAppPerfCollector, RPC handlers, default config, and settings copy in
   collector.dispose();
 });
 
-test('mountPerfRelief toggles root relief attribute and cleans up on dispose', () => {
-  const prevDoc = (globalThis as Record<string, unknown>).document;
-  const attrs = new Map<string, string>();
-  const mockRoot = {
-    setAttribute(k: string, v: string) {
-      attrs.set(k, v);
-    },
-    removeAttribute(k: string) {
-      attrs.delete(k);
-    },
-    getAttribute(k: string) {
-      return attrs.get(k) ?? null;
-    },
-  };
-  (globalThis as Record<string, unknown>).document = { documentElement: mockRoot };
-
-  try {
-    const disposeOn = mountPerfRelief(true);
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), 'true');
-    disposeOn();
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
-
-    mockRoot.setAttribute(PERF_RELIEF_ATTR, 'true');
-    const disposeOff = mountPerfRelief(false);
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
-    disposeOff();
-  } finally {
-    (globalThis as Record<string, unknown>).document = prevDoc;
-  }
-});
-
 test('host perf accelerators default off, hot-sync without full reload, and enforce idle auto-GC guards', () => {
-  assert.equal(DEFAULT_CONFIG.perf.reduceVisualEffects, false);
   assert.equal(DEFAULT_CONFIG.perf.idleAutoGc, false);
 
   const normalized = normalizeConfig({
     perf: {
       enabled: true,
-      reduceVisualEffects: true,
       idleAutoGc: true,
     },
   });
   assert.deepEqual(normalized.perf, {
     enabled: true,
-    reduceVisualEffects: true,
     idleAutoGc: true,
   });
 
   for (const locale of ['en', 'zh'] as const) {
     const s = getSettingsStrings(locale);
     assert.ok(s.sections.perf.title.length > 0);
-    assert.ok(s.perfReliefLabel.length > 0);
     assert.ok(s.perfIdleAutoGcLabel.length > 0);
   }
 
@@ -588,9 +557,12 @@ test('host perf accelerators default off, hot-sync without full reload, and enfo
     false
   );
 
-  // mountPerfAccelerators applies and hot-updates root attrs, clears legacy offscreen attr, and cleans up on dispose.
+  // mountPerfAccelerators clears legacy root attrs and hot-updates idleAutoGc cleanly.
   const prevDoc = (globalThis as Record<string, unknown>).document;
-  const attrs = new Map<string, string>([['data-agt-perf-offscreen', 'true']]);
+  const attrs = new Map<string, string>([
+    ['data-agt-perf-relief', 'true'],
+    ['data-agt-perf-offscreen', 'true'],
+  ]);
   const mockRoot = {
     setAttribute(k: string, v: string) {
       attrs.set(k, v);
@@ -605,20 +577,17 @@ test('host perf accelerators default off, hot-sync without full reload, and enfo
   (globalThis as Record<string, unknown>).document = { documentElement: mockRoot };
   try {
     const dispose = mountPerfAccelerators({
-      reduceVisualEffects: false,
       idleAutoGc: false,
     });
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
+    assert.equal(mockRoot.getAttribute('data-agt-perf-relief'), null);
     assert.equal(mockRoot.getAttribute('data-agt-perf-offscreen'), null);
 
     emitLocalPerfReliefOptions({
-      reduceVisualEffects: true,
-      idleAutoGc: false,
+      idleAutoGc: true,
     });
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), 'true');
+    assert.equal(mockRoot.getAttribute('data-agt-perf-relief'), null);
 
     dispose();
-    assert.equal(mockRoot.getAttribute(PERF_RELIEF_ATTR), null);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
   }
@@ -691,4 +660,170 @@ test('subscribeBodyChildList shares one MutationObserver and filters streaming c
     g.document = prevDoc;
     g.MutationObserver = prevMO;
   }
+});
+
+test('cdp-purge classifies embedded webviews safely, deduplicates duplicates, and runs pressure sweep + double GC', async () => {
+  const targets = [
+    {
+      id: 'hub-1',
+      type: 'page',
+      title: 'Workspace - Antigravity',
+      url: 'https://127.0.0.1:61234/c/abc',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/hub-1',
+    },
+    {
+      id: 'devtools-1',
+      type: 'page',
+      title: 'DevTools',
+      url: 'devtools://devtools/bundled/inspector.html',
+    },
+    {
+      id: 'ext-1',
+      type: 'webview',
+      title: 'Docs',
+      url: 'https://example.com/docs/',
+    },
+    {
+      id: 'ext-2',
+      type: 'webview',
+      title: 'Docs duplicate',
+      url: 'https://example.com/docs',
+    },
+    {
+      id: 'local-1',
+      type: 'webview',
+      title: 'Vite App',
+      url: 'http://localhost:5173/dashboard/',
+    },
+    {
+      id: 'local-2',
+      type: 'webview',
+      title: 'Vite App Latest',
+      url: 'http://localhost:5173/dashboard',
+    },
+  ];
+
+  assert.equal(isClosableWebviewTarget(targets[0]), false);
+  assert.equal(isClosableWebviewTarget(targets[1]), false);
+  assert.equal(isClosableWebviewTarget(targets[2]), true);
+  assert.equal(isLocalPreviewTarget(targets[4]), true);
+  assert.equal(
+    normalizeWebviewDedupKey('https://example.com/docs/?q=1#top'),
+    'https://example.com/docs?q=1#top'
+  );
+  assert.notEqual(
+    normalizeWebviewDedupKey('https://example.com/app?tab=1'),
+    normalizeWebviewDedupKey('https://example.com/app?tab=2')
+  );
+
+  const summary = summarizeClosableWebviews(targets);
+  assert.equal(summary.count, 4);
+  assert.equal(summary.duplicateCount, 2);
+  assert.equal(summary.externalCount, 2);
+  assert.equal(summary.localCount, 2);
+
+  // Idle mode ONLY purges older duplicate copies (Chromium /json/list places newest target first)
+  const idlePlan = selectWebviewsToPurge(targets, { mode: 'idle' });
+  assert.deepEqual(
+    idlePlan.toPurge.map((t) => t.id),
+    ['ext-2', 'local-2']
+  );
+
+  // Protected target IDs are never selected for purge
+  const protectedPlan = selectWebviewsToPurge(targets, {
+    mode: 'idle',
+    protectedTargetIds: new Set(['ext-2']),
+  });
+  assert.deepEqual(
+    protectedPlan.toPurge.map((t) => t.id),
+    ['local-2']
+  );
+
+  // Manual mode without includeLocalPreviews purges duplicates + external webviews, keeping newest local preview (local-1)
+  const manualPlan = selectWebviewsToPurge(targets, { mode: 'manual', includeLocalPreviews: false });
+  assert.deepEqual(
+    manualPlan.toPurge.map((t) => t.id),
+    ['ext-2', 'local-2', 'ext-1']
+  );
+
+  // Manual mode with includeLocalPreviews purges all closable webviews
+  const reloadPlan = selectWebviewsToPurge(targets, { mode: 'manual', includeLocalPreviews: true });
+  assert.equal(reloadPlan.toPurge.length, 4);
+
+  // Non-destructive pressure sweep invokes critical -> GC -> purge -> GC (without trailing moderate) and computes delta
+  const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  let heapReads = 0;
+  let domReads = 0;
+  const sweep = await sweepLiveTargetMemory(async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'Runtime.getHeapUsage') {
+      heapReads += 1;
+      return { result: { usedSize: heapReads === 1 ? 180_000_000 : 120_000_000 } };
+    }
+    if (method === 'Memory.getDOMCounters') {
+      domReads += 1;
+      return { result: { nodes: domReads === 1 ? 15_000 : 9_200 } };
+    }
+    return {};
+  });
+  assert.equal(sweep.ok, true);
+  assert.equal(sweep.beforeUsedBytes, 180_000_000);
+  assert.equal(sweep.afterUsedBytes, 120_000_000);
+  assert.equal(sweep.beforeNodes, 15_000);
+  assert.equal(sweep.afterNodes, 9_200);
+  assert.equal(calls.filter((c) => c.method === 'HeapProfiler.collectGarbage').length, 2);
+  assert.equal(calls.some((c) => c.method === 'Memory.forciblyPurgeMemory'), true);
+  assert.equal(
+    calls.some(
+      (c) => c.method === 'Memory.simulatePressureNotification' && c.params?.level === 'critical'
+    ),
+    true
+  );
+  assert.equal(
+    calls.some(
+      (c) => c.method === 'Memory.simulatePressureNotification' && c.params?.level === 'moderate'
+    ),
+    false
+  );
+
+  // Verify perf.reloadUi RPC handler delegates cleanly and enforces mutual exclusion with gc()
+  let reloadCalls = 0;
+  let releaseReload!: () => void;
+  const reloadGate = new Promise<void>((resolve) => {
+    releaseReload = resolve;
+  });
+  const collector = createAppPerfCollector({
+    sampleTargetCdp: async () => null,
+    disableTargetCdp: async () => {},
+    runTargetGc: async () => ({
+      ok: true,
+      beforeUsedBytes: 100,
+      afterUsedBytes: 80,
+      freedBytes: 20,
+    }),
+    reloadTargetUi: async () => {
+      reloadCalls += 1;
+      await reloadGate;
+      return { ok: true, purgedWebviews: 2, reloadedTargets: 1 };
+    },
+  });
+  const handlers = createDaemonRpcHandlers({
+    distDir: '.',
+    getConfig: () => DEFAULT_CONFIG,
+    getPaths: () => resolvePaths(DEFAULT_CONFIG),
+    onConfigUpdated: () => {},
+    perfCollector: collector,
+  });
+  const firstReload = handlers['perf.reloadUi']({ includeLocalPreviews: true }, { targetId: 'hub-1' });
+  const concurrentGc = await collector.gc('hub-1', { mode: 'manual' });
+  assert.equal(concurrentGc.ok, false);
+  assert.match(concurrentGc.error ?? '', /already in progress/i);
+  const concurrentReload = await collector.reloadUi('hub-1', { includeLocalPreviews: true });
+  assert.equal(concurrentReload.ok, false);
+  assert.match(concurrentReload.error ?? '', /already in progress/i);
+  releaseReload();
+  const reloadRes = await firstReload;
+  assert.deepEqual(reloadRes, { ok: true, purgedWebviews: 2, reloadedTargets: 1 });
+  assert.equal(reloadCalls, 1);
+  collector.dispose();
 });

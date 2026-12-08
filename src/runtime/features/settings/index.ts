@@ -17,7 +17,9 @@ import {
   type ChangelogRelease,
 } from '../../../shared/core/changelog.ts';
 import {
+  GO_MEM_LIMIT_OPTIONS,
   normalizeConfig,
+  normalizeGoMemLimitGb,
   UPDATE_CHECK_MODES,
   type DisplayCurrency,
   type ThemeConfig,
@@ -1455,6 +1457,58 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           indent: true,
         }) +
         `</div>` +
+        `</section>` +
+        `<section class="agt-s-section">` +
+        `<h3 class="agt-s-section-title">${escHtml(s.secInputAssist)}</h3>` +
+        `<div class="agt-s-card">` +
+        renderSwitchRowHtml({
+          key: 'inputAssist.enabled',
+          label: s.inputAssistEnabledLabel,
+          desc: s.inputAssistEnabledDesc,
+          checked: cfg.inputAssist.enabled,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
+          key: 'inputAssist.imageCompress',
+          label: s.inputAssistImageCompressLabel,
+          desc: s.inputAssistImageCompressDesc,
+          checked: cfg.inputAssist.imageCompress,
+          disabled: controlsDisabled || !cfg.inputAssist.enabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'inputAssist.pasteCollapse',
+          label: s.inputAssistPasteCollapseLabel,
+          desc: s.inputAssistPasteCollapseDesc,
+          checked: cfg.inputAssist.pasteCollapse,
+          disabled: controlsDisabled || !cfg.inputAssist.enabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'inputAssist.fileLinkPaste',
+          label: s.inputAssistFileLinkLabel,
+          desc: s.inputAssistFileLinkDesc,
+          checked: cfg.inputAssist.fileLinkPaste,
+          disabled: controlsDisabled || !cfg.inputAssist.enabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'inputAssist.imageBatchToPath',
+          label: s.inputAssistImageBatchLabel,
+          desc: s.inputAssistImageBatchDesc,
+          checked: cfg.inputAssist.imageBatchToPath,
+          disabled: controlsDisabled || !cfg.inputAssist.enabled,
+          indent: true,
+        }) +
+        renderSwitchRowHtml({
+          key: 'inputAssist.sshPasteParse',
+          label: s.inputAssistSshParseLabel,
+          desc: s.inputAssistSshParseDesc,
+          checked: cfg.inputAssist.sshPasteParse,
+          disabled: controlsDisabled || !cfg.inputAssist.enabled,
+          indent: true,
+        }) +
+        `</div>` +
         `</section>`
       );
     };
@@ -1706,13 +1760,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         renderSwitchRowHtml({
-          key: 'perf.reduceVisualEffects',
-          label: s.perfReliefLabel,
-          desc: s.perfReliefDesc,
-          checked: cfg.perf.reduceVisualEffects,
-          disabled: controlsDisabled,
-        }) +
-        renderSwitchRowHtml({
           key: 'perf.idleAutoGc',
           label: s.perfIdleAutoGcLabel,
           desc: s.perfIdleAutoGcDesc,
@@ -1727,6 +1774,15 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     const renderConnectionBody = (): string => {
       const cdpValidation = validateCdpDraft(state.cdpPortDraft, state.cdpPathDraft, cfg.cdp);
       const cdpCanSave = !controlsDisabled && cdpValidation.ok && cdpValidation.dirty;
+      const goLimitButtons = GO_MEM_LIMIT_OPTIONS.map((gb) => {
+        const selected = cfg.cdp.goMemLimitGb === gb;
+        const label = gb === 0 ? s.cdpGoMemLimitOff : s.cdpGoMemLimitGb(gb);
+        return (
+          `<button type="button" role="radio" class="agt-s-seg-btn" data-agt-go-mem-limit="${gb}" ` +
+          `aria-checked="${selected ? 'true' : 'false'}"${controlsDisabled ? ' disabled' : ''}>` +
+          `${escHtml(label)}</button>`
+        );
+      }).join('');
 
       return (
         `<section class="agt-s-section">` +
@@ -1738,6 +1794,15 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.cdp.autoRelaunch,
           disabled: controlsDisabled,
         }) +
+        `<div class="agt-s-row agt-s-row-wrap"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
+        `<div class="agt-s-row-info">` +
+        `<span class="agt-s-row-label" id="agt-s-lbl-go-mem">${escHtml(s.cdpGoMemLimitLabel)}</span>` +
+        `<span class="agt-s-row-desc">${escHtml(s.cdpGoMemLimitDesc)}</span>` +
+        `</div>` +
+        `<div class="agt-s-row-control">` +
+        `<div class="agt-s-seg" role="radiogroup" aria-labelledby="agt-s-lbl-go-mem">${goLimitButtons}</div>` +
+        `</div>` +
+        `</div>` +
         `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-s-row-info">` +
         `<label class="agt-s-row-label" for="agt-s-cdp-port">${escHtml(s.cdpFallbackPortLabel)}</label>` +
@@ -2693,8 +2758,8 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const res = await callDaemon('config.update', patch);
       if (isStale()) return;
       const confirmed = normalizeConfig(res.config);
-      lastConfirmedConfig = structuredClone(confirmed);
       if (seq !== configOpSeq) return;
+      lastConfirmedConfig = structuredClone(confirmed);
       const needsSyncRender = JSON.stringify(confirmed) !== optimisticJson;
       state.config = confirmed;
       getAmbient()?.setConfig(state.config.ambient);
@@ -2703,11 +2768,22 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
       });
+      emitLocalPerfReliefOptions({
+        idleAutoGc: state.config.perf.idleAutoGc,
+      });
       emitLocalLiveConfig(extractLiveConfigSnapshot(state.config));
-      state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
-      state.cdpPortDraft = String(state.config.cdp.fallbackPort);
-      state.cdpPathDraft = state.config.cdp.portFile;
-      state.customEditorDraft = state.config.menu.customEditorCommand;
+      if (needsSyncRender || patch.currency !== undefined) {
+        state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
+      }
+      if (needsSyncRender || patch.cdp?.fallbackPort !== undefined) {
+        state.cdpPortDraft = String(state.config.cdp.fallbackPort);
+      }
+      if (needsSyncRender || patch.cdp?.portFile !== undefined) {
+        state.cdpPathDraft = state.config.cdp.portFile;
+      }
+      if (needsSyncRender || patch.menu?.customEditorCommand !== undefined) {
+        state.customEditorDraft = state.config.menu.customEditorCommand;
+      }
       state.saveIndicator = 'saved';
       renderNav();
       if (needsSyncRender) {
@@ -2730,6 +2806,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       applyPrivacyMaskAttrs({
         maskProjectNames: state.config.sidebar.maskProjectNames,
         maskConversationTitles: state.config.sidebar.maskConversationTitles,
+      });
+      emitLocalPerfReliefOptions({
+        idleAutoGc: state.config.perf.idleAutoGc,
       });
       emitLocalLiveConfig(extractLiveConfigSnapshot(state.config));
       state.cnyRateDraft = formatExchangeRate(state.config.currency.cnyRate);
@@ -2862,6 +2941,55 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         void submitConfigPatch({ toolbar: { actions: cfg.toolbar.actions } }, { silentRerender: patched });
         return;
       }
+      case 'inputAssist.enabled':
+        cfg.inputAssist.enabled = !cfg.inputAssist.enabled;
+        void submitConfigPatch({ inputAssist: { enabled: cfg.inputAssist.enabled } });
+        return;
+      case 'inputAssist.imageCompress': {
+        cfg.inputAssist.imageCompress = !cfg.inputAssist.imageCompress;
+        const patched = updateToggleInPlace(key, cfg.inputAssist.imageCompress);
+        void submitConfigPatch(
+          { inputAssist: { imageCompress: cfg.inputAssist.imageCompress } },
+          { silentRerender: patched }
+        );
+        return;
+      }
+      case 'inputAssist.pasteCollapse': {
+        cfg.inputAssist.pasteCollapse = !cfg.inputAssist.pasteCollapse;
+        const patched = updateToggleInPlace(key, cfg.inputAssist.pasteCollapse);
+        void submitConfigPatch(
+          { inputAssist: { pasteCollapse: cfg.inputAssist.pasteCollapse } },
+          { silentRerender: patched }
+        );
+        return;
+      }
+      case 'inputAssist.fileLinkPaste': {
+        cfg.inputAssist.fileLinkPaste = !cfg.inputAssist.fileLinkPaste;
+        const patched = updateToggleInPlace(key, cfg.inputAssist.fileLinkPaste);
+        void submitConfigPatch(
+          { inputAssist: { fileLinkPaste: cfg.inputAssist.fileLinkPaste } },
+          { silentRerender: patched }
+        );
+        return;
+      }
+      case 'inputAssist.imageBatchToPath': {
+        cfg.inputAssist.imageBatchToPath = !cfg.inputAssist.imageBatchToPath;
+        const patched = updateToggleInPlace(key, cfg.inputAssist.imageBatchToPath);
+        void submitConfigPatch(
+          { inputAssist: { imageBatchToPath: cfg.inputAssist.imageBatchToPath } },
+          { silentRerender: patched }
+        );
+        return;
+      }
+      case 'inputAssist.sshPasteParse': {
+        cfg.inputAssist.sshPasteParse = !cfg.inputAssist.sshPasteParse;
+        const patched = updateToggleInPlace(key, cfg.inputAssist.sshPasteParse);
+        void submitConfigPatch(
+          { inputAssist: { sshPasteParse: cfg.inputAssist.sshPasteParse } },
+          { silentRerender: patched }
+        );
+        return;
+      }
       case 'menu.enabled':
         cfg.menu.enabled = !cfg.menu.enabled;
         void submitConfigPatch({ menu: { enabled: cfg.menu.enabled } });
@@ -2900,23 +3028,9 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         void submitConfigPatch({ perf: { enabled: cfg.perf.enabled } }, { silentRerender: patched });
         return;
       }
-      case 'perf.reduceVisualEffects': {
-        cfg.perf.reduceVisualEffects = !cfg.perf.reduceVisualEffects;
-        emitLocalPerfReliefOptions({
-          reduceVisualEffects: cfg.perf.reduceVisualEffects,
-          idleAutoGc: cfg.perf.idleAutoGc,
-        });
-        const patched = updateToggleInPlace(key, cfg.perf.reduceVisualEffects);
-        void submitConfigPatch(
-          { perf: { reduceVisualEffects: cfg.perf.reduceVisualEffects } },
-          { silentRerender: patched }
-        );
-        return;
-      }
       case 'perf.idleAutoGc': {
         cfg.perf.idleAutoGc = !cfg.perf.idleAutoGc;
         emitLocalPerfReliefOptions({
-          reduceVisualEffects: cfg.perf.reduceVisualEffects,
           idleAutoGc: cfg.perf.idleAutoGc,
         });
         const patched = updateToggleInPlace(key, cfg.perf.idleAutoGc);
@@ -3386,6 +3500,17 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
             text: getStrings().petCompanionDescs[companions],
           });
           void submitConfigPatch({ pet: { companions } }, { silentRerender: patched });
+        }
+        return;
+      }
+
+      const goMemBtn = target.closest<HTMLButtonElement>('[data-agt-go-mem-limit]');
+      if (goMemBtn && !goMemBtn.disabled) {
+        const nextGb = normalizeGoMemLimitGb(goMemBtn.getAttribute('data-agt-go-mem-limit'));
+        if (nextGb !== state.config.cdp.goMemLimitGb) {
+          state.config.cdp.goMemLimitGb = nextGb;
+          const patched = updateRadioGroupInPlace('data-agt-go-mem-limit', String(nextGb));
+          void submitConfigPatch({ cdp: { goMemLimitGb: nextGb } }, { silentRerender: patched });
         }
         return;
       }
@@ -4172,17 +4297,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
   const unsubscribePerfRelief = subscribePerfReliefOptions((nextPerf) => {
     if (isStale() || configPendingOps > 0) return;
-    const nextReduce = Boolean(nextPerf.reduceVisualEffects);
     const nextIdleGc = Boolean(nextPerf.idleAutoGc);
-    if (
-      state.config.perf.reduceVisualEffects === nextReduce &&
-      state.config.perf.idleAutoGc === nextIdleGc
-    ) {
+    if (state.config.perf.idleAutoGc === nextIdleGc) {
       return;
     }
     state.config.perf = {
       ...state.config.perf,
-      reduceVisualEffects: nextReduce,
       idleAutoGc: nextIdleGc,
     };
     lastConfirmedConfig.perf = { ...state.config.perf };
@@ -4195,12 +4315,21 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (isStale() || configPendingOps > 0 || !snap) return;
     const ambientChanged = JSON.stringify(state.config.ambient) !== JSON.stringify(snap.ambient);
     const petChanged = JSON.stringify(state.config.pet) !== JSON.stringify(snap.pet);
+    const inputAssistChanged =
+      JSON.stringify(state.config.inputAssist) !== JSON.stringify(snap.inputAssist);
     const privacyChanged =
       state.config.sidebar.maskProjectNames !== snap.privacyMask.maskProjectNames ||
       state.config.sidebar.maskConversationTitles !== snap.privacyMask.maskConversationTitles;
     const updatesChanged = JSON.stringify(state.config.updates) !== JSON.stringify(snap.updates);
     const cdpChanged = JSON.stringify(state.config.cdp) !== JSON.stringify(snap.cdp);
-    if (!ambientChanged && !petChanged && !privacyChanged && !updatesChanged && !cdpChanged) {
+    if (
+      !ambientChanged &&
+      !petChanged &&
+      !inputAssistChanged &&
+      !privacyChanged &&
+      !updatesChanged &&
+      !cdpChanged
+    ) {
       return;
     }
     if (ambientChanged) {
@@ -4210,6 +4339,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (petChanged) {
       state.config.pet = { ...snap.pet };
       lastConfirmedConfig.pet = { ...snap.pet };
+    }
+    if (inputAssistChanged) {
+      state.config.inputAssist = { ...snap.inputAssist };
+      lastConfirmedConfig.inputAssist = { ...snap.inputAssist };
     }
     if (privacyChanged) {
       state.config.sidebar.maskProjectNames = snap.privacyMask.maskProjectNames;
@@ -4230,6 +4363,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     if (
       (activeSection === 'ambient' && (ambientChanged || petChanged)) ||
       (activeSection === 'pet' && petChanged) ||
+      (activeSection === 'toolbar' && inputAssistChanged) ||
       (activeSection === 'privacy' && privacyChanged) ||
       (activeSection === 'connection' && cdpChanged) ||
       (activeSection === 'updates' && updatesChanged)

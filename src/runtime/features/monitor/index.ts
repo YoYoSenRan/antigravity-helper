@@ -27,6 +27,7 @@ import {
 import { findHostReduxStore, type HostReduxStore } from '../../host/adapter.ts';
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
+import { countActiveHostSessions } from '../../host/perf-accelerators.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 
 export { MONITOR_NAV_BTN_ID };
@@ -460,6 +461,7 @@ export function mountUsageMonitor(
       `</div>` +
       `</header>` +
       `<div class="agt-mon-view" data-mon-el="requests-card" data-busy="false">` +
+      `<div class="agt-mon-drop-banner" data-mon-el="req-error-banner" role="alert" hidden></div>` +
       `<div class="agt-mon-kpi-band agt-mon-kpi-compact" data-mon-el="req-kpi-band"></div>` +
       `<div class="agt-mon-card agt-mon-table-card">` +
       `<div class="agt-mon-toolbar">` +
@@ -671,6 +673,7 @@ export function mountUsageMonitor(
           const inp = pane.querySelector<HTMLInputElement>('[data-mon-el="search-input"]');
           if (inp) inp.value = '';
           syncRangeButtons();
+          syncFilterControls();
           switchTab('requests');
         }
         return;
@@ -883,6 +886,7 @@ export function mountUsageMonitor(
     if (!paneEl) return;
     const tbody = getEl('tbody');
     const stateBox = getEl('req-state');
+    const reqErrBanner = getEl('req-error-banner');
     const tableEl = paneEl.querySelector<HTMLTableElement>('.agt-mon-table');
     const kpiBand = getEl('req-kpi-band');
     const dropCountEl = getEl('drop-count');
@@ -894,6 +898,7 @@ export function mountUsageMonitor(
     syncFilterControls();
 
     if (lastError && !requestsSnap) {
+      if (reqErrBanner) reqErrBanner.hidden = true;
       if (tableEl) tableEl.hidden = true;
       if (stateBox) {
         stateBox.hidden = false;
@@ -905,12 +910,25 @@ export function mountUsageMonitor(
     }
 
     if (!requestsSnap) {
+      if (reqErrBanner) reqErrBanner.hidden = true;
       if (tableEl) tableEl.hidden = true;
       if (stateBox) {
         stateBox.hidden = false;
         stateBox.textContent = strings.loadingText;
       }
       return;
+    }
+
+    if (reqErrBanner) {
+      if (lastError) {
+        reqErrBanner.hidden = false;
+        reqErrBanner.innerHTML =
+          `<div class="agt-mon-drop-banner-left"><span class="agt-mon-dot-err"></span><span>${escapeHtml(lastError)}</span></div>` +
+          `<button type="button" class="agt-mon-link-btn" data-mon-action="retry">${escapeHtml(strings.retryBtn)}</button>`;
+      } else {
+        reqErrBanner.hidden = true;
+        reqErrBanner.innerHTML = '';
+      }
     }
 
     const snap = requestsSnap;
@@ -945,6 +963,23 @@ export function mountUsageMonitor(
       const costStr = formatMonitorCost(sum.totalCostUsd, sum.costEstimated, currency);
       const currencyTag = currency.code.toUpperCase();
       const rangeTag = strings.rangeLabels[requestsRange];
+      const reqConc = snap.concurrency;
+      const liveSessions = countActiveHostSessions();
+      const liveActiveNow = reqConc ? Math.max(reqConc.activeNow, liveSessions) : liveSessions;
+      const reqRpm1m = reqConc?.rpm1m ?? 0;
+      const reqThroughputPill =
+        reqConc && (liveActiveNow > 0 || reqRpm1m > 0 || reqConc.peakRpm > 0)
+          ? `<span class="agt-mon-pill ${liveActiveNow > 0 ? 'agt-mon-pill-live' : 'agt-mon-pill-neutral'}" title="${escapeHtml(
+              strings.reqThroughputTip(
+                reqRpm1m,
+                reqConc.rpm5mAvg,
+                reqConc.peakRpm,
+                Math.max(reqConc.peakConcurrency, liveActiveNow)
+              )
+            )}">${liveActiveNow > 0 ? '<i class="agt-mon-live-dot" aria-hidden="true"></i>' : ''}${escapeHtml(
+              strings.reqThroughputPill(reqRpm1m, liveActiveNow)
+            )}</span>`
+          : '';
       const dropPill =
         sum.dropCount > 0
           ? `<span class="agt-mon-pill agt-mon-pill-err" data-agt-roll-key="mon-req:drops" data-agt-roll-val="${sum.dropCount}">${escapeHtml(strings.dropTag)} ${sum.dropCount}</span>`
@@ -964,7 +999,7 @@ export function mountUsageMonitor(
         `<div class="agt-mon-kpi">` +
         `<div class="agt-mon-kpi-top">` +
         `<span class="agt-mon-kpi-lbl-wrap"><span class="agt-mon-kpi-icon">${ICON_KPI_REQUESTS_SVG}</span><span class="agt-mon-kpi-lbl">${escapeHtml(strings.tabRequests)}</span></span>` +
-        `<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(rangeTag)}</span>` +
+        `<span class="agt-mon-kpi-badges">${reqThroughputPill}<span class="agt-mon-pill agt-mon-pill-neutral">${escapeHtml(rangeTag)}</span></span>` +
         `</div>` +
         `<div class="agt-mon-kpi-val" data-agt-roll-key="mon-req:count" data-agt-roll-val="${sum.totalCount}">${escapeHtml(sum.totalCount.toLocaleString('en-US'))}</div>` +
         `<div class="agt-mon-kpi-sub" data-agt-roll-key="mon-req:tokens" data-agt-roll-val="${sum.totalTokens}">${escapeHtml(formatMonitorTokens(sum.totalTokens))} Token</div>` +
@@ -1068,6 +1103,15 @@ export function mountUsageMonitor(
                   ? 'agt-mon-tone-warn agt-mon-cell-strong'
                   : 'agt-mon-cell-muted';
           const hitText = hitPct !== null ? formatCompactHitPct(hitPct) : '—';
+          const hitTitle = r.cacheDrop
+            ? strings.cacheDropHint(
+                r.prevCacheHitRate !== null ? formatCacheHitPct(r.prevCacheHitRate * 100) : '—',
+                hitPct !== null ? formatCacheHitPct(hitPct) : '—'
+              )
+            : '';
+          const hitCellHtml = r.cacheDrop
+            ? `<span class="agt-mon-hit-drop"><span class="agt-mon-hit-arrow" aria-hidden="true">↓</span>${escapeHtml(hitText)}</span>`
+            : escapeHtml(hitText);
 
           const outputTitle =
             r.thinkingOutputTokens > 0
@@ -1091,9 +1135,7 @@ export function mountUsageMonitor(
 
           const statusHtml = r.hasError
             ? `<span class="agt-mon-status is-err"><i aria-hidden="true"></i>${escapeHtml(strings.statusErr)}</span>`
-            : r.cacheDrop
-              ? `<span class="agt-mon-status is-warn"><i aria-hidden="true"></i>${escapeHtml(strings.statusDrop)}</span>`
-              : `<span class="agt-mon-status is-ok"><i aria-hidden="true"></i>${escapeHtml(strings.statusOk)}</span>`;
+            : `<span class="agt-mon-status is-ok"><i aria-hidden="true"></i>${escapeHtml(strings.statusOk)}</span>`;
 
           const isSelected = selectedRow?.id === r.id;
 
@@ -1105,7 +1147,7 @@ export function mountUsageMonitor(
             `<td class="agt-mon-cell-session" title="${escapeHtml(sessionTitle)}">${escapeHtml(sessionName)}</td>` +
             `<td title="${escapeHtml(modelTitle)}"><div class="agt-mon-mcell">${MODEL_BRAND_SVGS[brand]}<span class="agt-mon-cell-model">${escapeHtml(r.model)}</span></div></td>` +
             `<td class="agt-mon-num agt-mon-cell-strong" title="${escapeHtml(tokTitle)}">${escapeHtml(formatMonitorTokens(totalTokens))}</td>` +
-            `<td class="agt-mon-num ${hitCls}">${escapeHtml(hitText)}</td>` +
+            `<td class="agt-mon-num ${hitCls}"${hitTitle ? ` title="${escapeHtml(hitTitle)}"` : ''}>${hitCellHtml}</td>` +
             `<td class="agt-mon-num"${outputTitle ? ` title="${escapeHtml(outputTitle)}"` : ''}>${escapeHtml(formatMonitorTokens(r.outputTokens))}</td>` +
             `<td class="agt-mon-num ${speedCls}" title="${escapeHtml(speedTitle)}">${escapeHtml(speedText)}</td>` +
             `<td class="agt-mon-num ${ttftCls}">${escapeHtml(ttftText)}</td>` +
@@ -1273,8 +1315,51 @@ export function mountUsageMonitor(
           `</div>`
         : '';
 
+    const ovConc = snap.concurrency;
+    const liveOvSessions = countActiveHostSessions();
+    const ovActiveNow = ovConc ? Math.max(ovConc.activeNow, liveOvSessions) : liveOvSessions;
+    const ovPeak1m = ovConc ? Math.max(ovConc.peakConcurrency1m, ovActiveNow) : ovActiveNow;
+    const ovPeakConc = ovConc ? Math.max(ovConc.peakConcurrency, ovPeak1m) : ovActiveNow;
+    const concStripHtml = ovConc
+      ? `<div class="agt-mon-card agt-mon-conc-strip">` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${ovActiveNow > 0 ? '<i class="agt-mon-live-dot" aria-hidden="true"></i>' : ''}${escapeHtml(strings.concurrencyActive)}</span>` +
+        `<span class="agt-mon-conc-val${ovActiveNow > 0 ? ' agt-mon-tone-ok' : ''}" data-agt-roll-key="mon-ov:conc-now" data-agt-roll-val="${ovActiveNow}">${ovActiveNow}</span>` +
+        `</div>` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${escapeHtml(strings.concurrencyRpm1m)}</span>` +
+        `<span class="agt-mon-conc-val" data-agt-roll-key="mon-ov:rpm-1m" data-agt-roll-val="${ovConc.rpm1m}">${ovConc.rpm1m} <small>${escapeHtml(strings.rpmUnit)}</small></span>` +
+        `</div>` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${escapeHtml(strings.concurrencyRpm5m)}</span>` +
+        `<span class="agt-mon-conc-val" data-agt-roll-key="mon-ov:rpm-5m" data-agt-roll-val="${ovConc.rpm5mAvg}">${ovConc.rpm5mAvg} <small>${escapeHtml(strings.rpmUnit)}</small></span>` +
+        `</div>` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${escapeHtml(strings.concurrencyPeak1m)}</span>` +
+        `<span class="agt-mon-conc-val" data-agt-roll-key="mon-ov:conc-1m" data-agt-roll-val="${ovPeak1m}">${ovPeak1m}</span>` +
+        `</div>` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${escapeHtml(strings.concurrencyPeakRpm)}</span>` +
+        `<span class="agt-mon-conc-val" data-agt-roll-key="mon-ov:rpm-peak" data-agt-roll-val="${ovConc.peakRpm}">${ovConc.peakRpm} <small>${escapeHtml(strings.rpmUnit)}</small></span>` +
+        `</div>` +
+        `<div class="agt-mon-conc-item">` +
+        `<span class="agt-mon-conc-lbl">${escapeHtml(strings.concurrencyPeakConc)}</span>` +
+        `<span class="agt-mon-conc-val" data-agt-roll-key="mon-ov:conc-peak" data-agt-roll-val="${ovPeakConc}">${ovPeakConc}</span>` +
+        `</div>` +
+        `</div>`
+      : '';
+
+    const ovErrBannerHtml = lastError
+      ? `<div class="agt-mon-drop-banner" role="alert">` +
+        `<div class="agt-mon-drop-banner-left"><span class="agt-mon-dot-err"></span><span>${escapeHtml(lastError)}</span></div>` +
+        `<button type="button" class="agt-mon-link-btn" data-mon-action="retry">${escapeHtml(strings.retryBtn)}</button>` +
+        `</div>`
+      : '';
+
     body.innerHTML =
+      ovErrBannerHtml +
       kpiHtml +
+      concStripHtml +
       `<div class="agt-mon-ov-grid">` +
       `<div class="agt-mon-ov-col agt-mon-ov-col-left">` +
       `<div class="agt-mon-card agt-mon-ov-panel">` +
@@ -1548,12 +1633,23 @@ export function mountUsageMonitor(
     closeDrawer();
     closeMonitor();
 
-    const escapedCid = cid.replace(/"/g, '\\"');
-    const nativeLink =
-      document.querySelector<HTMLElement>(
-        `${CONVERSATION_ROW_SELECTOR}[data-cascade-id="${escapedCid}"]`
-      ) ??
-      document.querySelector<HTMLElement>(`a[href*="/c/${escapedCid}"]`);
+    const escapeAttrVal = (val: string): string =>
+      val.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\n\r\f\0]/g, '');
+    const escapedCid = escapeAttrVal(cid);
+    const escapedEncodedCid = escapeAttrVal(encodeURIComponent(cid));
+    let nativeLink: HTMLElement | null = null;
+    try {
+      nativeLink =
+        document.querySelector<HTMLElement>(
+          `${CONVERSATION_ROW_SELECTOR}[data-cascade-id="${escapedCid}"]`
+        ) ??
+        document.querySelector<HTMLElement>(`a[href*="/c/${escapedCid}"]`) ??
+        (escapedEncodedCid !== escapedCid
+          ? document.querySelector<HTMLElement>(`a[href*="/c/${escapedEncodedCid}"]`)
+          : null);
+    } catch {
+      nativeLink = null;
+    }
     if (nativeLink) {
       nativeLink.click();
       return;

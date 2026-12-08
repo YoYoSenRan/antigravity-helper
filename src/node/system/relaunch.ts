@@ -3,8 +3,57 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { APP_META, type AppIdentity } from '../../shared/core/meta.ts';
-import type { ThemeConfig } from '../../shared/core/config.ts';
+import { resolveGoMemLimitEnv, type ThemeConfig } from '../../shared/core/config.ts';
 import type { ResolvedPaths } from '../core/paths.ts';
+
+const POLLUTING_EXACT_ENV_KEYS = new Set([
+  'ELECTRON_RUN_AS_NODE',
+  'ELECTRON_NO_ATTACH_CONSOLE',
+  'ELECTRON_ENABLE_LOGGING',
+  'ELECTRON_FORCE_IS_PACKAGED',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_USE_ENV_PROXY',
+  'PORT',
+]);
+
+const POLLUTING_ENV_PREFIXES = ['ANTIGRAVITY_', 'AGY_', 'ELECTRON_'];
+
+/**
+ * Strips sidecar/Electron/Node pollution variables from a parent environment before spawning
+ * Antigravity, and optionally injects GOMEMLIMIT/GOGC to cap language_server Go heap growth.
+ */
+export function buildCleanHostEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  options?: { goMemLimitGb?: number; platform?: NodeJS.Platform }
+): NodeJS.ProcessEnv {
+  const platform = options?.platform ?? process.platform;
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, val] of Object.entries(baseEnv)) {
+    if (val === undefined) continue;
+    const upper = key.toUpperCase();
+    if (POLLUTING_EXACT_ENV_KEYS.has(upper)) continue;
+    if (POLLUTING_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue;
+    clean[key] = val;
+  }
+
+  const goEnv = resolveGoMemLimitEnv(options?.goMemLimitGb ?? 0);
+  if (goEnv) {
+    clean.GOMEMLIMIT = goEnv.gomemlimit;
+    clean.GOGC = goEnv.gogc;
+  }
+
+  if (platform !== 'win32') {
+    const curPath = String(clean.PATH || '');
+    const sysFallback = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+    if (!curPath) {
+      clean.PATH = sysFallback;
+    } else if (!curPath.includes('/usr/bin')) {
+      clean.PATH = `${curPath}:${sysFallback}`;
+    }
+  }
+  return clean;
+}
 
 export interface HostProcessInfo {
   pid: number;
@@ -385,12 +434,19 @@ export function generateMacLauncherInfoPlist(params: {
   return lines.join('\n');
 }
 
-export function generateMacLauncherScript(appPath: string, meta: AppIdentity = APP_META): string {
+export function generateMacLauncherScript(
+  appPath: string,
+  meta: AppIdentity = APP_META,
+  options?: { goMemLimitGb?: number }
+): string {
   const escaped = appPath.replace(/(["\\$`])/g, '\\$1');
+  const goEnv = resolveGoMemLimitEnv(options?.goMemLimitGb ?? 0);
+  const envFlags = goEnv ? ` --env "GOMEMLIMIT=${goEnv.gomemlimit}" --env "GOGC=${goEnv.gogc}"` : '';
   return [
     '#!/bin/sh',
     `# Managed by ${meta.appId}`,
-    `exec /usr/bin/open -a "${escaped}" --args --remote-debugging-port=0 "$@"`,
+    'unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH NODE_USE_ENV_PROXY',
+    `exec /usr/bin/open -a "${escaped}"${envFlags} --args --remote-debugging-port=0 "$@"`,
     '',
   ].join('\n');
 }
@@ -441,6 +497,7 @@ export function ensureCdpLauncher(
     version?: string;
     meta?: AppIdentity;
     winShortcutDirs?: string[];
+    goMemLimitGb?: number;
   }
 ): LauncherSetupResult {
   const meta = options?.meta ?? APP_META;
@@ -492,10 +549,14 @@ export function ensureCdpLauncher(
     );
 
     const binPath = path.join(macosDir, 'launcher');
-    fs.writeFileSync(binPath, generateMacLauncherScript(srcApp, meta), {
-      encoding: 'utf8',
-      mode: 0o755,
-    });
+    fs.writeFileSync(
+      binPath,
+      generateMacLauncherScript(srcApp, meta, { goMemLimitGb: options?.goMemLimitGb }),
+      {
+        encoding: 'utf8',
+        mode: 0o755,
+      }
+    );
     fs.chmodSync(binPath, 0o755);
 
     const lsregister =
@@ -680,10 +741,23 @@ function writeGuardFile(guardFile: string, state: RelaunchGuardState): void {
 
 function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void {
   if (platform === 'darwin' && proc.appPath) {
-    spawnSync('osascript', ['-e', `tell application "${proc.appPath}" to quit`], {
-      stdio: 'ignore',
-      timeout: 3000,
-    });
+    spawnSync(
+      'osascript',
+      [
+        '-e',
+        'on run argv',
+        '-e',
+        'tell application (item 1 of argv) to quit',
+        '-e',
+        'end run',
+        '--',
+        proc.appPath,
+      ],
+      {
+        stdio: 'ignore',
+        timeout: 3000,
+      }
+    );
     for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) sleepSync(100);
   } else if (platform === 'win32') {
     const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
@@ -721,14 +795,24 @@ function waitForHostExitAndLockRelease(pids: number[], platform: NodeJS.Platform
 function launchHostWithDebugPort(
   target: { appPath: string; exePath: string },
   port: number,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  options?: { goMemLimitGb?: number }
 ): boolean {
+  const goMemLimitGb = options?.goMemLimitGb ?? 0;
+  const cleanEnv = buildCleanHostEnv(process.env, { goMemLimitGb, platform });
+  const goEnv = resolveGoMemLimitEnv(goMemLimitGb);
+
   if (platform === 'darwin' && target.appPath) {
-    const res = spawnSync(
-      '/usr/bin/open',
-      ['-a', target.appPath, '--args', `--remote-debugging-port=${port}`],
-      { stdio: 'ignore', timeout: 5000 }
-    );
+    const args = ['-n', '-a', target.appPath];
+    if (goEnv) {
+      args.push('--env', `GOMEMLIMIT=${goEnv.gomemlimit}`, '--env', `GOGC=${goEnv.gogc}`);
+    }
+    args.push('--args', `--remote-debugging-port=${port}`);
+    const res = spawnSync('/usr/bin/open', args, {
+      stdio: 'ignore',
+      timeout: 5000,
+      env: cleanEnv,
+    });
     return res.status === 0;
   }
 
@@ -737,6 +821,7 @@ function launchHostWithDebugPort(
       detached: true,
       stdio: 'ignore',
       windowsHide: false,
+      env: cleanEnv,
     });
     child.unref();
     return true;
@@ -750,6 +835,7 @@ export function relaunchAntigravitySafely(options: {
   force?: boolean;
   port?: number;
   platform?: NodeJS.Platform;
+  goMemLimitGb?: number;
 }): SafeRelaunchResult {
   const platform = options.platform ?? process.platform;
   const port = options.port ?? 0;
@@ -808,7 +894,9 @@ export function relaunchAntigravitySafely(options: {
     platform
   );
 
-  const launched = launchHostWithDebugPort(target, port, platform);
+  const launched = launchHostWithDebugPort(target, port, platform, {
+    goMemLimitGb: options.goMemLimitGb,
+  });
   return {
     ok: launched,
     stoppedPids: running.map((p) => p.pid),
@@ -940,11 +1028,14 @@ export function createColdStartRelaunchController(
           const launched = launchHostWithDebugPort(
             { appPath: proc.appPath, exePath: proc.exePath },
             0,
-            process.platform
+            process.platform,
+            { goMemLimitGb: config.cdp.goMemLimitGb }
           );
           if (launched) {
+            const goEnv = resolveGoMemLimitEnv(config.cdp.goMemLimitGb);
+            const limitHint = goEnv ? ` (GOMEMLIMIT=${goEnv.gomemlimit}, GOGC=${goEnv.gogc})` : '';
             log(
-              `Cold-start relaunched Antigravity (old PID ${proc.pid}, age ${proc.elapsedSec}s) with --remote-debugging-port=0`
+              `Cold-start relaunched Antigravity (old PID ${proc.pid}, age ${proc.elapsedSec}s) with --remote-debugging-port=0${limitHint}`
             );
           }
           return launched;
@@ -953,7 +1044,6 @@ export function createColdStartRelaunchController(
         }
       }
 
-      idleProbeStreak += 1;
       idleProbeStreak += 1;
       return false;
     },

@@ -145,6 +145,7 @@ const SLICE_UNMOUNT_ORDER: readonly RuntimeSliceName[] = [
   'perf',
   'monitor',
   'home',
+  'input-assist',
   'ambient',
   'pet',
   'wallpaper',
@@ -355,7 +356,6 @@ function createRuntimeShell(): void {
         },
         boot.rpcAvailable,
         {
-          reduceVisualEffects: config.perf.reduceVisualEffects,
           idleAutoGc: config.perf.idleAutoGc,
         },
         extractLiveConfigSnapshot(config)
@@ -416,7 +416,6 @@ function createRuntimeShell(): void {
     if (maskDispose) cleanups.push(maskDispose);
     const perfAcceleratorsDispose = safeMount(() =>
       hostPerfAccelerators.mountPerfAccelerators({
-        reduceVisualEffects: config.perf.reduceVisualEffects,
         idleAutoGc: config.perf.idleAutoGc,
       })
     );
@@ -467,6 +466,7 @@ function createRuntimeShell(): void {
       if (overviewMenuDispose) cleanups.push(overviewMenuDispose);
     }
 
+    if (config.inputAssist.enabled) mountSlice('input-assist');
     if (config.home.enabled) mountSlice('home');
     if (config.monitor.enabled) mountSlice('monitor');
     if (config.perf.enabled) mountSlice('perf');

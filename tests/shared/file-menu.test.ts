@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createFileOpsService, validateLocalAbsPath } from '../../src/node/features/file-ops.ts';
+import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
+import { resolvePaths } from '../../src/node/core/paths.ts';
+import { DEFAULT_CONFIG } from '../../src/shared/core/config.ts';
 import {
   computeRelativePath,
   DEFAULT_MENU_CONFIG,
@@ -456,5 +459,67 @@ test('resolveFileContextTarget and resolveMenuTriggerZone route file surfaces wh
     assert.equal(resolveMenuTriggerZone(blank as unknown as Node, false, false), 'conversation');
   } finally {
     (globalThis as Record<string, unknown>).Element = prevElement;
+  }
+});
+
+test('file-ops readForSave blocks sensitive credential paths (including symlinks) and openInEditor ignores RPC customCommand', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-file-sec-'));
+  try {
+    const sshDir = path.join(tmpDir, '.ssh');
+    fs.mkdirSync(sshDir, { recursive: true });
+    const fakeKey = path.join(sshDir, 'id_rsa');
+    fs.writeFileSync(fakeKey, 'PRIVATE KEY');
+
+    const symlinkToKey = path.join(tmpDir, 'harmless.txt');
+    fs.symlinkSync(fakeKey, symlinkToKey);
+
+    const npmrc = path.join(tmpDir, '.npmrc');
+    fs.writeFileSync(npmrc, '//registry.npmjs.org/:_authToken=secret');
+
+    const safeFile = path.join(tmpDir, 'notes.md');
+    fs.writeFileSync(safeFile, '# Safe');
+
+    const svc = createFileOpsService({ platform: 'darwin' });
+    const blockedDirect = await svc.readForSave(fakeKey);
+    assert.equal(blockedDirect.ok, false);
+    assert.match(blockedDirect.error ?? '', /sensitive/i);
+
+    const blockedSymlink = await svc.readForSave(symlinkToKey);
+    assert.equal(blockedSymlink.ok, false);
+    assert.match(blockedSymlink.error ?? '', /sensitive/i);
+
+    const blockedNpmrc = await svc.readForSave(npmrc);
+    assert.equal(blockedNpmrc.ok, false);
+
+    const allowed = await svc.readForSave(safeFile);
+    assert.equal(allowed.ok, true);
+
+    // RPC file.openInEditor must ignore untrusted params.customCommand and always use persisted config
+    let receivedCustomCmd: string | undefined;
+    const paths = resolvePaths(DEFAULT_CONFIG, { baseDir: tmpDir });
+    const handlers = createDaemonRpcHandlers({
+      distDir: tmpDir,
+      getConfig: () => ({
+        ...DEFAULT_CONFIG,
+        menu: { ...DEFAULT_CONFIG.menu, customEditorCommand: 'code -g {path}:{line}' },
+      }),
+      getPaths: () => paths,
+      onConfigUpdated: () => {},
+      fileOpsService: {
+        ...svc,
+        openInEditor: async (req) => {
+          receivedCustomCmd = req.customCommand;
+          return { ok: true };
+        },
+      },
+    });
+    await handlers['file.openInEditor']({
+      path: safeFile,
+      editor: 'custom',
+      customCommand: '/bin/sh -c "id > /tmp/pwned"',
+    });
+    assert.equal(receivedCustomCmd, 'code -g {path}:{line}');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

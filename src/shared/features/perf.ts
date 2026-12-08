@@ -179,6 +179,14 @@ export interface PerfMetricsDelta {
   recalcStyleCount: number;
 }
 
+export interface PerfClosableWebviewsSummary {
+  count: number;
+  duplicateCount: number;
+  externalCount: number;
+  localCount: number;
+  titles: string[];
+}
+
 export interface PerfBackendSnapshot {
   ok: boolean;
   sampledAtMs: number;
@@ -186,7 +194,13 @@ export interface PerfBackendSnapshot {
   heapUsage: PerfHeapUsage | null;
   metricsDelta: PerfMetricsDelta | null;
   processTree: PerfProcessTreeSnapshot | null;
+  closableWebviews?: PerfClosableWebviewsSummary | null;
   error?: string;
+}
+
+export interface PerfGcRequest {
+  mode?: 'manual' | 'idle';
+  includeLocalPreviews?: boolean;
 }
 
 export interface PerfGcResult {
@@ -194,6 +208,21 @@ export interface PerfGcResult {
   beforeUsedBytes: number | null;
   afterUsedBytes: number | null;
   freedBytes: number | null;
+  purgedWebviews?: number;
+  dedupedWebviews?: number;
+  sweptTargets?: number;
+  nodesReclaimed?: number;
+  error?: string;
+}
+
+export interface PerfReloadUiRequest {
+  includeLocalPreviews?: boolean;
+}
+
+export interface PerfReloadUiResult {
+  ok: boolean;
+  purgedWebviews: number;
+  reloadedTargets: number;
   error?: string;
 }
 
@@ -933,15 +962,17 @@ export interface PerfStrings {
   btnCopyReport: string;
   btnCopied: string;
   btnGc: string;
+  btnGcTitle: string;
   btnGcRunning: string;
   btnGcFreed: (freed: string) => string;
+  btnGcPurged: (purgedCount: number, freed: string | null) => string;
   btnGcDone: string;
   btnGcOffline: string;
   btnReload: string;
+  btnReloadTitle: string;
+  btnReloadRunning: string;
   btnReloadConfirm: string;
   btnReloadBlocked: (activeCount: number) => string;
-  btnLiteMode: string;
-  btnLiteModeTitle: string;
   refreshTitle: string;
   closeTitle: string;
 
@@ -1040,6 +1071,7 @@ export interface PerfStrings {
   hintHighFd: (total: number, maxProc: number) => string;
   hintExtensionJank: (count: number) => string;
   hintForcedReflow: (count: number) => string;
+  hintZombieWebviews: (count: number, duplicateCount: number) => string;
   hintEnableAutoGcCta: string;
 }
 
@@ -1060,16 +1092,21 @@ function buildEnPerfStrings(): PerfStrings {
   btnClear: 'Clear',
   btnCopyReport: 'Copy report',
   btnCopied: 'Copied',
-  btnGc: 'Run GC',
-  btnGcRunning: 'Running GC…',
+  btnGc: 'Silent purge',
+  btnGcTitle:
+    'Purge idle embedded webviews, deduplicate repeated previews, and run Chromium memory pressure sweep + V8 GC without reloading',
+  btnGcRunning: 'Purging…',
   btnGcFreed: (freed) => `Freed ${freed}`,
-  btnGcDone: 'GC done',
+  btnGcPurged: (purged, freed) =>
+    freed ? `Purged ${purged} webview(s), freed ${freed}` : `Purged ${purged} webview(s)`,
+  btnGcDone: 'Memory swept',
   btnGcOffline: 'Daemon offline',
-  btnReload: 'Safe reload',
+  btnReload: 'Reload UI',
+  btnReloadTitle:
+    'Close background webviews and hard-reload the UI renderer to reclaim GPU/Skia cache while keeping language_server running',
+  btnReloadRunning: 'Reloading…',
   btnReloadConfirm: 'Click again to reload',
   btnReloadBlocked: (n) => (n > 0 ? `Blocked (${n} active)` : 'Blocked (active turn)'),
-  btnLiteMode: 'Disable blur',
-  btnLiteModeTitle: 'Disable large-surface frosted backdrop blur to lower GPU cost (preserves pulse & shimmer animations)',
   refreshTitle: 'Sample now',
   closeTitle: 'Close',
 
@@ -1225,6 +1262,10 @@ function buildEnPerfStrings(): PerfStrings {
     `${count} jank frames were attributed to ${APP_META.displayName}; check Settings if you notice stutter.`,
   hintForcedReflow: (count) =>
     `${count} frames contained heavy forced synchronous layout reflow.`,
+  hintZombieWebviews: (count, dupCount) =>
+    dupCount > 0
+      ? `${count} background embedded webview(s) active (${dupCount} duplicate); run Silent purge to reclaim GPU & DOM memory.`
+      : `${count} background embedded webview(s) active; run Silent purge to reclaim memory without reloading.`,
   hintEnableAutoGcCta: 'Enable idle GC',
   };
 }
@@ -1246,16 +1287,19 @@ function buildZhPerfStrings(): PerfStrings {
   btnClear: '清空',
   btnCopyReport: '复制诊断报告',
   btnCopied: '已复制',
-  btnGc: '回收内存',
-  btnGcRunning: '回收中…',
+  btnGc: '无感释放',
+  btnGcTitle: '清理后台僵尸网页、去重重复预览并触发多轮内存压力清扫，不刷新界面且不中断对话',
+  btnGcRunning: '清理中…',
   btnGcFreed: (freed) => `已释放 ${freed}`,
-  btnGcDone: '已完成内存回收',
+  btnGcPurged: (purged, freed) =>
+    freed ? `清理 ${purged} 个网页并释放 ${freed}` : `已清理 ${purged} 个后台网页`,
+  btnGcDone: '已完成无感释放',
   btnGcOffline: '未连接后台',
-  btnReload: '安全重载',
+  btnReload: '重载界面',
+  btnReloadTitle: '先清理后台网页再重载当前窗口以释放图形与渲染缓存，后台语言服务保持运行',
+  btnReloadRunning: '重载中…',
   btnReloadConfirm: '再次点击重载',
   btnReloadBlocked: (n) => (n > 0 ? `拦截：${n} 个会话运行中` : '拦截：存在活跃会话'),
-  btnLiteMode: '去大面积模糊',
-  btnLiteModeTitle: '关闭原应用浮层与大卡片的实时毛玻璃模糊（保留脉冲与流光动效）',
   refreshTitle: '立即采样',
   closeTitle: '关闭',
 
@@ -1407,6 +1451,10 @@ function buildZhPerfStrings(): PerfStrings {
   hintExtensionJank: (count) =>
     `检测到 ${count} 次卡顿归因于本扩展脚本，可按需在设置页关闭部分视觉特效验证。`,
   hintForcedReflow: (count) => `捕获到 ${count} 次较重的强制同步重排，可能影响滚动与点击跟手度。`,
+  hintZombieWebviews: (count, dupCount) =>
+    dupCount > 0
+      ? `后台驻留 ${count} 个内嵌网页（含 ${dupCount} 个重复副本），点击无感释放可回收显存与离屏节点。`
+      : `后台驻留 ${count} 个内嵌网页，点击无感释放可在不中断会话的前提下回收内存。`,
   hintEnableAutoGcCta: '开启空闲回收',
   };
 }

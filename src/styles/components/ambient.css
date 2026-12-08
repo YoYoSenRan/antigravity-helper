@@ -27,7 +27,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-ambient-stage {
   display: none !important;
 }
 
-[data-agt-wp-peeking='true'] #agt-ambient-stage {
+html[data-agt-wp-peek-active='true'] #agt-ambient-stage {
   opacity: 0.06 !important;
 }
 
@@ -175,7 +175,7 @@ body[data-has-three-layer-browser-hole='true'] #agt-composer-rim {
   display: none !important;
 }
 
-[data-agt-wp-peeking='true'] #agt-composer-rim {
+html[data-agt-wp-peek-active='true'] #agt-composer-rim {
   opacity: 0.06 !important;
 }
 
@@ -201,8 +201,9 @@ body[data-has-three-layer-browser-hole='true'] #agt-composer-rim {
   position: absolute;
   top: -11px;
   left: 0;
-  width: 56%;
+  width: 240px;
   height: 26px;
+  transform-origin: left center;
   mix-blend-mode: screen;
   pointer-events: none;
 }

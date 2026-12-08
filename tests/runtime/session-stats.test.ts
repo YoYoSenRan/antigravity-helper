@@ -1182,6 +1182,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
   const storage = new Map<string, string>();
   const snap = makeSnap({
     cascadeId: cid,
+    cacheReadTokens: 437_510_000,
     activeModel: 'Gemini 4 Neon',
     modelLabel: 'Gemini 4 Neon',
     avgTps: 155.0,
@@ -1209,15 +1210,17 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
         avgTtftSec: 10.8,
         rateSamples: 110,
         ttftSamples: 120,
+        cacheHitRate: 0.869,
+        cacheSamples: 120,
         intraRecentTps: 109.4,
         intraFirstHalfTps: 141.6,
         intraRecentTtftSec: 11.4,
         intraFirstHalfTtftSec: 7.4,
         baselines: {
-          h24: { avgTps: 136.4, avgTtftSec: 8.1, rateSamples: 120, ttftSamples: 130 },
-          d7: { avgTps: 135.0, avgTtftSec: 8.4, rateSamples: 800, ttftSamples: 900 },
-          d30: { avgTps: 132.9, avgTtftSec: 8.6, rateSamples: 1400, ttftSamples: 1500 },
-          all: { avgTps: 132.4, avgTtftSec: 8.4, rateSamples: 2000, ttftSamples: 2200 },
+          h24: { avgTps: 136.4, avgTtftSec: 8.1, rateSamples: 120, ttftSamples: 130, cacheHitRate: 0.88, cacheSamples: 130 },
+          d7: { avgTps: 135.0, avgTtftSec: 8.4, rateSamples: 800, ttftSamples: 900, cacheHitRate: 0.949, cacheSamples: 900 },
+          d30: { avgTps: 132.9, avgTtftSec: 8.6, rateSamples: 1400, ttftSamples: 1500, cacheHitRate: 0.84, cacheSamples: 1500 },
+          all: { avgTps: 132.4, avgTtftSec: 8.4, rateSamples: 2000, ttftSamples: 2200, cacheHitRate: 0.949, cacheSamples: 2200 },
         },
       },
       {
@@ -1317,11 +1320,15 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     const bodyEl = sectionEl.children.find((c) => c.className === 'agt-ov-stats-body') as StatsEl;
     assert.ok(bodyEl, 'overview stats body rendered');
 
-    // Default 7d dimension: Neon 115.1 vs 135 -> 慢 15%, TTFT 慢29%, intra alert 近期变慢 23%, pure time-window bar
+    // Default 7d dimension: Neon 115.1 vs 135 -> 慢 15%, TTFT 慢29%, cache 86.9% vs 94.9% -> 低 8.0% (neutral value color)
     assert.match(bodyEl.innerHTML, /生成速度/);
     assert.match(bodyEl.innerHTML, /慢 15%/);
     assert.match(bodyEl.innerHTML, /115\.1 tok\/s/);
-    assert.match(bodyEl.innerHTML, /近7天 135/);
+    assert.match(bodyEl.innerHTML, /基准 135/);
+    assert.match(bodyEl.innerHTML, /低 8\.0%/);
+    assert.match(bodyEl.innerHTML, /data-level="neutral" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /基准 94\.9% 缓存 438M/);
+    assert.match(bodyEl.innerHTML, /近7天 94\.90%（低于基准 8\.0 个百分点），缓存 437\.51M/);
     assert.match(bodyEl.innerHTML, />对比</);
     assert.match(bodyEl.innerHTML, /data-agt-speed-dim="7d" aria-pressed="true"/);
     assert.match(bodyEl.innerHTML, /近期变慢 23%/);
@@ -1330,7 +1337,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     // Multi-model sparkline filters to active Neon samples (no 290.0 Hydrogen spike)
     assert.doesNotMatch(bodyEl.innerHTML, /290\.0 tok\/s/);
 
-    // Switch dimension to '24h' (近24小时) -> 115.1 vs 136 (慢 16%), TTFT 10.8 vs 8.1 (慢33%)
+    // Switch dimension to '24h' (近24小时) -> 115.1 vs 136 (慢 16%), TTFT 10.8 vs 8.1 (慢33%), cache 86.9% vs 88.0% (持平, green ok value)
     bodyEl.dispatchClick({
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null,
@@ -1338,20 +1345,26 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.equal(storage.get('agt:stats:speedDim'), '24h');
     assert.match(bodyEl.innerHTML, /生成速度/);
     assert.match(bodyEl.innerHTML, /115\.1 tok\/s/);
-    assert.match(bodyEl.innerHTML, /近24小时 136/);
+    assert.match(bodyEl.innerHTML, /基准 136/);
     assert.match(bodyEl.innerHTML, /慢 16%/);
     assert.match(bodyEl.innerHTML, /慢33%/);
+    assert.match(bodyEl.innerHTML, /data-tone="muted">持平</);
+    assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /基准 88\.0% 缓存 438M/);
     assert.match(bodyEl.innerHTML, /data-agt-speed-dim="24h" aria-pressed="true"/);
 
-    // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%), TTFT 慢26%
+    // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%), TTFT 慢26%, cache 86.9% vs 84.0% (高 2.9%, green ok value)
     bodyEl.dispatchClick({
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '30d' } : null,
     });
     assert.equal(storage.get('agt:stats:speedDim'), '30d');
-    assert.match(bodyEl.innerHTML, /近30天 133/);
+    assert.match(bodyEl.innerHTML, /基准 133/);
     assert.match(bodyEl.innerHTML, /慢 13%/);
     assert.match(bodyEl.innerHTML, /慢26%/);
+    assert.match(bodyEl.innerHTML, /data-tone="ok">高 2\.9%</);
+    assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /基准 84\.0% 缓存 438M/);
 
     // Expand '+1 模型' multi-model split
     bodyEl.dispatchClick({

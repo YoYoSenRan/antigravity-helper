@@ -937,6 +937,8 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
       streamSec: number;
       ttftSec: number;
       tsSec: number;
+      inputTokens?: number;
+      cacheReadTokens?: number;
     }>
   ) => {
     const dbPath = path.join(dir, `${cid}.db`);
@@ -953,7 +955,8 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
       const blob = makeGenMetadataBlob({
         modelId: r.modelId,
         modelLabel: r.modelLabel,
-        inputTokens: 1000,
+        inputTokens: r.inputTokens ?? 1000,
+        cacheReadTokens: r.cacheReadTokens ?? 19_000,
         outputTokens: r.outputTokens,
         responseId: `${cid}-r${idx}`,
         ttftSec: r.ttftSec,
@@ -1021,14 +1024,14 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
     // Active session (today): 3 fast Neon calls (150 tok/s, TTFT 7s), 2 Hydrogen calls (300 tok/s, TTFT 4s),
     // then 3 slower Neon calls (100 tok/s, TTFT 11s) -> tests multi-model filtering & non-overlapping intra split.
     writeConvDb(activeCid, [
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 600 },
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 540 },
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 480 },
-      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 420 },
-      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 360 },
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 300 },
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 240 },
-      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 180 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 600 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 540 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 480 },
+      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', inputTokens: 4000, cacheReadTokens: 6000, outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 420 },
+      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', inputTokens: 4000, cacheReadTokens: 6000, outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 360 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 300 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 240 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', inputTokens: 1300, cacheReadTokens: 8700, outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 180 },
     ]);
 
     const res = await reader.read(activeCid, dir, cacheDbFile);
@@ -1061,22 +1064,32 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
     // all = recentCid + d12Cid + oldestCid = (4000+2500+2000)/75 = 113.333 tok/s, TTFT = (30+50+60)/15 = 9.333s
     assert.equal(neon.baselines?.h24?.avgTps, 160);
     assert.equal(neon.baselines?.h24?.avgTtftSec, 6);
+    assert.equal(neon.baselines?.h24?.cacheHitRate, 0.95);
     assert.equal(neon.baselines?.d7?.avgTps, 160);
     assert.equal(neon.baselines?.d7?.avgTtftSec, 6);
+    assert.equal(neon.baselines?.d7?.cacheHitRate, 0.95);
     assert.equal(neon.baselines?.d30?.avgTps, 130);
     assert.equal(neon.baselines?.d30?.avgTtftSec, 8);
+    assert.equal(neon.baselines?.d30?.cacheHitRate, 0.95);
     assert.ok(Math.abs((neon.baselines?.all?.avgTps ?? 0) - 8500 / 75) < 0.01);
     assert.ok(Math.abs((neon.baselines?.all?.avgTtftSec ?? 0) - 140 / 15) < 0.01);
+    assert.equal(neon.baselines?.all?.cacheHitRate, 0.95);
+    assert.equal(neon.cacheSamples, 6);
+    assert.ok(Math.abs((neon.cacheHitRate ?? 0) - 0.87) < 0.0001);
 
     // Hydrogen has no other sessions in history -> baselines undefined
     assert.equal(hydro.baselines, undefined);
     assert.equal(hydro.intraFirstHalfTps, null);
 
-    // Verify resolveModelSpeedCompare across all 4 pure time windows
+    // Verify resolveModelSpeedCompare across all 4 pure time windows (including cache hit pp delta & cold-start gate)
     const cmp24h = resolveModelSpeedCompare(neon, '24h');
     assert.equal(cmp24h.tpsDeltaPct, computeSpeedDeltaPct(125, 160));
     assert.equal(cmp24h.ttftDeltaPct, 50);
+    assert.equal(cmp24h.cacheDeltaPp, -8);
     assert.equal(cmp24h.intraSlowPct, 33);
+
+    const coldCmp = resolveModelSpeedCompare({ ...neon, cacheSamples: 5 }, '7d');
+    assert.equal(coldCmp.cacheDeltaPp, null);
 
     const cmp30d = resolveModelSpeedCompare(neon, '30d');
     assert.equal(cmp30d.tpsDeltaPct, -4);

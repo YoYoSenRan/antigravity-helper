@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { isEligibleAntigravityTarget } from '../../src/node/core/bridge.ts';
 import {
+  buildCleanHostEnv,
   evaluateColdStartDecision,
   findActiveConversationWals,
   generateMacLauncherInfoPlist,
@@ -256,7 +257,44 @@ test('macOS launcher and Linux desktop patch generators include CDP flag and mar
   assert.match(plist, /<key>LSUIElement<\/key>\s*<true\/>/);
 
   const script = generateMacLauncherScript('/Applications/Antigravity.app');
+  assert.match(script, /unset ELECTRON_RUN_AS_NODE/);
   assert.match(script, /--remote-debugging-port=0/);
+  assert.doesNotMatch(script, /GOMEMLIMIT=/);
+
+  const limitedScript = generateMacLauncherScript('/Applications/Antigravity.app', undefined, {
+    goMemLimitGb: 4,
+  });
+  assert.match(limitedScript, /--env "GOMEMLIMIT=4GiB" --env "GOGC=50"/);
+
+  const cleanDefault = buildCleanHostEnv(
+    {
+      PATH: '/usr/bin',
+      HOME: '/Users/tester',
+      ELECTRON_RUN_AS_NODE: '1',
+      ELECTRON_NO_ATTACH_CONSOLE: '1',
+      NODE_OPTIONS: '--max-old-space-size=64',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999',
+      AGY_TOKEN: 'secret',
+      PORT: '3000',
+    },
+    { goMemLimitGb: 0, platform: 'darwin' }
+  );
+  assert.equal(cleanDefault.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(cleanDefault.NODE_OPTIONS, undefined);
+  assert.equal(cleanDefault.ANTIGRAVITY_LS_ADDRESS, undefined);
+  assert.equal(cleanDefault.AGY_TOKEN, undefined);
+  assert.equal(cleanDefault.PORT, undefined);
+  assert.equal(cleanDefault.GOMEMLIMIT, undefined);
+  assert.equal(cleanDefault.HOME, '/Users/tester');
+
+  const cleanLimited = buildCleanHostEnv(
+    { HOME: '/Users/tester', ELECTRON_RUN_AS_NODE: '1' },
+    { goMemLimitGb: 6, platform: 'darwin' }
+  );
+  assert.equal(cleanLimited.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(cleanLimited.GOMEMLIMIT, '6GiB');
+  assert.equal(cleanLimited.GOGC, '50');
+  assert.match(String(cleanLimited.PATH || ''), /\/usr\/bin/);
 
   const desktop = patchLinuxDesktopEntry('[Desktop Entry]\nName=Antigravity\nExec=/usr/bin/antigravity %F\n');
   assert.match(desktop, /# X-AntigravityHelper=1/);

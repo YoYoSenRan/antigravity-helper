@@ -451,13 +451,10 @@
 }
 
 .agt-stats-spark:hover .agt-stats-spark-ref {
-  stroke: color-mix(in srgb, var(--foreground, var(--agt-text)) 34%, transparent);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-  vector-effect: non-scaling-stroke;
+  stroke: color-mix(in srgb, var(--foreground, var(--agt-text)) 52%, transparent);
 }
 
-.agt-stats-spark-line {
+.agt-stats-spark:hover .agt-stats-spark-line {
   stroke-opacity: 1;
 }
 
@@ -804,9 +801,4 @@
   .agt-stats-spark:hover .agt-stats-spark-dot {
     transform: translate(-50%, -50%);
   }
-}
-
-html[data-agt-perf-relief='true'] .agt-stats-spark-guide,
-html[data-agt-perf-relief='true'] .agt-stats-spark-dot {
-  transition: opacity 140ms ease;
 }

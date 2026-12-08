@@ -12,12 +12,48 @@ export const SPEED_BASELINE_30D_MS = 30 * DAY_MS;
 export const SPEED_BASELINE_MIN_24H_SAMPLES = 3;
 export const SPEED_BASELINE_MIN_AGG_SAMPLES = 5;
 
+const CACHE_VALID_EXPR = '(input_tokens + cache_read_tokens + cache_write_tokens) > 0';
+
+function buildWindowSelectSql(prefix: string, hasCutoff: boolean): string {
+  const tsCond = hasCutoff ? 'ts_ms >= ? AND ' : '';
+  return [
+    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS ${prefix}_out`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS ${prefix}_sec`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS ${prefix}_rate_n`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS ${prefix}_ttft_sum`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS ${prefix}_ttft_n`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN cache_read_tokens ELSE 0 END), 0) AS ${prefix}_cache_read`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN (input_tokens + cache_read_tokens + cache_write_tokens) ELSE 0 END), 0) AS ${prefix}_cache_prompt`,
+    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN 1 ELSE 0 END), 0) AS ${prefix}_cache_n`,
+  ].join(',\n        ');
+}
+
+function pushWindowParams(params: unknown[], cutoffMs: number | null): void {
+  const pushTs = () => {
+    if (cutoffMs !== null) params.push(cutoffMs);
+  };
+  for (let i = 0; i < 3; i += 1) {
+    pushTs();
+    params.push(MONITOR_MIN_RATE_STREAM_SEC, MONITOR_MAX_SANE_STREAM_SEC);
+  }
+  for (let i = 0; i < 2; i += 1) {
+    pushTs();
+    params.push(MONITOR_MAX_SANE_TTFT_SEC);
+  }
+  for (let i = 0; i < 3; i += 1) {
+    pushTs();
+  }
+}
+
 function toBaselinePoint(
   outSum: number,
   secSum: number,
   rateSamples: number,
   ttftSum: number,
   ttftSamples: number,
+  cacheReadSum: number,
+  cachePromptSum: number,
+  cacheSamples: number,
   minSamples: number
 ): SpeedBaselinePoint | undefined {
   const avgTps =
@@ -28,18 +64,26 @@ function toBaselinePoint(
     ttftSamples >= minSamples && Number.isFinite(ttftSum / ttftSamples)
       ? ttftSum / ttftSamples
       : null;
-  if (avgTps === null && avgTtftSec === null) return undefined;
+  const cacheHitRate =
+    cacheSamples >= minSamples &&
+    cachePromptSum > 0 &&
+    Number.isFinite(cacheReadSum / cachePromptSum)
+      ? Math.min(1, Math.max(0, cacheReadSum / cachePromptSum))
+      : null;
+  if (avgTps === null && avgTtftSec === null && cacheHitRate === null) return undefined;
   return {
     avgTps,
     avgTtftSec,
     rateSamples,
     ttftSamples,
+    cacheHitRate,
+    cacheSamples,
   };
 }
 
 /**
- * Queries same-model historical speed and TTFT baselines (trailing 24h, 7d, 30d, and all-time)
- * from usage_events in a single indexed pass while excluding the active conversation itself.
+ * Queries same-model historical speed, TTFT, and cache hit baselines (trailing 24h, 7d, 30d, and
+ * all-time) from usage_events in a single indexed pass while excluding the active conversation.
  */
 export function queryModelSpeedBaselinesSql(
   db: LocalSqliteDb,
@@ -64,87 +108,28 @@ export function queryModelSpeedBaselinesSql(
   const placeholders = models.map(() => '?').join(',');
   const out: Record<string, ModelSpeedBaselines> = {};
 
+  const params: unknown[] = [];
+  pushWindowParams(params, null);
+  pushWindowParams(params, cutoff30dMs);
+  pushWindowParams(params, cutoff7dMs);
+  pushWindowParams(params, cutoff24hMs);
+  params.push(excludeCid, ...models);
+
   const aggRows = db
     .prepare(
       `SELECT
         model_monitor AS model,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS all_out,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS all_sec,
-        COALESCE(SUM(CASE WHEN tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS all_rate_n,
-        COALESCE(SUM(CASE WHEN ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS all_ttft_sum,
-        COALESCE(SUM(CASE WHEN ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS all_ttft_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS d30_out,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS d30_sec,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS d30_rate_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS d30_ttft_sum,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS d30_ttft_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS d7_out,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS d7_sec,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS d7_rate_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS d7_ttft_sum,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS d7_ttft_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS h24_out,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS h24_sec,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS h24_rate_n,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS h24_ttft_sum,
-        COALESCE(SUM(CASE WHEN ts_ms >= ? AND ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS h24_ttft_n
+        ${buildWindowSelectSql('all', false)},
+        ${buildWindowSelectSql('d30', true)},
+        ${buildWindowSelectSql('d7', true)},
+        ${buildWindowSelectSql('h24', true)}
        FROM usage_events
        WHERE in_monitor = 1
          AND cascade_id != ?
          AND model_monitor IN (${placeholders})
        GROUP BY model_monitor`
     )
-    .all(
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff30dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff30dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff30dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff30dMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff30dMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff7dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff7dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff7dMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff7dMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff7dMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff24hMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff24hMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff24hMs,
-      MONITOR_MIN_RATE_STREAM_SEC,
-      MONITOR_MAX_SANE_STREAM_SEC,
-      cutoff24hMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      cutoff24hMs,
-      MONITOR_MAX_SANE_TTFT_SEC,
-      excludeCid,
-      ...models
-    );
+    .all(...params);
 
   for (const r of aggRows) {
     const model = String(r.model || '');
@@ -155,6 +140,9 @@ export function queryModelSpeedBaselinesSql(
       Number(r.h24_rate_n || 0),
       Number(r.h24_ttft_sum || 0),
       Number(r.h24_ttft_n || 0),
+      Number(r.h24_cache_read || 0),
+      Number(r.h24_cache_prompt || 0),
+      Number(r.h24_cache_n || 0),
       SPEED_BASELINE_MIN_24H_SAMPLES
     );
     const d7 = toBaselinePoint(
@@ -163,6 +151,9 @@ export function queryModelSpeedBaselinesSql(
       Number(r.d7_rate_n || 0),
       Number(r.d7_ttft_sum || 0),
       Number(r.d7_ttft_n || 0),
+      Number(r.d7_cache_read || 0),
+      Number(r.d7_cache_prompt || 0),
+      Number(r.d7_cache_n || 0),
       SPEED_BASELINE_MIN_AGG_SAMPLES
     );
     const d30 = toBaselinePoint(
@@ -171,6 +162,9 @@ export function queryModelSpeedBaselinesSql(
       Number(r.d30_rate_n || 0),
       Number(r.d30_ttft_sum || 0),
       Number(r.d30_ttft_n || 0),
+      Number(r.d30_cache_read || 0),
+      Number(r.d30_cache_prompt || 0),
+      Number(r.d30_cache_n || 0),
       SPEED_BASELINE_MIN_AGG_SAMPLES
     );
     const all = toBaselinePoint(
@@ -179,6 +173,9 @@ export function queryModelSpeedBaselinesSql(
       Number(r.all_rate_n || 0),
       Number(r.all_ttft_sum || 0),
       Number(r.all_ttft_n || 0),
+      Number(r.all_cache_read || 0),
+      Number(r.all_cache_prompt || 0),
+      Number(r.all_cache_n || 0),
       SPEED_BASELINE_MIN_AGG_SAMPLES
     );
     if (h24 || d7 || d30 || all) {

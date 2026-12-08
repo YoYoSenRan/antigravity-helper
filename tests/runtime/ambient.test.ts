@@ -1093,7 +1093,6 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
 
   const docElem = new MiniEl('html');
   docElem.setAttribute('data-agt-theme', 'dark');
-  docElem.setAttribute('data-agt-perf-relief', 'true');
 
   const findById = (root: MiniEl, id: string): MiniEl | null => {
     if (root.id === id) return root;

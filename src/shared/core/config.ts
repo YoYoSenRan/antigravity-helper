@@ -15,6 +15,11 @@ import {
   type MenuConfig,
   type MenuEditorPreference,
 } from '../features/file-menu.ts';
+import {
+  DEFAULT_INPUT_ASSIST_CONFIG,
+  normalizeInputAssistConfig,
+  type InputAssistConfig,
+} from '../features/input-assist.ts';
 import { DEFAULT_PET_CONFIG, normalizePetConfig, type PetConfig } from '../features/pet.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
@@ -22,16 +27,40 @@ import {
   type WallpaperConfig,
 } from '../features/wallpaper.ts';
 
-export type { AmbientConfig, CurrencyConfig, DisplayCurrency, MenuConfig, MenuEditorPreference };
+export type {
+  AmbientConfig,
+  CurrencyConfig,
+  DisplayCurrency,
+  InputAssistConfig,
+  MenuConfig,
+  MenuEditorPreference,
+};
 
 export type UpdateCheckMode = 'auto' | 'manual';
 
 export const UPDATE_CHECK_MODES: readonly UpdateCheckMode[] = ['auto', 'manual'];
+export const GO_MEM_LIMIT_OPTIONS = [0, 2, 3, 4, 6, 8] as const;
+
+export function normalizeGoMemLimitGb(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(16, Math.max(1, Math.round(n)));
+}
+
+export function resolveGoMemLimitEnv(
+  goMemLimitGb: number
+): { gomemlimit: string; gogc: string } | null {
+  const gb = normalizeGoMemLimitGb(goMemLimitGb);
+  if (gb <= 0) return null;
+  return {
+    gomemlimit: `${gb}GiB`,
+    gogc: '50',
+  };
+}
 
 export const AUTO_UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 export interface PerfReliefOptions {
-  reduceVisualEffects: boolean;
   idleAutoGc: boolean;
 }
 
@@ -52,6 +81,7 @@ export interface ThemeConfig {
     actions: boolean;
   };
   menu: MenuConfig;
+  inputAssist: InputAssistConfig;
   sidebar: {
     enabled: boolean;
     overviewStats: boolean;
@@ -78,6 +108,7 @@ export interface ThemeConfig {
     portFile: string;
     fallbackPort: number;
     autoRelaunch: boolean;
+    goMemLimitGb: number;
   };
 }
 
@@ -98,6 +129,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     actions: true,
   },
   menu: { ...DEFAULT_MENU_CONFIG },
+  inputAssist: { ...DEFAULT_INPUT_ASSIST_CONFIG },
   sidebar: {
     enabled: true,
     overviewStats: true,
@@ -116,7 +148,6 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   },
   perf: {
     enabled: true,
-    reduceVisualEffects: false,
     idleAutoGc: false,
   },
   updates: {
@@ -126,6 +157,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     portFile: '',
     fallbackPort: 9222,
     autoRelaunch: true,
+    goMemLimitGb: 0,
   },
 };
 
@@ -201,6 +233,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
           : DEFAULT_CONFIG.toolbar.actions,
     },
     menu: normalizeMenuConfig(obj.menu),
+    inputAssist: normalizeInputAssistConfig(obj.inputAssist),
     sidebar: {
       enabled:
         typeof rawSidebar.enabled === 'boolean'
@@ -242,10 +275,6 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     perf: {
       enabled:
         typeof rawPerf.enabled === 'boolean' ? rawPerf.enabled : DEFAULT_CONFIG.perf.enabled,
-      reduceVisualEffects:
-        typeof rawPerf.reduceVisualEffects === 'boolean'
-          ? rawPerf.reduceVisualEffects
-          : DEFAULT_CONFIG.perf.reduceVisualEffects,
       idleAutoGc:
         typeof rawPerf.idleAutoGc === 'boolean'
           ? rawPerf.idleAutoGc
@@ -261,6 +290,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawCdp.autoRelaunch === 'boolean'
           ? rawCdp.autoRelaunch
           : DEFAULT_CONFIG.cdp.autoRelaunch,
+      goMemLimitGb: normalizeGoMemLimitGb(rawCdp.goMemLimitGb),
     },
   };
 }

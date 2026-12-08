@@ -304,6 +304,11 @@
   height: 4px;
   border-radius: 9999px;
   background: currentColor;
+  animation: none;
+}
+
+.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='running'] .agt-op-dots span,
+.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='compacting'] .agt-op-dots span {
   animation: agt-op-dot-wave 1.4s ease-in-out infinite;
 }
 
@@ -624,6 +629,10 @@
 .agt-op-step[data-state='waiting'] .agt-op-step-dot {
   background: var(--agt-warn, #d97706);
   animation: agt-op-step-pulse 1.5s ease-in-out infinite;
+}
+
+.agt-op[data-collapsed='true'] .agt-op-step-dot {
+  animation: none;
 }
 
 .agt-op-step[data-state='error'] .agt-op-step-dot {
@@ -1070,7 +1079,9 @@ html[data-agt-theme='light'] .agt-op-bar-fill {
 }
 
 .agt-op[data-phase='done'] .agt-op-plan-step[data-state='in_progress'] .agt-op-plan-dot,
-.agt-op[data-phase='error'] .agt-op-plan-step[data-state='in_progress'] .agt-op-plan-dot {
+.agt-op[data-phase='error'] .agt-op-plan-step[data-state='in_progress'] .agt-op-plan-dot,
+.agt-op[data-collapsed='true'] .agt-op-plan-dot,
+.agt-op-plan-wrap[data-open='false'] .agt-op-plan-dot {
   animation: none;
 }
 

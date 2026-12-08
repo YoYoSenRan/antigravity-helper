@@ -35,6 +35,8 @@ type PerfEventRecvFn = (options: PerfReliefOptions) => void;
 type LiveConfigEventRecvFn = (snapshot: LiveConfigSnapshot) => void;
 
 type GlobalWithRpc = typeof globalThis & {
+  __AGT_GEN__?: number;
+  __AGT_RPC_SEQ__?: number;
   [RPC_SEND_BINDING]?: BridgeSendFn;
   [RPC_RECV_CALLBACK]?: BridgeRecvFn;
   [RPC_UPDATE_EVENT_CALLBACK]?: UpdateEventRecvFn;
@@ -55,6 +57,8 @@ const wallpaperListeners = new Set<(snapshot: WallpaperStateSnapshot) => void>()
 const perfReliefListeners = new Set<(options: PerfReliefOptions) => void>();
 const liveConfigListeners = new Set<(snapshot: LiveConfigSnapshot) => void>();
 let nextRequestId = 1;
+let rpcMounted = false;
+let mountedGen: number | undefined;
 let activeReceiver: BridgeRecvFn | null = null;
 let activeUpdateReceiver: UpdateEventRecvFn | null = null;
 let activeUpdateProgressReceiver: UpdateProgressEventRecvFn | null = null;
@@ -326,7 +330,6 @@ export function mountRpc(
   const perfReceiver: PerfEventRecvFn = (options) => {
     if (options && typeof options === 'object') {
       notifyPerfReliefListeners({
-        reduceVisualEffects: Boolean(options.reduceVisualEffects),
         idleAutoGc: Boolean(options.idleAutoGc),
       });
     }
@@ -342,6 +345,8 @@ export function mountRpc(
   activeWallpaperReceiver = wallpaperReceiver;
   activePerfReceiver = perfReceiver;
   activeLiveConfigReceiver = liveConfigReceiver;
+  rpcMounted = true;
+  mountedGen = typeof g.__AGT_GEN__ === 'number' ? g.__AGT_GEN__ : undefined;
   g[RPC_RECV_CALLBACK] = receiver;
   g[RPC_UPDATE_EVENT_CALLBACK] = updateReceiver;
   g[RPC_UPDATE_PROGRESS_EVENT_CALLBACK] = updateProgressReceiver;
@@ -350,6 +355,8 @@ export function mountRpc(
   g[RPC_LIVE_CONFIG_EVENT_CALLBACK] = liveConfigReceiver;
 
   return () => {
+    rpcMounted = false;
+    mountedGen = undefined;
     bootRpcAvailable = null;
     latestUpdateProgress = null;
     for (const [id, waiter] of pending) {
@@ -419,13 +426,29 @@ export function callDaemon<M extends RpcMethod>(
     return Promise.reject(new Error(`Daemon RPC bridge is unavailable for "${method}"`));
   }
 
-  if (!activeReceiver || g[RPC_RECV_CALLBACK] !== activeReceiver) {
-    const receiver: BridgeRecvFn = (envelope) => handleResponse(envelope);
-    activeReceiver = receiver;
-    g[RPC_RECV_CALLBACK] = receiver;
+  // Never let a disposed or superseded generation overwrite globalThis[RPC_RECV_CALLBACK].
+  if (
+    !rpcMounted ||
+    !activeReceiver ||
+    (mountedGen !== undefined && g.__AGT_GEN__ !== mountedGen) ||
+    (g[RPC_RECV_CALLBACK] !== undefined && g[RPC_RECV_CALLBACK] !== activeReceiver)
+  ) {
+    return Promise.reject(new Error(`Daemon RPC client is disposed or superseded for "${method}"`));
   }
 
-  const id = nextRequestId++;
+  if (g[RPC_RECV_CALLBACK] === undefined) {
+    g[RPC_RECV_CALLBACK] = activeReceiver;
+  }
+
+  const seq =
+    typeof g.__AGT_RPC_SEQ__ === 'number' &&
+    Number.isInteger(g.__AGT_RPC_SEQ__) &&
+    g.__AGT_RPC_SEQ__ >= 1
+      ? Math.max(g.__AGT_RPC_SEQ__ + 1, nextRequestId)
+      : nextRequestId;
+  g.__AGT_RPC_SEQ__ = seq;
+  nextRequestId = seq + 1;
+  const id = seq;
   const timeoutMs =
     typeof customTimeoutMs === 'number' && customTimeoutMs > 0
       ? customTimeoutMs

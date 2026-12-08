@@ -9,7 +9,7 @@ import { extractRunningFromStoreState } from '../../shared/features/sidebar.ts';
 import { findHostReduxStore, findToolbarMount, isComposerRunning, SELECTORS } from './adapter.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribePerfReliefOptions } from './rpc.ts';
 
-export const PERF_RELIEF_ATTR = 'data-agt-perf-relief';
+const LEGACY_PERF_RELIEF_ATTR = 'data-agt-perf-relief';
 const LEGACY_PERF_OFFSCREEN_ATTR = 'data-agt-perf-offscreen';
 
 const AUTO_GC_STORAGE_KEY = 'agt:perf-last-auto-gc:v1';
@@ -76,41 +76,19 @@ export function countActiveHostSessions(): number {
   return active;
 }
 
-export function applyPerfRootAttrs(options: PerfReliefOptions): void {
+function clearLegacyPerfRootAttrs(): void {
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   if (!root) return;
+  root.removeAttribute(LEGACY_PERF_RELIEF_ATTR);
   root.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
-  if (options.reduceVisualEffects) {
-    root.setAttribute(PERF_RELIEF_ATTR, 'true');
-  } else {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  }
 }
 
 /**
- * Synchronizes the root attribute disabling large-surface backdrop-blur layers (preserves GPU animations).
- */
-export function mountPerfRelief(enabled: boolean): () => void {
-  const root = document.documentElement;
-  if (!root) return () => {};
-  if (enabled) {
-    root.setAttribute(PERF_RELIEF_ATTR, 'true');
-  } else {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  }
-  return () => {
-    root.removeAttribute(PERF_RELIEF_ATTR);
-  };
-}
-
-/**
- * Mounts optional host performance accelerators (large-blur removal and idle auto-GC)
- * with zero-reload live synchronization across windows.
+ * Mounts optional host idle auto-GC accelerator with zero-reload live synchronization across windows.
  */
 export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
   let disposed = false;
   let current: PerfReliefOptions = {
-    reduceVisualEffects: Boolean(initial.reduceVisualEffects),
     idleAutoGc: Boolean(initial.idleAutoGc),
   };
 
@@ -164,7 +142,7 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
     gcInFlight = true;
     lastLocalAutoGcMs = nowMs;
     writeCrossTabAutoGcTs(nowMs);
-    void callDaemon('perf.gc', undefined, 8_000)
+    void callDaemon('perf.gc', { mode: 'idle' }, 15_000)
       .catch(() => {})
       .finally(() => {
         gcInFlight = false;
@@ -198,10 +176,9 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
   const applyOptions = (next: PerfReliefOptions) => {
     if (disposed) return;
     current = {
-      reduceVisualEffects: Boolean(next.reduceVisualEffects),
       idleAutoGc: Boolean(next.idleAutoGc),
     };
-    applyPerfRootAttrs(current);
+    clearLegacyPerfRootAttrs();
     syncIdleGcWatcher();
   };
 
@@ -215,8 +192,6 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
     disposed = true;
     unsub();
     stopIdleGcWatcher();
-    const root = typeof document !== 'undefined' ? document.documentElement : null;
-    root?.removeAttribute(PERF_RELIEF_ATTR);
-    root?.removeAttribute(LEGACY_PERF_OFFSCREEN_ATTR);
+    clearLegacyPerfRootAttrs();
   };
 }

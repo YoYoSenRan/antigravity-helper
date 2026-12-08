@@ -1015,6 +1015,7 @@ export function mountWallpaper(
 
   const clearPeekState = () => {
     peeking = false;
+    document.documentElement?.removeAttribute('data-agt-wp-peek-active');
     for (const el of peekEls) {
       el.removeAttribute(WALLPAPER_PEEK_ATTR);
     }
@@ -1032,6 +1033,7 @@ export function mountWallpaper(
     clearPeekState();
     peeking = true;
     peekEls = targets;
+    document.documentElement?.setAttribute('data-agt-wp-peek-active', 'true');
     for (const el of peekEls) {
       el.setAttribute(WALLPAPER_PEEK_ATTR, 'true');
     }

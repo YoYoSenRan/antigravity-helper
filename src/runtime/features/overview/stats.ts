@@ -17,6 +17,7 @@ import {
 } from '../../../shared/ui/sparkline.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
+  CACHE_HIT_DEADBAND_PP,
   computeSpeedDeltaPct,
   extractLiveConversationStatus,
   formatClockHms,
@@ -24,6 +25,7 @@ import {
   formatCostUsd,
   formatElapsedVerbose,
   formatTelemetryTokens,
+  MIN_CACHE_COMPARE_SAMPLES,
   normalizeSpeedCompareDim,
   resolveModelPricing,
   resolveModelSpeedCompare,
@@ -209,6 +211,7 @@ interface UiLabels {
   latestShort: string;
   avgShort: string;
   peakShort: string;
+  baseShort: string;
   speedCompareLabel: string;
   dimLabels: Record<SpeedCompareDim, string>;
   dimDescs: Record<SpeedCompareDim, string>;
@@ -253,6 +256,7 @@ const ZH_LABELS: UiLabels = {
   latestShort: '最近',
   avgShort: '平均',
   peakShort: '峰值',
+  baseShort: '基准',
   speedCompareLabel: '对比',
   dimLabels: {
     '24h': '近24小时',
@@ -261,10 +265,10 @@ const ZH_LABELS: UiLabels = {
     all: '全部',
   },
   dimDescs: {
-    '24h': '对比同模型近 24 小时平均速度（不含本场）',
-    '7d': '对比同模型近 7 天平均速度（不含本场）',
-    '30d': '对比同模型近 30 天平均速度（不含本场）',
-    all: '对比同模型全部历史平均速度（不含本场）',
+    '24h': '对比同模型近 24 小时历史均值（不含本场）',
+    '7d': '对比同模型近 7 天历史均值（不含本场）',
+    '30d': '对比同模型近 30 天历史均值（不含本场）',
+    all: '对比同模型全部历史均值（不含本场）',
   },
   speedFlat: '持平',
   hideModelSplit: '收起分拆',
@@ -307,6 +311,7 @@ const EN_LABELS: UiLabels = {
   latestShort: 'Latest',
   avgShort: 'Avg',
   peakShort: 'Peak',
+  baseShort: 'Base',
   speedCompareLabel: 'Compare',
   dimLabels: {
     '24h': '24h',
@@ -564,6 +569,23 @@ function formatSpeedCompareBadge(
   return { text: labels.speedFlat, tone: 'muted' };
 }
 
+function formatCacheCompareBadge(
+  deltaPp: number | null,
+  isZh: boolean,
+  labels: UiLabels
+): { text: string; tone: 'ok' | 'warn' | 'muted' } | null {
+  if (deltaPp === null) return null;
+  if (Math.abs(deltaPp) < CACHE_HIT_DEADBAND_PP) {
+    return { text: labels.speedFlat, tone: 'muted' };
+  }
+  const abs = Math.abs(deltaPp);
+  const absText = abs >= 10 ? `${Math.round(abs)}%` : `${abs.toFixed(1)}%`;
+  if (deltaPp > 0) {
+    return { text: isZh ? `高 ${absText}` : `+${absText}`, tone: 'ok' };
+  }
+  return { text: isZh ? `低 ${absText}` : `-${absText}`, tone: 'warn' };
+}
+
 function formatTtftCompareBadge(
   pct: number | null,
   isZh: boolean
@@ -583,6 +605,21 @@ function formatDimInsufficient(dimLabel: string, isZh: boolean): string {
   return isZh ? `${dimLabel}不足` : `No ${dimLabel} data`;
 }
 
+function formatCompactSubTokens(tokens: number): string {
+  const n = Math.max(0, Math.round(Number(tokens) || 0));
+  if (n >= 1_000_000_000) {
+    const b = n / 1_000_000_000;
+    return `${b >= 100 ? b.toFixed(0) : b >= 10 ? b.toFixed(1).replace(/\.0$/, '') : b.toFixed(2).replace(/\.?0+$/, '')}B`;
+  }
+  if (n >= 100_000_000) {
+    return `${Math.round(n / 1_000_000)}M`;
+  }
+  if (n >= 10_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  return formatTelemetryTokens(n);
+}
+
 function shortSpeedModelName(name: string): string {
   const s = String(name || '').trim();
   return s.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '').trim() || s;
@@ -598,12 +635,20 @@ function buildSpeedDimBarHtml(
   dim: SpeedCompareDim,
   labels: UiLabels
 ): string {
-  if (!activeModel || (activeModel.rateSamples === 0 && activeModel.ttftSamples === 0)) {
+  if (
+    !activeModel ||
+    (activeModel.rateSamples === 0 &&
+      activeModel.ttftSamples === 0 &&
+      (activeModel.cacheSamples ?? 0) === 0)
+  ) {
     return '';
   }
   const tabsHtml = SPEED_COMPARE_DIMS.map((key) => {
     const resolved = resolveModelSpeedCompare(activeModel, key);
-    const isEmpty = resolved.baseTps === null && resolved.baseTtftSec === null;
+    const isEmpty =
+      resolved.baseTps === null &&
+      resolved.baseTtftSec === null &&
+      resolved.baseCacheHitRate === null;
     return (
       `<button type="button" class="agt-stats-dim-tab" data-agt-speed-dim="${key}" ` +
       `aria-pressed="${key === dim ? 'true' : 'false'}" ` +
@@ -634,17 +679,85 @@ function buildGridHtml(
   const totalTok = formatTelemetryTokens(snap.totalTokens);
   const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)}${METRIC_GAP}${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
 
-  const cacheVal = snap.cacheHitRate !== null ? formatCacheHitPct(snap.cacheHitRate * 100) : '--';
+  const dimLabel = labels.dimLabels[dim];
+  const cacheBadge = resolvedSpeed
+    ? formatCacheCompareBadge(resolvedSpeed.cacheDeltaPp, isZh, labels)
+    : null;
+  const hasCacheCompare = Boolean(
+    activeModel &&
+      resolvedSpeed &&
+      cacheBadge &&
+      resolvedSpeed.curCacheHitRate !== null &&
+      resolvedSpeed.baseCacheHitRate !== null
+  );
+  const primaryCacheRate = hasCacheCompare ? resolvedSpeed!.curCacheHitRate : snap.cacheHitRate;
+  const cacheVal = primaryCacheRate !== null ? formatCacheHitPct(primaryCacheRate * 100) : '--';
   const cacheLevel = snap.cacheWarn
     ? 'warn'
-    : snap.cacheHitRate !== null && snap.cacheHitRate >= 0.7
-      ? 'ok'
-      : 'neutral';
-  const cacheSubParts = [`${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`];
-  if (snap.cacheWriteTokens > 0) {
-    cacheSubParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+    : cacheBadge?.tone === 'warn'
+      ? 'neutral'
+      : primaryCacheRate !== null && primaryCacheRate >= 0.7
+        ? 'ok'
+        : 'neutral';
+  let cacheSub: string;
+  const cacheTipParts: string[] = [];
+  if (hasCacheCompare) {
+    const baseRatePct = resolvedSpeed!.baseCacheHitRate! * 100;
+    const baseSubPct =
+      baseRatePct >= 100
+        ? '100%'
+        : baseRatePct <= 0
+          ? '0%'
+          : `${(Math.round(baseRatePct * 10) / 10).toFixed(1)}%`;
+    const baseTipPct = formatCacheHitPct(baseRatePct);
+    const deltaPp = resolvedSpeed!.cacheDeltaPp!;
+    cacheSub = `${labels.baseShort} ${baseSubPct}${METRIC_GAP}${labels.cacheReadShort} ${formatCompactSubTokens(snap.cacheReadTokens)}`;
+    const dirText =
+      Math.abs(deltaPp) < CACHE_HIT_DEADBAND_PP
+        ? isZh
+          ? '与历史持平'
+          : 'on par with history'
+        : deltaPp > 0
+          ? isZh
+            ? `高于基准 ${deltaPp.toFixed(1)} 个百分点`
+            : `+${deltaPp.toFixed(1)} pp vs baseline`
+          : isZh
+            ? `低于基准 ${Math.abs(deltaPp).toFixed(1)} 个百分点`
+            : `-${Math.abs(deltaPp).toFixed(1)} pp vs baseline`;
+    cacheTipParts.push(
+      `${activeModel!.model}: ${labels.cacheHit} ${cacheVal}`,
+      isZh ? `${dimLabel} ${baseTipPct}（${dirText}）` : `${dimLabel} ${baseTipPct} (${dirText})`,
+      `${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`
+    );
+    if (snap.cacheWriteTokens > 0) {
+      cacheTipParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+    }
+  } else {
+    const cacheSubParts = [`${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`];
+    if (snap.cacheWriteTokens > 0) {
+      cacheSubParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+    }
+    cacheSub = cacheSubParts.join(METRIC_GAP);
+    if (primaryCacheRate !== null) {
+      if (activeModel) {
+        cacheTipParts.push(`${activeModel.model}: ${labels.cacheHit} ${cacheVal}`);
+      }
+      cacheTipParts.push(cacheSub);
+      const cacheSamples = activeModel?.cacheSamples ?? activeModel?.calls ?? snap.requestCount;
+      if (activeModel && cacheSamples < MIN_CACHE_COMPARE_SAMPLES) {
+        cacheTipParts.push(
+          isZh
+            ? `当前 ${cacheSamples} 次请求，达到 ${MIN_CACHE_COMPARE_SAMPLES} 次后参与同模型历史对比`
+            : `${cacheSamples} reqs so far; compares at ${MIN_CACHE_COMPARE_SAMPLES}+ reqs`
+        );
+      }
+    }
   }
-  const cacheSub = cacheSubParts.join(METRIC_GAP);
+  const cacheTitleAttr =
+    cacheTipParts.length > 0 ? ` title="${escHtml(cacheTipParts.join(isZh ? '，' : ', '))}"` : '';
+  const cacheBadgeHtml = cacheBadge
+    ? `<span class="agt-stats-tile-cmp" data-tone="${cacheBadge.tone}">${escHtml(cacheBadge.text)}</span>`
+    : '';
 
   const rawCost = formatCostUsd(snap.estimatedCostUsd, currency);
   const costVal = rawCost !== '--' && snap.costEstimated ? `≈ ${rawCost}` : rawCost;
@@ -652,7 +765,6 @@ function buildGridHtml(
   const costSub =
     snap.source === 'memory' ? `${reqBase}${METRIC_GAP}${labels.recentOnlyShort}` : reqBase;
 
-  const dimLabel = labels.dimLabels[dim];
   const speedBadge = resolvedSpeed
     ? formatSpeedCompareBadge(resolvedSpeed.tpsDeltaPct, isZh, labels)
     : null;
@@ -666,13 +778,13 @@ function buildGridHtml(
     primarySpeed = resolvedSpeed.curTps;
     const peakTps = activeModel.peakTps ?? snap.peakTps ?? null;
     if (resolvedSpeed.baseTps !== null) {
-      const basePart = `${dimLabel} ${Math.round(resolvedSpeed.baseTps)}`;
+      const basePart = `${labels.baseShort} ${Math.round(resolvedSpeed.baseTps)}`;
       speedSub =
         peakTps !== null
           ? `${basePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
           : basePart;
     } else {
-      const noBasePart = formatDimInsufficient(dimLabel, isZh);
+      const noBasePart = isZh ? '暂无基准' : 'No base';
       speedSub =
         peakTps !== null
           ? `${noBasePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
@@ -747,9 +859,9 @@ function buildGridHtml(
     `<div class="agt-stats-tile-val" data-agt-roll-key="stats:tokens" data-agt-roll-val="${snap.totalTokens}">${escHtml(totalTok)}</div>` +
     `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-tokens" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
     `</div>` +
-    `<div class="agt-stats-tile">` +
-    `<div class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</div>` +
-    `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${snap.cacheHitRate !== null ? snap.cacheHitRate : ''}">${escHtml(cacheVal)}</div>` +
+    `<div class="agt-stats-tile"${cacheTitleAttr}>` +
+    `<div class="agt-stats-tile-top"><span class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</span>${cacheBadgeHtml}</div>` +
+    `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${primaryCacheRate !== null ? primaryCacheRate : ''}">${escHtml(cacheVal)}</div>` +
     `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cache" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${costTitleAttr}>` +
@@ -1178,7 +1290,7 @@ export function mountSessionStats(
       ? snap.modelSpeeds
           .map((m) => {
             const c = resolveModelSpeedCompare(m, selectedSpeedDim);
-            return `${m.model}:${m.calls}:${c.curTps !== null ? Math.round(c.curTps * 10) : -1}:${c.baseTps !== null ? Math.round(c.baseTps * 10) : -1}:${c.curTtftSec !== null ? Math.round(c.curTtftSec * 10) : -1}:${c.baseTtftSec !== null ? Math.round(c.baseTtftSec * 10) : -1}:${c.intraSlowPct ?? 0}`;
+            return `${m.model}:${m.calls}:${c.curTps !== null ? Math.round(c.curTps * 10) : -1}:${c.baseTps !== null ? Math.round(c.baseTps * 10) : -1}:${c.curTtftSec !== null ? Math.round(c.curTtftSec * 10) : -1}:${c.baseTtftSec !== null ? Math.round(c.baseTtftSec * 10) : -1}:${c.curCacheHitRate !== null ? Math.round(c.curCacheHitRate * 1000) : -1}:${c.baseCacheHitRate !== null ? Math.round(c.baseCacheHitRate * 1000) : -1}:${c.cacheDeltaPp ?? 'n'}:${c.intraSlowPct ?? 0}`;
           })
           .join(',')
       : '';
@@ -1404,6 +1516,10 @@ export function mountSessionStats(
       hoverResolved?.baseTps !== null && hoverResolved?.baseTps !== undefined
         ? Math.round(hoverResolved.baseTps * 10)
         : -1,
+      hoverResolved?.baseCacheHitRate !== null && hoverResolved?.baseCacheHitRate !== undefined
+        ? Math.round(hoverResolved.baseCacheHitRate * 1000)
+        : -1,
+      hoverResolved?.cacheDeltaPp ?? 'n',
       snap?.longContextRequests ?? 0,
       hoverSamples?.length ?? 0,
       hoverSamples?.[hoverSamples.length - 1]?.seq ?? 0,

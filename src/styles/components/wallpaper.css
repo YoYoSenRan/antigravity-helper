@@ -90,13 +90,9 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat']:not([data-agt-wal
   position: relative !important;
 }
 
-/* Dynamic panel blur token (automatically disabled under perf relief or at 0% / 100% opacity) */
+/* Dynamic panel blur token (automatically disabled at 0% / 100% opacity) */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) {
   --agt-wp-surface-blur: var(--agt-wp-surface-blur-val, none);
-}
-
-html[data-agt-wallpaper='on'][data-agt-perf-relief='true'] {
-  --agt-wp-surface-blur: none;
 }
 
 /* Snapshot opaque host design tokens on <body> before scoped translucent overrides inside #root / chat host.
@@ -121,7 +117,7 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
   --agt-host-muted: var(--muted-foreground, var(--agt-muted, #6b7280));
 }
 
-/* Token-driven card/panel/composer/bubble translucency: automatically covers current & future bg-card/--glass UI */
+/* Token-driven card/panel/bubble translucency: automatically covers current & future bg-card/--glass UI */
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='chat']:not([data-agt-wallpaper-hole='1'])
   [data-agt-wp-host='1'],
 html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-wallpaper-hole='1'])
@@ -140,6 +136,16 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
     var(--agt-host-onyx-raised) var(--agt-wp-surface-panel, 69%),
     transparent
   );
+}
+
+/* Keep composer (outer frame and inner input card) opaque over custom wallpaper */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .surface-composer,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) [data-testid='agent-input-box'] {
+  --card: var(--agt-host-card);
+  --color-card: var(--agt-host-card);
+  --glass: var(--agt-host-glass);
+  --onyx-frame: var(--agt-host-onyx-frame);
+  --onyx-raised: var(--agt-host-onyx-raised);
 }
 
 /* Full-window mode: non-destructive shell transparentization (preserves native host geometry, radii & splitters) */

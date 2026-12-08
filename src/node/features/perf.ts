@@ -10,10 +10,14 @@ import {
   parsePosixProcessList,
   type ParsedProcessRow,
   type PerfBackendSnapshot,
+  type PerfClosableWebviewsSummary,
   type PerfDomCounters,
+  type PerfGcRequest,
   type PerfGcResult,
   type PerfHeapUsage,
   type PerfProcessTreeSnapshot,
+  type PerfReloadUiRequest,
+  type PerfReloadUiResult,
   type PidFdSample,
   type RawMetricSample,
 } from '../../shared/features/perf.ts';
@@ -23,12 +27,14 @@ export interface CdpTargetPerfSample {
   domCounters: PerfDomCounters | null;
   heapUsage: PerfHeapUsage | null;
   metrics: Record<string, number> | null;
+  closableWebviews?: PerfClosableWebviewsSummary | null;
 }
 
 export interface AppPerfCollectorOptions {
   sampleTargetCdp: (targetId?: string) => Promise<CdpTargetPerfSample | null>;
   disableTargetCdp: (targetId?: string) => Promise<void>;
-  runTargetGc?: (targetId?: string) => Promise<PerfGcResult>;
+  runTargetGc?: (targetId?: string, req?: PerfGcRequest) => Promise<PerfGcResult>;
+  reloadTargetUi?: (targetId?: string, req?: PerfReloadUiRequest) => Promise<PerfReloadUiResult>;
   sampleProcesses?: () => Promise<PerfProcessTreeSnapshot | null>;
   platform?: NodeJS.Platform;
   now?: () => number;
@@ -37,7 +43,8 @@ export interface AppPerfCollectorOptions {
 export interface AppPerfCollector {
   snapshot(targetId?: string): Promise<PerfBackendSnapshot>;
   stop(targetId?: string): Promise<{ ok: boolean }>;
-  gc(targetId?: string): Promise<PerfGcResult>;
+  gc(targetId?: string, req?: PerfGcRequest): Promise<PerfGcResult>;
+  reloadUi(targetId?: string, req?: PerfReloadUiRequest): Promise<PerfReloadUiResult>;
   dispose(): void;
 }
 
@@ -47,7 +54,7 @@ const AUTO_DISABLE_IDLE_MS = 10_000;
 const PS_TIMEOUT_MS = 2_500;
 const FD_TIMEOUT_MS = 2_500;
 
-let cachedDarwinFdLimit: number | null | undefined;
+let cachedDarwinFdLimit: number | null = null;
 let cachedFdKey = '';
 let cachedFdAtMs = 0;
 let cachedFdSample: { fdByPid: Map<number, PidFdSample> | null; fdLimit: number | null } | null = null;
@@ -75,15 +82,18 @@ function runExecFile(
 }
 
 async function readDarwinFdLimit(): Promise<number | null> {
-  if (cachedDarwinFdLimit !== undefined) return cachedDarwinFdLimit;
+  if (cachedDarwinFdLimit !== null) return cachedDarwinFdLimit;
   try {
     const out = await runExecFile('sysctl', ['-n', 'kern.maxfilesperproc'], 1_000, 64 * 1024);
     const n = Number(out.trim());
-    cachedDarwinFdLimit = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+    if (Number.isFinite(n) && n > 0) {
+      cachedDarwinFdLimit = Math.round(n);
+      return cachedDarwinFdLimit;
+    }
+    return null;
   } catch {
-    cachedDarwinFdLimit = null;
+    return null;
   }
-  return cachedDarwinFdLimit;
 }
 
 async function sampleDarwinFdCounts(
@@ -116,22 +126,29 @@ async function sampleLinuxFdCounts(
         const entries = await readdir(`/proc/${pid}/fd`);
         const sample: PidFdSample = { total: entries.length, files: 0, sockets: 0, other: 0 };
         const maxInspect = Math.min(entries.length, 512);
-        await Promise.all(
-          entries.slice(0, maxInspect).map(async (entry) => {
-            try {
-              const target = await readlink(`/proc/${pid}/fd/${entry}`);
-              if (target.startsWith('socket:') || target.startsWith('pipe:') || target.startsWith('anon_inode:')) {
-                sample.sockets += 1;
-              } else if (target.startsWith('/')) {
-                sample.files += 1;
-              } else {
+        const batchSize = 32;
+        for (let i = 0; i < maxInspect; i += batchSize) {
+          await Promise.all(
+            entries.slice(i, Math.min(maxInspect, i + batchSize)).map(async (entry) => {
+              try {
+                const target = await readlink(`/proc/${pid}/fd/${entry}`);
+                if (
+                  target.startsWith('socket:') ||
+                  target.startsWith('pipe:') ||
+                  target.startsWith('anon_inode:')
+                ) {
+                  sample.sockets += 1;
+                } else if (target.startsWith('/')) {
+                  sample.files += 1;
+                } else {
+                  sample.other += 1;
+                }
+              } catch {
                 sample.other += 1;
               }
-            } catch {
-              sample.other += 1;
-            }
-          })
-        );
+            })
+          );
+        }
         if (entries.length > maxInspect) {
           sample.other += entries.length - maxInspect;
         }
@@ -259,6 +276,7 @@ export function createAppPerfCollector(options: AppPerfCollectorOptions): AppPer
   let cachedProcAtMs = 0;
   let inFlightProc: Promise<PerfProcessTreeSnapshot | null> | null = null;
   let gcInFlight = false;
+  let reloadInFlight = false;
 
   const clearIdleTimer = (key: string): void => {
     const t = idleTimers.get(key);
@@ -325,6 +343,7 @@ export function createAppPerfCollector(options: AppPerfCollectorOptions): AppPer
         heapUsage: cdpSample?.heapUsage ?? null,
         metricsDelta,
         processTree: procTree,
+        closableWebviews: cdpSample?.closableWebviews ?? null,
         ...(ok ? {} : { error: 'Performance metrics unavailable' }),
       };
     },
@@ -343,7 +362,7 @@ export function createAppPerfCollector(options: AppPerfCollectorOptions): AppPer
       return { ok: true };
     },
 
-    async gc(targetId?: string): Promise<PerfGcResult> {
+    async gc(targetId?: string, req?: PerfGcRequest): Promise<PerfGcResult> {
       if (!options.runTargetGc) {
         return {
           ok: false,
@@ -353,20 +372,45 @@ export function createAppPerfCollector(options: AppPerfCollectorOptions): AppPer
           error: 'GC is unavailable',
         };
       }
-      if (gcInFlight) {
+      if (gcInFlight || reloadInFlight) {
         return {
           ok: false,
           beforeUsedBytes: null,
           afterUsedBytes: null,
           freedBytes: null,
-          error: 'GC already in progress',
+          error: reloadInFlight ? 'UI reload already in progress' : 'GC already in progress',
         };
       }
       gcInFlight = true;
       try {
-        return await options.runTargetGc(targetId);
+        return await options.runTargetGc(targetId, req);
       } finally {
         gcInFlight = false;
+      }
+    },
+
+    async reloadUi(targetId?: string, req?: PerfReloadUiRequest): Promise<PerfReloadUiResult> {
+      if (!options.reloadTargetUi) {
+        return {
+          ok: false,
+          purgedWebviews: 0,
+          reloadedTargets: 0,
+          error: 'UI reload is unavailable',
+        };
+      }
+      if (reloadInFlight || gcInFlight) {
+        return {
+          ok: false,
+          purgedWebviews: 0,
+          reloadedTargets: 0,
+          error: reloadInFlight ? 'UI reload already in progress' : 'GC already in progress',
+        };
+      }
+      reloadInFlight = true;
+      try {
+        return await options.reloadTargetUi(targetId, req);
+      } finally {
+        reloadInFlight = false;
       }
     },
 

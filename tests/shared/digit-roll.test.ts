@@ -30,6 +30,12 @@ class FakeEl {
         this.className = this.className ? `${this.className} ${cls}` : cls;
       }
     },
+    remove: (cls: string) => {
+      this.className = this.className
+        .split(/\s+/)
+        .filter((c) => c && c !== cls)
+        .join(' ');
+    },
   };
 
   constructor(tagName = 'div') {
@@ -180,7 +186,7 @@ test('parseDigitRollNumber parses explicit hints and formatted KPI strings', () 
   assert.equal(parseDigitRollNumber(null, '—'), null);
 });
 
-test('applyDigitRoll handles initial snap, live roll, scopeKey reset, perf-relief disable, and plain-text cleanup', async () => {
+test('applyDigitRoll handles initial snap, live roll, scopeKey reset, no-animations disable, and plain-text cleanup', async () => {
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const htmlEl = new FakeEl('html');
@@ -228,12 +234,12 @@ test('applyDigitRoll handles initial snap, live roll, scopeKey reset, perf-relie
     assert.equal(n3.querySelectorAll('.agt-roll-wrap').length, 0);
     assert.equal(n3.textContent, '12.40M');
 
-    // 4. Perf relief suppresses animation cleanly
-    htmlEl.setAttribute('data-agt-perf-relief', 'true');
+    // 4. Host no-animations class suppresses animation cleanly
+    htmlEl.classList.add('no-animations');
     const n4 = mountMetric('15.80M', '15800000');
     applyDigitRoll(container as unknown as Element, { scopeKey: 'c2' });
     assert.equal(n4.querySelectorAll('.agt-roll-wrap').length, 0);
-    htmlEl.attrs.delete('data-agt-perf-relief');
+    htmlEl.classList.remove('no-animations');
 
     // 5. After animation completes, node restores pure plain text (clean copy-paste & a11y)
     const n5 = mountMetric('16.10M', '16100000');
@@ -250,6 +256,18 @@ test('applyDigitRoll handles initial snap, live roll, scopeKey reset, perf-relie
     n6.textContent = 'hovered-point';
     await new Promise((r) => setTimeout(r, 420));
     assert.equal(n6.textContent, 'hovered-point');
+
+    // 7. Scope switch mid-animation cancels roll wrap and caches clean targetText (never concatenated old+new chars)
+    const n7 = mountMetric('40%', '40');
+    applyDigitRoll(container as unknown as Element, { scopeKey: 'c3' });
+    n7.textContent = '50%';
+    n7.setAttribute('data-agt-roll-val', '50');
+    applyDigitRoll(container as unknown as Element, { scopeKey: 'c3' });
+    assert.equal(n7.querySelectorAll('.agt-roll-wrap').length, 1);
+    // Scope changes while .agt-roll-wrap is still mounted inside n7
+    applyDigitRoll(container as unknown as Element, { scopeKey: 'c4' });
+    assert.equal(n7.querySelectorAll('.agt-roll-wrap').length, 0);
+    assert.equal(n7.textContent, '50%');
 
     clearDigitRollCache(container as unknown as Element);
   } finally {

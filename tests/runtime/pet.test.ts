@@ -1596,8 +1596,8 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
     (globalThis as unknown as Record<string, unknown>).document = {
       hidden: false,
       documentElement: {
-        getAttribute(name: string) {
-          return name === 'data-agt-perf-relief' ? 'true' : null;
+        getAttribute() {
+          return null;
         },
       },
     };

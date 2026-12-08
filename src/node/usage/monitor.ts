@@ -9,6 +9,9 @@ import {
   MONITOR_MIN_RATE_STREAM_SEC,
   MONITOR_SPARKLINE_SAMPLES,
   normalizeMonitorRange,
+  sweepMaxConcurrency,
+  toRequestIntervalSpan,
+  type MonitorConcurrencyMetrics,
   type MonitorHeatmapDay,
   type MonitorModelStat,
   type MonitorOverviewRequest,
@@ -24,6 +27,91 @@ import {
 import { createUsageDbEngine } from './db.ts';
 import { DAY_MS, type LocalSqliteDb } from './schema.ts';
 import type { UsageStore } from './store.ts';
+
+function computeMonitorConcurrencySql(
+  db: LocalSqliteDb,
+  rangeWhereSql: string,
+  rangeParams: readonly unknown[],
+  nowMs: number,
+  extraJoinSql = ''
+): MonitorConcurrencyMetrics {
+  const cut1m = nowMs - 60_000;
+  const cut5m = nowMs - 300_000;
+  const spanLookbackMs = 300_000;
+
+  const recentRows = db
+    .prepare(
+      `SELECT e.ts_ms, e.ttft_sec, e.stream_sec
+       FROM usage_events e${extraJoinSql}
+       WHERE (${rangeWhereSql}) AND e.ts_ms >= ? AND e.ts_ms <= ?`
+    )
+    .all(...rangeParams, cut5m, nowMs);
+
+  let rpm1m = 0;
+  let sqlActiveNow = 0;
+  const recentSpans: Array<readonly [number, number]> = [];
+  for (const r of recentRows) {
+    const tsMs = Number(r.ts_ms || 0);
+    const ttftSec = r.ttft_sec === null || r.ttft_sec === undefined ? null : Number(r.ttft_sec);
+    const streamSec =
+      r.stream_sec === null || r.stream_sec === undefined ? null : Number(r.stream_sec);
+    const span = toRequestIntervalSpan(tsMs, ttftSec, streamSec);
+    const [s, e] = span;
+    if (s >= cut1m) rpm1m += 1;
+    if (s <= nowMs && e >= nowMs - 3_000) sqlActiveNow += 1;
+    if (e >= cut1m && s <= nowMs) recentSpans.push(span);
+  }
+
+  const peakConcurrency1m = Math.max(
+    rpm1m > 0 ? 1 : 0,
+    sqlActiveNow,
+    sweepMaxConcurrency(recentSpans, cut1m, nowMs)
+  );
+  const rpm5mAvg = Number((recentRows.length / 5).toFixed(1));
+
+  const topMins = db
+    .prepare(
+      `SELECT CAST(e.ts_ms / 60000 AS INTEGER) AS m, COUNT(*) AS cnt
+       FROM usage_events e${extraJoinSql}
+       WHERE ${rangeWhereSql}
+       GROUP BY m
+       ORDER BY cnt DESC
+       LIMIT 3`
+    )
+    .all(...rangeParams);
+
+  const peakRpm = topMins.length > 0 ? Number(topMins[0].cnt || 0) : 0;
+  let peakConcurrency = peakConcurrency1m;
+  for (const row of topMins) {
+    const minStart = Number(row.m || 0) * 60_000;
+    const minEnd = minStart + 60_000;
+    const winRows = db
+      .prepare(
+        `SELECT e.ts_ms, e.ttft_sec, e.stream_sec
+         FROM usage_events e${extraJoinSql}
+         WHERE (${rangeWhereSql}) AND e.ts_ms >= ? AND e.ts_ms <= ?`
+      )
+      .all(...rangeParams, minStart - spanLookbackMs, minEnd);
+    const spans = winRows.map((r) =>
+      toRequestIntervalSpan(
+        Number(r.ts_ms || 0),
+        r.ttft_sec === null || r.ttft_sec === undefined ? null : Number(r.ttft_sec),
+        r.stream_sec === null || r.stream_sec === undefined ? null : Number(r.stream_sec)
+      )
+    );
+    const p = sweepMaxConcurrency(spans, minStart, minEnd);
+    if (p > peakConcurrency) peakConcurrency = p;
+  }
+
+  return {
+    rpm1m,
+    rpm5mAvg,
+    activeNow: sqlActiveNow,
+    peakConcurrency1m,
+    peakRpm: Math.max(peakRpm, rpm1m),
+    peakConcurrency: Math.max(peakConcurrency, peakRpm > 0 ? 1 : 0),
+  };
+}
 
 export function queryMonitorRequestsSql(
   db: LocalSqliteDb,
@@ -241,6 +329,8 @@ export function queryMonitorRequestsSql(
   const sumPrompt = Number(sumRow?.sum_prompt || 0);
   const costSamples = Number(sumRow?.cost_samples || 0);
 
+  const concurrency = computeMonitorConcurrencySql(db, whereSql, params, nowMs, sumJoinSql);
+
   return {
     syncedAtMs: nowMs,
     conversationCount,
@@ -259,6 +349,7 @@ export function queryMonitorRequestsSql(
       totalCostUsd: costSamples > 0 ? Number(sumRow?.cost_sum || 0) : null,
       costEstimated: Number(sumRow?.cost_estimated) === 1,
     },
+    concurrency,
     models,
     sessions,
   };
@@ -516,6 +607,9 @@ export function queryMonitorOverviewSql(
       ? Math.round(((totalTokens - prevTokens) / prevTokens) * 100)
       : null;
 
+  const ovWhereSql = startMs !== null ? 'e.in_monitor = 1 AND e.ts_ms >= ?' : 'e.in_monitor = 1';
+  const concurrency = computeMonitorConcurrencySql(db, ovWhereSql, rangeParams, nowMs);
+
   return {
     syncedAtMs: nowMs,
     range,
@@ -551,6 +645,7 @@ export function queryMonitorOverviewSql(
     heatmap,
     sparkline,
     models,
+    concurrency,
   };
 }
 

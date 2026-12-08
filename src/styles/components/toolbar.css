@@ -1983,15 +1983,6 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   }
 }
 
-html[data-agt-perf-relief='true'] .agt-update-dot[data-pulse='true'],
-html[data-agt-perf-relief='true'] .agt-toolbar-sync-lbl.is-synced {
-  animation: none;
-}
-
-html[data-agt-perf-relief='true'] .agt-toolbar-card[data-open='false'] {
-  transform: translateY(6px);
-}
-
 .agt-update-text {
   font-size: 12px;
   font-weight: 500;

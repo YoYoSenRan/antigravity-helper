@@ -221,7 +221,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
   },
   "perf": {
     "enabled": true,
-    "reduceVisualEffects": false
+    "idleAutoGc": false
   },
   "updates": {
     "mode": "auto"
@@ -244,7 +244,7 @@ node ~/.antigravity-helper/runtime/cli.mjs uninstall --purge
 8. `sidebar`：侧边栏计时、概览底部统计 `overviewStats`、悬浮窗统计 `hoverStats`、项目名打码 `maskProjectNames`、会话标题打码 `maskConversationTitles`。
 9. `overview.progress`：右侧概览「任务进度」开关。
 10. `home.enabled` / `monitor.enabled`：首页工作强度面板与「会话调用日志」视图开关。
-11. `perf`：「应用性能」诊断视图开关 `enabled` 与「轻量渲染减负」开关 `reduceVisualEffects`。
+11. `perf`：「应用性能」诊断视图开关 `enabled` 与「空闲自动内存回收」开关 `idleAutoGc`。
 12. `updates.mode`：检查更新方式（`auto` 自动 / `manual` 手动）。
 13. `cdp`：自定义 `DevToolsActivePort` 路径、备用端口与冷启动自动补参开关。
 

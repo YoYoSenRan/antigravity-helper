@@ -14,6 +14,7 @@ import {
   annotateConversationCacheDrops,
   buildSortedEventIndex,
   computeCacheHitRate,
+  computeMonitorConcurrencyFromEvents,
   computeSafeMonitorTps,
   detectCacheDrop,
   detectMonitorModelBrand,
@@ -26,6 +27,7 @@ import {
   MONITOR_HEATMAP_DAYS,
   MONITOR_MAX_PAGE_SIZE,
   queryMonitorRequests,
+  sweepMaxConcurrency,
   type MonitorConversationRecord,
   type MonitorStoredEvent,
 } from '../../src/shared/features/monitor.ts';
@@ -95,7 +97,7 @@ function makeGenMetaBlob(opts: {
   );
   const chatModelChunks: Uint8Array[] = [
     pbBytes(4, usage),
-    pbString(17, opts.model),
+    pbString(19, opts.model),
   ];
   if (opts.ttftSec !== undefined) {
     chatModelChunks.push(pbBytes(11, pbVarint(1, Math.round(opts.ttftSec))));
@@ -466,7 +468,7 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.equal(enMonitor.navLabel, 'Session Call Logs');
   assert.equal(enMonitor.pageTitle, 'Session Call Logs');
   assert.doesNotMatch(
-    `${enMonitor.navLabel} ${enMonitor.pageTitle} ${enMonitor.clearSearch} ${enMonitor.colTotalTokens} ${enMonitor.colCacheHit} ${enMonitor.colOutput} ${enMonitor.colSpeed} ${enMonitor.colTtft} ${enMonitor.colCost} ${enMonitor.colStatus} ${enMonitor.statusOk} ${enMonitor.statusDrop} ${enMonitor.statusErr}`,
+    `${enMonitor.navLabel} ${enMonitor.pageTitle} ${enMonitor.clearSearch} ${enMonitor.colTotalTokens} ${enMonitor.colCacheHit} ${enMonitor.colOutput} ${enMonitor.colSpeed} ${enMonitor.colTtft} ${enMonitor.colCost} ${enMonitor.colStatus} ${enMonitor.statusOk} ${enMonitor.statusErr} ${enMonitor.cacheDropHint('92%', '0%')}`,
     /[\u4e00-\u9fff]/
   );
 
@@ -511,4 +513,128 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
     ),
     'Main'
   );
+});
+
+test('sweepMaxConcurrency and monitor concurrency metrics compute RPM, active in-flight, and range peaks', () => {
+  // Back-to-back intervals tie-break end before start => peak 1; overlapping => peak 3
+  assert.equal(
+    sweepMaxConcurrency([
+      [1_000, 2_000],
+      [2_000, 3_000],
+    ]),
+    1
+  );
+  assert.equal(
+    sweepMaxConcurrency([
+      [1_000, 5_000],
+      [2_000, 4_000],
+      [3_000, 6_000],
+    ]),
+    3
+  );
+
+  const nowMs = 1_765_000_000_000;
+  const events = [
+    // Two overlapping requests right now inside the last 1m
+    { ts: nowMs - 8_000, ttftSec: 2, streamSec: 8 },
+    { ts: nowMs - 6_000, ttftSec: 1, streamSec: 7 },
+    // One finished request 30s ago inside the last 1m
+    { ts: nowMs - 30_000, ttftSec: 1, streamSec: 2 },
+    // Two older requests inside the last 5m
+    { ts: nowMs - 150_000, ttftSec: 1, streamSec: 3 },
+    { ts: nowMs - 200_000, ttftSec: 1, streamSec: 3 },
+    // Burst of 4 overlapping requests 2 hours ago (drives range peak RPM & concurrency)
+    { ts: nowMs - 7_200_000, ttftSec: 2, streamSec: 10 },
+    { ts: nowMs - 7_199_000, ttftSec: 2, streamSec: 10 },
+    { ts: nowMs - 7_198_000, ttftSec: 2, streamSec: 10 },
+    { ts: nowMs - 7_197_000, ttftSec: 2, streamSec: 10 },
+  ];
+
+  const conc = computeMonitorConcurrencyFromEvents(events, nowMs - 86_400_000, nowMs, 0);
+  assert.equal(conc.rpm1m, 3);
+  assert.equal(conc.rpm5mAvg, 1);
+  assert.equal(conc.activeNow, 2);
+  assert.equal(conc.peakConcurrency1m, 2);
+  assert.equal(conc.peakRpm, 4);
+  assert.equal(conc.peakConcurrency, 4);
+
+  // Live host running count overrides lower SQLite activeNow
+  const concWithLive = computeMonitorConcurrencyFromEvents(events, nowMs - 86_400_000, nowMs, 5);
+  assert.equal(concWithLive.activeNow, 5);
+  assert.equal(concWithLive.peakConcurrency1m, 5);
+});
+
+test('SQLite monitor queryRequests scopes concurrency metrics to active model/session filters', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-mon-conc-filter-'));
+  const convDir = path.join(tmpDir, 'conversations');
+  const cacheDbFile = path.join(tmpDir, 'usage-cache.db');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const cid = '22345678-1234-4234-8234-123456789abc';
+  const dbPath = path.join(convDir, `${cid}.db`);
+  const nowMs = Date.UTC(2026, 11, 8, 12, 0, 0);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+  `);
+  db.prepare('INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)').run(
+    1,
+    15,
+    makeStepMetaBlob(nowMs - 10_000),
+    null
+  );
+  db.prepare('INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)').run(
+    2,
+    15,
+    makeStepMetaBlob(nowMs - 8_000),
+    null
+  );
+  db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+    0,
+    makeGenMetaBlob({
+      model: 'gemini-4-neon',
+      input: 1_000,
+      output: 500,
+      cacheRead: 10_000,
+      maxStepIdx: 1,
+      ttftSec: 1,
+      streamSec: 12,
+    })
+  );
+  db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+    1,
+    makeGenMetaBlob({
+      model: 'claude-opus-4-6',
+      input: 1_000,
+      output: 500,
+      cacheRead: 10_000,
+      maxStepIdx: 2,
+      ttftSec: 1,
+      streamSec: 12,
+    })
+  );
+  db.close();
+
+  try {
+    const reader = createMonitorDataReader();
+    const allRes = await reader.queryRequests({ force: true }, convDir, cacheDbFile, nowMs);
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.snapshot?.concurrency?.rpm1m, 2);
+
+    const geminiOnly = await reader.queryRequests(
+      { model: 'gemini-4-neon' },
+      convDir,
+      cacheDbFile,
+      nowMs
+    );
+    assert.equal(geminiOnly.ok, true);
+    assert.equal(geminiOnly.snapshot?.rows.length, 1);
+    assert.equal(geminiOnly.snapshot?.concurrency?.rpm1m, 1);
+    assert.equal(geminiOnly.snapshot?.concurrency?.peakRpm, 1);
+    assert.equal(geminiOnly.snapshot?.concurrency?.activeNow, 1);
+    reader.clear();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

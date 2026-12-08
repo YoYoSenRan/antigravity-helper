@@ -191,6 +191,14 @@ export function toHostPlatform(rawPlatform: NodeJS.Platform = process.platform):
   return 'linux';
 }
 
+const SENSITIVE_READ_PATH_RE =
+  /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|keychains)(?:\/|$)|(?:^|\/)(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|shadow|sudoers)$|(?:^|\/)\.docker\/config\.json$|(?:^|\/)login data$/i;
+
+function isBlockedSensitiveReadPath(absPath: string): boolean {
+  const normalized = absPath.replace(/\\/g, '/');
+  return SENSITIVE_READ_PATH_RE.test(normalized);
+}
+
 /**
  * Validates and normalizes an incoming local file path or `file://` URI into an absolute OS path.
  */
@@ -941,6 +949,20 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
       const absPath = validateLocalAbsPath(rawPath, platform);
       if (!absPath) {
         return { ok: false, code: 'INVALID_PATH', error: 'Invalid local path' };
+      }
+
+      let resolvedPath = absPath;
+      try {
+        resolvedPath = await fs.promises.realpath(absPath);
+      } catch {
+        // Fall through to stat() so missing files still return NOT_FOUND cleanly.
+      }
+      if (isBlockedSensitiveReadPath(resolvedPath) || isBlockedSensitiveReadPath(absPath)) {
+        return {
+          ok: false,
+          code: 'INVALID_PATH',
+          error: 'Reading sensitive credential or system secret files is blocked',
+        };
       }
 
       let st: fs.Stats;

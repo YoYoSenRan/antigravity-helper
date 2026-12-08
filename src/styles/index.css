@@ -5,6 +5,7 @@
 @import './components/ambient.css';
 @import './components/pet.css';
 @import './components/toolbar.css';
+@import './components/input-assist.css';
 @import './components/menu.css';
 @import './components/sidebar.css';
 @import './components/session-stats.css';

@@ -182,6 +182,115 @@ export interface MonitorRequestSummary {
   costEstimated: boolean;
 }
 
+export interface MonitorConcurrencyMetrics {
+  rpm1m: number;
+  rpm5mAvg: number;
+  activeNow: number;
+  peakConcurrency1m: number;
+  peakRpm: number;
+  peakConcurrency: number;
+}
+
+export function toRequestIntervalSpan(
+  tsMs: number,
+  ttftSec: number | null,
+  streamSec: number | null
+): readonly [number, number] {
+  const start = Number.isFinite(tsMs) ? tsMs : 0;
+  const ttftMs = ttftSec !== null && Number.isFinite(ttftSec) && ttftSec > 0 ? ttftSec * 1000 : 0;
+  const streamMs =
+    streamSec !== null && Number.isFinite(streamSec) && streamSec > 0 ? streamSec * 1000 : 0;
+  const durMs = Math.max(1500, Math.min(300_000, ttftMs + streamMs || 2500));
+  return [start, start + durMs];
+}
+
+/**
+ * Computes the maximum number of overlapping request intervals within `[winStart, winEnd]`
+ * using an O(N log N) sweep line (end events precede start events on timestamp ties).
+ */
+export function sweepMaxConcurrency(
+  intervals: ReadonlyArray<readonly [number, number]>,
+  winStart = 0,
+  winEnd = Number.MAX_SAFE_INTEGER
+): number {
+  const events: Array<[number, number]> = [];
+  for (const [s, e] of intervals) {
+    if (e < winStart || s > winEnd) continue;
+    events.push([Math.max(s, winStart), 1]);
+    events.push([Math.min(e, winEnd), -1]);
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let cur = 0;
+  let peak = 0;
+  for (const [, delta] of events) {
+    cur += delta;
+    if (cur > peak) peak = cur;
+  }
+  return peak;
+}
+
+export function computeMonitorConcurrencyFromEvents(
+  allEvents: ReadonlyArray<{ ts: number; ttftSec: number | null; streamSec: number | null }>,
+  rangeStartMs: number | null,
+  nowMs: number,
+  liveRunningCount = 0
+): MonitorConcurrencyMetrics {
+  const cut1m = nowMs - 60_000;
+  const cut5m = nowMs - 300_000;
+
+  let rpm1m = 0;
+  let recent5mCount = 0;
+  let sqlActiveNow = 0;
+  const recentSpans: Array<readonly [number, number]> = [];
+  const minuteCounts = new Map<number, number>();
+  const rangeSpans: Array<readonly [number, number]> = [];
+
+  for (const ev of allEvents) {
+    const span = toRequestIntervalSpan(ev.ts, ev.ttftSec, ev.streamSec);
+    const [s, e] = span;
+    if (s >= cut5m && s <= nowMs) {
+      recent5mCount += 1;
+      if (s >= cut1m) rpm1m += 1;
+      if (s <= nowMs && e >= nowMs - 3_000) sqlActiveNow += 1;
+      if (e >= cut1m && s <= nowMs) recentSpans.push(span);
+    }
+    if (rangeStartMs === null || s >= rangeStartMs) {
+      const m = Math.floor(s / 60_000);
+      minuteCounts.set(m, (minuteCounts.get(m) ?? 0) + 1);
+      rangeSpans.push(span);
+    }
+  }
+
+  const activeNow = Math.max(sqlActiveNow, Math.max(0, Math.round(liveRunningCount)));
+  const peakConcurrency1m = Math.max(
+    rpm1m > 0 ? 1 : 0,
+    activeNow,
+    sweepMaxConcurrency(recentSpans, cut1m, nowMs)
+  );
+  const rpm5mAvg = Number((recent5mCount / 5).toFixed(1));
+
+  const topMinutes = [...minuteCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+  const peakRpm = topMinutes.length > 0 ? topMinutes[0][1] : 0;
+  let peakConcurrency = peakConcurrency1m;
+  for (const [m] of topMinutes) {
+    const minStart = m * 60_000;
+    const minEnd = minStart + 60_000;
+    const p = sweepMaxConcurrency(rangeSpans, minStart, minEnd);
+    if (p > peakConcurrency) peakConcurrency = p;
+  }
+
+  return {
+    rpm1m,
+    rpm5mAvg,
+    activeNow,
+    peakConcurrency1m,
+    peakRpm: Math.max(peakRpm, rpm1m),
+    peakConcurrency: Math.max(peakConcurrency, peakRpm > 0 ? 1 : 0),
+  };
+}
+
 export interface MonitorRequestsSnapshot {
   syncedAtMs: number;
   conversationCount: number;
@@ -191,6 +300,7 @@ export interface MonitorRequestsSnapshot {
   totalPages: number;
   rows: MonitorRequestRow[];
   summary: MonitorRequestSummary;
+  concurrency?: MonitorConcurrencyMetrics;
   models: string[];
   sessions: MonitorSessionFacet[];
 }
@@ -261,6 +371,7 @@ export interface MonitorOverviewSnapshot {
   heatmap: MonitorHeatmapDay[];
   sparkline: MonitorSpeedPoint[];
   models: MonitorModelStat[];
+  concurrency?: MonitorConcurrencyMetrics;
 }
 
 export interface MonitorOverviewResponse {
@@ -531,6 +642,12 @@ export function queryMonitorRequests(
   const startIdx = (page - 1) * pageSize;
   const pageRows = matched.slice(startIdx, startIdx + pageSize).map(hydrateRow);
 
+  const concurrency = computeMonitorConcurrencyFromEvents(
+    matched.map((m) => m.event),
+    startMs,
+    nowMs
+  );
+
   return {
     syncedAtMs: nowMs,
     conversationCount: sessionFacets.length,
@@ -549,6 +666,7 @@ export function queryMonitorRequests(
       totalCostUsd: costSamples > 0 ? costSum : null,
       costEstimated,
     },
+    concurrency,
     models,
     sessions,
   };
@@ -780,6 +898,12 @@ export function aggregateMonitorOverview(
       ? Math.round(((totalTokens - prevTokens) / prevTokens) * 100)
       : null;
 
+  const concurrency = computeMonitorConcurrencyFromEvents(
+    sortedIndex.map((r) => r.event),
+    startMs,
+    nowMs
+  );
+
   return {
     syncedAtMs: nowMs,
     range,
@@ -809,6 +933,7 @@ export function aggregateMonitorOverview(
     heatmap,
     sparkline,
     models,
+    concurrency,
   };
 }
 
@@ -918,8 +1043,8 @@ export interface MonitorStrings {
   colStatus: string;
   burstSpeedHint: string;
   statusOk: string;
-  statusDrop: string;
   statusErr: string;
+  cacheDropHint: (prev: string, cur: string) => string;
   subagentLabel: string;
   mainSessionLabel: string;
   relJustNow: string;
@@ -981,6 +1106,16 @@ export interface MonitorStrings {
   inlineAvgSpeed: string;
   inlineCache: string;
   inlineCost: string;
+  concurrencyTitle: string;
+  concurrencyActive: string;
+  concurrencyRpm1m: string;
+  concurrencyRpm5m: string;
+  concurrencyPeak1m: string;
+  concurrencyPeakRpm: string;
+  concurrencyPeakConc: string;
+  rpmUnit: string;
+  reqThroughputPill: (rpm1m: number, activeNow: number) => string;
+  reqThroughputTip: (rpm1m: number, rpm5mAvg: number, peakRpm: number, peakConc: number) => string;
 }
 
 const ZH_STRINGS: MonitorStrings = {
@@ -1007,8 +1142,8 @@ const ZH_STRINGS: MonitorStrings = {
   colStatus: '状态',
   burstSpeedHint: '流式耗时不足 1 秒（单包或短突发），不计入输出速率统计',
   statusOk: '成功',
-  statusDrop: '掉缓存',
   statusErr: '失败',
+  cacheDropHint: (prev, cur) => `缓存命中率骤降：${prev} → ${cur}`,
   subagentLabel: '子代理',
   mainSessionLabel: '主会话',
   relJustNow: '刚刚',
@@ -1077,6 +1212,18 @@ const ZH_STRINGS: MonitorStrings = {
   inlineAvgSpeed: '平均速度',
   inlineCache: '缓存',
   inlineCost: '估算',
+  concurrencyTitle: '实时并发与速率',
+  concurrencyActive: '当前并发',
+  concurrencyRpm1m: '近 1 分钟请求',
+  concurrencyRpm5m: '5 分钟平均',
+  concurrencyPeak1m: '1 分钟峰值并发',
+  concurrencyPeakRpm: '时段峰值速率',
+  concurrencyPeakConc: '时段峰值并发',
+  rpmUnit: '次/分',
+  reqThroughputPill: (rpm1m, activeNow) =>
+    activeNow > 0 ? `并发 ${activeNow}${METRIC_GAP}${rpm1m} 次/分` : `${rpm1m} 次/分`,
+  reqThroughputTip: (rpm1m, rpm5mAvg, peakRpm, peakConc) =>
+    `近 1 分钟 ${rpm1m} 次/分，5 分钟平均 ${rpm5mAvg} 次/分，时段峰值 ${peakRpm} 次/分，峰值并发 ${peakConc}`,
 };
 
 const EN_STRINGS: MonitorStrings = {
@@ -1103,8 +1250,8 @@ const EN_STRINGS: MonitorStrings = {
   colStatus: 'Status',
   burstSpeedHint: 'Streaming duration under 1s (single-chunk burst); excluded from throughput stats',
   statusOk: 'OK',
-  statusDrop: 'Drop',
   statusErr: 'Error',
+  cacheDropHint: (prev, cur) => `Cache hit dropped: ${prev} → ${cur}`,
   subagentLabel: 'Subagent',
   mainSessionLabel: 'Main',
   relJustNow: 'Just now',
@@ -1174,6 +1321,18 @@ const EN_STRINGS: MonitorStrings = {
   inlineAvgSpeed: 'Avg',
   inlineCache: 'Cache',
   inlineCost: 'Est.',
+  concurrencyTitle: 'Live Concurrency & Throughput',
+  concurrencyActive: 'In-Flight',
+  concurrencyRpm1m: '1m RPM',
+  concurrencyRpm5m: '5m Avg RPM',
+  concurrencyPeak1m: '1m Peak Conc.',
+  concurrencyPeakRpm: 'Range Peak RPM',
+  concurrencyPeakConc: 'Range Peak Conc.',
+  rpmUnit: 'RPM',
+  reqThroughputPill: (rpm1m, activeNow) =>
+    activeNow > 0 ? `${activeNow} active${METRIC_GAP}${rpm1m} RPM` : `${rpm1m} RPM`,
+  reqThroughputTip: (rpm1m, rpm5mAvg, peakRpm, peakConc) =>
+    `1m: ${rpm1m} RPM, 5m avg: ${rpm5mAvg} RPM, Range peak: ${peakRpm} RPM / ${peakConc} concurrent`,
 };
 
 export function getMonitorStrings(locale: MonitorLocale): MonitorStrings {

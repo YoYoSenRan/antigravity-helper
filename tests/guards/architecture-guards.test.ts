@@ -62,9 +62,9 @@ const MAX_ALLOWLISTED_MUTATION_OBSERVERS = Object.values(MUTATION_OBSERVER_ALLOW
 
 /**
  * Red-line bundle size budgets (minified, UTF-8).
- * Current baseline: runtime.bundle.js ~1,062 KiB (core ~344 KiB, i18n ~219 KiB, settings ~145 KiB), styles.bundle.css ~219 KiB.
+ * Current baseline: runtime.bundle.js ~1,146 KiB (core ~381 KiB, i18n ~219 KiB, settings ~128 KiB, input-assist ~15 KiB), styles.bundle.css ~228 KiB.
  */
-const MAX_RUNTIME_BUNDLE_BYTES = 1_120 * 1024;
+const MAX_RUNTIME_BUNDLE_BYTES = 1_200 * 1024;
 const MAX_RUNTIME_CORE_BYTES = 400 * 1024;
 const MIN_I18N_SKIP_SAVINGS_BYTES = 200 * 1024;
 const MAX_STYLES_BUNDLE_BYTES = 240 * 1024;
@@ -311,6 +311,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     wallpaper: { ...DEFAULT_CONFIG.wallpaper, enabled: true },
     pet: { ...DEFAULT_CONFIG.pet, enabled: true },
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: true },
+    inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: true },
     home: { enabled: true },
     monitor: { enabled: true },
     perf: { ...DEFAULT_CONFIG.perf, enabled: true },
@@ -322,6 +323,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     wallpaper: { ...DEFAULT_CONFIG.wallpaper, enabled: false },
     pet: { ...DEFAULT_CONFIG.pet, enabled: false },
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: false },
+    inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: false },
     home: { enabled: false },
     monitor: { enabled: false },
     perf: { ...DEFAULT_CONFIG.perf, enabled: false },

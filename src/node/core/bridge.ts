@@ -7,6 +7,7 @@ import {
   RPC_MAX_CHUNK_COUNT,
   RPC_MAX_REASSEMBLED_CHARS,
   RPC_MAX_RESPONSE_CHUNK_CHARS,
+  RPC_MAX_RESPONSE_CHUNK_COUNT,
   RPC_PERF_EVENT_CALLBACK,
   RPC_RECV_CALLBACK,
   RPC_SEND_BINDING,
@@ -22,7 +23,20 @@ import {
   type UpdateProgressSnapshot,
   type UpdateStatusSnapshot,
 } from '../../shared/core/rpc.ts';
-import { buildRuntimeSourceUrl, type PerfGcResult } from '../../shared/features/perf.ts';
+import {
+  buildRuntimeSourceUrl,
+  type PerfClosableWebviewsSummary,
+  type PerfGcRequest,
+  type PerfGcResult,
+  type PerfReloadUiRequest,
+  type PerfReloadUiResult,
+} from '../../shared/features/perf.ts';
+import {
+  listAllCdpTargets,
+  purgeClosableWebviewsOnCdp,
+  summarizeClosableWebviews,
+  sweepLiveTargetMemory,
+} from '../features/cdp-purge.ts';
 import {
   assembleRuntimeScript,
   getActiveRuntimeSlices,
@@ -83,6 +97,7 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
     number,
     { total: number; parts: Array<string | undefined>; received: number; chars: number; updatedAt: number }
   >();
+  const rejectedIds = new Map<number, number>();
   let totalChars = 0;
   let lastPruneAt = 0;
 
@@ -93,13 +108,27 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
     buckets.delete(id);
   };
 
+  const markRejected = (id: number, nowMs: number) => {
+    deleteBucket(id);
+    if (rejectedIds.size >= 64) {
+      const oldest = rejectedIds.keys().next().value;
+      if (oldest !== undefined) rejectedIds.delete(oldest);
+    }
+    rejectedIds.set(id, nowMs + CHUNK_STALE_MS);
+  };
+
   const prune = (nowMs: number, force = false) => {
-    if (!force && buckets.size === 0) return;
+    if (!force && buckets.size === 0 && rejectedIds.size === 0) return;
     if (!force && nowMs - lastPruneAt < CHUNK_PRUNE_INTERVAL_MS) return;
     lastPruneAt = nowMs;
     for (const [id, bucket] of buckets) {
       if (nowMs - bucket.updatedAt > CHUNK_STALE_MS) {
         deleteBucket(id);
+      }
+    }
+    for (const [id, expiresAt] of rejectedIds) {
+      if (nowMs >= expiresAt) {
+        rejectedIds.delete(id);
       }
     }
   };
@@ -137,8 +166,14 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
           parsed && typeof parsed.id === 'number' && Number.isInteger(parsed.id) && parsed.id > 0
             ? parsed.id
             : null;
-        if (id !== null) deleteBucket(id);
+        if (id !== null) markRejected(id, nowMs);
         return { status: 'invalid', id, error: 'Invalid RPC chunk metadata' };
+      }
+
+      const rejectedUntil = rejectedIds.get(parsed.id);
+      if (rejectedUntil !== undefined && nowMs < rejectedUntil) {
+        // Ignore trailing chunks belonging to an already-rejected oversized/invalid burst so no zombie bucket forms.
+        return { status: 'pending' };
       }
 
       let bucket = buckets.get(parsed.id);
@@ -155,7 +190,7 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
         };
         buckets.set(parsed.id, bucket);
       } else if (bucket.total !== parsed.total) {
-        deleteBucket(parsed.id);
+        markRejected(parsed.id, nowMs);
         return { status: 'invalid', id: parsed.id, error: 'Mismatched RPC chunk total' };
       }
 
@@ -163,7 +198,7 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
       const deltaChars = parsed.data.length - (prevPart?.length ?? 0);
       const nextChars = bucket.chars + deltaChars;
       if (nextChars > RPC_MAX_REASSEMBLED_CHARS || totalChars + deltaChars > CHUNK_MAX_TOTAL_CHARS) {
-        deleteBucket(parsed.id);
+        markRejected(parsed.id, nowMs);
         return { status: 'invalid', id: parsed.id, error: 'RPC payload exceeds size limit' };
       }
 
@@ -183,6 +218,7 @@ export function createRpcPayloadReassembler(): RpcPayloadReassembler {
     },
     clear() {
       buckets.clear();
+      rejectedIds.clear();
       totalChars = 0;
     },
   };
@@ -243,7 +279,8 @@ export interface CdpBridge {
   broadcastLiveConfig: (snapshot: LiveConfigSnapshot) => Promise<void>;
   samplePerfTarget: (targetId?: string) => Promise<CdpTargetPerfSample | null>;
   disablePerfTarget: (targetId?: string) => Promise<void>;
-  runPerfGcTarget: (targetId?: string) => Promise<PerfGcResult>;
+  runPerfGcTarget: (targetId?: string, req?: PerfGcRequest) => Promise<PerfGcResult>;
+  reloadUiTarget: (targetId?: string, req?: PerfReloadUiRequest) => Promise<PerfReloadUiResult>;
   suspend: () => Promise<void>;
   resume: () => void;
   stop: (options?: { preserveDom?: boolean }) => Promise<void>;
@@ -342,12 +379,16 @@ interface AttachedTarget {
   url: string;
   ws: WebSocket;
   evalScriptId: string | null;
+  ready: boolean;
   healing: boolean;
   perfEnabled: boolean;
   lastRpcProbeAtMs: number;
   loadedSlices: Set<RuntimeSliceName>;
   newDocSlices: Set<RuntimeSliceName>;
   navEpoch: number;
+  mainFrameId: string | null;
+  mainDefaultContextId: number | null;
+  hasTrackedContexts: boolean;
   pending: Map<number, { resolve: (res: unknown) => void; reject: (err: Error) => void }>;
   nextId: number;
   send: CdpSendFn;
@@ -627,17 +668,23 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       >();
       let scriptUpdateChain: Promise<void> = Promise.resolve();
 
+      const defaultContextsByFrame = new Map<string, number>();
+
       const entry: AttachedTarget = {
         id: target.id,
         url: String(target.url || ''),
         ws,
         evalScriptId: null,
+        ready: false,
         healing: false,
         perfEnabled: false,
         lastRpcProbeAtMs: 0,
         loadedSlices: new Set<RuntimeSliceName>(),
         newDocSlices: new Set<RuntimeSliceName>(),
         navEpoch: 0,
+        mainFrameId: null,
+        mainDefaultContextId: null,
+        hasTrackedContexts: false,
         pending,
         nextId: 1,
         send(method, params = {}, timeoutMs = 10000) {
@@ -861,6 +908,22 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
 
         const ranges = splitSurrogateSafeRanges(serialized, RPC_MAX_RESPONSE_CHUNK_CHARS);
         const total = ranges.length;
+        if (total > RPC_MAX_RESPONSE_CHUNK_COUNT) {
+          const errEnv: RpcResponseEnvelope = {
+            id: envelope.id,
+            ok: false,
+            error: 'RPC response exceeds maximum chunk count',
+          };
+          const evalParams: Record<string, unknown> = {
+            expression: `try { globalThis.${RPC_RECV_CALLBACK}?.(${JSON.stringify(errEnv)}); } catch {}`,
+            awaitPromise: false,
+          };
+          if (typeof contextId === 'number' && Number.isInteger(contextId)) {
+            evalParams.contextId = contextId;
+          }
+          await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+          return;
+        }
         for (let seq = 0; seq < total; seq += 1) {
           if (ws.readyState !== WebSocket.OPEN) return;
           const [start, end] = ranges[seq];
@@ -878,12 +941,34 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           if (typeof contextId === 'number' && Number.isInteger(contextId)) {
             evalParams.contextId = contextId;
           }
-          await entry.send('Runtime.evaluate', evalParams, 15000).catch(() => {});
+          try {
+            await entry.send('Runtime.evaluate', evalParams, 15000);
+          } catch {
+            return;
+          }
         }
+      };
+
+      const isAllowedRpcContext = (contextId?: number): boolean => {
+        if (!entry.hasTrackedContexts) {
+          return true;
+        }
+        return (
+          typeof contextId === 'number' &&
+          Number.isInteger(contextId) &&
+          entry.mainDefaultContextId !== null &&
+          contextId === entry.mainDefaultContextId
+        );
       };
 
       const handleBindingCalled = async (payload: string, contextId?: number): Promise<void> => {
         if (!options.rpcHandlers) return;
+        if (!isAllowedRpcContext(contextId)) {
+          log(
+            `Blocked RPC call from non-main execution context (${String(contextId)}) on target ${target.id}`
+          );
+          return;
+        }
         const assembled = reassembler.push(payload);
         if (assembled.status === 'pending') return;
         if (assembled.status === 'invalid') {
@@ -908,6 +993,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               name?: string;
               payload?: string;
               executionContextId?: number;
+              context?: {
+                id?: number;
+                auxData?: { isDefault?: boolean; frameId?: string; type?: string };
+              };
               frame?: { id?: string; parentId?: string };
             };
             error?: { message?: string };
@@ -930,6 +1019,39 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             typeof msg.params.payload === 'string'
           ) {
             void handleBindingCalled(msg.params.payload, msg.params.executionContextId);
+          } else if (msg.method === 'Runtime.executionContextCreated') {
+            entry.hasTrackedContexts = true;
+            const ctx = msg.params?.context;
+            const ctxId = ctx?.id;
+            const aux = ctx?.auxData;
+            if (
+              typeof ctxId === 'number' &&
+              Number.isInteger(ctxId) &&
+              aux?.isDefault === true &&
+              (!aux.type || aux.type === 'default')
+            ) {
+              if (typeof aux.frameId === 'string' && aux.frameId) {
+                defaultContextsByFrame.set(aux.frameId, ctxId);
+                if (entry.mainFrameId && aux.frameId === entry.mainFrameId) {
+                  entry.mainDefaultContextId = ctxId;
+                } else if (!entry.mainFrameId && entry.mainDefaultContextId === null) {
+                  // Tentatively bind the first default context until Page.getFrameTree confirms mainFrameId.
+                  entry.mainDefaultContextId = ctxId;
+                }
+              } else if (entry.mainDefaultContextId === null) {
+                entry.mainDefaultContextId = ctxId;
+              }
+            }
+          } else if (msg.method === 'Runtime.executionContextDestroyed') {
+            const deadId = msg.params?.executionContextId;
+            if (typeof deadId === 'number') {
+              if (entry.mainDefaultContextId === deadId) {
+                entry.mainDefaultContextId = null;
+              }
+              for (const [fid, cid] of defaultContextsByFrame) {
+                if (cid === deadId) defaultContextsByFrame.delete(fid);
+              }
+            }
           } else if (
             (msg.method === 'Page.frameNavigated' && !msg.params?.frame?.parentId) ||
             msg.method === 'Runtime.executionContextsCleared'
@@ -937,6 +1059,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
             entry.navEpoch += 1;
             entry.lastRpcProbeAtMs = 0;
             entry.loadedSlices = new Set(entry.newDocSlices);
+            reassembler.clear();
+            if (msg.method === 'Runtime.executionContextsCleared') {
+              entry.mainDefaultContextId = null;
+              defaultContextsByFrame.clear();
+            } else if (msg.params?.frame?.id) {
+              entry.mainFrameId = msg.params.frame.id;
+              const resolved = defaultContextsByFrame.get(entry.mainFrameId);
+              if (resolved !== undefined) {
+                entry.mainDefaultContextId = resolved;
+              }
+            }
           }
         } catch {
           // Ignore malformed CDP frames.
@@ -964,6 +1097,22 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         void entry
           .send('Page.enable')
           .catch(() => {})
+          .then(async () => {
+            if (isInactive()) return;
+            const treeRes = (await entry.send('Page.getFrameTree', {}, 3000).catch(() => null)) as {
+              result?: { frameTree?: { frame?: { id?: string } } };
+            } | null;
+            const rootFrameId = treeRes?.result?.frameTree?.frame?.id;
+            if (typeof rootFrameId === 'string' && rootFrameId) {
+              entry.mainFrameId = rootFrameId;
+              const matchedCtx = defaultContextsByFrame.get(rootFrameId);
+              if (matchedCtx !== undefined) {
+                entry.mainDefaultContextId = matchedCtx;
+              } else if (entry.hasTrackedContexts) {
+                entry.mainDefaultContextId = null;
+              }
+            }
+          })
           .then(() => {
             if (isInactive()) return;
             return setupRpc;
@@ -984,6 +1133,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               await entry.cleanupAndClose({ preserveDom: true });
               return;
             }
+            entry.ready = true;
             entry.lastRpcProbeAtMs = Date.now();
             options.onAttached?.();
             log(`Injected into target ${target.id} (${target.title || target.url || 'page'})`);
@@ -1098,7 +1248,9 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       startPolling();
     },
     async reloadAll() {
-      const openTargets = Array.from(attached.values());
+      const openTargets = Array.from(attached.values()).filter(
+        (entry) => entry.ready && entry.ws.readyState === WebSocket.OPEN
+      );
       if (openTargets.length === 0) return;
       const payload = options.getPayload();
       if (!payload.runtimeJs) return;
@@ -1117,7 +1269,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     },
     async syncSlices(nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null) {
       const openTargets = Array.from(attached.values()).filter(
-        (entry) => entry.ws.readyState === WebSocket.OPEN
+        (entry) => entry.ready && entry.ws.readyState === WebSocket.OPEN
       );
       if (openTargets.length === 0) return;
       const payload = options.getPayload();
@@ -1361,11 +1513,20 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         }
       }
 
+      let closableWebviews: PerfClosableWebviewsSummary | null = null;
+      if (lastWorkingPort !== null) {
+        const allTargets = await listAllCdpTargets(lastWorkingPort).catch(() => []);
+        if (allTargets.length > 0) {
+          closableWebviews = summarizeClosableWebviews(allTargets);
+        }
+      }
+
       return {
         targetId: entry.id,
         domCounters,
         heapUsage,
         metrics,
+        closableWebviews,
       };
     },
     async disablePerfTarget(targetId?: string): Promise<void> {
@@ -1389,59 +1550,153 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         })
       );
     },
-    async runPerfGcTarget(targetId?: string): Promise<PerfGcResult> {
-      const pickTarget = (): AttachedTarget | null => {
-        if (targetId) {
-          const direct = attached.get(targetId);
-          if (direct && direct.ws.readyState === WebSocket.OPEN) return direct;
-        }
-        for (const entry of attached.values()) {
-          if (entry.ws.readyState === WebSocket.OPEN) return entry;
-        }
-        return null;
-      };
+    async runPerfGcTarget(targetId?: string, req?: PerfGcRequest): Promise<PerfGcResult> {
+      const mode = req?.mode === 'idle' ? 'idle' : 'manual';
+      const includeLocalPreviews = Boolean(req?.includeLocalPreviews);
 
-      const entry = pickTarget();
-      if (!entry) {
+      const openTargets: AttachedTarget[] = [];
+      if (targetId) {
+        const direct = attached.get(targetId);
+        if (direct && direct.ws.readyState === WebSocket.OPEN) {
+          openTargets.push(direct);
+        }
+      }
+      // In idle mode, only sweep the requesting idle window so another active window never stutters.
+      if (mode !== 'idle' || openTargets.length === 0) {
+        for (const entry of attached.values()) {
+          if (entry.ws.readyState === WebSocket.OPEN && !openTargets.includes(entry)) {
+            openTargets.push(entry);
+          }
+        }
+      }
+
+      let purgedWebviews = 0;
+      let dedupedWebviews = 0;
+      if (lastWorkingPort !== null) {
+        const purgeRes = await purgeClosableWebviewsOnCdp(lastWorkingPort, {
+          mode,
+          includeLocalPreviews,
+          protectedTargetIds: new Set(attached.keys()),
+        }).catch(() => ({ purgedCount: 0, dedupedCount: 0, purgedTitles: [] as string[] }));
+        purgedWebviews = purgeRes.purgedCount;
+        dedupedWebviews = purgeRes.dedupedCount;
+      }
+
+      if (openTargets.length === 0) {
         return {
-          ok: false,
+          ok: purgedWebviews > 0,
           beforeUsedBytes: null,
           afterUsedBytes: null,
           freedBytes: null,
+          purgedWebviews,
+          dedupedWebviews,
+          sweptTargets: 0,
+          nodesReclaimed: 0,
+          ...(purgedWebviews > 0 ? {} : { error: 'No active renderer target' }),
+        };
+      }
+
+      const sweepResults = await Promise.all(
+        openTargets.map((entry) => sweepLiveTargetMemory(entry.send))
+      );
+      const anySweepOk = sweepResults.some((r) => r.ok);
+      if (!anySweepOk && purgedWebviews === 0) {
+        return {
+          ok: false,
+          beforeUsedBytes: sweepResults[0]?.beforeUsedBytes ?? null,
+          afterUsedBytes: null,
+          freedBytes: null,
+          purgedWebviews: 0,
+          dedupedWebviews: 0,
+          sweptTargets: 0,
+          nodesReclaimed: 0,
+          error: 'Memory sweep failed on renderer targets',
+        };
+      }
+
+      let beforeSum = 0;
+      let afterSum = 0;
+      let hasHeapCounts = false;
+      let nodesReclaimed = 0;
+      let sweptTargets = 0;
+      for (const r of sweepResults) {
+        if (r.ok) sweptTargets += 1;
+        if (r.beforeUsedBytes !== null && r.afterUsedBytes !== null) {
+          beforeSum += r.beforeUsedBytes;
+          afterSum += r.afterUsedBytes;
+          hasHeapCounts = true;
+        }
+        if (r.beforeNodes !== null && r.afterNodes !== null) {
+          nodesReclaimed += Math.max(0, r.beforeNodes - r.afterNodes);
+        }
+      }
+
+      return {
+        ok: true,
+        beforeUsedBytes: hasHeapCounts ? beforeSum : null,
+        afterUsedBytes: hasHeapCounts ? afterSum : null,
+        freedBytes: hasHeapCounts ? Math.max(0, beforeSum - afterSum) : null,
+        purgedWebviews,
+        dedupedWebviews,
+        sweptTargets,
+        nodesReclaimed,
+      };
+    },
+    async reloadUiTarget(targetId?: string, req?: PerfReloadUiRequest): Promise<PerfReloadUiResult> {
+      const includeLocalPreviews = req?.includeLocalPreviews !== false;
+      let purgedWebviews = 0;
+      if (lastWorkingPort !== null) {
+        const purgeRes = await purgeClosableWebviewsOnCdp(lastWorkingPort, {
+          mode: 'manual',
+          includeLocalPreviews,
+          protectedTargetIds: new Set(attached.keys()),
+          budgetMs: 5_000,
+        }).catch(() => ({ purgedCount: 0, dedupedCount: 0, purgedTitles: [] as string[] }));
+        purgedWebviews = purgeRes.purgedCount;
+      }
+
+      const targetsToReload: AttachedTarget[] = [];
+      if (targetId) {
+        const direct = attached.get(targetId);
+        if (direct && direct.ws.readyState === WebSocket.OPEN) {
+          targetsToReload.push(direct);
+        }
+      }
+      if (targetsToReload.length === 0) {
+        for (const entry of attached.values()) {
+          if (entry.ws.readyState === WebSocket.OPEN) {
+            targetsToReload.push(entry);
+          }
+        }
+      }
+
+      if (targetsToReload.length === 0) {
+        return {
+          ok: false,
+          purgedWebviews,
+          reloadedTargets: 0,
           error: 'No active renderer target',
         };
       }
 
-      const readUsed = async (): Promise<number | null> => {
-        const res = (await entry.send('Runtime.getHeapUsage', {}, 3000).catch(() => null)) as {
-          result?: { usedSize?: unknown };
-        } | null;
-        return typeof res?.result?.usedSize === 'number' ? res.result.usedSize : null;
-      };
-
-      const beforeUsedBytes = await readUsed();
-      try {
-        await entry.send('HeapProfiler.collectGarbage', {}, 6000);
-      } catch (err) {
-        return {
-          ok: false,
-          beforeUsedBytes,
-          afterUsedBytes: null,
-          freedBytes: null,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-      const afterUsedBytes = await readUsed();
-      const freedBytes =
-        beforeUsedBytes !== null && afterUsedBytes !== null
-          ? Math.max(0, beforeUsedBytes - afterUsedBytes)
-          : null;
+      let reloadedTargets = 0;
+      await Promise.all(
+        targetsToReload.map(async (entry) => {
+          try {
+            await entry.send('Memory.forciblyPurgeMemory', {}, 2_000).catch(() => {});
+            await entry.send('Page.reload', { ignoreCache: true }, 5_000);
+            reloadedTargets += 1;
+          } catch {
+            // Ignore single target reload failure.
+          }
+        })
+      );
 
       return {
-        ok: true,
-        beforeUsedBytes,
-        afterUsedBytes,
-        freedBytes,
+        ok: reloadedTargets > 0,
+        purgedWebviews,
+        reloadedTargets,
+        ...(reloadedTargets > 0 ? {} : { error: 'Failed to reload renderer target' }),
       };
     },
     async suspend() {
@@ -1473,6 +1728,9 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         pollTimer = null;
       }
       lastWorkingPort = null;
+      if (activeScanPromise) {
+        await activeScanPromise.catch(() => {});
+      }
       const entries = Array.from(attached.values());
       attached.clear();
       await Promise.all(entries.map((entry) => entry.cleanupAndClose(stopOpts)));

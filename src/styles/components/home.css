@@ -6,7 +6,7 @@
 }
 
 .agt-home-seat {
-  --agt-home-bg: var(--card, var(--agt-surface));
+  --agt-home-bg: var(--agt-host-card, var(--card, var(--agt-surface)));
   --agt-home-border: var(--border, var(--agt-border));
   --agt-home-border-strong: color-mix(in srgb, var(--foreground, var(--agt-text)) 16%, transparent);
   --agt-home-text: var(--foreground, var(--agt-text));
@@ -71,15 +71,8 @@ html[data-agt-theme='dark'] .agt-home-seat {
   transition: opacity 140ms ease;
 }
 
-/* Custom wallpaper translucency adaptation (tracks unified surfaceOpacity & blur tokens) */
+/* Keep the home analytics card opaque over custom wallpaper for crisp chart/heatmap legibility */
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-panel {
-  background: color-mix(
-    in srgb,
-    var(--agt-host-card, var(--agt-home-bg)) var(--agt-wp-surface-panel, 78%),
-    transparent
-  );
-  backdrop-filter: var(--agt-wp-surface-blur, none);
-  -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
   border-color: var(--agt-home-border-strong);
   box-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.36);
 }

@@ -432,6 +432,7 @@ async function runInstall(sourceDistDir: string, argv: string[], ui: CliReporter
   const launcherRes = ensureCdpLauncher(paths, {
     withMacLauncher,
     version: deployRes.version,
+    goMemLimitGb: cfg.cdp.goMemLimitGb,
   });
   let launcherStatus: 'ok' | 'warn' | 'info' = 'ok';
   const launcherDetails: string[] = [];
@@ -921,7 +922,8 @@ function runRelaunch(sourceDistDir: string, argv: string[], ui: CliReporter): vo
   const force = hasFlag(argv, '--force');
   const rawPort = getFlagValue(argv, '--port');
   const port = rawPort !== null ? Number(rawPort) : 0;
-  const paths = resolvePaths(loadConfig(resolvePaths().configFile));
+  const cfg = loadConfig(resolvePaths().configFile);
+  const paths = resolvePaths(cfg);
   const cliCmd = formatCliCommandPrefix(process.platform);
 
   ui.banner({ version: resolveDisplayVersion(sourceDistDir, paths.runtimeDir) });
@@ -932,7 +934,12 @@ function runRelaunch(sourceDistDir: string, argv: string[], ui: CliReporter): vo
   }
 
   ui.stepStart(1, 1, isZh ? '安全重启 Antigravity 并启用调试端口' : 'Safely relaunch Antigravity with debug port');
-  const res = relaunchAntigravitySafely({ paths, force, port });
+  const res = relaunchAntigravitySafely({
+    paths,
+    force,
+    port,
+    goMemLimitGb: cfg.cdp.goMemLimitGb,
+  });
   if (!res.ok) {
     ui.stepEnd(res.blockedByActiveSession ? 'warn' : 'error', [s.amber(res.error || 'Relaunch failed')]);
     ui.errorGuide(new Error(res.error || 'Failed to relaunch Antigravity'), {

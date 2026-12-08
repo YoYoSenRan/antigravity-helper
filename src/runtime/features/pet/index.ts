@@ -1089,21 +1089,44 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
+  let windowFocused = true;
+
+  const hasActiveBrowserHole = (): boolean => {
+    const body = typeof document !== 'undefined' ? document.body : null;
+    if (!body || typeof body.getAttribute !== 'function') return false;
+    return (
+      body.getAttribute('data-has-browser-hole') === 'true' ||
+      body.getAttribute('data-has-drawer-browser-hole') === 'true' ||
+      body.getAttribute('data-has-three-layer-browser-hole') === 'true' ||
+      document.documentElement?.getAttribute('data-agt-wallpaper-hole') === '1'
+    );
+  };
+
+  const syncRendererVisibility = () => {
+    renderer?.setVisible(
+      surfaceInViewport && stageAnchored && !document.hidden && windowFocused && !hasActiveBrowserHole()
+    );
+  };
+
   const onWindowBlur = () => {
     if (!activeRunning) return;
+    windowFocused = false;
     if (activeDrag) endActiveDrag(false);
     if (awaySinceMs === 0) awaySinceMs = Date.now();
+    syncRendererVisibility();
   };
 
   const onWindowFocus = () => {
+    windowFocused = true;
     if (!activeRunning || document.hidden) return;
+    syncRendererVisibility();
     handleReturnFromAway();
   };
 
   const onVisibilityChange = () => {
     if (!activeRunning) return;
     if (document.hidden && activeDrag) endActiveDrag(false);
-    renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
+    syncRendererVisibility();
     if (document.hidden) {
       if (awaySinceMs === 0) awaySinceMs = Date.now();
       stopActiveSkit();
@@ -1582,9 +1605,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       stageRefs.compactBtn.setAttribute('data-visible', 'false');
       stageRefs.toastEl.setAttribute('data-visible', 'false');
       menuEl?.setAttribute('data-open', 'false');
-      renderer?.setVisible(false);
+      syncRendererVisibility();
     } else {
-      renderer?.setVisible(surfaceInViewport && !document.hidden);
+      syncRendererVisibility();
     }
   };
 
@@ -1721,7 +1744,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
             if (!entry) return;
             surfaceInViewport = entry.isIntersecting;
             if (!surfaceInViewport && activeDrag) endActiveDrag(false);
-            renderer?.setVisible(surfaceInViewport && stageAnchored && !document.hidden);
+            syncRendererVisibility();
             if (surfaceInViewport) scheduleRectSync();
           },
           { threshold: 0.01 }

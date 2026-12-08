@@ -414,7 +414,7 @@ test('computeCoreReloadSignature caches bundle digest across repeated config che
   assert.notEqual(s1, s3);
 });
 
-test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and perf-relief avoids universal class wildcard', () => {
+test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and perf.css drops legacy perf-relief rules', () => {
   const monitorCss = fs.readFileSync(path.resolve('src/styles/components/monitor.css'), 'utf8');
   const closedMaskBlock = monitorCss.match(/\.agt-mon-drawer-mask\s*\{[^}]*\}/);
   assert.ok(closedMaskBlock);
@@ -427,9 +427,8 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
 
   const perfCss = fs.readFileSync(path.resolve('src/styles/components/perf.css'), 'utf8');
   assert.doesNotMatch(perfCss, /\[class\*='backdrop-blur'\]/);
-  assert.match(perfCss, /\.agt-mon-drawer-mask/);
+  assert.doesNotMatch(perfCss, /data-agt-perf-relief/);
   assert.match(perfCss, /\.agt-perf-drawer-mask/);
-  assert.match(perfCss, /#agt-wallpaper-root\s+\.agt-wp-media/);
 
   const baseCss = fs.readFileSync(path.resolve('src/styles/themes/base.css'), 'utf8');
   assert.match(baseCss, /@keyframes\s+agt-shimmer-accent/);
@@ -1113,6 +1112,8 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
 
         if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') {
           reply({ identifier: `doc-script-${cdpState.nextScriptId++}` });
+        } else if (msg.method === 'Page.getFrameTree') {
+          reply({ frameTree: { frame: { id: 'main-1' } } });
         } else if (msg.method === 'Runtime.evaluate') {
           const expr = String(msg.params?.expression || '');
           evaluatedExpressions.push(expr);
@@ -1172,13 +1173,20 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
     resolveAttached = resolve;
   });
 
+  let rpcCalls = 0;
   const bridge = createCdpBridge({
     getPayload: () => ({
-      boot: { config: currentConfig, cssText: '', rpcAvailable: false },
+      boot: { config: currentConfig, cssText: '', rpcAvailable: true },
       runtimeJs: packedRuntime,
     }),
     getPaths: () => paths,
     getConfig: () => currentConfig,
+    rpcHandlers: {
+      'perf.stop': () => {
+        rpcCalls += 1;
+        return { ok: true };
+      },
+    } as unknown as Parameters<typeof createCdpBridge>[0]['rpcHandlers'],
     onAttached: () => resolveAttached(),
   });
 
@@ -1283,6 +1291,30 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
       true,
       'after main-frame navigation, on-demand settings slice must be resent cleanly'
     );
+
+    // 7. Runtime.bindingCalled from non-main / sub-iframe executionContextId is strictly rejected,
+    // while main-frame default executionContextId dispatches cleanly.
+    sendEvent('Runtime.executionContextCreated', {
+      context: { id: 101, auxData: { frameId: 'main-1', isDefault: true } },
+    });
+    sendEvent('Runtime.executionContextCreated', {
+      context: { id: 202, auxData: { frameId: 'child-1', isDefault: true } },
+    });
+    sendEvent('Runtime.bindingCalled', {
+      name: RPC_SEND_BINDING,
+      payload: JSON.stringify({ id: 1, method: 'perf.stop' }),
+      executionContextId: 202,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(rpcCalls, 0, 'sub-iframe binding call must be rejected');
+
+    sendEvent('Runtime.bindingCalled', {
+      name: RPC_SEND_BINDING,
+      payload: JSON.stringify({ id: 2, method: 'perf.stop' }),
+      executionContextId: 101,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(rpcCalls, 1, 'main-frame default context binding call must succeed');
   } finally {
     await bridge.stop();
     cdpState.activeSocket?.destroy();

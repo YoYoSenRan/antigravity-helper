@@ -606,11 +606,11 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskConversationTitles"/);
 
-    // Switch to perf -> renders performance monitor and accelerators only (without privacy masking)
+    // Switch to perf -> renders performance monitor and idle auto-GC only (without privacy masking)
     navBtnMap.get('perf')!.click();
     assert.equal(pane.getAttribute('data-agt-section'), 'perf');
     assert.match(pane.innerHTML, /data-agt-toggle="perf\.enabled"/);
-    assert.match(pane.innerHTML, /data-agt-toggle="perf\.reduceVisualEffects"/);
+    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="perf\.reduceVisualEffects"/);
     assert.match(pane.innerHTML, /data-agt-toggle="perf\.idleAutoGc"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="sidebar\.maskProjectNames"/);
 

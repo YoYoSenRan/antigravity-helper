@@ -606,3 +606,59 @@ test('mountRpc reassembles chunked daemon responses and rejects malformed chunks
     delete g[RPC_RECV_CALLBACK];
   }
 });
+
+test('RPC reassembler drops trailing chunks after rejection and disposed mountRpc cannot hijack active receiver', async () => {
+  const reassembler = createRpcPayloadReassembler();
+  const hugeChunk = 'x'.repeat(256 * 1024);
+  let sawInvalid = false;
+  for (let seq = 0; seq < 120; seq += 1) {
+    const res = reassembler.push(
+      JSON.stringify({ __agtChunk: true, id: 777, seq, total: 120, data: hugeChunk })
+    );
+    if (res.status === 'invalid') {
+      sawInvalid = true;
+      break;
+    }
+  }
+  assert.equal(sawInvalid, true);
+  // Trailing chunk for already-rejected ID must NOT recreate a zombie bucket
+  const trailing = reassembler.push(
+    JSON.stringify({ __agtChunk: true, id: 777, seq: 119, total: 120, data: 'tail' })
+  );
+  assert.equal(trailing.status, 'invalid');
+
+  const g = globalThis as Record<string, unknown>;
+  let dispose1: (() => void) | null = null;
+  let dispose2: (() => void) | null = null;
+  try {
+    const seenIds: number[] = [];
+    g[RPC_SEND_BINDING] = (rawPayload: string) => {
+      const req = JSON.parse(rawPayload) as { id: number };
+      seenIds.push(req.id);
+      const recv = g[RPC_RECV_CALLBACK] as ((msg: RpcResponseEnvelope) => void) | undefined;
+      recv?.({ id: req.id, ok: true, data: { ok: true } });
+    };
+
+    dispose1 = mountRpc(null, null, true);
+    await callDaemon('config.get');
+    dispose1();
+    dispose1 = null;
+
+    // Calling callDaemon while disposed must reject AND must not overwrite a newer receiver
+    const sentinelRecv = () => {};
+    g[RPC_RECV_CALLBACK] = sentinelRecv;
+    await assert.rejects(() => callDaemon('config.get'), /not mounted|disposed/i);
+    assert.equal(g[RPC_RECV_CALLBACK], sentinelRecv);
+
+    // Remounting keeps request IDs strictly monotonic across hot-reloads
+    dispose2 = mountRpc(null, null, true);
+    await callDaemon('config.get');
+    assert.equal(seenIds.length, 2);
+    assert.ok(seenIds[1]! > seenIds[0]!, `expected monotonic RPC ids, got ${seenIds.join(', ')}`);
+  } finally {
+    dispose1?.();
+    dispose2?.();
+    delete g[RPC_SEND_BINDING];
+    delete g[RPC_RECV_CALLBACK];
+  }
+});

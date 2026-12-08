@@ -210,8 +210,9 @@ function resolveThemeMode(): 'light' | 'dark' {
 
 let cachedReducedMotionQuery: MediaQueryList | null | undefined;
 let cachedReducedMotionMatches = false;
+const reducedMotionSubscribers = new Set<() => void>();
 
-function isReducedMotion(): boolean {
+function ensureReducedMotionQuery(): MediaQueryList | null {
   try {
     if (cachedReducedMotionQuery === undefined) {
       if (typeof window.matchMedia === 'function') {
@@ -219,23 +220,48 @@ function isReducedMotion(): boolean {
         cachedReducedMotionMatches = Boolean(cachedReducedMotionQuery.matches);
         cachedReducedMotionQuery.addEventListener?.('change', (ev) => {
           cachedReducedMotionMatches = Boolean(ev.matches);
+          for (const cb of Array.from(reducedMotionSubscribers)) {
+            try {
+              cb();
+            } catch {}
+          }
         });
       } else {
         cachedReducedMotionQuery = null;
       }
     }
-    return cachedReducedMotionQuery ? Boolean(cachedReducedMotionQuery.matches) : cachedReducedMotionMatches;
+    return cachedReducedMotionQuery;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function isPerfReliefActive(): boolean {
-  return document.documentElement?.getAttribute('data-agt-perf-relief') === 'true';
+function subscribeReducedMotionChange(cb: () => void): () => void {
+  ensureReducedMotionQuery();
+  reducedMotionSubscribers.add(cb);
+  return () => {
+    reducedMotionSubscribers.delete(cb);
+  };
+}
+
+function isReducedMotion(): boolean {
+  const mql = ensureReducedMotionQuery();
+  return mql ? Boolean(mql.matches) : cachedReducedMotionMatches;
 }
 
 function isAmbientMotionPaused(): boolean {
   return isReducedMotion();
+}
+
+function hasActiveBrowserHole(): boolean {
+  const body = typeof document !== 'undefined' ? document.body : null;
+  if (!body || typeof body.getAttribute !== 'function') return false;
+  return (
+    body.getAttribute('data-has-browser-hole') === 'true' ||
+    body.getAttribute('data-has-drawer-browser-hole') === 'true' ||
+    body.getAttribute('data-has-three-layer-browser-hole') === 'true' ||
+    document.documentElement?.getAttribute('data-agt-wallpaper-hole') === '1'
+  );
 }
 
 function parseCssColorToRgbTriplet(raw: string): string | null {
@@ -2038,6 +2064,7 @@ export function mountAmbient(
 
   const resetThemeVisuals = () => {
     resolvedTheme = resolveAmbientTheme(ambientConfig.theme);
+    syncPointerMoveBinding();
     buildSprites();
     initSculptures();
     motes = [];
@@ -3172,22 +3199,29 @@ export function mountAmbient(
     }
   };
 
+  let windowFocused = true;
+  let lastCornerDrawMs = 0;
+  let pointerMoveBound = false;
+  let unsubReducedMotion: (() => void) | null = null;
+
+  const canRunLoop = (): boolean =>
+    !isStale() &&
+    activeRunning &&
+    stageAnchored &&
+    surfaceInViewport &&
+    !document.hidden &&
+    windowFocused &&
+    !hasActiveBrowserHole();
+
   const scheduleNextFrame = (waitMs: number) => {
-    if (isStale() || !activeRunning || !stageAnchored || !surfaceInViewport || document.hidden) {
+    if (!canRunLoop()) {
       return;
     }
     if (waitMs >= 16 && typeof window.setTimeout === 'function') {
       if (paceTimer === null && rafId === null) {
         paceTimer = window.setTimeout(() => {
           paceTimer = null;
-          if (
-            isStale() ||
-            !activeRunning ||
-            !stageAnchored ||
-            !surfaceInViewport ||
-            document.hidden ||
-            rafId !== null
-          ) {
+          if (!canRunLoop() || rafId !== null) {
             return;
           }
           rafId = window.requestAnimationFrame(step);
@@ -3202,7 +3236,7 @@ export function mountAmbient(
 
   const step = (nowMs: number) => {
     rafId = null;
-    if (isStale() || !activeRunning || !stageAnchored || !surfaceInViewport || document.hidden) {
+    if (!canRunLoop()) {
       return;
     }
     if (isAmbientMotionPaused()) {
@@ -3211,23 +3245,24 @@ export function mountAmbient(
       return;
     }
 
-    const hasBurst = puffs.length > 0 || ripples.length > 0 || resolvedTheme === 'rain';
-    const perfRelief = isPerfReliefActive();
-    const minInterval = perfRelief ? (hasBurst ? 33 : 56) : hasBurst ? 16 : 32;
+    const hasInteractiveBurst = ripples.length > 0 || resolvedTheme === 'rain';
+    // Cap ambient cadence to ~24 FPS steady / ~31 FPS burst (never lock to 60 FPS on continuous rim sparkles).
+    const minInterval = hasInteractiveBurst ? 32 : 42;
 
-    if (lastDrawMs > 0 && nowMs - lastDrawMs < minInterval) {
+    if (lastDrawMs > 0 && nowMs - lastDrawMs + 6 < minInterval) {
       scheduleNextFrame(minInterval - (nowMs - lastDrawMs));
       return;
     }
 
     const dt =
-      lastFrameMs > 0 ? Math.max(0, Math.min(0.05, (nowMs - lastFrameMs) / 1000)) : 0.016;
+      lastFrameMs > 0 ? Math.max(0, Math.min(0.06, (nowMs - lastFrameMs) / 1000)) : 0.032;
     lastFrameMs = nowMs;
     lastDrawMs = nowMs;
     const t = nowMs / 1000;
 
-    // 1. Update corner micro-art at consistent full strength
+    // 1. Update corner micro-art (~12.5 FPS for twinkle themes, full cadence for rain slides)
     if (ambientConfig.corners) {
+      const cornerInterval = resolvedTheme === 'rain' ? 32 : 80;
       if (resolvedTheme === 'rain') {
         const dropLimitY = Math.max(52, ch - 6);
         for (const d of glassDrops) {
@@ -3251,17 +3286,20 @@ export function mountAmbient(
           }
         }
       }
-      drawCorners(t);
+      if (lastCornerDrawMs === 0 || nowMs - lastCornerDrawMs >= cornerInterval) {
+        lastCornerDrawMs = nowMs;
+        drawCorners(t);
+      }
     }
 
     // 2. Draw sculptural border + living particles + pet links
     drawTopLayer(dt, t, getPetBridge()?.getLiveSnapshot() ?? null);
 
-    scheduleNextFrame(hasBurst && !perfRelief ? 0 : minInterval);
+    scheduleNextFrame(minInterval);
   };
 
   const ensureLoopRunning = () => {
-    if (isStale() || !activeRunning || !stageAnchored || !surfaceInViewport || document.hidden) {
+    if (!canRunLoop()) {
       stopLoop();
       return;
     }
@@ -3278,6 +3316,7 @@ export function mountAmbient(
     if (rafId === null) {
       lastFrameMs = performance.now();
       lastDrawMs = 0;
+      lastCornerDrawMs = 0;
       rafId = window.requestAnimationFrame(step);
     }
   };
@@ -3563,8 +3602,28 @@ export function mountAmbient(
   };
 
   const onWindowBlur = () => {
+    windowFocused = false;
     pointerActive = false;
     closeMenu();
+    stopLoop();
+  };
+
+  const onWindowFocus = () => {
+    windowFocused = true;
+    if (!activeRunning || document.hidden) return;
+    ensureLoopRunning();
+  };
+
+  const syncPointerMoveBinding = () => {
+    const needPointer = activeRunning && resolvedTheme === 'fireflies';
+    if (needPointer && !pointerMoveBound) {
+      document.addEventListener('pointermove', onPointerMove, { passive: true });
+      pointerMoveBound = true;
+    } else if (!needPointer && pointerMoveBound) {
+      document.removeEventListener('pointermove', onPointerMove);
+      pointerMoveBound = false;
+      pointerActive = false;
+    }
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -3778,15 +3837,22 @@ export function mountAmbient(
     });
 
     lightMode = resolveThemeMode() === 'light';
+    windowFocused = true;
     resetThemeVisuals();
 
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onDocKeydown);
-    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    syncPointerMoveBinding();
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    unsubReducedMotion = subscribeReducedMotionChange(() => {
+      if (!isStale() && activeRunning) {
+        ensureLoopRunning();
+      }
+    });
 
     if (typeof MutationObserver === 'function') {
       if (document.body) {
@@ -3829,7 +3895,7 @@ export function mountAmbient(
           });
         },
         {
-          htmlAttributes: ['data-agt-theme', 'data-agt-perf-relief', 'class', 'style'],
+          htmlAttributes: ['data-agt-theme', 'class', 'style'],
           bodyAttributes: ['class'],
         }
       );
@@ -3883,6 +3949,8 @@ export function mountAmbient(
     unsubBodyDom = null;
     unsubRootAttrs?.();
     unsubRootAttrs = null;
+    unsubReducedMotion?.();
+    unsubReducedMotion = null;
     splitOverlayWatcher?.dispose();
     splitOverlayWatcher = null;
     surfaceResizeObserver?.disconnect();
@@ -3895,11 +3963,12 @@ export function mountAmbient(
 
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKeydown);
-    document.removeEventListener('pointermove', onPointerMove);
+    syncPointerMoveBinding();
     document.removeEventListener('transitionend', onDocTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
 
     closeMenu();
     menuEl?.remove();

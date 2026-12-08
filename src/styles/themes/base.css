@@ -217,13 +217,10 @@ html[data-agt-theme]
 }
 
 .no-animations .agt-roll-up,
-.no-animations .agt-roll-down,
-html[data-agt-perf-relief='true'] .agt-roll-up,
-html[data-agt-perf-relief='true'] .agt-roll-down {
+.no-animations .agt-roll-down {
   animation: none;
 }
 
-.no-animations .agt-roll-old,
-html[data-agt-perf-relief='true'] .agt-roll-old {
+.no-animations .agt-roll-old {
   display: none;
 }

@@ -221,7 +221,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
   },
   "perf": {
     "enabled": true,
-    "reduceVisualEffects": false
+    "idleAutoGc": false
   },
   "updates": {
     "mode": "auto"
@@ -244,7 +244,7 @@ Stored at `~/.antigravity-helper/config.json` (auto-created on first run, hot-re
 8. `sidebar`: Sidebar working timer, Overview session stats (`overviewStats`), hover stats (`hoverStats`), project name blur (`maskProjectNames`), and conversation title blur (`maskConversationTitles`).
 9. `overview.progress`: Live Task Progress section inside Overview.
 10. `home.enabled` / `monitor.enabled`: Home intensity panel and Session Call Logs view toggles.
-11. `perf`: App Performance view (`enabled`) and lightweight rendering reduction (`reduceVisualEffects`).
+11. `perf`: App Performance view (`enabled`) and idle automatic memory cleanup (`idleAutoGc`).
 12. `updates.mode`: Release update check mode (`auto` / `manual`).
 13. `cdp`: Custom `DevToolsActivePort` path, fallback port, and cold-start auto-relaunch toggle.
 

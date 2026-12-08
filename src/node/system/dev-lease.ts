@@ -22,6 +22,7 @@ export interface DevLeaseCheckOptions {
   verifyCommand?: boolean;
   expectedPattern?: RegExp;
   cleanupStale?: boolean;
+  preloadedLease?: DevLeaseRecord;
   isPidAliveFn?: (pid: number) => boolean;
   isPidCommandMatchFn?: (pid: number, pattern: RegExp) => boolean;
 }
@@ -89,7 +90,7 @@ export function isDevLeaseActive(
   leaseFile: string,
   options?: DevLeaseCheckOptions
 ): DevLeaseRecord | null {
-  const lease = readDevLease(leaseFile);
+  const lease = options?.preloadedLease ?? readDevLease(leaseFile);
   if (!lease) return null;
 
   const checkAlive = options?.isPidAliveFn ?? isPidAlive;

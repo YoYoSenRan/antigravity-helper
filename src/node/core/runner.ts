@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url';
 import type { BootPayload } from '../../runtime/index.ts';
 import { APP_META } from '../../shared/core/meta.ts';
 import type { PerfReliefOptions, ThemeConfig } from '../../shared/core/config.ts';
-import type { PerfGcResult } from '../../shared/features/perf.ts';
+import type {
+  PerfGcRequest,
+  PerfGcResult,
+  PerfReloadUiRequest,
+  PerfReloadUiResult,
+} from '../../shared/features/perf.ts';
 import {
   extractLiveConfigSnapshot,
   mergeConfigPatch,
@@ -26,7 +31,7 @@ import {
   type CurrencyFetchLike,
   type CurrencyRateCoordinator,
 } from '../features/currency.ts';
-import { createColdStartRelaunchController } from '../system/relaunch.ts';
+import { createColdStartRelaunchController, isPidAlive } from '../system/relaunch.ts';
 import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from './store.ts';
 import {
   isRunningProductionDaemon,
@@ -51,6 +56,7 @@ import {
 } from '../features/telemetry.ts';
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from '../usage/home.ts';
 import { createFileOpsService, type FileOpsService } from '../features/file-ops.ts';
+import { savePastedFileAttachment, savePastedTextAttachment } from '../features/paste-cache.ts';
 import { createMonitorDataReader, type MonitorDataReader } from '../usage/monitor.ts';
 import { createUsageStore, type UsageStore } from '../usage/store.ts';
 import {
@@ -163,6 +169,7 @@ export function computeCoreReloadSignature(input: {
     wallpaper: _ignoredWallpaper,
     ambient: _ignoredAmbient,
     pet: _ignoredPet,
+    inputAssist: _ignoredInputAssist,
     updates: _ignoredUpdates,
     cdp: _ignoredCdp,
     sidebar,
@@ -602,7 +609,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return ctx.perfCollector.stop(meta?.targetId);
     },
 
-    'perf.gc': async (_params, meta) => {
+    'perf.gc': async (params, meta) => {
       if (!ctx.perfCollector) {
         return {
           ok: false,
@@ -612,7 +619,29 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           error: 'Performance collector unavailable',
         };
       }
-      return ctx.perfCollector.gc(meta?.targetId);
+      return ctx.perfCollector.gc(meta?.targetId, params);
+    },
+
+    'perf.reloadUi': async (params, meta) => {
+      if (!ctx.perfCollector) {
+        return {
+          ok: false,
+          purgedWebviews: 0,
+          reloadedTargets: 0,
+          error: 'Performance collector unavailable',
+        };
+      }
+      return ctx.perfCollector.reloadUi(meta?.targetId, params);
+    },
+
+    'input.saveTextAttachment': async (params) => {
+      const paths = ctx.getPaths();
+      return savePastedTextAttachment(paths.stateDir, params);
+    },
+
+    'input.saveFileAttachment': async (params) => {
+      const paths = ctx.getPaths();
+      return savePastedFileAttachment(paths.stateDir, params);
     },
 
     'runtime.loadSlice': async (params, meta) => {
@@ -641,7 +670,12 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       if (!params || typeof params !== 'object') {
         return { ok: false, error: 'Missing file open request' };
       }
-      return fileOpsService.openInEditor(params);
+      // Always source custom editor command from trusted server-side config rather than RPC params.
+      const trustedCustomCommand = ctx.getConfig().menu.customEditorCommand;
+      return fileOpsService.openInEditor({
+        ...params,
+        customCommand: trustedCustomCommand,
+      });
     },
 
     'file.reveal': async (params) => {
@@ -803,11 +837,23 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let syncSlicesLive = (_nextConfig: ThemeConfig, _media?: WallpaperMeta | null) => {};
   let samplePerfTargetFn = async (_targetId?: string): Promise<CdpTargetPerfSample | null> => null;
   let disablePerfTargetFn = async (_targetId?: string): Promise<void> => {};
-  let runPerfGcTargetFn = async (_targetId?: string): Promise<PerfGcResult> => ({
+  let runPerfGcTargetFn = async (
+    _targetId?: string,
+    _req?: PerfGcRequest
+  ): Promise<PerfGcResult> => ({
     ok: false,
     beforeUsedBytes: null,
     afterUsedBytes: null,
     freedBytes: null,
+    error: 'Bridge not initialized',
+  });
+  let reloadUiTargetFn = async (
+    _targetId?: string,
+    _req?: PerfReloadUiRequest
+  ): Promise<PerfReloadUiResult> => ({
+    ok: false,
+    purgedWebviews: 0,
+    reloadedTargets: 0,
     error: 'Bridge not initialized',
   });
   let loadSliceTargetFn = async (
@@ -829,7 +875,8 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const perfCollector = createAppPerfCollector({
     sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
     disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
-    runTargetGc: (targetId) => runPerfGcTargetFn(targetId),
+    runTargetGc: (targetId, req) => runPerfGcTargetFn(targetId, req),
+    reloadTargetUi: (targetId, req) => reloadUiTargetFn(targetId, req),
   });
 
   const updateCoordinator = createUpdateCoordinator({
@@ -867,12 +914,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
     `${JSON.stringify(snapshot.config)}\0${snapshot.media?.hash ?? ''}`;
 
   const extractPerfRelief = (cfg: ThemeConfig): PerfReliefOptions => ({
-    reduceVisualEffects: Boolean(cfg.perf.reduceVisualEffects),
     idleAutoGc: Boolean(cfg.perf.idleAutoGc),
   });
 
-  const computePerfReliefSignature = (opts: PerfReliefOptions) =>
-    `${opts.reduceVisualEffects ? 1 : 0}:${opts.idleAutoGc ? 1 : 0}`;
+  const computePerfReliefSignature = (opts: PerfReliefOptions) => (opts.idleAutoGc ? '1' : '0');
 
   const computeLiveConfigSignature = (snapshot: LiveConfigSnapshot) => JSON.stringify(snapshot);
 
@@ -965,7 +1010,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       void bridge.broadcastUpdateProgress(progress);
     },
     scheduleServiceRestart: () => {
-      if (!isServiceInstalled(currentPaths)) return false;
+      if (devMode || !isServiceInstalled(currentPaths)) return false;
       restartingForUpdate = true;
       if (restartTimer) clearTimeout(restartTimer);
       restartTimer = setTimeout(() => {
@@ -1075,7 +1120,8 @@ export function startDaemon(options?: StartDaemonOptions): void {
 
   samplePerfTargetFn = (targetId) => bridge.samplePerfTarget(targetId);
   disablePerfTargetFn = (targetId) => bridge.disablePerfTarget(targetId);
-  runPerfGcTargetFn = (targetId) => bridge.runPerfGcTarget(targetId);
+  runPerfGcTargetFn = (targetId, req) => bridge.runPerfGcTarget(targetId, req);
+  reloadUiTargetFn = (targetId, req) => bridge.reloadUiTarget(targetId, req);
   loadSliceTargetFn = (targetId, name) => bridge.loadSliceTarget(targetId, name);
 
   scheduleReload = (reason: string) => {
@@ -1270,6 +1316,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     }
     const key = `${raw.pid}:${raw.token}`;
     const active = isDevLeaseActive(currentPaths.devLeaseFile, {
+      preloadedLease: raw,
       verifyCommand: verifiedDevLeaseKey !== key,
       cleanupStale: true,
     });
@@ -1381,7 +1428,30 @@ export function startDaemon(options?: StartDaemonOptions): void {
     );
   }
 
-  if (!devMode) {
+  let devLeaseGuardTimer: ReturnType<typeof setInterval> | null = null;
+  if (devMode) {
+    const initialOwnerLease = readDevLease(currentPaths.devLeaseFile);
+    if (initialOwnerLease && initialOwnerLease.pid === process.ppid) {
+      devLeaseGuardTimer = setInterval(() => {
+        if (shuttingDown) return;
+        const current = readDevLease(currentPaths.devLeaseFile);
+        const ownerDead = !isPidAlive(initialOwnerLease.pid);
+        const leaseLost =
+          !current ||
+          current.pid !== initialOwnerLease.pid ||
+          current.token !== initialOwnerLease.token;
+        if (ownerDead || leaseLost) {
+          log(
+            ownerDead
+              ? `Dev parent process (${initialOwnerLease.pid}) exited; stopping orphaned dev daemon...`
+              : 'Dev lease released or replaced; stopping dev daemon...'
+          );
+          void shutdown();
+        }
+      }, 2_000);
+      devLeaseGuardTimer.unref?.();
+    }
+  } else {
     try {
       fs.mkdirSync(currentPaths.stateDir, { recursive: true });
       const leaseFileName = path.basename(currentPaths.devLeaseFile);
@@ -1407,6 +1477,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (devLeaseGuardTimer) {
+      clearInterval(devLeaseGuardTimer);
+      devLeaseGuardTimer = null;
+    }
     if (standbyPollTimer) {
       clearInterval(standbyPollTimer);
       standbyPollTimer = null;

@@ -73,7 +73,8 @@ interface AmbientRimColors {
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const FRAME_MIN_INTERVAL_MS = 24;
+const FRAME_MIN_INTERVAL_MS = 33;
+const INNER_GLOW_BASE_PX = 240;
 const STATE_DEBOUNCE_MS = 85;
 const DISCOVER_DEBOUNCE_MS = 180;
 
@@ -334,12 +335,20 @@ function resolveHostThemeLight(): boolean {
   return detectHostThemeMode() === 'light';
 }
 
+let cachedRimReducedMotionMql: MediaQueryList | null | undefined;
+
 function isMotionReduced(): boolean {
   try {
     if (document.documentElement?.classList?.contains('no-animations')) return true;
     if (document.body?.classList?.contains('no-animations')) return true;
-    if (typeof window.matchMedia === 'function') {
-      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (cachedRimReducedMotionMql === undefined) {
+      cachedRimReducedMotionMql =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-reduced-motion: reduce)')
+          : null;
+    }
+    if (cachedRimReducedMotionMql) {
+      return Boolean(cachedRimReducedMotionMql.matches);
     }
   } catch {
     // Ignore matchMedia failures in non-browser tests.
@@ -569,7 +578,15 @@ export function mountComposerRim(
   const resolveActiveAmbientTheme = (): AmbientThemeId | null =>
     ambientConfig.enabled ? resolveAmbientTheme(ambientConfig.theme) : null;
 
+  let paceTimer: number | null = null;
+  let windowFocused = true;
+  let lastActiveAttr = 'false';
+
   const stopLoop = () => {
+    if (paceTimer !== null) {
+      window.clearTimeout(paceTimer);
+      paceTimer = null;
+    }
     if (loopRafId !== null && typeof window.cancelAnimationFrame === 'function') {
       window.cancelAnimationFrame(loopRafId);
     }
@@ -618,13 +635,19 @@ export function mountComposerRim(
     }
 
     if (activeEnv <= 0.001) {
-      refs.stageEl.setAttribute('data-active', 'false');
+      if (lastActiveAttr !== 'false') {
+        lastActiveAttr = 'false';
+        refs.stageEl.setAttribute('data-active', 'false');
+      }
       refs.innerGlowEl.style.opacity = '0';
       refs.innerBaseEl.style.opacity = '0';
       return;
     }
 
-    refs.stageEl.setAttribute('data-active', 'true');
+    if (lastActiveAttr !== 'true') {
+      lastActiveAttr = 'true';
+      refs.stageEl.setAttribute('data-active', 'true');
+    }
 
     const env = activeEnv;
     const sceneScale = lightMode ? 0.86 : 1;
@@ -726,8 +749,8 @@ export function mountComposerRim(
 
     const innerPeak = env * beamFade * (lightMode ? 0.11 : 0.15) * INNER_SCALE;
     const innerW = Math.max(80, Math.round(halfSpan * 2.15));
-    refs.innerGlowEl.style.width = `${innerW}px`;
-    refs.innerGlowEl.style.transform = `translate3d(${Math.round(cx - innerW / 2)}px, 0, 0)`;
+    const scaleX = innerW / INNER_GLOW_BASE_PX;
+    refs.innerGlowEl.style.transform = `translate3d(${Math.round(cx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
     refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, innerPeak)} 0%, ${rgba(curC1, innerPeak * 0.42)} 48%, transparent 74%)`;
     refs.innerGlowEl.style.opacity = '1';
   };
@@ -738,6 +761,7 @@ export function mountComposerRim(
     glowEnabled &&
     stageAnchored &&
     surfaceInViewport &&
+    windowFocused &&
     !document.hidden &&
     (isComposerRimWorkMood(curMood) || activeEnv > 0.002);
 
@@ -746,7 +770,10 @@ export function mountComposerRim(
       stopLoop();
       if (refs && (!glowEnabled || !isComposerRimWorkMood(curMood)) && activeEnv <= 0.002) {
         activeEnv = 0;
-        refs.stageEl.setAttribute('data-active', 'false');
+        if (lastActiveAttr !== 'false') {
+          lastActiveAttr = 'false';
+          refs.stageEl.setAttribute('data-active', 'false');
+        }
       }
       return;
     }
@@ -761,7 +788,30 @@ export function mountComposerRim(
     }
     reducedStaticPainted = false;
 
-    if (loopRafId !== null || typeof window.requestAnimationFrame !== 'function') return;
+    if (loopRafId !== null || paceTimer !== null || typeof window.requestAnimationFrame !== 'function') {
+      return;
+    }
+
+    const scheduleNext = (waitMs: number) => {
+      if (!shouldAnimate()) {
+        stopLoop();
+        return;
+      }
+      if (waitMs >= 10 && typeof window.setTimeout === 'function') {
+        if (paceTimer === null && loopRafId === null) {
+          paceTimer = window.setTimeout(() => {
+            paceTimer = null;
+            if (shouldAnimate() && loopRafId === null) {
+              loopRafId = window.requestAnimationFrame(tick);
+            }
+          }, waitMs);
+        }
+        return;
+      }
+      if (loopRafId === null) {
+        loopRafId = window.requestAnimationFrame(tick);
+      }
+    };
 
     const tick = (now: number) => {
       loopRafId = null;
@@ -769,16 +819,19 @@ export function mountComposerRim(
         stopLoop();
         return;
       }
-      if (lastLoopMs > 0 && now - lastLoopMs < FRAME_MIN_INTERVAL_MS) {
-        loopRafId = window.requestAnimationFrame(tick);
+      const isFirstFrame = lastLoopMs === 0;
+      const elapsed = isFirstFrame ? FRAME_MIN_INTERVAL_MS : now - lastLoopMs;
+      if (!isFirstFrame && elapsed + 4 < FRAME_MIN_INTERVAL_MS) {
+        scheduleNext(Math.max(10, FRAME_MIN_INTERVAL_MS - elapsed - 4));
         return;
       }
-      const dt = lastLoopMs > 0 ? Math.min(0.06, (now - lastLoopMs) / 1000) : 0.025;
+      const dt = isFirstFrame ? 0.025 : Math.min(0.06, elapsed / 1000);
       lastLoopMs = now;
       paintVisualFrame(dt, false);
 
       if (shouldAnimate()) {
-        loopRafId = window.requestAnimationFrame(tick);
+        // Use timer pacing on real 60/120Hz displays (elapsed < 40ms) while preserving direct rAF stepping in unit tests.
+        scheduleNext(!isFirstFrame && elapsed < 40 ? FRAME_MIN_INTERVAL_MS - 6 : 0);
       } else {
         stopLoop();
       }
@@ -1019,6 +1072,16 @@ export function mountComposerRim(
   };
 
   const onWindowResize = () => scheduleRectSync();
+  const onWindowBlur = () => {
+    windowFocused = false;
+    stopLoop();
+  };
+  const onWindowFocus = () => {
+    windowFocused = true;
+    if (!document.hidden) {
+      ensureLoop();
+    }
+  };
   const onDocTransitionEnd = (e: TransitionEvent) => {
     if (!activeRunning || !isRelevantLayoutTransition(e)) return;
     scheduleRectSync();
@@ -1106,7 +1169,11 @@ export function mountComposerRim(
       scheduleDiscover();
     });
 
+    windowFocused = true;
+    lastActiveAttr = 'false';
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('click', onDocClick);
@@ -1155,6 +1222,8 @@ export function mountComposerRim(
     intersectionObserver = null;
 
     window.removeEventListener('resize', onWindowResize);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('transitionend', onDocTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     document.removeEventListener('click', onDocClick);

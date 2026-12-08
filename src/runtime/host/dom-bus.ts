@@ -1,5 +1,5 @@
 const STREAMING_CONTENT_SELECTOR =
-  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root';
+  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root, #agt-input-assist-toast';
 const FLOATING_PORTAL_SELECTOR =
   '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="tooltip"], [role="listbox"], #a11y-live-announcer';
 const SIDEBAR_LIST_SELECTOR = '[data-testid="conversation-list-sidebar"]';
@@ -293,7 +293,7 @@ export function getBodyChildListSubscriberCount(): number {
   return subscribers.size;
 }
 
-const ROOT_HTML_ATTR_FILTER = ['class', 'style', 'data-agt-theme', 'data-agt-perf-relief'];
+const ROOT_HTML_ATTR_FILTER = ['class', 'style', 'data-agt-theme'];
 const ROOT_BODY_ATTR_FILTER = ['class'];
 const SPLIT_OVERLAY_ATTR_FILTER = ['data-split-overlaid', 'inert', 'aria-hidden'];
 

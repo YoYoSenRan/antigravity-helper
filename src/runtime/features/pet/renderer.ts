@@ -1089,8 +1089,6 @@ export function createPetRenderer(
   const lastHitboxTransform: [string, string, string] = ['', '', ''];
 
   const isReducedMotion = (): boolean => Boolean(reducedMotionQuery?.matches);
-  const isPerfReliefActive = (): boolean =>
-    document.documentElement?.getAttribute('data-agt-perf-relief') === 'true';
   const activeActorCount = (): number => Math.min(3, 1 + derived.sidekickCount);
 
   const ensureWorkFormation = (): PetWorkFormation => {
@@ -3221,17 +3219,7 @@ export function createPetRenderer(
           a.behavior === 'social' ||
           a.behavior === 'revenge'
       );
-    const frameInterval = isPerfReliefActive()
-      ? highPhysics
-        ? 48
-        : activeMotion
-          ? 76
-          : 135
-      : highPhysics
-        ? 24
-        : activeMotion
-          ? 32
-          : 68;
+    const frameInterval = highPhysics ? 24 : activeMotion ? 32 : 68;
     return { highPhysics, frameInterval };
   };
 

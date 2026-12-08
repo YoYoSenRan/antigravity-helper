@@ -12,6 +12,14 @@ import type {
   FileRevealResult,
   FileSaveAsResult,
 } from '../features/file-menu.ts';
+import {
+  normalizeInputAssistConfig,
+  type InputAssistConfig,
+  type InputSaveFileRequest,
+  type InputSaveFileResult,
+  type InputSaveTextRequest,
+  type InputSaveTextResult,
+} from '../features/input-assist.ts';
 import type { HomeAnalyticsRequest, HomeAnalyticsResponse } from '../features/home.ts';
 import type {
   MonitorOverviewRequest,
@@ -19,7 +27,13 @@ import type {
   MonitorRequestsQuery,
   MonitorRequestsResponse,
 } from '../features/monitor.ts';
-import type { PerfBackendSnapshot, PerfGcResult } from '../features/perf.ts';
+import type {
+  PerfBackendSnapshot,
+  PerfGcRequest,
+  PerfGcResult,
+  PerfReloadUiRequest,
+  PerfReloadUiResult,
+} from '../features/perf.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from '../features/quota.ts';
 import type { RuntimeSliceName } from './slices.ts';
 import type { ConversationTelemetrySnapshot } from '../features/telemetry.ts';
@@ -41,6 +55,7 @@ export const RPC_LIVE_CONFIG_EVENT_CALLBACK = '__AGT_LIVE_CONFIG_RECV__';
 export interface LiveConfigSnapshot {
   ambient: AmbientConfig;
   pet: PetConfig;
+  inputAssist: InputAssistConfig;
   privacyMask: {
     maskProjectNames: boolean;
     maskConversationTitles: boolean;
@@ -53,6 +68,7 @@ export function extractLiveConfigSnapshot(config: ThemeConfig): LiveConfigSnapsh
   return {
     ambient: normalizeAmbientConfig(config.ambient),
     pet: normalizePetConfig(config.pet),
+    inputAssist: normalizeInputAssistConfig(config.inputAssist),
     privacyMask: {
       maskProjectNames: Boolean(config.sidebar.maskProjectNames),
       maskConversationTitles: Boolean(config.sidebar.maskConversationTitles),
@@ -64,6 +80,7 @@ export function extractLiveConfigSnapshot(config: ThemeConfig): LiveConfigSnapsh
       portFile: config.cdp.portFile,
       fallbackPort: config.cdp.fallbackPort,
       autoRelaunch: Boolean(config.cdp.autoRelaunch),
+      goMemLimitGb: config.cdp.goMemLimitGb,
     },
   };
 }
@@ -370,8 +387,20 @@ export interface RpcContract {
     res: { ok: boolean };
   };
   'perf.gc': {
-    req: undefined;
+    req: PerfGcRequest | undefined;
     res: PerfGcResult;
+  };
+  'perf.reloadUi': {
+    req: PerfReloadUiRequest | undefined;
+    res: PerfReloadUiResult;
+  };
+  'input.saveTextAttachment': {
+    req: InputSaveTextRequest;
+    res: InputSaveTextResult;
+  };
+  'input.saveFileAttachment': {
+    req: InputSaveFileRequest;
+    res: InputSaveFileResult;
   };
   'runtime.loadSlice': {
     req: { name: RuntimeSliceName };
@@ -425,6 +454,9 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'perf.snapshot',
   'perf.stop',
   'perf.gc',
+  'perf.reloadUi',
+  'input.saveTextAttachment',
+  'input.saveFileAttachment',
   'runtime.loadSlice',
   'file.listEditors',
   'file.inspect',
@@ -453,7 +485,10 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'monitor.getOverview': 15_000,
   'perf.snapshot': 6_000,
   'perf.stop': 3_000,
-  'perf.gc': 8_000,
+  'perf.gc': 15_000,
+  'perf.reloadUi': 12_000,
+  'input.saveTextAttachment': 8_000,
+  'input.saveFileAttachment': 15_000,
   'runtime.loadSlice': 6_000,
   'file.listEditors': 6_000,
   'file.inspect': 3_000,

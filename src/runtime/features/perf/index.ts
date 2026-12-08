@@ -42,11 +42,8 @@ import {
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import {
-  applyPerfRootAttrs,
   countActiveHostSessions,
   mountPerfAccelerators,
-  mountPerfRelief,
-  PERF_RELIEF_ATTR,
   readLocalJsHeap,
 } from '../../host/perf-accelerators.ts';
 import {
@@ -56,7 +53,7 @@ import {
   subscribePerfReliefOptions,
 } from '../../host/rpc.ts';
 
-export { mountPerfAccelerators, mountPerfRelief, PERF_RELIEF_ATTR };
+export { mountPerfAccelerators };
 export const PERF_NAV_BTN_ID = 'agt-perf-nav-btn';
 export const PERF_PANE_ID = 'agt-perf-pane';
 export const PERF_ACTIVE_ATTR = 'data-agt-perf-active';
@@ -421,10 +418,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   let isOpen = false;
   let isPaused = false;
   let perfOpts: PerfReliefOptions = {
-    reduceVisualEffects: Boolean(config.perf.reduceVisualEffects),
     idleAutoGc: Boolean(config.perf.idleAutoGc),
   };
-  let liteModeEnabled = perfOpts.reduceVisualEffects;
   let gcRunning = false;
   let reloadArmed = false;
   let isTableHovered = false;
@@ -1033,16 +1028,21 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       const highHeapForAutoGc =
         jsHeapBytes !== null && jsHeapBytes >= PERF_AUTO_GC_HEAP_THRESHOLD_BYTES;
       const suggestAutoGc = !perfOpts.idleAutoGc && highHeapForAutoGc;
+      const webviews = latestBackend?.closableWebviews ?? null;
+      const zombieHint =
+        webviews && (webviews.duplicateCount > 0 || webviews.count >= 2)
+          ? strings.hintZombieWebviews(webviews.count, webviews.duplicateCount)
+          : '';
+      const activeHint = health.hints[0] || zombieHint;
 
-      if (health.hints.length > 0) {
-        const hintText = health.hints[0];
+      if (activeHint) {
         hintEl.hidden = false;
         const ctaHtml = suggestAutoGc
           ? `<button type="button" class="agt-perf-hint-cta" data-perf-action="enable-idle-gc">${escapeHtml(strings.hintEnableAutoGcCta)}</button>`
           : '';
         hintEl.innerHTML =
           `<span class="agt-perf-chip-warn">${escapeHtml(strings.hintBannerTag)}</span>` +
-          `<span class="agt-perf-hint-text" title="${escapeHtml(hintText)}">${escapeHtml(hintText)}</span>` +
+          `<span class="agt-perf-hint-text" title="${escapeHtml(activeHint)}">${escapeHtml(activeHint)}</span>` +
           ctaHtml;
       } else if (lastRpcError || !isDaemonRpcAvailable()) {
         hintEl.hidden = false;
@@ -1526,11 +1526,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       `<button type="button" class="agt-perf-ctrl" data-perf-action="clear">${escapeHtml(strings.btnClear)}</button>` +
       `</div>` +
       `<div class="agt-perf-subbar-right">` +
-      `<button type="button" class="agt-perf-ctrl" data-perf-action="toggle-lite" data-perf-el="lite-btn" data-active="${String(
-        liteModeEnabled
-      )}" title="${escapeHtml(strings.btnLiteModeTitle)}">${escapeHtml(strings.btnLiteMode)}</button>` +
-      `<button type="button" class="agt-perf-ctrl" data-perf-action="run-gc" data-perf-el="gc-btn">${escapeHtml(strings.btnGc)}</button>` +
-      `<button type="button" class="agt-perf-ctrl" data-perf-action="safe-reload" data-perf-el="reload-btn">${escapeHtml(strings.btnReload)}</button>` +
+      `<button type="button" class="agt-perf-ctrl" data-perf-action="run-gc" data-perf-el="gc-btn" title="${escapeHtml(strings.btnGcTitle)}">${escapeHtml(strings.btnGc)}</button>` +
+      `<button type="button" class="agt-perf-ctrl" data-perf-action="safe-reload" data-perf-el="reload-btn" title="${escapeHtml(strings.btnReloadTitle)}">${escapeHtml(strings.btnReload)}</button>` +
       `<button type="button" class="agt-perf-ctrl agt-perf-ctrl-primary" data-perf-action="copy-report" data-perf-el="copy-btn">${escapeHtml(strings.btnCopyReport)}</button>` +
       `</div>` +
       `</div>` +
@@ -1635,18 +1632,6 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           interactionIndex.clear();
           closeDrawer();
           renderAll();
-        } else if (action === 'toggle-lite') {
-          perfOpts = { ...perfOpts, reduceVisualEffects: !perfOpts.reduceVisualEffects };
-          liteModeEnabled = perfOpts.reduceVisualEffects;
-          applyPerfRootAttrs(perfOpts);
-          emitLocalPerfReliefOptions(perfOpts);
-          const liteBtn = getEl<HTMLButtonElement>('lite-btn');
-          liteBtn?.setAttribute('data-active', String(liteModeEnabled));
-          if (isDaemonRpcAvailable()) {
-            void callDaemon('config.update', {
-              perf: { reduceVisualEffects: liteModeEnabled },
-            }).catch(() => {});
-          }
         } else if (action === 'enable-idle-gc') {
           if (!perfOpts.idleAutoGc) {
             perfOpts = { ...perfOpts, idleAutoGc: true };
@@ -1680,13 +1665,21 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             gcBtn.disabled = true;
             gcBtn.textContent = strings.btnGcRunning;
           }
-          void callDaemon('perf.gc', undefined, 8_000)
+          void callDaemon('perf.gc', { mode: 'manual' }, 15_000)
             .then((res) => {
               if (isStale()) return;
               if (gcBtn) {
                 gcBtn.disabled = false;
-                if (res.ok && res.freedBytes !== null && res.freedBytes >= 1024 * 1024) {
-                  gcBtn.textContent = strings.btnGcFreed(formatPerfBytes(res.freedBytes));
+                const freedLabel =
+                  res.freedBytes !== null && res.freedBytes >= 1024 * 1024
+                    ? formatPerfBytes(res.freedBytes)
+                    : null;
+                const purgedCount = res.purgedWebviews ?? 0;
+                if (res.ok && purgedCount > 0) {
+                  gcBtn.textContent = strings.btnGcPurged(purgedCount, freedLabel);
+                  gcBtn.setAttribute('data-copied', 'true');
+                } else if (res.ok && freedLabel) {
+                  gcBtn.textContent = strings.btnGcFreed(freedLabel);
                   gcBtn.setAttribute('data-copied', 'true');
                 } else if (res.ok) {
                   gcBtn.textContent = strings.btnGcDone;
@@ -1702,7 +1695,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
                   gcBtn.textContent = strings.btnGc;
                   gcBtn.removeAttribute('data-copied');
                   gcBtn.removeAttribute('data-warn');
-                }, 2400);
+                }, 2600);
               }
               void runSampleOnce();
             })
@@ -1765,7 +1758,30 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
             reloadResetTimer = null;
           }
           stopBackendSampling();
-          window.location.reload();
+          if (isDaemonRpcAvailable()) {
+            if (reloadBtn) {
+              reloadBtn.disabled = true;
+              reloadBtn.removeAttribute('data-armed');
+              reloadBtn.textContent = strings.btnReloadRunning;
+            }
+            void callDaemon('perf.reloadUi', { includeLocalPreviews: true }, 12_000)
+              .then((res) => {
+                if (!res?.ok || res.reloadedTargets <= 0) {
+                  window.location.reload();
+                  return;
+                }
+                window.setTimeout(() => {
+                  if (!isStale()) {
+                    window.location.reload();
+                  }
+                }, 2_500);
+              })
+              .catch(() => {
+                window.location.reload();
+              });
+          } else {
+            window.location.reload();
+          }
         } else if (action === 'copy-report') {
           const text = buildSanitizedPerfReport({
             capturedAtIso: new Date().toISOString(),
@@ -2018,6 +2034,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   const closePerf = (): void => {
     if (!isOpen && !activeBodyHost && !activeSidebarHost) return;
     isOpen = false;
+    isTableHovered = false;
     sampleSeq += 1;
     clearEventUiRefreshTimer();
     clearManualSpin();
@@ -2106,12 +2123,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   const unsubPerfOpts = subscribePerfReliefOptions((next) => {
     if (isStale()) return;
     perfOpts = {
-      reduceVisualEffects: Boolean(next.reduceVisualEffects),
       idleAutoGc: Boolean(next.idleAutoGc),
     };
-    liteModeEnabled = perfOpts.reduceVisualEffects;
-    const liteBtn = getEl<HTMLButtonElement>('lite-btn');
-    liteBtn?.setAttribute('data-active', String(liteModeEnabled));
     if (isOpen) {
       renderHeaderAndKpis();
     }
