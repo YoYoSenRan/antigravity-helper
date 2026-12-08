@@ -17,15 +17,25 @@ import {
 } from '../../../shared/ui/sparkline.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
+  computeSpeedDeltaPct,
   extractLiveConversationStatus,
   formatClockHms,
   formatCompactDurationSec,
   formatCostUsd,
   formatElapsedVerbose,
   formatTelemetryTokens,
+  normalizeSpeedCompareDim,
   resolveModelPricing,
+  resolveModelSpeedCompare,
+  SPEED_COMPARE_DIMS,
+  SPEED_DELTA_DEADBAND_PCT,
+  TTFT_FASTER_THRESHOLD_PCT,
+  TTFT_SLOWER_THRESHOLD_PCT,
   type ConversationTelemetrySnapshot,
   type LiveConversationStatus,
+  type ModelSpeedComparison,
+  type ResolvedModelSpeedCompare,
+  type SpeedCompareDim,
 } from '../../../shared/features/telemetry.ts';
 import {
   findCascadeIdFromElement,
@@ -106,6 +116,23 @@ export function computeHoverPopupViewportFit(input: {
 }
 const DISCOVER_INTERVAL_MS = 1_000;
 const TICK_INTERVAL_MS = 1_000;
+const SPEED_DIM_STORAGE_KEY = 'agt:stats:speedDim';
+
+function loadStoredSpeedDim(): SpeedCompareDim {
+  try {
+    return normalizeSpeedCompareDim(window.localStorage.getItem(SPEED_DIM_STORAGE_KEY));
+  } catch {
+    return '7d';
+  }
+}
+
+function saveStoredSpeedDim(dim: SpeedCompareDim): void {
+  try {
+    window.localStorage.setItem(SPEED_DIM_STORAGE_KEY, dim);
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
 
 export interface MountSessionStatsOptions {
   generation?: number;
@@ -136,9 +163,11 @@ interface OverviewPanelBinding {
   bodyEl: HTMLDivElement;
   onHeaderClick: () => void;
   onBodyPointerMove: (e: MouseEvent) => void;
+  onBodyClick: (e: MouseEvent) => void;
   onBodyMouseLeave: () => void;
   cascadeId: string | null;
   collapsed: boolean;
+  splitOpen: boolean;
   lastRenderKey: string;
   lastBadgeKey: string;
   lastBodyKey: string;
@@ -176,8 +205,15 @@ interface UiLabels {
   recentOnlyShort: string;
   avgSpeed: string;
   latestSpeed: string;
+  genSpeed: string;
+  latestShort: string;
   avgShort: string;
   peakShort: string;
+  speedCompareLabel: string;
+  dimLabels: Record<SpeedCompareDim, string>;
+  dimDescs: Record<SpeedCompareDim, string>;
+  speedFlat: string;
+  hideModelSplit: string;
   modelTime: string;
   toolTime: string;
   ttftLabel: string;
@@ -213,8 +249,25 @@ const ZH_LABELS: UiLabels = {
   recentOnlyShort: '仅近期',
   avgSpeed: '平均速度',
   latestSpeed: '最近速度',
+  genSpeed: '生成速度',
+  latestShort: '最近',
   avgShort: '平均',
   peakShort: '峰值',
+  speedCompareLabel: '对比',
+  dimLabels: {
+    '24h': '近24小时',
+    '7d': '近7天',
+    '30d': '近30天',
+    all: '全部',
+  },
+  dimDescs: {
+    '24h': '对比同模型近 24 小时平均速度（不含本场）',
+    '7d': '对比同模型近 7 天平均速度（不含本场）',
+    '30d': '对比同模型近 30 天平均速度（不含本场）',
+    all: '对比同模型全部历史平均速度（不含本场）',
+  },
+  speedFlat: '持平',
+  hideModelSplit: '收起分拆',
   modelTime: '模型用时',
   toolTime: '工具用时',
   ttftLabel: '首字延迟',
@@ -250,8 +303,25 @@ const EN_LABELS: UiLabels = {
   recentOnlyShort: 'recent',
   avgSpeed: 'Avg Speed',
   latestSpeed: 'Latest Speed',
+  genSpeed: 'Gen Speed',
+  latestShort: 'Latest',
   avgShort: 'Avg',
   peakShort: 'Peak',
+  speedCompareLabel: 'Compare',
+  dimLabels: {
+    '24h': '24h',
+    '7d': '7d',
+    '30d': '30d',
+    all: 'All',
+  },
+  dimDescs: {
+    '24h': 'Same-model trailing 24h avg (excl. current)',
+    '7d': 'Same-model trailing 7d avg (excl. current)',
+    '30d': 'Same-model trailing 30d avg (excl. current)',
+    all: 'Same-model all-time avg (excl. current)',
+  },
+  speedFlat: 'Flat',
+  hideModelSplit: 'Hide split',
   modelTime: 'Model',
   toolTime: 'Tools',
   ttftLabel: 'TTFT',
@@ -469,12 +539,97 @@ export function buildCostTileTooltip(
   return parts.join(isZh ? '；' : '; ');
 }
 
+function getActiveModelSpeed(snap: ConversationTelemetrySnapshot): ModelSpeedComparison | null {
+  if (!snap.modelSpeeds || snap.modelSpeeds.length === 0) return null;
+  if (snap.activeModel) {
+    const matched = snap.modelSpeeds.find((m) => m.model === snap.activeModel);
+    if (matched) return matched;
+  }
+  return snap.modelSpeeds[0] ?? null;
+}
+
+function formatSpeedCompareBadge(
+  pct: number | null,
+  isZh: boolean,
+  labels: UiLabels
+): { text: string; tone: 'ok' | 'warn' | 'muted' } | null {
+  if (pct === null) return null;
+  if (pct >= SPEED_DELTA_DEADBAND_PCT) {
+    return { text: isZh ? `快 ${pct}%` : `+${pct}%`, tone: 'ok' };
+  }
+  if (pct <= -SPEED_DELTA_DEADBAND_PCT) {
+    const abs = Math.abs(pct);
+    return { text: isZh ? `慢 ${abs}%` : `-${abs}%`, tone: 'warn' };
+  }
+  return { text: labels.speedFlat, tone: 'muted' };
+}
+
+function formatTtftCompareBadge(
+  pct: number | null,
+  isZh: boolean
+): { text: string; tone: 'ok' | 'warn' } | null {
+  if (pct === null) return null;
+  if (pct <= TTFT_FASTER_THRESHOLD_PCT) {
+    const abs = Math.abs(pct);
+    return { text: isZh ? `快${abs}%` : `-${abs}%`, tone: 'ok' };
+  }
+  if (pct >= TTFT_SLOWER_THRESHOLD_PCT) {
+    return { text: isZh ? `慢${pct}%` : `+${pct}%`, tone: 'warn' };
+  }
+  return null;
+}
+
+function formatDimInsufficient(dimLabel: string, isZh: boolean): string {
+  return isZh ? `${dimLabel}不足` : `No ${dimLabel} data`;
+}
+
+function shortSpeedModelName(name: string): string {
+  const s = String(name || '').trim();
+  return s.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '').trim() || s;
+}
+
+function formatClockHm(epochMs: number): string {
+  const hms = formatClockHms(epochMs);
+  return hms ? hms.slice(0, 5) : '';
+}
+
+function buildSpeedDimBarHtml(
+  activeModel: ModelSpeedComparison | null,
+  dim: SpeedCompareDim,
+  labels: UiLabels
+): string {
+  if (!activeModel || (activeModel.rateSamples === 0 && activeModel.ttftSamples === 0)) {
+    return '';
+  }
+  const tabsHtml = SPEED_COMPARE_DIMS.map((key) => {
+    const resolved = resolveModelSpeedCompare(activeModel, key);
+    const isEmpty = resolved.baseTps === null && resolved.baseTtftSec === null;
+    return (
+      `<button type="button" class="agt-stats-dim-tab" data-agt-speed-dim="${key}" ` +
+      `aria-pressed="${key === dim ? 'true' : 'false'}" ` +
+      `data-empty="${isEmpty ? 'true' : 'false'}" ` +
+      `title="${escHtml(labels.dimDescs[key])}">${escHtml(labels.dimLabels[key])}</button>`
+    );
+  }).join('');
+  return (
+    `<div class="agt-stats-dim-bar">` +
+    `<span class="agt-stats-dim-lbl">${escHtml(labels.speedCompareLabel)}</span>` +
+    `<div class="agt-stats-dim-tabs" role="group" aria-label="${escHtml(labels.speedCompareLabel)}">${tabsHtml}</div>` +
+    `</div>`
+  );
+}
+
 function buildGridHtml(
   snap: ConversationTelemetrySnapshot,
   labels: UiLabels,
   compact: boolean,
   isZh: boolean,
-  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG
+  currency: CurrencyDisplayLike = DEFAULT_CURRENCY_CONFIG,
+  dim: SpeedCompareDim = '7d',
+  activeModel: ModelSpeedComparison | null = getActiveModelSpeed(snap),
+  resolvedSpeed: ResolvedModelSpeedCompare | null = activeModel
+    ? resolveModelSpeedCompare(activeModel, dim)
+    : null
 ): string {
   const totalTok = formatTelemetryTokens(snap.totalTokens);
   const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)}${METRIC_GAP}${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
@@ -497,41 +652,89 @@ function buildGridHtml(
   const costSub =
     snap.source === 'memory' ? `${reqBase}${METRIC_GAP}${labels.recentOnlyShort}` : reqBase;
 
-  const hasLatestPeak =
-    snap.latestTps !== null &&
-    snap.latestTps !== undefined &&
-    snap.peakTps !== null &&
-    snap.peakTps !== undefined;
-  const primarySpeed = hasLatestPeak ? snap.latestTps! : snap.avgTps;
-  const speedLbl = hasLatestPeak ? labels.latestSpeed : labels.avgSpeed;
-  const speedVal = primarySpeed !== null ? `${formatTps(primarySpeed)} tok/s` : '--';
-  const speedLevel = primarySpeed !== null && primarySpeed >= 80 ? 'ok' : 'neutral';
+  const dimLabel = labels.dimLabels[dim];
+  const speedBadge = resolvedSpeed
+    ? formatSpeedCompareBadge(resolvedSpeed.tpsDeltaPct, isZh, labels)
+    : null;
+  let speedLbl: string;
+  let primarySpeed: number | null;
   let speedSub: string;
-  if (hasLatestPeak && snap.avgTps !== null) {
-    speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)}${METRIC_GAP}${labels.peakShort} ${formatTps(snap.peakTps!)}`;
-  } else if (snap.peakTps !== null && snap.peakTps !== undefined) {
-    speedSub = `${labels.peakShort} ${formatTps(snap.peakTps)} tok/s`;
-  } else {
-    speedSub =
-      snap.avgTtftSec !== null
-        ? `${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`
-        : `${labels.ttftLabel} --`;
-  }
   const speedTipParts: string[] = [];
-  if (snap.latestTps !== null && snap.latestTps !== undefined) {
-    speedTipParts.push(`${labels.latestSpeed} ${snap.latestTps.toFixed(1)} tok/s`);
+
+  if (activeModel && resolvedSpeed) {
+    speedLbl = labels.genSpeed;
+    primarySpeed = resolvedSpeed.curTps;
+    const peakTps = activeModel.peakTps ?? snap.peakTps ?? null;
+    if (resolvedSpeed.baseTps !== null) {
+      const basePart = `${dimLabel} ${Math.round(resolvedSpeed.baseTps)}`;
+      speedSub =
+        peakTps !== null
+          ? `${basePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
+          : basePart;
+    } else {
+      const noBasePart = formatDimInsufficient(dimLabel, isZh);
+      speedSub =
+        peakTps !== null
+          ? `${noBasePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
+          : noBasePart;
+    }
+    if (primarySpeed !== null) {
+      speedTipParts.push(
+        `${activeModel.model}: ${speedLbl} ${primarySpeed.toFixed(1)} tok/s`
+      );
+    }
+    if (resolvedSpeed.baseTps !== null) {
+      speedTipParts.push(`${dimLabel} ${resolvedSpeed.baseTps.toFixed(1)} tok/s`);
+    } else {
+      speedTipParts.push(labels.dimDescs[dim]);
+    }
+    if (activeModel.latestTps !== null) {
+      speedTipParts.push(`${labels.latestSpeed} ${activeModel.latestTps.toFixed(1)} tok/s`);
+    }
+    if (peakTps !== null) {
+      speedTipParts.push(`${labels.peakShort} ${peakTps.toFixed(1)} tok/s`);
+    }
+    if (resolvedSpeed.curTtftSec !== null) {
+      speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(resolvedSpeed.curTtftSec)}`);
+    }
+  } else {
+    const hasLatestPeak =
+      snap.latestTps !== null &&
+      snap.latestTps !== undefined &&
+      snap.peakTps !== null &&
+      snap.peakTps !== undefined;
+    primarySpeed = hasLatestPeak ? snap.latestTps! : snap.avgTps;
+    speedLbl = hasLatestPeak ? labels.latestSpeed : labels.avgSpeed;
+    if (hasLatestPeak && snap.avgTps !== null) {
+      speedSub = `${labels.avgShort} ${formatTps(snap.avgTps)}${METRIC_GAP}${labels.peakShort} ${formatTps(snap.peakTps!)}`;
+    } else if (snap.peakTps !== null && snap.peakTps !== undefined) {
+      speedSub = `${labels.peakShort} ${formatTps(snap.peakTps)} tok/s`;
+    } else {
+      speedSub =
+        snap.avgTtftSec !== null
+          ? `${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`
+          : `${labels.ttftLabel} --`;
+    }
+    if (snap.latestTps !== null && snap.latestTps !== undefined) {
+      speedTipParts.push(`${labels.latestSpeed} ${snap.latestTps.toFixed(1)} tok/s`);
+    }
+    if (snap.avgTps !== null) {
+      speedTipParts.push(`${labels.avgSpeed} ${snap.avgTps.toFixed(1)} tok/s`);
+    }
+    if (snap.peakTps !== null && snap.peakTps !== undefined) {
+      speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
+    }
+    if (snap.avgTtftSec !== null) {
+      speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`);
+    }
   }
-  if (snap.avgTps !== null) {
-    speedTipParts.push(`${labels.avgSpeed} ${snap.avgTps.toFixed(1)} tok/s`);
-  }
-  if (snap.peakTps !== null && snap.peakTps !== undefined) {
-    speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
-  }
-  if (snap.avgTtftSec !== null) {
-    speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`);
-  }
+
+  const speedVal = primarySpeed !== null ? `${formatTps(primarySpeed)} tok/s` : '--';
   const speedTitleAttr =
     speedTipParts.length > 0 ? ` title="${escHtml(speedTipParts.join(isZh ? '，' : ', '))}"` : '';
+  const speedBadgeHtml = speedBadge
+    ? `<span class="agt-stats-tile-cmp" data-tone="${speedBadge.tone}">${escHtml(speedBadge.text)}</span>`
+    : '';
 
   const gridClass = compact ? 'agt-stats-grid agt-stats-grid-compact' : 'agt-stats-grid';
   const costTitleAttr =
@@ -555,8 +758,8 @@ function buildGridHtml(
     `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cost" data-agt-roll-val="${snap.requestCount}" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
     `</div>` +
     `<div class="agt-stats-tile"${speedTitleAttr}>` +
-    `<div class="agt-stats-tile-lbl">${escHtml(speedLbl)}</div>` +
-    `<div class="agt-stats-tile-val" data-level="${speedLevel}" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
+    `<div class="agt-stats-tile-top"><span class="agt-stats-tile-lbl">${escHtml(speedLbl)}</span>${speedBadgeHtml}</div>` +
+    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
     `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-speed" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
     `</div>` +
     `</div>`
@@ -568,17 +771,34 @@ function buildGridHtml(
  */
 export function buildDurationStripHtml(
   snap: ConversationTelemetrySnapshot,
-  isZh: boolean
+  isZh: boolean,
+  dim: SpeedCompareDim = '7d'
 ): string {
+  const activeModel = getActiveModelSpeed(snap);
+  const resolved = activeModel ? resolveModelSpeedCompare(activeModel, dim) : null;
   const modelSec = snap.modelTimeSec ?? 0;
   const toolSec = snap.toolTimeSec ?? 0;
-  const ttftSec = snap.avgTtftSec;
+  const ttftSec = resolved ? resolved.curTtftSec : snap.avgTtftSec;
   if (modelSec <= 0 && toolSec <= 0 && ttftSec === null) return '';
 
   const labels = isZh ? ZH_LABELS : EN_LABELS;
   const modelText = formatCompactDurationSec(modelSec, isZh);
   const toolText = formatCompactDurationSec(toolSec, isZh);
   const ttftText = formatCompactDurationSec(ttftSec, isZh);
+  const ttftBadge = resolved ? formatTtftCompareBadge(resolved.ttftDeltaPct, isZh) : null;
+  const ttftCmpHtml = ttftBadge
+    ? `<span class="agt-stats-dur-cmp" data-tone="${ttftBadge.tone}">${escHtml(ttftBadge.text)}</span>`
+    : '';
+  const ttftTitleAttr =
+    resolved && ttftSec !== null
+      ? resolved.baseTtftSec !== null
+        ? ` title="${escHtml(
+            isZh
+              ? `${labels.ttftLabel} ${ttftText}，对比${labels.dimLabels[dim]} ${formatCompactDurationSec(resolved.baseTtftSec, true)}`
+              : `${labels.ttftLabel} ${ttftText}, vs ${labels.dimLabels[dim]} ${formatCompactDurationSec(resolved.baseTtftSec, false)}`
+          )}"`
+        : ` title="${escHtml(formatDimInsufficient(labels.dimLabels[dim], isZh))}"`
+      : '';
 
   return (
     `<div class="agt-stats-durations">` +
@@ -590,9 +810,9 @@ export function buildDurationStripHtml(
     `<div class="agt-stats-dur-lbl">${escHtml(labels.toolTime)}</div>` +
     `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-tool" data-agt-roll-val="${toolSec}">${escHtml(toolText)}</div>` +
     `</div>` +
-    `<div class="agt-stats-dur-col">` +
+    `<div class="agt-stats-dur-col"${ttftTitleAttr}>` +
     `<div class="agt-stats-dur-lbl">${escHtml(labels.ttftLabel)}</div>` +
-    `<div class="agt-stats-dur-val" data-agt-roll-key="stats:dur-ttft" data-agt-roll-val="${ttftSec !== null ? ttftSec : ''}">${escHtml(ttftText)}</div>` +
+    `<div class="agt-stats-dur-val agt-stats-dur-val-inline"><span data-agt-roll-key="stats:dur-ttft" data-agt-roll-val="${ttftSec !== null ? ttftSec : ''}">${escHtml(ttftText)}</span>${ttftCmpHtml}</div>` +
     `</div>` +
     `</div>`
   );
@@ -614,8 +834,12 @@ export function buildStatsMetaHtml(input: {
   nowMs: number;
   isZh: boolean;
   mode: 'overview' | 'hover';
+  dim?: SpeedCompareDim;
+  splitOpen?: boolean;
 }): string {
   const { snap, live, nowMs, isZh, mode } = input;
+  const dim = input.dim ?? '7d';
+  const splitOpen = Boolean(input.splitOpen);
   const labels = isZh ? ZH_LABELS : EN_LABELS;
   const startMs =
     live.runningStartMs ??
@@ -625,7 +849,11 @@ export function buildStatsMetaHtml(input: {
     live.createdAtMs;
   const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
   const outputSplit = buildOutputBreakdownText(snap, labels);
-  const modelDisplay = snap.modelLabel || snap.modelId || '';
+  const modelDisplay = snap.activeModel || snap.modelLabel || snap.modelId || '';
+  const extraModelCount =
+    mode === 'overview' && snap.modelSpeeds && snap.modelSpeeds.length > 1
+      ? snap.modelSpeeds.length - 1
+      : 0;
   const outputSplitSpan = outputSplit
     ? `<span class="agt-stats-meta-muted" data-agt-roll-key="stats:meta-output" title="${escHtml(outputSplit)}">${escHtml(outputSplit)}</span>`
     : '';
@@ -686,15 +914,61 @@ export function buildStatsMetaHtml(input: {
         `</div>`
       : '';
   const modelTitleAttr = modelDisplay ? ` title="${escHtml(modelDisplay)}"` : '';
+  const modelLeftHtml =
+    extraModelCount > 0
+      ? `<div class="agt-stats-meta-left">` +
+        `<span class="agt-stats-model"${modelTitleAttr}>${escHtml(modelDisplay)}</span>` +
+        `${METRIC_GAP}` +
+        `<button type="button" class="agt-stats-inline-link" data-agt-model-split-toggle="true" aria-expanded="${splitOpen ? 'true' : 'false'}">` +
+        `${escHtml(
+          splitOpen
+            ? labels.hideModelSplit
+            : isZh
+              ? `+${extraModelCount} 模型`
+              : `+${extraModelCount} model${extraModelCount > 1 ? 's' : ''}`
+        )}` +
+        `</button></div>`
+      : `<div class="agt-stats-meta-left agt-stats-model"${modelTitleAttr}>${escHtml(modelDisplay)}</div>`;
   const row2Html =
     modelDisplay || row2RightHtml
       ? `<div class="agt-stats-meta-row">` +
-        `<div class="agt-stats-meta-left agt-stats-model"${modelTitleAttr}>${escHtml(modelDisplay)}</div>` +
+        modelLeftHtml +
         `<div class="agt-stats-meta-right">${row2RightHtml}</div>` +
         `</div>`
       : '';
 
-  return row1Html || row2Html ? `<div class="agt-stats-meta">${row1Html}${row2Html}</div>` : '';
+  const splitRowsHtml =
+    extraModelCount > 0 && splitOpen && snap.modelSpeeds
+      ? `<div class="agt-stats-model-split">` +
+        snap.modelSpeeds
+          .map((m) => {
+            const resolved = resolveModelSpeedCompare(m, dim);
+            const sb = formatSpeedCompareBadge(resolved.tpsDeltaPct, isZh, labels);
+            const tb = formatTtftCompareBadge(resolved.ttftDeltaPct, isZh);
+            const tpsStr = resolved.curTps !== null ? formatTps(resolved.curTps) : '--';
+            const sbText = sb ? (isZh ? sb.text.replace(/\s+/g, '') : sb.text) : '';
+            const sbHtml = sb
+              ? ` <span class="agt-stats-split-cmp" data-tone="${sb.tone}">${escHtml(sbText)}</span>`
+              : '';
+            const ttftStr =
+              resolved.curTtftSec !== null
+                ? `${METRIC_GAP}${labels.ttftLabel} ${formatCompactDurationSec(resolved.curTtftSec, isZh)}` +
+                  (tb
+                    ? ` <span class="agt-stats-split-cmp" data-tone="${tb.tone}">${escHtml(tb.text)}</span>`
+                    : '')
+                : '';
+            return (
+              `<div class="agt-stats-model-split-row">` +
+              `<span class="agt-stats-model-split-name" title="${escHtml(m.model)}">${escHtml(`${m.model} (${m.calls})`)}</span>` +
+              `<span class="agt-stats-model-split-stat">${escHtml(tpsStr)}${sbHtml}${ttftStr}</span>` +
+              `</div>`
+            );
+          })
+          .join('') +
+        `</div>`
+      : '';
+
+  return row1Html || row2Html ? `<div class="agt-stats-meta">${row1Html}${row2Html}${splitRowsHtml}</div>` : '';
 }
 
 function bindLiveElapsedNodes(
@@ -755,6 +1029,7 @@ export function mountSessionStats(
 
   const overviewPanels = new Map<HTMLElement, OverviewPanelBinding>();
   const hoverPopups = new Map<HTMLElement, HoverPopupBinding>();
+  let selectedSpeedDim: SpeedCompareDim = loadStoredSpeedDim();
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
@@ -889,14 +1164,30 @@ export function mountSessionStats(
       live.runningStartMs ?? 0,
     ].join('|');
 
+    const activeModel = snap ? getActiveModelSpeed(snap) : null;
+    const resolvedSpeed = activeModel
+      ? resolveModelSpeedCompare(activeModel, selectedSpeedDim)
+      : null;
+    const sparkSamples =
+      snap?.activeSpeedHistory && snap.activeSpeedHistory.length >= 2
+        ? snap.activeSpeedHistory
+        : snap?.speedHistory;
     const lastSpeedPoint =
-      snap?.speedHistory && snap.speedHistory.length > 0
-        ? snap.speedHistory[snap.speedHistory.length - 1]
-        : null;
+      sparkSamples && sparkSamples.length > 0 ? sparkSamples[sparkSamples.length - 1] : null;
+    const modelSpeedKey = snap?.modelSpeeds
+      ? snap.modelSpeeds
+          .map((m) => {
+            const c = resolveModelSpeedCompare(m, selectedSpeedDim);
+            return `${m.model}:${m.calls}:${c.curTps !== null ? Math.round(c.curTps * 10) : -1}:${c.baseTps !== null ? Math.round(c.baseTps * 10) : -1}:${c.curTtftSec !== null ? Math.round(c.curTtftSec * 10) : -1}:${c.baseTtftSec !== null ? Math.round(c.baseTtftSec * 10) : -1}:${c.intraSlowPct ?? 0}`;
+          })
+          .join(',')
+      : '';
     const bodyKey = binding.collapsed
       ? 'collapsed'
       : [
           cid,
+          selectedSpeedDim,
+          binding.splitOpen ? 1 : 0,
           snap?.source ?? '',
           snap?.totalTokens ?? 0,
           snap?.inputTokens ?? 0,
@@ -918,8 +1209,9 @@ export function mountSessionStats(
           snap?.estimatedCostUsd !== null && snap?.estimatedCostUsd !== undefined
             ? Math.round(snap.estimatedCostUsd * 10000)
             : -1,
-          snap?.modelLabel ?? snap?.modelId ?? '',
-          snap?.speedHistory?.length ?? 0,
+          snap?.activeModel ?? snap?.modelLabel ?? snap?.modelId ?? '',
+          modelSpeedKey,
+          sparkSamples?.length ?? 0,
           lastSpeedPoint?.seq ?? 0,
           snap?.lastUserInputMs ?? 0,
           snap?.startedAtMs ?? 0,
@@ -974,13 +1266,82 @@ export function mountSessionStats(
         if (bodyEl.title !== nextTitle) {
           bodyEl.title = nextTitle;
         }
-        const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+        const dimBarHtml = buildSpeedDimBarHtml(activeModel, selectedSpeedDim, labels);
+        const dimLabel = labels.dimLabels[selectedSpeedDim];
+        const multiPrefix =
+          snap.modelSpeeds && snap.modelSpeeds.length > 1 && activeModel
+            ? `${shortSpeedModelName(activeModel.model)} `
+            : '';
+        const baseTps = resolvedSpeed?.baseTps ?? null;
+        const sparkSummaryMeta = resolvedSpeed?.intraSlowPct
+          ? isZh
+            ? `近期变慢 ${resolvedSpeed.intraSlowPct}%`
+            : `Slowing -${resolvedSpeed.intraSlowPct}%`
+          : baseTps !== null
+            ? `${multiPrefix}${dimLabel} ${Math.round(baseTps)}`
+            : activeModel
+              ? isZh
+                ? `暂无${dimLabel}基线`
+                : `No ${dimLabel} baseline`
+              : undefined;
+        const sparkDefaultVal = lastSpeedPoint
+          ? `${labels.latestShort} ${lastSpeedPoint.tps.toFixed(1)} tok/s`
+          : undefined;
+        const sparkHtml = buildSpeedSparklineHtml(sparkSamples, {
           rollKeyPrefix: 'stats:spark',
+          className: dimBarHtml ? 'agt-stats-spark-under-dim' : undefined,
+          referenceTps: baseTps,
+          defaultValText: sparkDefaultVal,
+          summaryMeta: sparkSummaryMeta,
+          summaryMetaTone: resolvedSpeed?.intraSlowPct ? 'warn' : '',
+          formatPointMeta:
+            baseTps !== null
+              ? (sample) => {
+                  const pct = computeSpeedDeltaPct(sample.tps, baseTps);
+                  const cmp =
+                    pct === null
+                      ? ''
+                      : pct >= SPEED_DELTA_DEADBAND_PCT
+                        ? isZh
+                          ? `比${dimLabel}快 ${pct}%`
+                          : `vs ${dimLabel} +${pct}%`
+                        : pct <= -SPEED_DELTA_DEADBAND_PCT
+                          ? isZh
+                            ? `比${dimLabel}慢 ${Math.abs(pct)}%`
+                            : `vs ${dimLabel} -${Math.abs(pct)}%`
+                          : isZh
+                            ? `与${dimLabel}持平`
+                            : `on par with ${dimLabel}`;
+                  const hm = sample.timestampMs ? formatClockHm(sample.timestampMs) : '';
+                  return [cmp, hm].filter(Boolean).join(METRIC_GAP);
+                }
+              : undefined,
         });
-        const durationHtml = buildDurationStripHtml(snap, isZh);
-        const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'overview' });
+        const durationHtml = buildDurationStripHtml(snap, isZh, selectedSpeedDim);
+        const metaHtml = buildStatsMetaHtml({
+          snap,
+          live,
+          nowMs,
+          isZh,
+          mode: 'overview',
+          dim: selectedSpeedDim,
+          splitOpen: binding.splitOpen,
+        });
         bodyEl.innerHTML =
-          buildGridHtml(snap, labels, false, isZh, config.currency) + sparkHtml + durationHtml + metaHtml;
+          buildGridHtml(
+            snap,
+            labels,
+            false,
+            isZh,
+            config.currency,
+            selectedSpeedDim,
+            activeModel,
+            resolvedSpeed
+          ) +
+          dimBarHtml +
+          sparkHtml +
+          durationHtml +
+          metaHtml;
         applyDigitRoll(bodyEl, { scopeKey: cid });
       } else {
         if (bodyEl.title !== '') {
@@ -1018,8 +1379,18 @@ export function mountSessionStats(
     const loading = !snap && Boolean(entry?.inFlight);
     const nowMs = Date.now();
 
+    const hoverActiveModel = snap ? getActiveModelSpeed(snap) : null;
+    const hoverResolved = hoverActiveModel
+      ? resolveModelSpeedCompare(hoverActiveModel, selectedSpeedDim)
+      : null;
+    const hoverSamples =
+      snap?.activeSpeedHistory && snap.activeSpeedHistory.length >= 2
+        ? snap.activeSpeedHistory
+        : snap?.speedHistory;
+
     const renderKey = [
       cascadeId,
+      selectedSpeedDim,
       snap?.source ?? '',
       snap?.updatedAtMs ?? 0,
       snap?.requestCount ?? -1,
@@ -1027,9 +1398,15 @@ export function mountSessionStats(
       snap?.stepCount ?? 0,
       snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
       snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
+      hoverResolved?.curTps !== null && hoverResolved?.curTps !== undefined
+        ? Math.round(hoverResolved.curTps * 10)
+        : -1,
+      hoverResolved?.baseTps !== null && hoverResolved?.baseTps !== undefined
+        ? Math.round(hoverResolved.baseTps * 10)
+        : -1,
       snap?.longContextRequests ?? 0,
-      snap?.speedHistory?.length ?? 0,
-      snap?.speedHistory?.[snap.speedHistory.length - 1]?.seq ?? 0,
+      hoverSamples?.length ?? 0,
+      hoverSamples?.[hoverSamples.length - 1]?.seq ?? 0,
       loading ? 1 : 0,
       live.kind,
       live.waitingCount,
@@ -1087,11 +1464,27 @@ export function mountSessionStats(
     }
 
     if (snap && snap.requestCount > 0) {
-      parts.push(buildGridHtml(snap, labels, true, isZh, config.currency));
+      parts.push(
+        buildGridHtml(
+          snap,
+          labels,
+          true,
+          isZh,
+          config.currency,
+          selectedSpeedDim,
+          hoverActiveModel,
+          hoverResolved
+        )
+      );
 
-      const sparkHtml = buildSpeedSparklineHtml(snap.speedHistory, {
+      const hoverBaseTps = hoverResolved?.baseTps ?? null;
+      const hoverDimLabel = labels.dimLabels[selectedSpeedDim];
+      const sparkHtml = buildSpeedSparklineHtml(hoverSamples, {
         compact: true,
         rollKeyPrefix: 'stats:spark',
+        referenceTps: hoverBaseTps,
+        summaryMeta:
+          hoverBaseTps !== null ? `${hoverDimLabel} ${Math.round(hoverBaseTps)}` : undefined,
       });
       if (sparkHtml) {
         parts.push(sparkHtml);
@@ -1177,7 +1570,7 @@ export function mountSessionStats(
     binding.layoutObserver = null;
     binding.headerBtn.removeEventListener('click', binding.onHeaderClick);
     binding.bodyEl.removeEventListener('mousemove', binding.onBodyPointerMove);
-    binding.bodyEl.removeEventListener('click', binding.onBodyPointerMove);
+    binding.bodyEl.removeEventListener('click', binding.onBodyClick);
     binding.bodyEl.removeEventListener('mouseleave', binding.onBodyMouseLeave);
     detachOverviewSectionDom(binding);
     binding.cascadeId = null;
@@ -1232,6 +1625,9 @@ export function mountSessionStats(
       return;
     }
 
+    if (binding.cascadeId !== cid) {
+      binding.splitOpen = false;
+    }
     binding.cascadeId = cid;
     attachSectionToContainer(binding);
     renderOverviewSection(binding);
@@ -1266,9 +1662,32 @@ export function mountSessionStats(
             renderOverviewSection(nextBinding);
           },
           onBodyPointerMove,
+          onBodyClick: (e: MouseEvent) => {
+            const target = e.target as Element | null;
+            const dimBtn = target?.closest?.('[data-agt-speed-dim]') as HTMLElement | null;
+            if (dimBtn) {
+              const nextDim = normalizeSpeedCompareDim(dimBtn.getAttribute('data-agt-speed-dim'));
+              if (nextDim !== selectedSpeedDim) {
+                selectedSpeedDim = nextDim;
+                saveStoredSpeedDim(nextDim);
+                for (const b of overviewPanels.values()) {
+                  if (b.sectionEl.isConnected) renderOverviewSection(b);
+                }
+              }
+              return;
+            }
+            const splitBtn = target?.closest?.('[data-agt-model-split-toggle]') as HTMLElement | null;
+            if (splitBtn) {
+              nextBinding.splitOpen = !nextBinding.splitOpen;
+              renderOverviewSection(nextBinding);
+              return;
+            }
+            handleSparklinePointer(e);
+          },
           onBodyMouseLeave,
           cascadeId: null,
           collapsed: false,
+          splitOpen: false,
           lastRenderKey: '',
           lastBadgeKey: '',
           lastBodyKey: '',
@@ -1277,7 +1696,7 @@ export function mountSessionStats(
         };
         dom.headerBtn.addEventListener('click', nextBinding.onHeaderClick);
         dom.bodyEl.addEventListener('mousemove', nextBinding.onBodyPointerMove);
-        dom.bodyEl.addEventListener('click', nextBinding.onBodyPointerMove);
+        dom.bodyEl.addEventListener('click', nextBinding.onBodyClick);
         dom.bodyEl.addEventListener('mouseleave', nextBinding.onBodyMouseLeave);
         bindScrollObserver(nextBinding);
         if (typeof MutationObserver === 'function') {

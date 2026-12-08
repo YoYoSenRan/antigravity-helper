@@ -135,11 +135,23 @@ function buildSpriteFrames(
   };
 }
 
-/**
- * High-density integer-scaled matte pixel sprites (18x16 main, 16x14 sidekicks)
- * with hue-shifted outlines, 4-step shading, cheeks, tails/wings, and dedicated sleep poses.
- */
-export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @__PURE__ */ (() => ({
+interface PresetSpriteThumbBase {
+  readonly w: number;
+  readonly h: number;
+  readonly seatDrop: number;
+  readonly headY: number;
+  readonly eyePos: ReadonlyArray<readonly [number, number]>;
+  readonly eyeWidth: 1 | 2;
+  readonly sleepEyeOffsetY: number;
+  readonly baseEnc: readonly string[];
+  readonly darkPalette: Readonly<Record<string, string>>;
+  readonly lightPalette: Readonly<Record<string, string>>;
+  readonly visorEyeColor?: string;
+}
+
+const PET_PRESET_SPRITE_BASES: Readonly<
+  Record<'clay_base' | 'oat_cat' | 'mist_wisp' | 'slate_bot', PresetSpriteThumbBase>
+> = {
   clay_base: {
     w: 18,
     h: 16,
@@ -151,23 +163,11 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     ],
     eyeWidth: 2,
     sleepEyeOffsetY: 1,
-    ...buildSpriteFrames(
-      [
-        '8.OO8.', '7.OAGO7.', '3.12O3.', '..O12LO..', '..O4HMHHM3HSO..', '..OH10MSO..',
-        '..OH10MSO..', '.OOHB3MUU3MBSOO.', 'OMOH10MSOMO', '.OOH3MHMMH3MSOO.',
-        '..OH11SO..', '..O12DO..', '3.12O3.', '4.OMMO..OMMO4.', '4.4O..4O4.', '18.',
-      ],
-      [
-        { 1: '7.OGGO7.', 7: '.OOHB3MUU3MBSOMO', 8: 'OMOH10MSOO.', 9: '.OOH3MHMMH3MSO..', 13: '4.OMMO..4O4.', 14: '4.4O10.' },
-        { 1: '7.OAAO7.' },
-        { 7: 'OMOHB3MUU3MBSOO.', 8: '.OOH10MSOMO', 9: '..OH3MHMMH3MSOO.', 13: '4.4O..OMMO4.', 14: '10.4O4.' },
-      ],
-      {
-        0: '18.', 1: '8.OO8.', 2: '7.OAAO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '..O4HMHHM3HSO..',
-        7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOH10MSOO.', 10: '.OOH3MHMMH3MSOO.',
-        11: '..OH11SO..', 12: '..O12DO..', 13: '3.12O3.',
-      }
-    ),
+    baseEnc: [
+      '8.OO8.', '7.OAGO7.', '3.12O3.', '..O12LO..', '..O4HMHHM3HSO..', '..OH10MSO..',
+      '..OH10MSO..', '.OOHB3MUU3MBSOO.', 'OMOH10MSOMO', '.OOH3MHMMH3MSOO.',
+      '..OH11SO..', '..O12DO..', '3.12O3.', '4.OMMO..OMMO4.', '4.4O..4O4.', '18.',
+    ],
     darkPalette: {
       O: '#3d2824', L: '#dfbaa8', H: '#cfa08c', M: '#bc8670', S: '#a36f5b',
       D: '#875948', B: '#d98d96', U: '#7a4d3f', A: '#d4b97c', G: '#ede0b4',
@@ -177,7 +177,6 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
       D: '#8c5b48', B: '#d4828c', U: '#7d4d3e', A: '#c7a55e', G: '#e0cb89',
     },
   },
-
   oat_cat: {
     w: 18,
     h: 16,
@@ -189,25 +188,12 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     ],
     eyeWidth: 2,
     sleepEyeOffsetY: 2,
-    ...buildSpriteFrames(
-      [
-        '..OO7.OO5.', '.OHMO5.OMHO4.', '.OHP7OPHO4.', '.OHHLSLSLSLHHO4.', '.OH9MHO.OO.',
-        '.OH9MHOOWWO', '.OH9MHOOMO.', '.OHB3MP3MBHOOMO.', '.OH3M3W3MHOOMO.',
-        '..OHMM3WMMHO.OMO.', '..OHS5WSDOOMO..', '..ODS6WD3O3.', '..11O5.',
-        '3.OWWO.OWWO6.', '3.4O.4O6.', '18.',
-      ],
-      [
-        { 4: '.OH9MHO..OO', 5: '.OH9MHO.OWO', 6: '.OH9MHO.OMO', 7: '.OHB3MP3MBHO.OMO', 13: '3.OWWO.4O6.', 14: '3.4O11.' },
-        { 0: '.OO8.OO5.', 1: 'OHMOO5.OMHO4.' },
-        { 4: '.OH9MHOO3.', 5: '.OH9MHOOWO.', 13: '3.4O.OWWO6.', 14: '8.4O6.' },
-      ],
-      {
-        0: '18.', 1: '18.', 2: '..OO7.OO5.', 3: '.OHMO5.OMHO4.', 4: '.OHP7OPHO4.',
-        5: '.OHHLSLSLSLHHO4.', 6: '.OH9MHO4.', 7: '.OH9MHO4.', 8: '.OHB3MP3MBHOO3.',
-        9: '.OH3M3W3MH3O..', 10: '.OHSM5WMSHOMO..', 11: '.ODS7WSDWWO..',
-        12: '..O10DMO3.', 13: '3.11O4.', 14: '18.',
-      }
-    ),
+    baseEnc: [
+      '..OO7.OO5.', '.OHMO5.OMHO4.', '.OHP7OPHO4.', '.OHHLSLSLSLHHO4.', '.OH9MHO.OO.',
+      '.OH9MHOOWWO', '.OH9MHOOMO.', '.OHB3MP3MBHOOMO.', '.OH3M3W3MHOOMO.',
+      '..OHMM3WMMHO.OMO.', '..OHS5WSDOOMO..', '..ODS6WD3O3.', '..11O5.',
+      '3.OWWO.OWWO6.', '3.4O.4O6.', '18.',
+    ],
     darkPalette: {
       O: '#3d3530', L: '#ece6dc', H: '#dfd7cb', M: '#cbc2b4', S: '#a99d8d',
       D: '#8e8274', W: '#f2ede6', P: '#d9a3ab', B: '#dba0a8',
@@ -217,7 +203,6 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
       D: '#897b6d', W: '#f5f0e8', P: '#cf939d', B: '#d2919a',
     },
   },
-
   mist_wisp: {
     w: 18,
     h: 16,
@@ -229,23 +214,11 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     ],
     eyeWidth: 2,
     sleepEyeOffsetY: 1,
-    ...buildSpriteFrames(
-      [
-        '7.4O7.', '5.OOHLLHOO5.', '3.OOH6LHOO3.', '..OHH3LAALLHHSO..', '..OH10MSO..',
-        '..OH10MSO..', '..OH10MSO..', '.OOHB8MBSOO.', 'OMOHM8WMHOMO', '.OOHMM6WMMHOO.',
-        '..OH10MHO..', '..O12SO..', '..ODDOO4DOODDO..', '..OO..OODDOO..OO..', '7.4O7.', '18.',
-      ],
-      [
-        { 0: '8.4O6.', 7: 'OMOHB8MBSOO.', 8: '.OOHM8WMHOMO', 9: '..OHMM6WMMHOO.', 12: '3.ODDOO4DOODD..', 13: '3.4O..4O.OO..', 14: '18.' },
-        { 12: '..O4DOO4D3O..', 13: '..4O..4O6.', 14: '18.' },
-        { 0: '6.4O8.', 7: '.OOHB8MBSOMO', 8: 'OMOHM8WMHOO.', 9: '.OOHMM6WMMHO..', 13: '..OO..4O..4O..', 14: '18.' },
-      ],
-      {
-        0: '18.', 1: '7.4O7.', 2: '5.OOHLLHOO5.', 3: '3.OOH6LHOO3.', 4: '..OHH3LAALLHHSO..',
-        7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOHM8WMHOO.', 10: '.OOHMM6WMMHOO.',
-        11: '..OH10MHO..', 12: '..O12SO..', 13: '..O12DO..', 14: '3.12O3.',
-      }
-    ),
+    baseEnc: [
+      '7.4O7.', '5.OOHLLHOO5.', '3.OOH6LHOO3.', '..OHH3LAALLHHSO..', '..OH10MSO..',
+      '..OH10MSO..', '..OH10MSO..', '.OOHB8MBSOO.', 'OMOHM8WMHOMO', '.OOHMM6WMMHOO.',
+      '..OH10MHO..', '..O12SO..', '..ODDOO4DOODDO..', '..OO..OODDOO..OO..', '7.4O7.', '18.',
+    ],
     darkPalette: {
       O: '#2c3748', L: '#d6e2f0', H: '#b4c6dc', M: '#8fa7c5', S: '#728aad',
       D: '#5a7091', A: '#dcd0a8', W: '#cfd6e0', B: '#c498b4',
@@ -255,7 +228,6 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
       D: '#4e6688', A: '#ccbd8a', W: '#dfe5ee', B: '#bd8aa9',
     },
   },
-
   slate_bot: {
     w: 18,
     h: 16,
@@ -267,23 +239,11 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     ],
     eyeWidth: 2,
     sleepEyeOffsetY: 1,
-    ...buildSpriteFrames(
-      [
-        '7.4O7.', '7.OCCO7.', '3.12O3.', '..O12LO..', '.OOH4VGG4VHOO.', 'ODO5VG6VODO',
-        'ODO12VODO', '.OOH10VHOO.', '..OH3MOCCO3MHO..', '.OOH10MHOO.', 'ODO12DODO',
-        '..14O..', '3.OODDO..ODDOO3.', '3.OOCCO..OCCOO3.', '3.4O4.4O3.', '18.',
-      ],
-      [
-        { 1: '7.OAAO7.', 9: 'ODOH10MHOO.', 10: '.OO12DODO', 12: '3.OODDO..5O3.', 13: '3.OOCCO10.', 14: '3.4O11.' },
-        { 8: '..OH3MOAAO3MHO..' },
-        { 1: '7.OAAO7.', 9: '.OOH10MHODO', 10: 'ODO12DOO.', 12: '3.5O..ODDOO3.', 13: '10.OCCOO3.', 14: '11.4O3.' },
-      ],
-      {
-        0: '18.', 1: '7.4O7.', 2: '7.ODDO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '.OOH4VGG4VHOO.',
-        6: 'ODO5VG6VODO', 7: 'ODO12VODO', 8: '.OOH10VHOO.', 9: '..OH3MODDO3MHO..',
-        10: '.OOH10MHOO.', 11: '..O12DO..', 12: '..14O..',
-      }
-    ),
+    baseEnc: [
+      '7.4O7.', '7.OCCO7.', '3.12O3.', '..O12LO..', '.OOH4VGG4VHOO.', 'ODO5VG6VODO',
+      'ODO12VODO', '.OOH10VHOO.', '..OH3MOCCO3MHO..', '.OOH10MHOO.', 'ODO12DODO',
+      '..14O..', '3.OODDO..ODDOO3.', '3.OOCCO..OCCOO3.', '3.4O4.4O3.', '18.',
+    ],
     darkPalette: {
       O: '#222938', L: '#cdd5e0', H: '#aeb8c7', M: '#8792a3', D: '#626e82',
       V: '#18202e', G: '#364a66', C: '#6ea8b8', A: '#cfb97e',
@@ -294,6 +254,89 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     },
     visorEyeColor: '#84c7d4',
   },
+};
+
+function buildPresetSpriteFromBase(
+  base: PresetSpriteThumbBase,
+  diffs: ReadonlyArray<Readonly<Record<number, string>>>,
+  sleepDiff: Readonly<Record<number, string>>
+): PixelSpriteDef {
+  return {
+    w: base.w,
+    h: base.h,
+    seatDrop: base.seatDrop,
+    headY: base.headY,
+    eyePos: base.eyePos,
+    eyeWidth: base.eyeWidth,
+    sleepEyeOffsetY: base.sleepEyeOffsetY,
+    ...buildSpriteFrames(base.baseEnc, diffs, sleepDiff),
+    darkPalette: base.darkPalette,
+    lightPalette: base.lightPalette,
+    ...(base.visorEyeColor ? { visorEyeColor: base.visorEyeColor } : {}),
+  };
+}
+
+/**
+ * High-density integer-scaled matte pixel sprites (18x16 main, 16x14 sidekicks)
+ * with hue-shifted outlines, 4-step shading, cheeks, tails/wings, and dedicated sleep poses.
+ */
+export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @__PURE__ */ (() => ({
+  clay_base: buildPresetSpriteFromBase(
+    PET_PRESET_SPRITE_BASES.clay_base,
+    [
+      { 1: '7.OGGO7.', 7: '.OOHB3MUU3MBSOMO', 8: 'OMOH10MSOO.', 9: '.OOH3MHMMH3MSO..', 13: '4.OMMO..4O4.', 14: '4.4O10.' },
+      { 1: '7.OAAO7.' },
+      { 7: 'OMOHB3MUU3MBSOO.', 8: '.OOH10MSOMO', 9: '..OH3MHMMH3MSOO.', 13: '4.4O..OMMO4.', 14: '10.4O4.' },
+    ],
+    {
+      0: '18.', 1: '8.OO8.', 2: '7.OAAO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '..O4HMHHM3HSO..',
+      7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOH10MSOO.', 10: '.OOH3MHMMH3MSOO.',
+      11: '..OH11SO..', 12: '..O12DO..', 13: '3.12O3.',
+    }
+  ),
+
+  oat_cat: buildPresetSpriteFromBase(
+    PET_PRESET_SPRITE_BASES.oat_cat,
+    [
+      { 4: '.OH9MHO..OO', 5: '.OH9MHO.OWO', 6: '.OH9MHO.OMO', 7: '.OHB3MP3MBHO.OMO', 13: '3.OWWO.4O6.', 14: '3.4O11.' },
+      { 0: '.OO8.OO5.', 1: 'OHMOO5.OMHO4.' },
+      { 4: '.OH9MHOO3.', 5: '.OH9MHOOWO.', 13: '3.4O.OWWO6.', 14: '8.4O6.' },
+    ],
+    {
+      0: '18.', 1: '18.', 2: '..OO7.OO5.', 3: '.OHMO5.OMHO4.', 4: '.OHP7OPHO4.',
+      5: '.OHHLSLSLSLHHO4.', 6: '.OH9MHO4.', 7: '.OH9MHO4.', 8: '.OHB3MP3MBHOO3.',
+      9: '.OH3M3W3MH3O..', 10: '.OHSM5WMSHOMO..', 11: '.ODS7WSDWWO..',
+      12: '..O10DMO3.', 13: '3.11O4.', 14: '18.',
+    }
+  ),
+
+  mist_wisp: buildPresetSpriteFromBase(
+    PET_PRESET_SPRITE_BASES.mist_wisp,
+    [
+      { 0: '8.4O6.', 7: 'OMOHB8MBSOO.', 8: '.OOHM8WMHOMO', 9: '..OHMM6WMMHOO.', 12: '3.ODDOO4DOODD..', 13: '3.4O..4O.OO..', 14: '18.' },
+      { 12: '..O4DOO4D3O..', 13: '..4O..4O6.', 14: '18.' },
+      { 0: '6.4O8.', 7: '.OOHB8MBSOMO', 8: 'OMOHM8WMHOO.', 9: '.OOHMM6WMMHO..', 13: '..OO..4O..4O..', 14: '18.' },
+    ],
+    {
+      0: '18.', 1: '7.4O7.', 2: '5.OOHLLHOO5.', 3: '3.OOH6LHOO3.', 4: '..OHH3LAALLHHSO..',
+      7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOHM8WMHOO.', 10: '.OOHMM6WMMHOO.',
+      11: '..OH10MHO..', 12: '..O12SO..', 13: '..O12DO..', 14: '3.12O3.',
+    }
+  ),
+
+  slate_bot: buildPresetSpriteFromBase(
+    PET_PRESET_SPRITE_BASES.slate_bot,
+    [
+      { 1: '7.OAAO7.', 9: 'ODOH10MHOO.', 10: '.OO12DODO', 12: '3.OODDO..5O3.', 13: '3.OOCCO10.', 14: '3.4O11.' },
+      { 8: '..OH3MOAAO3MHO..' },
+      { 1: '7.OAAO7.', 9: '.OOH10MHODO', 10: 'ODO12DOO.', 12: '3.5O..ODDOO3.', 13: '10.OCCOO3.', 14: '11.4O3.' },
+    ],
+    {
+      0: '18.', 1: '7.4O7.', 2: '7.ODDO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '.OOH4VGG4VHOO.',
+      6: 'ODO5VG6VODO', 7: 'ODO12VODO', 8: '.OOH10VHOO.', 9: '..OH3MODDO3MHO..',
+      10: '.OOH10MHOO.', 11: '..O12DO..', 12: '..14O..',
+    }
+  ),
 
   mini_cat: {
     w: 16,
@@ -1967,9 +2010,13 @@ export function pickPetReactionLine(
  * Generates a crisp static inline SVG thumbnail for a pixel sprite (used in Settings cards).
  */
 export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boolean): string {
-  const sp = PET_SPRITES[spriteKey];
-  const rows = sp.frames[0];
-  const palette = lightMode ? sp.lightPalette : sp.darkPalette;
+  const base =
+    spriteKey in PET_PRESET_SPRITE_BASES
+      ? PET_PRESET_SPRITE_BASES[spriteKey as keyof typeof PET_PRESET_SPRITE_BASES]
+      : null;
+  if (!base) return '';
+  const rows = base.baseEnc.map(decRle);
+  const palette = lightMode ? base.lightPalette : base.darkPalette;
   const rects: string[] = [];
 
   for (let r = 0; r < rows.length; r += 1) {
@@ -1983,18 +2030,18 @@ export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boole
     }
   }
 
-  if (sp.eyePos) {
-    const eyeFill = sp.visorEyeColor ?? (lightMode ? '#222633' : '#181c26');
-    const ew = sp.eyeWidth ?? 1;
-    const shineFill = sp.visorEyeColor ? '#d9f4fa' : 'rgba(255,255,255,0.72)';
-    for (const [ex, ey] of sp.eyePos) {
+  if (base.eyePos) {
+    const eyeFill = base.visorEyeColor ?? (lightMode ? '#222633' : '#181c26');
+    const ew = base.eyeWidth ?? 1;
+    const shineFill = base.visorEyeColor ? '#d9f4fa' : 'rgba(255,255,255,0.72)';
+    for (const [ex, ey] of base.eyePos) {
       rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="2" fill="${eyeFill}"/>`);
       rects.push(`<rect x="${ex}" y="${ey}" width="1" height="1" fill="${shineFill}"/>`);
     }
   }
 
   return (
-    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -1 ${sp.w + 2} ${sp.h + 1}" ` +
+    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -1 ${base.w + 2} ${base.h + 1}" ` +
     `shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`
   );
 }

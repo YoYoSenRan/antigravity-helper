@@ -538,7 +538,8 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         params && typeof params === 'object' && typeof params.cascadeId === 'string'
           ? params.cascadeId
           : '';
-      return telemetryReader.read(cascadeId, ctx.getPaths().conversationsDir);
+      const paths = ctx.getPaths();
+      return telemetryReader.read(cascadeId, paths.conversationsDir, paths.usageCacheDbFile);
     },
 
     'telemetry.quotaUsage': async (params) => {

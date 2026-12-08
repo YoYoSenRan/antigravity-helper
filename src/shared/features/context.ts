@@ -71,7 +71,7 @@ export interface ContextSnapshot {
 }
 
 const MIN_RATE_STREAM_SEC = 1;
-const MAX_SANE_TPS = 5000;
+const MAX_SANE_TPS = 1_000;
 const CACHE_WARN_MIN_INPUT_TOKENS = 20_000;
 const CACHE_WARN_THRESHOLD = 0.5;
 const INACTIVE_STEP_STATUS_NUMS = new Set<number>([1, 2, 4, 5, 6, 7, 8, 9, 11, 12]);

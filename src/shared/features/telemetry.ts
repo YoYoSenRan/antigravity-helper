@@ -5,6 +5,7 @@ import {
   formatCompactCurrency,
   type CurrencyDisplayLike,
 } from './currency.ts';
+import { normalizeCanonicalModelName } from './quota.ts';
 
 export interface ModelPricingTier {
   inputPerM: number;
@@ -59,6 +60,103 @@ export interface SpeedSample {
   timestampMs: number | null;
 }
 
+export type SpeedCompareDim = '24h' | '7d' | '30d' | 'all';
+
+export const SPEED_COMPARE_DIMS: readonly SpeedCompareDim[] = ['24h', '7d', '30d', 'all'];
+export const MIN_INTRA_SPEED_SAMPLES = 6;
+export const INTRA_RECENT_WINDOW = 5;
+export const SPEED_DELTA_DEADBAND_PCT = 8;
+export const TTFT_FASTER_THRESHOLD_PCT = -10;
+export const TTFT_SLOWER_THRESHOLD_PCT = 15;
+export const INTRA_SLOWDOWN_ALERT_PCT = 12;
+
+export interface ResolvedModelSpeedCompare {
+  curTps: number | null;
+  baseTps: number | null;
+  tpsDeltaPct: number | null;
+  curTtftSec: number | null;
+  baseTtftSec: number | null;
+  ttftDeltaPct: number | null;
+  intraSlowPct: number | null;
+}
+
+export function normalizeSpeedCompareDim(raw: unknown): SpeedCompareDim {
+  if (raw === '24h' || raw === '30d' || raw === 'all') return raw;
+  return '7d';
+}
+
+export function computeSpeedDeltaPct(cur: number | null, base: number | null): number | null {
+  if (
+    cur === null ||
+    base === null ||
+    !Number.isFinite(cur) ||
+    !Number.isFinite(base) ||
+    base <= 0
+  ) {
+    return null;
+  }
+  return Math.round(((cur - base) / base) * 100);
+}
+
+export function resolveModelSpeedCompare(
+  entry: ModelSpeedComparison,
+  dim: SpeedCompareDim
+): ResolvedModelSpeedCompare {
+  const intraDelta = computeSpeedDeltaPct(entry.intraRecentTps, entry.intraFirstHalfTps);
+  const intraSlowPct =
+    intraDelta !== null && intraDelta <= -INTRA_SLOWDOWN_ALERT_PCT ? Math.abs(intraDelta) : null;
+
+  const basePoint =
+    dim === '24h'
+      ? entry.baselines?.h24
+      : dim === '7d'
+        ? entry.baselines?.d7
+        : dim === '30d'
+          ? entry.baselines?.d30
+          : entry.baselines?.all;
+  const baseTps = basePoint?.avgTps ?? null;
+  const baseTtftSec = basePoint?.avgTtftSec ?? null;
+  return {
+    curTps: entry.avgTps,
+    baseTps,
+    tpsDeltaPct: computeSpeedDeltaPct(entry.avgTps, baseTps),
+    curTtftSec: entry.avgTtftSec,
+    baseTtftSec,
+    ttftDeltaPct: computeSpeedDeltaPct(entry.avgTtftSec, baseTtftSec),
+    intraSlowPct,
+  };
+}
+
+export interface SpeedBaselinePoint {
+  avgTps: number | null;
+  avgTtftSec: number | null;
+  rateSamples: number;
+  ttftSamples: number;
+}
+
+export interface ModelSpeedBaselines {
+  h24?: SpeedBaselinePoint;
+  d7?: SpeedBaselinePoint;
+  d30?: SpeedBaselinePoint;
+  all?: SpeedBaselinePoint;
+}
+
+export interface ModelSpeedComparison {
+  model: string;
+  calls: number;
+  avgTps: number | null;
+  peakTps: number | null;
+  latestTps: number | null;
+  avgTtftSec: number | null;
+  rateSamples: number;
+  ttftSamples: number;
+  intraRecentTps: number | null;
+  intraFirstHalfTps: number | null;
+  intraRecentTtftSec: number | null;
+  intraFirstHalfTtftSec: number | null;
+  baselines?: ModelSpeedBaselines;
+}
+
 export interface TimeIntervalMs {
   startMs: number;
   endMs: number;
@@ -90,6 +188,9 @@ export interface ConversationTelemetrySnapshot {
   peakTps?: number | null;
   latestTps?: number | null;
   speedHistory?: SpeedSample[];
+  activeModel?: string;
+  activeSpeedHistory?: SpeedSample[];
+  modelSpeeds?: ModelSpeedComparison[];
   avgTtftSec: number | null;
   modelTimeSec?: number;
   toolTimeSec?: number;
@@ -121,6 +222,22 @@ export interface LiveConversationStatus {
   lastModifiedMs: number | null;
 }
 
+export interface ModelSpeedAccumulator {
+  model: string;
+  calls: number;
+  sumRateOutput: number;
+  sumRateStreamSec: number;
+  rateSamples: number;
+  peakTps: number | null;
+  latestTps: number | null;
+  sumTtftSec: number;
+  ttftSamples: number;
+  rateOuts: number[];
+  rateSecs: number[];
+  ttftPoints: number[];
+  speedHistory: SpeedSample[];
+}
+
 export interface TelemetryAccumulator {
   seenKeys: Set<string>;
   requestCount: number;
@@ -145,11 +262,17 @@ export interface TelemetryAccumulator {
   longContextRequests: number;
   modelId: string;
   modelLabel: string;
+  activeModel: string;
+  perModel: Map<string, ModelSpeedAccumulator>;
   maxGenIdx: number;
 }
 
 const MIN_RATE_STREAM_SEC = 1;
-const MAX_SANE_TPS = 5_000;
+const MIN_BURST_STREAM_SEC = 2;
+const MAX_SANE_TPS = 1_000;
+const BUFFERED_THINK_MIN_RATIO = 0.6;
+const BUFFERED_THINK_TTFT_MULTIPLIER = 1.5;
+const BUFFERED_SHORT_TTFT_MULTIPLIER = 2;
 const MAX_SANE_TTFT_SEC = 600;
 const MAX_SANE_STREAM_SEC = 3_600;
 const MAX_TOOL_INTERVAL_MS = 30 * 60 * 1_000;
@@ -1051,11 +1174,35 @@ export function createTelemetryAccumulator(): TelemetryAccumulator {
     longContextRequests: 0,
     modelId: '',
     modelLabel: '',
+    activeModel: '',
+    perModel: new Map<string, ModelSpeedAccumulator>(),
     maxGenIdx: -1,
   };
 }
 
+function cloneModelSpeedAcc(src: ModelSpeedAccumulator): ModelSpeedAccumulator {
+  return {
+    model: src.model,
+    calls: src.calls,
+    sumRateOutput: src.sumRateOutput,
+    sumRateStreamSec: src.sumRateStreamSec,
+    rateSamples: src.rateSamples,
+    peakTps: src.peakTps,
+    latestTps: src.latestTps,
+    sumTtftSec: src.sumTtftSec,
+    ttftSamples: src.ttftSamples,
+    rateOuts: src.rateOuts.slice(),
+    rateSecs: src.rateSecs.slice(),
+    ttftPoints: src.ttftPoints.slice(),
+    speedHistory: src.speedHistory.slice(),
+  };
+}
+
 export function cloneTelemetryAccumulator(src: TelemetryAccumulator): TelemetryAccumulator {
+  const perModel = new Map<string, ModelSpeedAccumulator>();
+  for (const [k, v] of src.perModel) {
+    perModel.set(k, cloneModelSpeedAcc(v));
+  }
   return {
     seenKeys: new Set(src.seenKeys),
     requestCount: src.requestCount,
@@ -1080,8 +1227,102 @@ export function cloneTelemetryAccumulator(src: TelemetryAccumulator): TelemetryA
     longContextRequests: src.longContextRequests,
     modelId: src.modelId,
     modelLabel: src.modelLabel,
+    activeModel: src.activeModel,
+    perModel,
     maxGenIdx: src.maxGenIdx,
   };
+}
+
+function getOrCreateModelAcc(acc: TelemetryAccumulator, model: string): ModelSpeedAccumulator {
+  let entry = acc.perModel.get(model);
+  if (!entry) {
+    entry = {
+      model,
+      calls: 0,
+      sumRateOutput: 0,
+      sumRateStreamSec: 0,
+      rateSamples: 0,
+      peakTps: null,
+      latestTps: null,
+      sumTtftSec: 0,
+      ttftSamples: 0,
+      rateOuts: [],
+      rateSecs: [],
+      ttftPoints: [],
+      speedHistory: [],
+    };
+    acc.perModel.set(model, entry);
+  }
+  return entry;
+}
+
+function computeIntraWeightedTps(
+  outs: readonly number[],
+  secs: readonly number[]
+): { firstHalf: number | null; recent: number | null } {
+  const n = outs.length;
+  if (n < MIN_INTRA_SPEED_SAMPLES) {
+    return { firstHalf: null, recent: null };
+  }
+  const halfEnd = Math.floor(n / 2);
+  const recentStart = Math.max(halfEnd, n - INTRA_RECENT_WINDOW);
+  let firstOut = 0;
+  let firstSec = 0;
+  for (let i = 0; i < halfEnd; i += 1) {
+    firstOut += outs[i];
+    firstSec += secs[i];
+  }
+  let recentOut = 0;
+  let recentSec = 0;
+  for (let i = recentStart; i < n; i += 1) {
+    recentOut += outs[i];
+    recentSec += secs[i];
+  }
+  return {
+    firstHalf: firstSec > 0 ? firstOut / firstSec : null,
+    recent: recentSec > 0 ? recentOut / recentSec : null,
+  };
+}
+
+function computeIntraAvgTtft(
+  points: readonly number[]
+): { firstHalf: number | null; recent: number | null } {
+  const n = points.length;
+  if (n < MIN_INTRA_SPEED_SAMPLES) {
+    return { firstHalf: null, recent: null };
+  }
+  const halfEnd = Math.floor(n / 2);
+  const recentStart = Math.max(halfEnd, n - INTRA_RECENT_WINDOW);
+  let firstSum = 0;
+  for (let i = 0; i < halfEnd; i += 1) firstSum += points[i];
+  let recentSum = 0;
+  for (let i = recentStart; i < n; i += 1) recentSum += points[i];
+  const recentCount = n - recentStart;
+  return {
+    firstHalf: halfEnd > 0 ? firstSum / halfEnd : null,
+    recent: recentCount > 0 ? recentSum / recentCount : null,
+  };
+}
+
+/**
+ * Detects server-buffered flushes where generation elapsed during TTFT before the first viewable
+ * chunk arrived, inflating outputTokens / streamSec across thinking-heavy replies and <2s bursts
+ * preceded by a long TTFT.
+ */
+function isBufferedStreamFlush(row: ParsedGenMetadataRow): boolean {
+  if (row.streamSec === null || row.ttftSec === null || row.outputTokens <= 0) {
+    return false;
+  }
+  if (
+    row.thinkingOutputTokens / row.outputTokens >= BUFFERED_THINK_MIN_RATIO &&
+    row.ttftSec > row.streamSec * BUFFERED_THINK_TTFT_MULTIPLIER
+  ) {
+    return true;
+  }
+  return (
+    row.streamSec < MIN_BURST_STREAM_SEC &&
+    row.ttftSec > row.streamSec * BUFFERED_SHORT_TTFT_MULTIPLIER
+  );
 }
 
 export function ingestGenMetadataRow(
@@ -1108,6 +1349,19 @@ export function ingestGenMetadataRow(
   if (row.modelId) acc.modelId = row.modelId;
   if (row.modelLabel) acc.modelLabel = row.modelLabel;
 
+  const canonicalModel =
+    row.modelLabel || row.modelId
+      ? normalizeCanonicalModelName(row.modelLabel, row.modelId)
+      : acc.activeModel;
+  const modelAcc =
+    canonicalModel && canonicalModel !== 'Unknown'
+      ? getOrCreateModelAcc(acc, canonicalModel)
+      : null;
+  if (modelAcc) {
+    acc.activeModel = canonicalModel;
+    modelAcc.calls += 1;
+  }
+
   if (row.streamSec !== null && row.streamSec >= 0 && row.streamSec <= MAX_SANE_STREAM_SEC) {
     acc.modelTimeSec += row.streamSec;
   }
@@ -1115,7 +1369,8 @@ export function ingestGenMetadataRow(
   if (
     row.outputTokens > 0 &&
     row.streamSec !== null &&
-    row.streamSec >= MIN_RATE_STREAM_SEC
+    row.streamSec >= MIN_RATE_STREAM_SEC &&
+    !isBufferedStreamFlush(row)
   ) {
     const tps = row.outputTokens / row.streamSec;
     if (Number.isFinite(tps) && tps > 0 && tps <= MAX_SANE_TPS) {
@@ -1126,17 +1381,34 @@ export function ingestGenMetadataRow(
       if (acc.peakTps === null || tps > acc.peakTps) {
         acc.peakTps = tps;
       }
-      acc.speedHistory.push({
+      const roundedTs =
+        timestampMs !== null && Number.isFinite(timestampMs) && timestampMs > 0
+          ? Math.round(timestampMs)
+          : null;
+      const sample: SpeedSample = {
         seq: acc.rateSamples,
         tps: Math.round(tps * 10) / 10,
         modelId: row.modelId || row.modelLabel || '',
-        timestampMs:
-          timestampMs !== null && Number.isFinite(timestampMs) && timestampMs > 0
-            ? Math.round(timestampMs)
-            : null,
-      });
+        timestampMs: roundedTs,
+      };
+      acc.speedHistory.push(sample);
       if (acc.speedHistory.length > MAX_SPEED_HISTORY) {
         acc.speedHistory.splice(0, acc.speedHistory.length - MAX_SPEED_HISTORY);
+      }
+      if (modelAcc) {
+        modelAcc.sumRateOutput += row.outputTokens;
+        modelAcc.sumRateStreamSec += row.streamSec;
+        modelAcc.rateSamples += 1;
+        modelAcc.latestTps = tps;
+        if (modelAcc.peakTps === null || tps > modelAcc.peakTps) {
+          modelAcc.peakTps = tps;
+        }
+        modelAcc.rateOuts.push(row.outputTokens);
+        modelAcc.rateSecs.push(row.streamSec);
+        modelAcc.speedHistory.push(sample);
+        if (modelAcc.speedHistory.length > MAX_SPEED_HISTORY) {
+          modelAcc.speedHistory.splice(0, modelAcc.speedHistory.length - MAX_SPEED_HISTORY);
+        }
       }
     }
   }
@@ -1145,6 +1417,11 @@ export function ingestGenMetadataRow(
     acc.sumTtftSec += row.ttftSec;
     acc.ttftSamples += 1;
     acc.modelTimeSec += row.ttftSec;
+    if (modelAcc) {
+      modelAcc.sumTtftSec += row.ttftSec;
+      modelAcc.ttftSamples += 1;
+      modelAcc.ttftPoints.push(row.ttftSec);
+    }
   }
 
   const cost = estimateRowCostUsd(row);
@@ -1182,6 +1459,36 @@ export function finalizeTelemetrySnapshot(
   const avgTps = acc.sumRateStreamSec > 0 ? acc.sumRateOutput / acc.sumRateStreamSec : null;
   const avgTtftSec = acc.ttftSamples > 0 ? acc.sumTtftSec / acc.ttftSamples : null;
 
+  const modelSpeeds: ModelSpeedComparison[] = [];
+  for (const m of acc.perModel.values()) {
+    const intraTps = computeIntraWeightedTps(m.rateOuts, m.rateSecs);
+    const intraTtft = computeIntraAvgTtft(m.ttftPoints);
+    modelSpeeds.push({
+      model: m.model,
+      calls: m.calls,
+      avgTps: m.sumRateStreamSec > 0 ? m.sumRateOutput / m.sumRateStreamSec : null,
+      peakTps: m.peakTps,
+      latestTps: m.latestTps,
+      avgTtftSec: m.ttftSamples > 0 ? m.sumTtftSec / m.ttftSamples : null,
+      rateSamples: m.rateSamples,
+      ttftSamples: m.ttftSamples,
+      intraRecentTps: intraTps.recent,
+      intraFirstHalfTps: intraTps.firstHalf,
+      intraRecentTtftSec: intraTtft.recent,
+      intraFirstHalfTtftSec: intraTtft.firstHalf,
+    });
+  }
+  modelSpeeds.sort((a, b) => {
+    if (a.model === acc.activeModel) return -1;
+    if (b.model === acc.activeModel) return 1;
+    return b.calls - a.calls;
+  });
+  const activeEntry = acc.activeModel ? acc.perModel.get(acc.activeModel) : undefined;
+  const activeSpeedHistory =
+    acc.perModel.size > 1 && activeEntry && activeEntry.speedHistory.length > 0
+      ? activeEntry.speedHistory.slice()
+      : undefined;
+
   return {
     cascadeId: meta.cascadeId,
     source: meta.source,
@@ -1201,6 +1508,9 @@ export function finalizeTelemetrySnapshot(
     peakTps: acc.peakTps,
     latestTps: acc.latestTps,
     speedHistory: acc.speedHistory.slice(),
+    ...(acc.activeModel ? { activeModel: acc.activeModel } : {}),
+    ...(activeSpeedHistory ? { activeSpeedHistory } : {}),
+    ...(modelSpeeds.length > 0 ? { modelSpeeds } : {}),
     avgTtftSec,
     modelTimeSec: Math.round(acc.modelTimeSec * 10) / 10,
     toolTimeSec:

@@ -30,6 +30,10 @@ export interface SpeedSparklineOptions {
   compact?: boolean;
   title?: string;
   summaryMeta?: string;
+  summaryMetaTone?: 'warn' | '';
+  defaultValText?: string;
+  referenceTps?: number | null;
+  formatPointMeta?: (sample: SpeedSample) => string;
   className?: string;
   rollKeyPrefix?: string;
 }
@@ -54,19 +58,31 @@ export function buildSpeedSparklineHtml(
   const padTop = compact ? 6 : 8;
   const padBottom = compact ? 5 : 6;
 
+  const refTps =
+    typeof opts.referenceTps === 'number' &&
+    Number.isFinite(opts.referenceTps) &&
+    opts.referenceTps > 0
+      ? opts.referenceTps
+      : null;
+
   let minV = samples[0].tps;
   let maxV = samples[0].tps;
   for (let i = 1; i < samples.length; i += 1) {
     if (samples[i].tps < minV) minV = samples[i].tps;
     if (samples[i].tps > maxV) maxV = samples[i].tps;
   }
+  if (refTps !== null) {
+    if (refTps < minV) minV = refTps;
+    if (refTps > maxV) maxV = refTps;
+  }
   const low = minV * 0.86;
   const high = maxV * 1.08;
   const span = Math.max(1, high - low);
+  const yOf = (v: number) => padTop + (1 - (v - low) / span) * (H - padTop - padBottom);
 
   const pts = samples.map((s, i) => {
     const x = (i / (samples.length - 1)) * W;
-    const y = padTop + (1 - (s.tps - low) / span) * (H - padTop - padBottom);
+    const y = yOf(s.tps);
     const xPct = `${((x / W) * 100).toFixed(3)}%`;
     const yPct = `${((y / H) * 100).toFixed(3)}%`;
     return { x, y, xPct, yPct, sample: s };
@@ -88,18 +104,24 @@ export function buildSpeedSparklineHtml(
   const lastPt = pts[pts.length - 1];
   const areaD = `${lineD} L ${lastPt.x.toFixed(1)} ${H} L ${pts[0].x.toFixed(1)} ${H} Z`;
   const gradId = `agt-spark-grad-${opts.gradSuffix ?? ++sparkUidSeq}`;
-  const defaultVal = formatSparkVal(lastPt.sample);
+  const defaultVal = opts.defaultValText || formatSparkVal(lastPt.sample);
   const defaultMeta = opts.summaryMeta || formatSparkMeta(lastPt.sample);
+  const defaultTone = opts.summaryMetaTone || '';
+  const refLineHtml =
+    refTps !== null
+      ? `<line class="agt-stats-spark-ref" x1="0" y1="${yOf(refTps).toFixed(1)}" x2="${W}" y2="${yOf(refTps).toFixed(1)}" />`
+      : '';
 
   const hitRects = pts
     .map((p, idx) => {
       const rx = idx === 0 ? 0 : (pts[idx - 1].x + p.x) / 2;
       const right = idx === pts.length - 1 ? W : (p.x + pts[idx + 1].x) / 2;
       const rw = Math.max(0.5, right - rx);
+      const ptMeta = opts.formatPointMeta ? opts.formatPointMeta(p.sample) : formatSparkMeta(p.sample);
       return (
         `<rect class="agt-stats-spark-hit" x="${rx.toFixed(2)}" y="0" width="${rw.toFixed(2)}" height="${H}" ` +
         `data-agt-spark-idx="${idx}" data-x="${p.xPct}" data-y="${p.yPct}" ` +
-        `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(formatSparkMeta(p.sample))}" />`
+        `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(ptMeta)}" />`
       );
     })
     .join('');
@@ -122,12 +144,15 @@ export function buildSpeedSparklineHtml(
       ? ` data-agt-roll-key="${escHtml(`${opts.rollKeyPrefix}:meta`)}"`
       : '';
 
+  const defToneAttr = defaultTone ? ` data-def-tone="${escHtml(defaultTone)}"` : '';
+  const metaToneAttr = defaultTone ? ` data-tone="${escHtml(defaultTone)}"` : '';
+
   return (
     `<div class="${cls}" data-def-x="${lastPt.xPct}" data-def-y="${lastPt.yPct}" ` +
-    `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}">` +
+    `data-def-val="${escHtml(defaultVal)}" data-def-meta="${escHtml(defaultMeta)}"${defToneAttr}>` +
     `<div class="agt-stats-spark-head">` +
     `<span class="agt-stats-spark-left">${titleHtml}<span class="agt-stats-spark-val"${valRollAttrs}>${escHtml(defaultVal)}</span></span>` +
-    `<span class="agt-stats-spark-meta"${metaRollAttrs} title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
+    `<span class="agt-stats-spark-meta"${metaRollAttrs}${metaToneAttr} title="${escHtml(defaultMeta)}">${escHtml(defaultMeta)}</span>` +
     `</div>` +
     `<div class="agt-stats-spark-plot">` +
     `<svg class="agt-stats-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
@@ -138,6 +163,7 @@ export function buildSpeedSparklineHtml(
     `</linearGradient>` +
     `</defs>` +
     `<path class="agt-stats-spark-area" d="${areaD}" fill="url(#${escHtml(gradId)})" />` +
+    refLineHtml +
     `<path class="agt-stats-spark-line" d="${lineD}" />` +
     hitRects +
     `</svg>` +
@@ -155,9 +181,10 @@ function applySparklinePoint(
   x: string,
   y: string,
   val: string,
-  meta: string
+  meta: string,
+  tone = ''
 ): void {
-  const key = `${x}|${y}|${val}|${meta}`;
+  const key = `${x}|${y}|${val}|${meta}|${tone}`;
   if (lastHoveredSparkKey.get(sparkEl) === key) return;
   lastHoveredSparkKey.set(sparkEl, key);
   const valEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-val');
@@ -165,9 +192,18 @@ function applySparklinePoint(
   const guideEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-guide');
   const dotEl = sparkEl.querySelector<HTMLElement>('.agt-stats-spark-dot');
   if (valEl && valEl.textContent !== val) valEl.textContent = val;
-  if (metaEl && metaEl.textContent !== meta) {
-    metaEl.textContent = meta;
-    metaEl.title = meta;
+  if (metaEl) {
+    if (metaEl.textContent !== meta) {
+      metaEl.textContent = meta;
+      metaEl.title = meta;
+    }
+    if (tone) {
+      if (metaEl.getAttribute?.('data-tone') !== tone) {
+        metaEl.setAttribute('data-tone', tone);
+      }
+    } else if (metaEl.hasAttribute ? metaEl.hasAttribute('data-tone') : true) {
+      metaEl.removeAttribute('data-tone');
+    }
   }
   if (guideEl && guideEl.style.left !== x) {
     guideEl.style.left = x;
@@ -189,7 +225,7 @@ export function handleSparklinePointer(e: MouseEvent): void {
   const val = hit.getAttribute('data-val');
   const meta = hit.getAttribute('data-meta') ?? '';
   if (x && y && val) {
-    applySparklinePoint(sparkEl, x, y, val, meta);
+    applySparklinePoint(sparkEl, x, y, val, meta, '');
   }
 }
 
@@ -203,8 +239,9 @@ export function resetSparklinePointer(container: ParentNode | null): void {
     const y = sparkEl.getAttribute('data-def-y');
     const val = sparkEl.getAttribute('data-def-val');
     const meta = sparkEl.getAttribute('data-def-meta') ?? '';
+    const tone = sparkEl.getAttribute('data-def-tone') ?? '';
     if (x && y && val) {
-      applySparklinePoint(sparkEl, x, y, val, meta);
+      applySparklinePoint(sparkEl, x, y, val, meta, tone);
     }
   }
 }

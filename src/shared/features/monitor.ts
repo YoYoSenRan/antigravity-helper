@@ -3,7 +3,7 @@ import {
   formatMonitorCurrency,
   type CurrencyDisplayLike,
 } from './currency.ts';
-import { cleanModelLabel } from './quota.ts';
+import { cleanModelLabel, normalizeCanonicalModelName } from './quota.ts';
 import type { ParsedParentReference } from './telemetry.ts';
 import { METRIC_GAP } from '../ui/text.ts';
 
@@ -32,8 +32,6 @@ export const MONITOR_MAX_SANE_TPS = 1_000;
 export const MONITOR_MAX_SANE_TTFT_SEC = 600;
 export const MONITOR_MAX_SANE_STREAM_SEC = 3_600;
 
-const EFFORT_SUFFIX_RE =
-  /\s*\((?:Extra\s*High|XHigh|High|Medium|Low|Minimal|Standard)\)\s*$/i;
 const MAX_SINGLE_CALL_DUR_SEC = 600;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -278,10 +276,7 @@ export function normalizeMonitorRange(raw: unknown): MonitorRange {
 }
 
 export function normalizeMonitorModelName(modelLabel: string, modelId = ''): string {
-  const cleaned = cleanModelLabel(modelLabel || modelId);
-  if (!cleaned) return 'Unknown';
-  const stripped = cleaned.replace(EFFORT_SUFFIX_RE, '').trim();
-  return stripped || cleaned;
+  return normalizeCanonicalModelName(modelLabel, modelId);
 }
 
 export function computeCacheHitRate(

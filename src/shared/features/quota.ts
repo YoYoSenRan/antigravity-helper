@@ -270,6 +270,19 @@ export function cleanModelLabel(raw: string): string {
   return s;
 }
 
+const CANONICAL_EFFORT_SUFFIX_RE =
+  /\s*\((?:Extra\s*High|XHigh|High|Medium|Low|Minimal|Standard)\)\s*$/i;
+
+/**
+ * Normalizes a model label/id to the canonical family name used across UsageStore and Session Stats.
+ */
+export function normalizeCanonicalModelName(modelLabel: string, modelId = ''): string {
+  const cleaned = cleanModelLabel(modelLabel || modelId);
+  if (!cleaned) return 'Unknown';
+  const stripped = cleaned.replace(CANONICAL_EFFORT_SUFFIX_RE, '').trim();
+  return stripped || cleaned;
+}
+
 function stripEffortSuffix(label: string): string {
   return String(label || '')
     .replace(

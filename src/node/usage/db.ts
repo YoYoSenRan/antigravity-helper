@@ -25,6 +25,7 @@ import {
 
 const FAILED_DB_RETRY_COOLDOWN_MS = 60_000;
 const AUTO_STAT_TTL_MS = 2_000;
+const BACKGROUND_REFRESH_STALE_MS = 60_000;
 const DEFAULT_IDLE_EVICT_MS = 5 * 60_000;
 
 function yieldEventLoop(): Promise<void> {
@@ -44,12 +45,24 @@ export interface UsageDbRefreshResult {
   error?: string;
 }
 
+export interface UsageDbFastReadResult {
+  ok: boolean;
+  db?: LocalSqliteDb;
+  hasData?: boolean;
+  stale?: boolean;
+  error?: string;
+}
+
 export interface UsageDbEngine {
   ensureRefreshed(
     conversationsDir: string,
     cacheFile: string | undefined,
     force: boolean
   ): Promise<UsageDbRefreshResult>;
+  openForFastRead(
+    conversationsDir: string,
+    cacheFile: string | undefined
+  ): Promise<UsageDbFastReadResult>;
   clear(): void;
   close(): void;
 }
@@ -198,6 +211,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       try {
         entries = await fs.promises.readdir(conversationsDir);
       } catch (err) {
+        if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code === 'ENOENT' || code === 'ENOTDIR') {
           failedSignatures.clear();
@@ -219,6 +233,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
           error: err instanceof Error ? err.message : String(err),
         };
       }
+      if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
 
       const dbFiles: Array<{ cascadeId: string; dbPath: string }> = [];
       const presentIds = new Set<string>();
@@ -312,6 +327,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       if (toSync.length > 0) {
         toSync.sort((a, b) => b.mtimeMs - a.mtimeMs);
         for (const item of toSync) {
+          if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
           const ok = syncSingleConversationDb(
             storeDb,
             DatabaseSync,
@@ -334,6 +350,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
           await yieldEventLoop();
         }
       }
+      if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
 
       if (dirty) {
         recomputeResolvedProjectAndSessionKeys(storeDb);
@@ -367,6 +384,36 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
     }
   };
 
+  const openForFastRead = async (
+    conversationsDir: string,
+    cacheFile: string | undefined
+  ): Promise<UsageDbFastReadResult> => {
+    touchIdleEviction();
+    const { dbPath } = resolveUsageCacheDbTarget(cacheFile, configuredLegacyFiles);
+    if (activeConvDir !== conversationsDir || activeDbPath !== dbPath) {
+      activeConvDir = conversationsDir;
+      lastStatAtMs = 0;
+      lastDirSig = null;
+      failedSignatures.clear();
+      if (activeDbPath !== dbPath) {
+        closeActiveDb();
+      }
+    }
+    const opened = await ensureStoreOpen(dbPath);
+    if (!opened.db) {
+      return { ok: false, error: opened.error || 'node:sqlite unavailable' };
+    }
+    let hasData = false;
+    try {
+      hasData = Boolean(opened.db.prepare('SELECT 1 FROM file_cursors LIMIT 1').get());
+    } catch {
+      hasData = false;
+    }
+    const stale =
+      lastStatAtMs === 0 || Date.now() - lastStatAtMs >= BACKGROUND_REFRESH_STALE_MS;
+    return { ok: true, db: opened.db, hasData, stale };
+  };
+
   const reset = () => {
     clearIdleTimer();
     closeActiveDb();
@@ -379,6 +426,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
 
   return {
     ensureRefreshed,
+    openForFastRead,
     clear: reset,
     close: reset,
   };

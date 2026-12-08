@@ -9,6 +9,7 @@ import { createConversationTelemetryReader } from '../../src/node/features/telem
 import { createUsageStore } from '../../src/node/usage/store.ts';
 import {
   buildTelemetryFromMemorySteps,
+  computeSpeedDeltaPct,
   createTelemetryAccumulator,
   extractLiveConversationStatus,
   finalizeTelemetrySnapshot,
@@ -24,6 +25,7 @@ import {
   parseStepMetadataTiming,
   parseUserStepPayload,
   resolveModelPricing,
+  resolveModelSpeedCompare,
   resolveToolExecutionInterval,
   sumTimeIntervalsSec,
 } from '../../src/shared/features/telemetry.ts';
@@ -916,4 +918,296 @@ test('telemetry reader prunes long stepTsMap cleanly and falls back to SQLite PK
     reader.clear();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('SQLite telemetry reader computes per-model intra-session trends and same-model 24h/7d/30d/all baselines excluding active conversation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-tel-speed-base-'));
+  const cacheDbFile = path.join(dir, 'usage-cache.db');
+  const store = createUsageStore({ idleEvictMs: 0 });
+  const reader = createConversationTelemetryReader({ store, idleEvictMs: 0 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const DAY_SEC = 86_400;
+
+  const writeConvDb = (
+    cid: string,
+    rows: ReadonlyArray<{
+      modelId: string;
+      modelLabel: string;
+      outputTokens: number;
+      streamSec: number;
+      ttftSec: number;
+      tsSec: number;
+    }>
+  ) => {
+    const dbPath = path.join(dir, `${cid}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      'CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, metadata BLOB);' +
+        'CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);'
+    );
+    const insStep = db.prepare('INSERT INTO steps (idx, step_type, step_payload, metadata) VALUES (?, ?, ?, ?)');
+    const insGen = db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)');
+    rows.forEach((r, idx) => {
+      const meta = pbBytesField(1, concatBytes(pbVarintField(1, r.tsSec), pbVarintField(2, 0)));
+      insStep.run(idx, 15, new Uint8Array(), meta);
+      const blob = makeGenMetadataBlob({
+        modelId: r.modelId,
+        modelLabel: r.modelLabel,
+        inputTokens: 1000,
+        outputTokens: r.outputTokens,
+        responseId: `${cid}-r${idx}`,
+        ttftSec: r.ttftSec,
+        streamSec: r.streamSec,
+        lastStepIndex: idx,
+      });
+      insGen.run(idx, blob, blob.length);
+    });
+    db.close();
+  };
+
+  try {
+    const oldestCid = '00000000-0000-4000-8000-000000000001';
+    const d12Cid = '11111111-1111-4111-8111-111111111111';
+    const recentCid = '22222222-2222-4222-8222-222222222222';
+    const activeCid = '33333333-3333-4333-8333-333333333333';
+
+    // 45 days ago: 5 Neon calls at 80 tok/s, TTFT 12s (contributes to 'all' only)
+    writeConvDb(
+      oldestCid,
+      Array.from({ length: 5 }, (_, i) => ({
+        modelId: 'gemini-4-neon',
+        modelLabel: 'Gemini 4 Neon',
+        outputTokens: 400,
+        streamSec: 5,
+        ttftSec: 12,
+        tsSec: nowSec - 45 * DAY_SEC + i * 30,
+      }))
+    );
+
+    // 12 days ago: 5 Neon calls at 100 tok/s, TTFT 10s (contributes to '30d' and 'all')
+    writeConvDb(
+      d12Cid,
+      Array.from({ length: 5 }, (_, i) => ({
+        modelId: 'gemini-4-neon',
+        modelLabel: 'Gemini 4 Neon',
+        outputTokens: 500,
+        streamSec: 5,
+        ttftSec: 10,
+        tsSec: nowSec - 12 * DAY_SEC + i * 30,
+      }))
+    );
+
+    // 4 hours ago (inside 24h): 5 Neon calls at 160 tok/s, TTFT 6s (contributes to '24h', '7d', '30d', 'all')
+    // Plus 2 sparse Opus calls (below MIN_24H=3 and MIN_AGG=5 -> no baseline)
+    writeConvDb(recentCid, [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        modelId: 'gemini-4-neon',
+        modelLabel: 'Gemini 4 Neon (High)',
+        outputTokens: 800,
+        streamSec: 5,
+        ttftSec: 6,
+        tsSec: nowSec - 4 * 3600 + i * 30,
+      })),
+      ...Array.from({ length: 2 }, (_, i) => ({
+        modelId: 'claude-opus-5-5-high',
+        modelLabel: 'Claude Opus 5.5 (High)',
+        outputTokens: 600,
+        streamSec: 5,
+        ttftSec: 3,
+        tsSec: nowSec - 4 * 3600 + 300 + i * 30,
+      })),
+    ]);
+
+    // Active session (today): 3 fast Neon calls (150 tok/s, TTFT 7s), 2 Hydrogen calls (300 tok/s, TTFT 4s),
+    // then 3 slower Neon calls (100 tok/s, TTFT 11s) -> tests multi-model filtering & non-overlapping intra split.
+    writeConvDb(activeCid, [
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 600 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 540 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 750, streamSec: 5, ttftSec: 7, tsSec: nowSec - 480 },
+      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 420 },
+      { modelId: 'gemini-4-hydrogen', modelLabel: 'Gemini 4 Hydrogen', outputTokens: 1500, streamSec: 5, ttftSec: 4, tsSec: nowSec - 360 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 300 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 240 },
+      { modelId: 'gemini-4-neon', modelLabel: 'Gemini 4 Neon', outputTokens: 500, streamSec: 5, ttftSec: 11, tsSec: nowSec - 180 },
+    ]);
+
+    const res = await reader.read(activeCid, dir, cacheDbFile);
+    assert.equal(res.ok, true);
+    assert.ok(res.snapshot);
+    assert.equal(res.snapshot.activeModel, 'Gemini 4 Neon');
+    // activeSpeedHistory contains ONLY the 6 Neon points (Hydrogen 300 tok/s excluded)
+    assert.equal(res.snapshot.activeSpeedHistory?.length, 6);
+    assert.ok(res.snapshot.activeSpeedHistory?.every((s) => s.modelId === 'gemini-4-neon'));
+
+    const neon = res.snapshot.modelSpeeds?.find((m) => m.model === 'Gemini 4 Neon');
+    const hydro = res.snapshot.modelSpeeds?.find((m) => m.model === 'Gemini 4 Hydrogen');
+    assert.ok(neon);
+    assert.ok(hydro);
+
+    // Active Neon session: avg = (2250+1500)/30 = 125 tok/s, avgTtft = 9s
+    assert.equal(neon.calls, 6);
+    assert.equal(neon.avgTps, 125);
+    assert.equal(neon.avgTtftSec, 9);
+    // Intra split (6 samples -> first 3 vs last 3, zero overlap): 150 vs 100 tok/s, 7s vs 11s TTFT
+    assert.equal(neon.intraFirstHalfTps, 150);
+    assert.equal(neon.intraRecentTps, 100);
+    assert.equal(neon.intraFirstHalfTtftSec, 7);
+    assert.equal(neon.intraRecentTtftSec, 11);
+
+    // Same-model pure time-window baselines exclude activeCid completely:
+    // h24 = recentCid (160 tok/s, 6s)
+    // d7  = recentCid (160 tok/s, 6s)
+    // d30 = recentCid + d12Cid = (4000+2500)/50 = 130 tok/s, TTFT = (30+50)/10 = 8s
+    // all = recentCid + d12Cid + oldestCid = (4000+2500+2000)/75 = 113.333 tok/s, TTFT = (30+50+60)/15 = 9.333s
+    assert.equal(neon.baselines?.h24?.avgTps, 160);
+    assert.equal(neon.baselines?.h24?.avgTtftSec, 6);
+    assert.equal(neon.baselines?.d7?.avgTps, 160);
+    assert.equal(neon.baselines?.d7?.avgTtftSec, 6);
+    assert.equal(neon.baselines?.d30?.avgTps, 130);
+    assert.equal(neon.baselines?.d30?.avgTtftSec, 8);
+    assert.ok(Math.abs((neon.baselines?.all?.avgTps ?? 0) - 8500 / 75) < 0.01);
+    assert.ok(Math.abs((neon.baselines?.all?.avgTtftSec ?? 0) - 140 / 15) < 0.01);
+
+    // Hydrogen has no other sessions in history -> baselines undefined
+    assert.equal(hydro.baselines, undefined);
+    assert.equal(hydro.intraFirstHalfTps, null);
+
+    // Verify resolveModelSpeedCompare across all 4 pure time windows
+    const cmp24h = resolveModelSpeedCompare(neon, '24h');
+    assert.equal(cmp24h.tpsDeltaPct, computeSpeedDeltaPct(125, 160));
+    assert.equal(cmp24h.ttftDeltaPct, 50);
+    assert.equal(cmp24h.intraSlowPct, 33);
+
+    const cmp30d = resolveModelSpeedCompare(neon, '30d');
+    assert.equal(cmp30d.tpsDeltaPct, -4);
+    assert.equal(cmp30d.ttftDeltaPct, 13);
+
+    const cmpAll = resolveModelSpeedCompare(neon, 'all');
+    assert.equal(cmpAll.tpsDeltaPct, 10);
+    assert.equal(cmpAll.ttftDeltaPct, -4);
+  } finally {
+    reader.clear();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ingestGenMetadataRow rejects >1000 tok/s, buffered thinking flushes, and short post-TTFT bursts', () => {
+  const acc = createTelemetryAccumulator();
+  // Genuine short fast-TTFT stream (160 tok/s) -> kept cleanly
+  ingestGenMetadataRow(acc, {
+    idx: 0,
+    maxStepIdx: 0,
+    modelNum: 1,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    inputTokens: 1000,
+    outputTokens: 240,
+    responseOutputTokens: 200,
+    thinkingOutputTokens: 40,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    ttftSec: 1.2,
+    streamSec: 1.5,
+    dedupKey: 'k0',
+    hasError: false,
+    errorCode: 0,
+    errorMessage: '',
+  });
+
+  // Server-buffered thinking flush: 3689 thinking + 45 response over 1.682s after 24.2s TTFT -> 2220.6 tok/s (must be ignored)
+  ingestGenMetadataRow(acc, {
+    idx: 1,
+    maxStepIdx: 1,
+    modelNum: 1,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    inputTokens: 1000,
+    outputTokens: 3734,
+    responseOutputTokens: 45,
+    thinkingOutputTokens: 3689,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    ttftSec: 24.216,
+    streamSec: 1.682,
+    dedupKey: 'k1',
+    hasError: false,
+    errorCode: 0,
+    errorMessage: '',
+  });
+
+  // Sub-1000 buffered thinking flush: 831 thinking + 26 response over 1.144s after 11.25s TTFT -> 749.3 tok/s (must be ignored)
+  ingestGenMetadataRow(acc, {
+    idx: 2,
+    maxStepIdx: 2,
+    modelNum: 1,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    inputTokens: 1000,
+    outputTokens: 857,
+    responseOutputTokens: 26,
+    thinkingOutputTokens: 831,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    ttftSec: 11.258,
+    streamSec: 1.144,
+    dedupKey: 'k2',
+    hasError: false,
+    errorCode: 0,
+    errorMessage: '',
+  });
+
+  // Short <2s buffered response/tool burst after long TTFT: 1048 tok over 1.37s after 18.13s TTFT -> 765 tok/s (must be ignored)
+  ingestGenMetadataRow(acc, {
+    idx: 3,
+    maxStepIdx: 3,
+    modelNum: 1,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    inputTokens: 1000,
+    outputTokens: 1048,
+    responseOutputTokens: 974,
+    thinkingOutputTokens: 74,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    ttftSec: 18.13,
+    streamSec: 1.37,
+    dedupKey: 'k3',
+    hasError: false,
+    errorCode: 0,
+    errorMessage: '',
+  });
+
+  // Genuine sustained 10s streaming output (180 tok/s) -> becomes peakTps and keeps sparkline/peak consistent
+  ingestGenMetadataRow(acc, {
+    idx: 4,
+    maxStepIdx: 4,
+    modelNum: 1,
+    modelId: 'gemini-4-neon',
+    modelLabel: 'Gemini 4 Neon',
+    inputTokens: 1000,
+    outputTokens: 1800,
+    responseOutputTokens: 1000,
+    thinkingOutputTokens: 800,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    ttftSec: 6.0,
+    streamSec: 10.0,
+    dedupKey: 'k4',
+    hasError: false,
+    errorCode: 0,
+    errorMessage: '',
+  });
+
+  const snap = finalizeTelemetrySnapshot(acc, {
+    cascadeId: 'c1',
+    source: 'sqlite',
+    startedAtMs: null,
+    lastUserInputMs: null,
+    lastUserMessage: '',
+  });
+  assert.equal(snap.peakTps, 180);
+  assert.equal(snap.modelSpeeds?.[0]?.peakTps, 180);
+  assert.equal(snap.speedHistory?.length, 2);
+  assert.equal(Math.max(...(snap.speedHistory ?? []).map((p) => p.tps)), 180);
 });

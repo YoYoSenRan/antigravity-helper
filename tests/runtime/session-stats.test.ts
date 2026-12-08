@@ -13,13 +13,14 @@ import {
   buildStatsMetaHtml,
   classifyTelemetryRpcError,
   computeHoverPopupViewportFit,
+  mountSessionStats,
 } from '../../src/runtime/features/overview/stats.ts';
 import {
   findSidebarHoverCardCascadeId,
   OVERVIEW_SECTION_ATTR,
   placeOverviewSection,
 } from '../../src/runtime/host/adapter.ts';
-import { createTelemetryStore } from '../../src/runtime/host/telemetry-store.ts';
+import { createTelemetryStore, sharedTelemetryStore } from '../../src/runtime/host/telemetry-store.ts';
 import {
   notifyOverlayOpen,
   registerOverlay,
@@ -32,7 +33,14 @@ import type {
   ConversationTelemetrySnapshot,
   LiveConversationStatus,
 } from '../../src/shared/features/telemetry.ts';
-import { formatClockHms } from '../../src/shared/features/telemetry.ts';
+import {
+  formatClockHms,
+  resolveModelSpeedCompare,
+} from '../../src/shared/features/telemetry.ts';
+import {
+  handleSparklinePointer,
+  resetSparklinePointer,
+} from '../../src/shared/ui/sparkline.ts';
 
 test('computeHoverPopupViewportFit stays passive (shiftY=0) when popup already fits inside viewport', () => {
   assert.deepEqual(
@@ -949,4 +957,422 @@ test('overlay-bus enforces mutual exclusion across floating cards and side drawe
   notifyOverlayOpen('toolbar-card');
   assert.equal(closed.length, 0);
   resetOverlayBus();
+});
+
+test('buildSpeedSparklineHtml renders dashed reference line, custom hover metadata, and preserves warn meta tone', () => {
+  const samples = [
+    { seq: 1, tps: 112.0, modelId: 'gemini-4-neon', timestampMs: 1_764_687_692_000 },
+    { seq: 2, tps: 124.5, modelId: 'gemini-4-neon', timestampMs: 1_764_687_712_000 },
+    { seq: 3, tps: 108.4, modelId: 'gemini-4-neon', timestampMs: 1_764_687_732_000 },
+  ];
+  const html = buildSpeedSparklineHtml(samples, {
+    gradSuffix: 'ref1',
+    referenceTps: 135.0,
+    defaultValText: '最近 108.4 tok/s',
+    summaryMeta: '近5次慢 16%',
+    summaryMetaTone: 'warn',
+    formatPointMeta: (s) => `比近7日慢 ${Math.round(((135 - s.tps) / 135) * 100)}%`,
+  });
+  assert.match(html, /<line class="agt-stats-spark-ref" x1="0" y1="[0-9.]+" x2="240" y2="[0-9.]+" \/>/);
+  assert.match(html, /最近 108\.4 tok\/s/);
+  assert.match(html, /data-def-tone="warn"/);
+  assert.match(html, /data-tone="warn"[^>]*>近5次慢 16%</);
+  assert.match(html, /data-meta="比近7日慢 17%"/);
+
+  // Verify pointer hover clears warn tone and mouseleave restores default warn tone
+  const valEl = { textContent: '最近 108.4 tok/s' };
+  const metaAttrs = new Map<string, string>([['data-tone', 'warn']]);
+  const metaEl = {
+    textContent: '近5次慢 16%',
+    title: '近5次慢 16%',
+    setAttribute: (k: string, v: string) => metaAttrs.set(k, v),
+    removeAttribute: (k: string) => metaAttrs.delete(k),
+  };
+  const guideEl = { style: { left: '100%' } };
+  const dotEl = { style: { left: '100%', top: '80%' } };
+  const sparkEl = {
+    getAttribute: (k: string) =>
+      ({
+        'data-def-x': '100%',
+        'data-def-y': '80%',
+        'data-def-val': '最近 108.4 tok/s',
+        'data-def-meta': '近5次慢 16%',
+        'data-def-tone': 'warn',
+      })[k] ?? null,
+    querySelector: (sel: string) => {
+      if (sel === '.agt-stats-spark-val') return valEl;
+      if (sel === '.agt-stats-spark-meta') return metaEl;
+      if (sel === '.agt-stats-spark-guide') return guideEl;
+      if (sel === '.agt-stats-spark-dot') return dotEl;
+      return null;
+    },
+  };
+  const hitEl = {
+    closest: (sel: string) => (sel === '.agt-stats-spark-hit' ? hitEl : sel === '.agt-stats-spark' ? sparkEl : null),
+    getAttribute: (k: string) =>
+      ({
+        'data-x': '50%',
+        'data-y': '40%',
+        'data-val': '#2\u2003124.5 tok/s',
+        'data-meta': '比近7日慢 8%',
+      })[k] ?? null,
+  };
+  handleSparklinePointer({ target: hitEl } as unknown as MouseEvent);
+  assert.equal(valEl.textContent, '#2\u2003124.5 tok/s');
+  assert.equal(metaEl.textContent, '比近7日慢 8%');
+  assert.equal(metaAttrs.has('data-tone'), false);
+
+  resetSparklinePointer({
+    querySelectorAll: () => [sparkEl],
+  } as unknown as ParentNode);
+  assert.equal(valEl.textContent, '最近 108.4 tok/s');
+  assert.equal(metaEl.textContent, '近5次慢 16%');
+  assert.equal(metaAttrs.get('data-tone'), 'warn');
+});
+
+test('duration strip and meta multi-model split reflect active speed comparison dimension cleanly', () => {
+  const snap = makeSnap({
+    activeModel: 'Gemini 4 Neon',
+    modelLabel: 'Gemini 4 Neon',
+    modelTimeSec: 156,
+    toolTimeSec: 48,
+    avgTtftSec: 6.8,
+    modelSpeeds: [
+      {
+        model: 'Gemini 4 Neon',
+        calls: 131,
+        avgTps: 115.1,
+        peakTps: 214.6,
+        latestTps: 128.4,
+        avgTtftSec: 10.8,
+        rateSamples: 120,
+        ttftSamples: 131,
+        intraRecentTps: 109.4,
+        intraFirstHalfTps: 141.6,
+        intraRecentTtftSec: 11.4,
+        intraFirstHalfTtftSec: 7.4,
+        baselines: {
+          h24: { avgTps: 136.4, avgTtftSec: 8.1, rateSamples: 120, ttftSamples: 130 },
+          d7: { avgTps: 135.0, avgTtftSec: 8.4, rateSamples: 800, ttftSamples: 900 },
+          d30: { avgTps: 132.9, avgTtftSec: 8.6, rateSamples: 1400, ttftSamples: 1500 },
+          all: { avgTps: 132.4, avgTtftSec: 8.4, rateSamples: 2000, ttftSamples: 2200 },
+        },
+      },
+      {
+        model: 'Gemini 4 Hydrogen',
+        calls: 63,
+        avgTps: 289.3,
+        peakTps: 368.0,
+        latestTps: 294.2,
+        avgTtftSec: 3.6,
+        rateSamples: 60,
+        ttftSamples: 63,
+        intraRecentTps: 296.4,
+        intraFirstHalfTps: 282.6,
+        intraRecentTtftSec: 3.5,
+        intraFirstHalfTtftSec: 3.7,
+        baselines: {
+          d7: { avgTps: 265.9, avgTtftSec: 4.5, rateSamples: 400, ttftSamples: 420 },
+        },
+      },
+    ],
+  });
+
+  // 7d duration strip uses active Neon TTFT (10.8s vs 8.4s -> 慢29%) instead of mixed 6.8s
+  const dur7d = buildDurationStripHtml(snap, true, '7d');
+  assert.match(dur7d, /11秒/);
+  assert.match(dur7d, /data-tone="warn">慢29%</);
+  assert.doesNotMatch(dur7d, /\bTTFT\b|·/);
+
+  // 24h dimension switches TTFT baseline to 8.1s (10.8s vs 8.1s -> 慢33%)
+  const dur24h = buildDurationStripHtml(snap, true, '24h');
+  assert.match(dur24h, /data-tone="warn">慢33%</);
+
+  // Collapsed meta shows '+1 模型' toggle; expanded meta shows flat per-model breakdown
+  const metaClosed = buildStatsMetaHtml({
+    snap,
+    live: makeLive(),
+    nowMs: 1_764_687_720_000,
+    isZh: true,
+    mode: 'overview',
+    dim: '7d',
+    splitOpen: false,
+  });
+  assert.match(metaClosed, /data-agt-model-split-toggle="true"/);
+  assert.match(metaClosed, /\+1 模型/);
+  assert.doesNotMatch(metaClosed, /agt-stats-model-split-row/);
+
+  const metaOpen = buildStatsMetaHtml({
+    snap,
+    live: makeLive(),
+    nowMs: 1_764_687_720_000,
+    isZh: true,
+    mode: 'overview',
+    dim: '7d',
+    splitOpen: true,
+  });
+  assert.match(metaOpen, /收起分拆/);
+  assert.match(metaOpen, /Gemini 4 Neon \(131\)/);
+  assert.match(metaOpen, /慢15%/);
+  assert.match(metaOpen, /Gemini 4 Hydrogen \(63\)/);
+  assert.match(metaOpen, /快9%/);
+  assert.match(metaOpen, /快20%/);
+
+  // Guard check: resolveModelSpeedCompare returns clean fallback when 24h baseline is absent
+  const sparseCompare = resolveModelSpeedCompare(snap.modelSpeeds![1], '24h');
+  assert.equal(sparseCompare.curTps, 289.3);
+  assert.equal(sparseCompare.baseTps, null);
+  assert.equal(sparseCompare.tpsDeltaPct, null);
+});
+
+test('mountSessionStats renders explicit speed dimension tabs, switches baselines on click, persists dim, and toggles multi-model split', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevEl = globalThis.Element;
+  const prevObs = globalThis.MutationObserver;
+  const prevGetEntry = sharedTelemetryStore.getEntry;
+  const prevRequest = sharedTelemetryStore.request;
+  const prevNeedsRetry = sharedTelemetryStore.needsRetry;
+  const prevSubscribe = sharedTelemetryStore.subscribe;
+
+  class StatsEl extends MockDomNode {
+    hidden = false;
+    title = '';
+    private _innerHtml = '';
+    style: Record<string, string> = {};
+
+    get innerHTML() {
+      return this._innerHtml;
+    }
+    set innerHTML(val: string) {
+      this._innerHtml = String(val);
+    }
+    get classList() {
+      return {
+        contains: (token: string) => this.className.split(/\s+/).includes(token),
+      };
+    }
+    override append(...nodes: Array<MockDomNode | string>) {
+      for (const n of nodes) {
+        if (typeof n !== 'string') this.appendChild(n);
+      }
+    }
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+    }
+    dispatchClick(target: unknown) {
+      for (const fn of this.listeners.get('click') ?? []) {
+        fn({ target });
+      }
+    }
+  }
+
+  const cid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const body = new StatsEl('body');
+  const panel = new StatsEl('div');
+  panel.setAttribute('data-overview-panel', 'true');
+  panel.setAttribute('data-layout', 'cards');
+  panel.setAttribute('data-cascade-id', cid);
+  const scrollWrap = new StatsEl('div');
+  scrollWrap.className = 'overflow-y-auto';
+  panel.appendChild(scrollWrap);
+  body.appendChild(panel);
+
+  const storage = new Map<string, string>();
+  const snap = makeSnap({
+    cascadeId: cid,
+    activeModel: 'Gemini 4 Neon',
+    modelLabel: 'Gemini 4 Neon',
+    avgTps: 155.0,
+    latestTps: 128.4,
+    peakTps: 368.0,
+    avgTtftSec: 6.8,
+    modelTimeSec: 156,
+    toolTimeSec: 48,
+    speedHistory: [
+      { seq: 1, tps: 145.0, modelId: 'gemini-4-neon', timestampMs: 1_764_687_690_000 },
+      { seq: 2, tps: 290.0, modelId: 'gemini-4-hydrogen', timestampMs: 1_764_687_700_000 },
+      { seq: 3, tps: 108.4, modelId: 'gemini-4-neon', timestampMs: 1_764_687_710_000 },
+    ],
+    activeSpeedHistory: [
+      { seq: 1, tps: 145.0, modelId: 'gemini-4-neon', timestampMs: 1_764_687_690_000 },
+      { seq: 3, tps: 108.4, modelId: 'gemini-4-neon', timestampMs: 1_764_687_710_000 },
+    ],
+    modelSpeeds: [
+      {
+        model: 'Gemini 4 Neon',
+        calls: 120,
+        avgTps: 115.1,
+        peakTps: 214.6,
+        latestTps: 108.4,
+        avgTtftSec: 10.8,
+        rateSamples: 110,
+        ttftSamples: 120,
+        intraRecentTps: 109.4,
+        intraFirstHalfTps: 141.6,
+        intraRecentTtftSec: 11.4,
+        intraFirstHalfTtftSec: 7.4,
+        baselines: {
+          h24: { avgTps: 136.4, avgTtftSec: 8.1, rateSamples: 120, ttftSamples: 130 },
+          d7: { avgTps: 135.0, avgTtftSec: 8.4, rateSamples: 800, ttftSamples: 900 },
+          d30: { avgTps: 132.9, avgTtftSec: 8.6, rateSamples: 1400, ttftSamples: 1500 },
+          all: { avgTps: 132.4, avgTtftSec: 8.4, rateSamples: 2000, ttftSamples: 2200 },
+        },
+      },
+      {
+        model: 'Gemini 4 Hydrogen',
+        calls: 40,
+        avgTps: 289.3,
+        peakTps: 368.0,
+        latestTps: 290.0,
+        avgTtftSec: 3.6,
+        rateSamples: 38,
+        ttftSamples: 40,
+        intraRecentTps: null,
+        intraFirstHalfTps: null,
+        intraRecentTtftSec: null,
+        intraFirstHalfTtftSec: null,
+        baselines: {
+          d7: { avgTps: 265.9, avgTtftSec: 4.5, rateSamples: 400, ttftSamples: 420 },
+        },
+      },
+    ],
+  });
+
+  const fakeDoc = {
+    hidden: false,
+    body,
+    documentElement: body,
+    createElement: (tag: string) => new StatsEl(tag),
+    createElementNS: (_ns: string, tag: string) => new StatsEl(tag),
+    createTextNode: (t: string) => ({ nodeType: 3, nodeValue: t }),
+    querySelector: (sel: string) => body.querySelectorAll(sel)[0] ?? null,
+    querySelectorAll: (sel: string) => {
+      if (sel.includes('overview-panel') || sel.includes('data-overview-panel')) return [panel];
+      return body.querySelectorAll(sel);
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const fakeWin = {
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ position: 'static' }),
+  };
+
+  class FakeObs {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  Object.assign(globalThis, {
+    document: fakeDoc,
+    window: fakeWin,
+    HTMLElement: StatsEl,
+    Element: StatsEl,
+    MutationObserver: FakeObs,
+  });
+
+  (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = () => ({
+    snapshot: snap,
+    fetchedAtMs: Date.now(),
+    stepCount: 20,
+    lastModifiedMs: null,
+    lastFetchOk: true,
+    viaRpc: true,
+    consecutiveMisses: 0,
+    inFlight: null,
+  });
+  (sharedTelemetryStore as unknown as Record<string, unknown>).request = () => {};
+  (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = () => false;
+  (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = () => () => {};
+
+  try {
+    const handle = mountSessionStats({
+      ...DEFAULT_CONFIG,
+      i18n: { ...DEFAULT_CONFIG.i18n, enabled: true },
+      sidebar: { ...DEFAULT_CONFIG.sidebar, overviewStats: true, hoverStats: false },
+    });
+
+    const sectionEl = scrollWrap.children.find(
+      (c) => c.getAttribute('data-agt-overview-stats') === 'true'
+    ) as StatsEl | undefined;
+    assert.ok(sectionEl, 'overview stats section mounted');
+    const bodyEl = sectionEl.children.find((c) => c.className === 'agt-ov-stats-body') as StatsEl;
+    assert.ok(bodyEl, 'overview stats body rendered');
+
+    // Default 7d dimension: Neon 115.1 vs 135 -> 慢 15%, TTFT 慢29%, intra alert 近期变慢 23%, pure time-window bar
+    assert.match(bodyEl.innerHTML, /生成速度/);
+    assert.match(bodyEl.innerHTML, /慢 15%/);
+    assert.match(bodyEl.innerHTML, /115\.1 tok\/s/);
+    assert.match(bodyEl.innerHTML, /近7天 135/);
+    assert.match(bodyEl.innerHTML, />对比</);
+    assert.match(bodyEl.innerHTML, /data-agt-speed-dim="7d" aria-pressed="true"/);
+    assert.match(bodyEl.innerHTML, /近期变慢 23%/);
+    assert.match(bodyEl.innerHTML, /agt-stats-spark-ref/);
+    assert.match(bodyEl.innerHTML, /\+1 模型/);
+    // Multi-model sparkline filters to active Neon samples (no 290.0 Hydrogen spike)
+    assert.doesNotMatch(bodyEl.innerHTML, /290\.0 tok\/s/);
+
+    // Switch dimension to '24h' (近24小时) -> 115.1 vs 136 (慢 16%), TTFT 10.8 vs 8.1 (慢33%)
+    bodyEl.dispatchClick({
+      closest: (sel: string) =>
+        sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null,
+    });
+    assert.equal(storage.get('agt:stats:speedDim'), '24h');
+    assert.match(bodyEl.innerHTML, /生成速度/);
+    assert.match(bodyEl.innerHTML, /115\.1 tok\/s/);
+    assert.match(bodyEl.innerHTML, /近24小时 136/);
+    assert.match(bodyEl.innerHTML, /慢 16%/);
+    assert.match(bodyEl.innerHTML, /慢33%/);
+    assert.match(bodyEl.innerHTML, /data-agt-speed-dim="24h" aria-pressed="true"/);
+
+    // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%), TTFT 慢26%
+    bodyEl.dispatchClick({
+      closest: (sel: string) =>
+        sel === '[data-agt-speed-dim]' ? { getAttribute: () => '30d' } : null,
+    });
+    assert.equal(storage.get('agt:stats:speedDim'), '30d');
+    assert.match(bodyEl.innerHTML, /近30天 133/);
+    assert.match(bodyEl.innerHTML, /慢 13%/);
+    assert.match(bodyEl.innerHTML, /慢26%/);
+
+    // Expand '+1 模型' multi-model split
+    bodyEl.dispatchClick({
+      closest: (sel: string) =>
+        sel === '[data-agt-model-split-toggle]' ? { getAttribute: () => 'true' } : null,
+    });
+    assert.match(bodyEl.innerHTML, /收起分拆/);
+    assert.match(bodyEl.innerHTML, /Gemini 4 Hydrogen \(40\)/);
+
+    handle.dispose();
+  } finally {
+    (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = prevGetEntry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).request = prevRequest;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = prevNeedsRetry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = prevSubscribe;
+    Object.assign(globalThis, {
+      document: prevDoc,
+      window: prevWin,
+      HTMLElement: prevHtmlEl,
+      Element: prevEl,
+      MutationObserver: prevObs,
+    });
+  }
 });

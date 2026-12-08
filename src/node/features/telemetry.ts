@@ -17,6 +17,7 @@ import {
   resolveToolExecutionInterval,
   sumTimeIntervalsSec,
   type ConversationTelemetrySnapshot,
+  type ModelSpeedBaselines,
   type ParsedGenMetadataRow,
   type TelemetryAccumulator,
   type TimeIntervalMs,
@@ -34,6 +35,10 @@ import { createUsageStore, type UsageStore } from '../usage/store.ts';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CACHE_ENTRIES = 16;
 const CACHE_IDLE_EVICT_MS = 5 * 60_000;
+const BASELINE_CACHE_TTL_MS = 60_000;
+const BASELINE_PENDING_TTL_MS = 2_000;
+const BASELINE_COLD_SYNC_BUDGET_MS = 250;
+const MAX_BASELINE_CACHE_ENTRIES = 32;
 const MAX_CACHED_STEP_TS_ENTRIES = 512;
 const MAX_QUOTA_WINDOWS = 16;
 const MAX_QUOTA_WINDOW_SPAN_MS = 31 * 24 * 60 * 60 * 1000;
@@ -173,7 +178,7 @@ export interface ConversationTelemetryReaderOptions {
 }
 
 export interface ConversationTelemetryReader {
-  read(cascadeId: string, conversationsDir: string): Promise<TelemetryReadResult>;
+  read(cascadeId: string, conversationsDir: string, cacheFile?: string): Promise<TelemetryReadResult>;
   readQuotaUsage(
     windows: readonly QuotaUsageQueryWindow[],
     conversationsDir: string,
@@ -195,6 +200,14 @@ export function createConversationTelemetryReader(
       ? options.idleEvictMs
       : CACHE_IDLE_EVICT_MS;
   const cache = new Map<string, CachedConversationEntry>();
+  const baselineCache = new Map<
+    string,
+    { expiresAtMs: number; baselines: Record<string, ModelSpeedBaselines> }
+  >();
+  const inFlightBaselines = new Map<
+    string,
+    Promise<{ baselines: Record<string, ModelSpeedBaselines>; pendingSync: boolean }>
+  >();
   let cacheIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let ownedUsageStore: UsageStore | null = null;
 
@@ -219,6 +232,7 @@ export function createConversationTelemetryReader(
     cacheIdleTimer = setTimeout(() => {
       cacheIdleTimer = null;
       cache.clear();
+      baselineCache.clear();
     }, idleEvictMs);
     cacheIdleTimer.unref?.();
   };
@@ -232,9 +246,72 @@ export function createConversationTelemetryReader(
     }
   };
 
+  const attachSpeedBaselines = async (
+    snapshot: ConversationTelemetrySnapshot,
+    conversationsDir: string,
+    cacheFile?: string
+  ): Promise<ConversationTelemetrySnapshot> => {
+    if ((!options?.store && !cacheFile) || !snapshot.modelSpeeds || snapshot.modelSpeeds.length === 0) {
+      return snapshot;
+    }
+    const models = snapshot.modelSpeeds.map((m) => m.model).filter(Boolean);
+    if (models.length === 0) return snapshot;
+
+    const sortedModelsKey = [...models].sort().join('\0');
+    const bKey = `${conversationsDir}\0${cacheFile || ''}\0${snapshot.cascadeId}\0${sortedModelsKey}`;
+    const nowMs = Date.now();
+    const cached = baselineCache.get(bKey);
+    let baselines: Record<string, ModelSpeedBaselines> | null =
+      cached && nowMs < cached.expiresAtMs ? cached.baselines : null;
+
+    if (!baselines) {
+      let pending = inFlightBaselines.get(bKey);
+      if (!pending) {
+        pending = getUsageStore()
+          .queryModelSpeedBaselines(models, snapshot.cascadeId, conversationsDir, cacheFile, nowMs, {
+            coldSyncBudgetMs: BASELINE_COLD_SYNC_BUDGET_MS,
+          })
+          .then((res) => ({
+            baselines: res.ok ? res.baselines : {},
+            pendingSync: Boolean(res.pendingSync),
+          }))
+          .catch(() => ({ baselines: {}, pendingSync: false }))
+          .finally(() => {
+            if (inFlightBaselines.get(bKey) === pending) {
+              inFlightBaselines.delete(bKey);
+            }
+          });
+        inFlightBaselines.set(bKey, pending);
+      }
+      const res = await pending;
+      baselines = res.baselines;
+      const ttl = res.pendingSync ? BASELINE_PENDING_TTL_MS : BASELINE_CACHE_TTL_MS;
+      baselineCache.delete(bKey);
+      baselineCache.set(bKey, { expiresAtMs: Date.now() + ttl, baselines });
+      if (baselineCache.size > MAX_BASELINE_CACHE_ENTRIES) {
+        const oldest = baselineCache.keys().next().value;
+        if (oldest !== undefined) baselineCache.delete(oldest);
+      }
+    }
+
+    if (!baselines || Object.keys(baselines).length === 0) {
+      return snapshot;
+    }
+
+    let changed = false;
+    const nextModelSpeeds = snapshot.modelSpeeds.map((entry) => {
+      const b = baselines![entry.model];
+      if (!b) return entry;
+      changed = true;
+      return { ...entry, baselines: b };
+    });
+    return changed ? { ...snapshot, modelSpeeds: nextModelSpeeds } : snapshot;
+  };
+
   const read = async (
     cascadeIdRaw: string,
-    conversationsDir: string
+    conversationsDir: string,
+    cacheFile?: string
   ): Promise<TelemetryReadResult> => {
     const cascadeId = String(cascadeIdRaw || '').trim().toLowerCase();
     if (!UUID_RE.test(cascadeId)) {
@@ -252,7 +329,8 @@ export function createConversationTelemetryReader(
     const existing = cache.get(cacheKey);
     if (existing && existing.signature === signature) {
       touchLru(cacheKey, existing);
-      return { ok: true, snapshot: existing.snapshot };
+      const enriched = await attachSpeedBaselines(existing.snapshot, conversationsDir, cacheFile);
+      return { ok: true, snapshot: enriched };
     }
 
     const DatabaseSync = await loadDatabaseSync();
@@ -491,7 +569,8 @@ export function createConversationTelemetryReader(
         snapshot,
       });
 
-      return { ok: true, snapshot };
+      const enriched = await attachSpeedBaselines(snapshot, conversationsDir, cacheFile);
+      return { ok: true, snapshot: enriched };
     } catch (err) {
       return {
         ok: false,
@@ -537,6 +616,8 @@ export function createConversationTelemetryReader(
     clear: () => {
       clearCacheIdleTimer();
       cache.clear();
+      baselineCache.clear();
+      inFlightBaselines.clear();
       if (ownedUsageStore) {
         ownedUsageStore.close();
         ownedUsageStore = null;

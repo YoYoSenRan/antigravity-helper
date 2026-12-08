@@ -6,10 +6,12 @@ import type {
   MonitorRequestsResponse,
 } from '../../shared/features/monitor.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from '../../shared/features/quota.ts';
+import type { ModelSpeedBaselines } from '../../shared/features/telemetry.ts';
 import { createUsageDbEngine, type UsageDbEngineOptions } from './db.ts';
 import { queryHomeAnalyticsSql } from './home.ts';
 import { queryMonitorOverviewSql, queryMonitorRequestsSql } from './monitor.ts';
 import { queryQuotaUsageSql } from './quota.ts';
+import { queryModelSpeedBaselinesSql } from './speed.ts';
 
 export {
   LOCAL_USAGE_DB_PRAGMAS,
@@ -18,6 +20,18 @@ export {
 } from './schema.ts';
 
 export type UsageStoreOptions = UsageDbEngineOptions;
+
+export interface SpeedBaselineQueryOptions {
+  /** Maximum ms to wait for cold sync when local usage-cache.db is empty (0 = wait until complete). */
+  coldSyncBudgetMs?: number;
+}
+
+export interface SpeedBaselineQueryResult {
+  ok: boolean;
+  baselines: Record<string, ModelSpeedBaselines>;
+  pendingSync?: boolean;
+  error?: string;
+}
 
 export interface UsageStore {
   queryMonitorRequests(
@@ -44,6 +58,14 @@ export interface UsageStore {
     cacheFile?: string,
     nowMs?: number
   ): Promise<{ ok: boolean; snapshot: QuotaUsageSnapshot | null; error?: string }>;
+  queryModelSpeedBaselines(
+    models: readonly string[],
+    excludeCascadeId: string,
+    conversationsDir: string,
+    cacheFile?: string,
+    nowMs?: number,
+    options?: SpeedBaselineQueryOptions
+  ): Promise<SpeedBaselineQueryResult>;
   clear(): void;
   close(): void;
 }
@@ -54,6 +76,23 @@ export interface UsageStore {
  */
 export function createUsageStore(options?: UsageStoreOptions): UsageStore {
   const engine = createUsageDbEngine(options);
+  let bgRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelBgRefresh = () => {
+    if (bgRefreshTimer) {
+      clearTimeout(bgRefreshTimer);
+      bgRefreshTimer = null;
+    }
+  };
+
+  const scheduleBgRefresh = (conversationsDir: string, cacheFile?: string) => {
+    if (bgRefreshTimer) return;
+    bgRefreshTimer = setTimeout(() => {
+      bgRefreshTimer = null;
+      void engine.ensureRefreshed(conversationsDir, cacheFile, false).catch(() => {});
+    }, 50);
+    bgRefreshTimer.unref?.();
+  };
 
   return {
     async queryMonitorRequests(
@@ -124,11 +163,74 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       return { ok: true, snapshot };
     },
 
+    async queryModelSpeedBaselines(
+      models: readonly string[],
+      excludeCascadeId: string,
+      conversationsDir: string,
+      cacheFile?: string,
+      nowMs = Date.now(),
+      options?: SpeedBaselineQueryOptions
+    ): Promise<SpeedBaselineQueryResult> {
+      const fast = await engine.openForFastRead(conversationsDir, cacheFile);
+      if (!fast.ok || !fast.db) {
+        return { ok: false, baselines: {}, error: fast.error };
+      }
+
+      if (fast.hasData) {
+        const baselines = queryModelSpeedBaselinesSql(fast.db, models, excludeCascadeId, nowMs);
+        try {
+          fast.db.exec('PRAGMA shrink_memory;');
+        } catch {}
+        if (fast.stale) {
+          scheduleBgRefresh(conversationsDir, cacheFile);
+        }
+        return { ok: true, baselines };
+      }
+
+      const budgetMs = options?.coldSyncBudgetMs ?? 0;
+      const refreshTask = engine.ensureRefreshed(conversationsDir, cacheFile, false);
+      if (budgetMs > 0) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const raced = await Promise.race([
+          refreshTask.then((res) => ({ kind: 'done' as const, res })),
+          new Promise<{ kind: 'timeout' }>((resolve) => {
+            timer = setTimeout(() => resolve({ kind: 'timeout' }), budgetMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (raced.kind === 'timeout') {
+          void refreshTask.catch(() => {});
+          return { ok: true, baselines: {}, pendingSync: true };
+        }
+        if (!raced.res.ok || !raced.res.db) {
+          return { ok: false, baselines: {}, error: raced.res.error };
+        }
+        const baselines = queryModelSpeedBaselinesSql(raced.res.db, models, excludeCascadeId, nowMs);
+        try {
+          raced.res.db.exec('PRAGMA shrink_memory;');
+        } catch {}
+        return { ok: true, baselines };
+      }
+
+      const refresh = await refreshTask;
+      if (!refresh.ok || !refresh.db) {
+        return { ok: false, baselines: {}, error: refresh.error };
+      }
+      const baselines = queryModelSpeedBaselinesSql(refresh.db, models, excludeCascadeId, nowMs);
+      try {
+        refresh.db.exec('PRAGMA shrink_memory;');
+      } catch {}
+      return { ok: true, baselines };
+    },
+
     clear() {
+      cancelBgRefresh();
       engine.clear();
     },
 
     close() {
+      cancelBgRefresh();
       engine.close();
     },
   };

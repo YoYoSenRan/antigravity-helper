@@ -26,6 +26,8 @@ import {
   type SqliteDatabaseLike,
 } from '../../src/node/core/sqlite.ts';
 import { createUsageStore } from '../../src/node/usage/store.ts';
+import { initUsageStoreSchema } from '../../src/node/usage/schema.ts';
+import { queryModelSpeedBaselinesSql } from '../../src/node/usage/speed.ts';
 import { createWallpaperStore, readWallpaperMetaSync } from '../../src/node/features/wallpaper.ts';
 import {
   createSharedSplitOverlayWatcher,
@@ -2630,5 +2632,37 @@ test('measureVisibleComposerSurface reuses measurement within the same animation
     else (globalThis as Record<string, unknown>).window = prevWin;
     if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
     else (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('speed baseline SQL query uses idx_ue_mon_model_ts in one pass with zero TEMP B-TREE', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    initUsageStoreSchema(db as unknown as Parameters<typeof initUsageStoreSchema>[0]);
+
+    const aggPlan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT model_monitor AS model, COUNT(*) AS n
+         FROM usage_events
+         WHERE in_monitor = 1 AND cascade_id != ? AND model_monitor IN (?)
+         GROUP BY model_monitor`
+      )
+      .all('active-cid', 'Gemini 4 Neon')
+      .map((r) => String(r.detail || ''))
+      .join(' | ');
+    assert.match(aggPlan, /idx_ue_mon_model_ts/);
+    assert.doesNotMatch(aggPlan, /TEMP B-TREE/i);
+
+    assert.deepEqual(
+      queryModelSpeedBaselinesSql(
+        db as unknown as Parameters<typeof queryModelSpeedBaselinesSql>[0],
+        ['Gemini 4 Neon'],
+        'active-cid'
+      ),
+      {}
+    );
+  } finally {
+    db.close();
   }
 });
