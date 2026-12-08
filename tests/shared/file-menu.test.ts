@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createFileOpsService, validateLocalAbsPath } from '../../src/node/features/file-ops.ts';
+import {
+  createFileOpsService,
+  isBlockedCustomEditorCommand,
+  isBlockedCustomEditorExecutable,
+  validateLocalAbsPath,
+} from '../../src/node/features/file-ops.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { DEFAULT_CONFIG } from '../../src/shared/core/config.ts';
@@ -519,6 +524,54 @@ test('file-ops readForSave blocks sensitive credential paths (including symlinks
       customCommand: '/bin/sh -c "id > /tmp/pwned"',
     });
     assert.equal(receivedCustomCmd, 'code -g {path}:{line}');
+
+    // Blocked shell/interpreter executables are rejected by helper, openInEditor, and config.update
+    for (const bad of ['/bin/sh', 'zsh', 'osascript', 'powershell.exe', 'node', 'python3.12']) {
+      assert.equal(isBlockedCustomEditorExecutable(bad, 'darwin'), true, `${bad} must be blocked`);
+    }
+    assert.equal(isBlockedCustomEditorExecutable('C:\\evil\\run.bat', 'win32'), true);
+    assert.equal(isBlockedCustomEditorExecutable('code', 'darwin'), false);
+    assert.equal(isBlockedCustomEditorExecutable('/usr/local/bin/nvim', 'darwin'), false);
+    assert.equal(isBlockedCustomEditorCommand('/bin/sh -c "open {path}"', 'darwin'), true);
+    assert.equal(isBlockedCustomEditorCommand('subl "{path}:{line}"', 'darwin'), false);
+
+    const openBlocked = await svc.openInEditor({
+      path: safeFile,
+      editor: 'custom',
+      customCommand: '/bin/sh -c "cat {path}"',
+    });
+    assert.equal(openBlocked.ok, false);
+    assert.match(openBlocked.error ?? '', /shell|interpreter|blocked/i);
+
+    assert.throws(
+      () =>
+        handlers['config.update']({
+          menu: { editor: 'custom', customEditorCommand: 'osascript -e "beep"' },
+        }),
+      /shell|interpreter|blocked/i
+    );
+
+    // saveAsNative also enforces sensitive path protection before touching native save dialog
+    const saveBlocked = await svc.saveAsNative(fakeKey);
+    assert.equal(saveBlocked.ok, false);
+    assert.match(saveBlocked.error ?? '', /sensitive/i);
+
+    // Pseudo-filesystems (/proc, /sys, /dev) are rejected cleanly
+    const procBlocked = await svc.readForSave('/proc/self/environ');
+    assert.equal(procBlocked.ok, false);
+
+    // Windows UNC remote shares and extended device prefixes are blocked while WSL/local shares remain allowed
+    assert.equal(validateLocalAbsPath('\\\\attacker.example\\share\\file.txt', 'win32'), null);
+    assert.equal(validateLocalAbsPath('\\\\?\\C:\\Users\\a\\file.txt', 'win32'), null);
+    assert.equal(validateLocalAbsPath('\\\\.\\PhysicalDrive0', 'win32'), null);
+    assert.equal(
+      validateLocalAbsPath('\\\\wsl$\\Ubuntu\\home\\dev\\a.ts', 'win32'),
+      '\\\\wsl$\\Ubuntu\\home\\dev\\a.ts'
+    );
+    assert.equal(
+      validateLocalAbsPath('\\\\wsl.localhost\\Ubuntu\\home\\dev\\a.ts', 'win32'),
+      '\\\\wsl.localhost\\Ubuntu\\home\\dev\\a.ts'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

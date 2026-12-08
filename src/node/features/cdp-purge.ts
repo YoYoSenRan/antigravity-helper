@@ -284,8 +284,8 @@ export async function purgeSingleWebviewTarget(
               returnByValue: true,
             },
             800
-          ).catch(() => null)) as { result?: { value?: unknown } } | null;
-          if (visRes?.result?.value === true) {
+          ).catch(() => null)) as { result?: { result?: { value?: unknown } } } | null;
+          if (visRes?.result?.result?.value === true) {
             abortActive = true;
             return;
           }

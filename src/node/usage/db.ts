@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   closeLocalWritableDb,
+  getSqliteFileStatInfoAsync,
   loadDatabaseSync,
   openLocalWritableDb,
   type DatabaseSyncCtor,
@@ -17,7 +18,6 @@ import {
 } from './schema.ts';
 import {
   computeForeignForkCutoff,
-  getDbFileSignature,
   readDirSignatureAsync,
   recomputeResolvedProjectAndSessionKeys,
   syncSingleConversationDb,
@@ -85,6 +85,10 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
   let lastDirSig: string | null = null;
   let failedSignatures = new Map<string, { signature: string; failedAtMs: number }>();
   let inflightRefresh: Promise<{ ok: boolean; error?: string }> | null = null;
+  let inflightOpen: {
+    dbPath: string;
+    promise: Promise<{ db: LocalSqliteDb | null; DatabaseSync: DatabaseSyncCtor | null; error?: string }>;
+  } | null = null;
   let idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
   const cleanedLegacyFiles = new Set<string>();
 
@@ -136,48 +140,75 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
   const ensureStoreOpen = async (
     dbPath: string
   ): Promise<{ db: LocalSqliteDb | null; DatabaseSync: DatabaseSyncCtor | null; error?: string }> => {
-    const startEpoch = closeEpoch;
-    const DatabaseSync = await loadDatabaseSync();
-    if (closeEpoch !== startEpoch) {
-      return { db: null, DatabaseSync: null, error: 'Usage store closed' };
-    }
-    if (!DatabaseSync) {
-      return { db: null, DatabaseSync: null, error: 'node:sqlite unavailable' };
-    }
-    if (activeDb && activeDbPath === dbPath) {
-      return { db: activeDb, DatabaseSync };
-    }
-    closeActiveDb();
-    try {
-      if (dbPath !== ':memory:') {
-        await fs.promises.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o700 });
-        if (closeEpoch !== startEpoch) {
-          return { db: null, DatabaseSync: null, error: 'Usage store closed' };
-        }
+    while (inflightOpen) {
+      if (inflightOpen.dbPath === dbPath) {
+        return inflightOpen.promise;
       }
-      const db = openLocalWritableDb(DatabaseSync, dbPath, {
-        timeoutMs: 2_000,
-        pragmas: LOCAL_USAGE_DB_PRAGMAS,
-      });
-      try {
-        initUsageStoreSchema(db);
-      } catch (err) {
-        closeLocalWritableDb(db);
-        throw err;
-      }
+      await inflightOpen.promise.catch(() => {});
+    }
+
+    const runOpen = async (): Promise<{
+      db: LocalSqliteDb | null;
+      DatabaseSync: DatabaseSyncCtor | null;
+      error?: string;
+    }> => {
+      const startEpoch = closeEpoch;
+      const DatabaseSync = await loadDatabaseSync();
       if (closeEpoch !== startEpoch) {
-        closeLocalWritableDb(db);
         return { db: null, DatabaseSync: null, error: 'Usage store closed' };
       }
-      activeDb = db;
-      activeDbPath = dbPath;
-      return { db, DatabaseSync };
-    } catch (err) {
-      return {
-        db: null,
-        DatabaseSync,
-        error: err instanceof Error ? err.message : String(err),
-      };
+      if (!DatabaseSync) {
+        return { db: null, DatabaseSync: null, error: 'node:sqlite unavailable' };
+      }
+      if (activeDb && activeDbPath === dbPath) {
+        return { db: activeDb, DatabaseSync };
+      }
+      closeActiveDb();
+      try {
+        if (dbPath !== ':memory:') {
+          await fs.promises.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+          if (closeEpoch !== startEpoch) {
+            return { db: null, DatabaseSync: null, error: 'Usage store closed' };
+          }
+        }
+        if (activeDb && activeDbPath === dbPath) {
+          return { db: activeDb, DatabaseSync };
+        }
+        closeActiveDb();
+        const db = openLocalWritableDb(DatabaseSync, dbPath, {
+          timeoutMs: 2_000,
+          pragmas: LOCAL_USAGE_DB_PRAGMAS,
+        });
+        try {
+          initUsageStoreSchema(db);
+        } catch (err) {
+          closeLocalWritableDb(db);
+          throw err;
+        }
+        if (closeEpoch !== startEpoch) {
+          closeLocalWritableDb(db);
+          return { db: null, DatabaseSync: null, error: 'Usage store closed' };
+        }
+        activeDb = db;
+        activeDbPath = dbPath;
+        return { db, DatabaseSync };
+      } catch (err) {
+        return {
+          db: null,
+          DatabaseSync,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    };
+
+    const promise = runOpen();
+    inflightOpen = { dbPath, promise };
+    try {
+      return await promise;
+    } finally {
+      if (inflightOpen?.promise === promise) {
+        inflightOpen = null;
+      }
     }
   };
 
@@ -305,35 +336,45 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
         cursor: CursorMetaRow | null;
       }> = [];
 
-      for (const item of dbFiles) {
-        const sigInfo = getDbFileSignature(item.dbPath);
-        if (!sigInfo) continue;
-        if (!force) {
-          const failed = failedSignatures.get(item.cascadeId);
-          if (
-            failed &&
-            failed.signature === sigInfo.signature &&
-            scanNowMs - failed.failedAtMs < FAILED_DB_RETRY_COOLDOWN_MS
-          ) {
-            continue;
+      const statBatchSize = 16;
+      for (let i = 0; i < dbFiles.length; i += statBatchSize) {
+        if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
+        const batch = dbFiles.slice(i, i + statBatchSize);
+        const statResults = await Promise.all(
+          batch.map((item) => getSqliteFileStatInfoAsync(item.dbPath))
+        );
+        if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
+        for (let j = 0; j < batch.length; j += 1) {
+          const item = batch[j]!;
+          const sigInfo = statResults[j];
+          if (!sigInfo) continue;
+          if (!force) {
+            const failed = failedSignatures.get(item.cascadeId);
+            if (
+              failed &&
+              failed.signature === sigInfo.signature &&
+              scanNowMs - failed.failedAtMs < FAILED_DB_RETRY_COOLDOWN_MS
+            ) {
+              continue;
+            }
           }
-        }
-        const cached = cursors.get(item.cascadeId) ?? null;
-        const expectedCutoff = cached
-          ? computeForeignForkCutoff(cached.parentRefs, item.cascadeId, presentIds)
-          : -1;
-        if (
-          !cached ||
-          cached.signature !== sigInfo.signature ||
-          cached.dedupCutoffStepIdx !== expectedCutoff
-        ) {
-          toSync.push({
-            cascadeId: item.cascadeId,
-            dbPath: item.dbPath,
-            signature: sigInfo.signature,
-            mtimeMs: sigInfo.mtimeMs,
-            cursor: cached,
-          });
+          const cached = cursors.get(item.cascadeId) ?? null;
+          const expectedCutoff = cached
+            ? computeForeignForkCutoff(cached.parentRefs, item.cascadeId, presentIds)
+            : -1;
+          if (
+            !cached ||
+            cached.signature !== sigInfo.signature ||
+            cached.dedupCutoffStepIdx !== expectedCutoff
+          ) {
+            toSync.push({
+              cascadeId: item.cascadeId,
+              dbPath: item.dbPath,
+              signature: sigInfo.signature,
+              mtimeMs: sigInfo.mtimeMs,
+              cursor: cached,
+            });
+          }
         }
       }
 

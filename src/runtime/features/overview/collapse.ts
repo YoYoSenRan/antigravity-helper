@@ -12,6 +12,7 @@ const ITEM_ROW_SELECTOR =
   '[data-testid="artifact-row"], [data-testid="changed-file-row"], [data-testid^="accumulated-item-"], [data-testid="subagent-node"], [role="listitem"], li';
 const USER_GRACE_MS = 300;
 const RETRY_VERIFY_MS = 60;
+const MIN_RECLICK_INTERVAL_MS = 80;
 const LOOP_WINDOW_MS = 1_000;
 const LOOP_MAX_CLICKS = 4;
 const LOOP_COOLDOWN_MS = 3_000;
@@ -174,6 +175,7 @@ export function inspectNativeOverviewSection(sectionEl: Element): NativeOverview
 
 function readExplicitExpandedAttr(el: HTMLElement | null): boolean | null {
   if (!el) return null;
+  if (el.hasAttribute('data-ending-style')) return false;
   const aria = el.getAttribute('aria-expanded');
   if (aria === 'true') return true;
   if (aria === 'false') return false;
@@ -189,7 +191,14 @@ function readExplicitExpandedAttr(el: HTMLElement | null): boolean | null {
 
 function isVisibleBodyElement(ch: Element, requireBlockAndNonNumeric: boolean): boolean {
   if (!(ch instanceof HTMLElement)) return false;
-  if (ch.hidden || ch.hasAttribute('hidden') || ch.hasAttribute('data-closed')) return false;
+  if (
+    ch.hidden ||
+    ch.hasAttribute('hidden') ||
+    ch.hasAttribute('data-closed') ||
+    ch.hasAttribute('data-ending-style')
+  ) {
+    return false;
+  }
   if (ch.style?.display === 'none') return false;
   if (requireBlockAndNonNumeric && !BLOCK_BODY_TAGS.has(ch.tagName)) return false;
   if (ch.querySelector(ITEM_ROW_SELECTOR)) return true;
@@ -281,6 +290,7 @@ interface LoopGuard {
   windowStartMs: number;
   count: number;
   cooldownUntilMs: number;
+  lastClickAtMs: number;
 }
 
 /**
@@ -305,6 +315,7 @@ export function mountOverviewCollapseLock(
     const guard = loopGuards.get(key);
     if (!guard) return true;
     if (nowMs < guard.cooldownUntilMs) return false;
+    if (nowMs - guard.lastClickAtMs < MIN_RECLICK_INTERVAL_MS) return false;
     if (nowMs - guard.windowStartMs > LOOP_WINDOW_MS) {
       guard.windowStartMs = nowMs;
       guard.count = 0;
@@ -320,11 +331,12 @@ export function mountOverviewCollapseLock(
   const recordAutoCollapse = (key: string, nowMs: number): void => {
     let guard = loopGuards.get(key);
     if (!guard || nowMs - guard.windowStartMs > LOOP_WINDOW_MS) {
-      guard = { windowStartMs: nowMs, count: 1, cooldownUntilMs: 0 };
+      guard = { windowStartMs: nowMs, count: 1, cooldownUntilMs: 0, lastClickAtMs: nowMs };
       loopGuards.set(key, guard);
       return;
     }
     guard.count += 1;
+    guard.lastClickAtMs = nowMs;
     if (guard.count >= LOOP_MAX_CLICKS) {
       guard.cooldownUntilMs = nowMs + LOOP_COOLDOWN_MS;
     }
@@ -451,25 +463,28 @@ export function mountOverviewCollapseLock(
 
   const unsubDom = subscribeBodyChildList(
     (mutations) => {
-      if (isStale() || collapsedKeys.size === 0) return;
+      if (isStale() || collapsedKeys.size === 0 || enforceRafId !== null) return;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (!m) continue;
         const target = m.target;
-        if (
-          target instanceof Element &&
-          (target.closest(SELECTORS.overviewPanel) ||
-            (m.addedNodes.length > 0 &&
-              Array.from(m.addedNodes).some(
-                (n) =>
-                  n instanceof Element &&
-                  (n.matches(SELECTORS.overviewPanel) ||
-                    n.matches(SELECTORS.overviewPanelHost) ||
-                    Boolean(n.querySelector(SELECTORS.overviewPanel)))
-              )))
-        ) {
-          scheduleEnforce();
-          return;
+        if (target instanceof Element) {
+          if (target.closest(SELECTORS.overviewPanel)) {
+            scheduleEnforce();
+            return;
+          }
+          for (let j = 0; j < m.addedNodes.length; j += 1) {
+            const n = m.addedNodes[j];
+            if (
+              n instanceof Element &&
+              (n.matches(SELECTORS.overviewPanel) ||
+                n.matches(SELECTORS.overviewPanelHost) ||
+                (n.childElementCount > 0 && Boolean(n.querySelector(SELECTORS.overviewPanel))))
+            ) {
+              scheduleEnforce();
+              return;
+            }
+          }
         }
       }
     },

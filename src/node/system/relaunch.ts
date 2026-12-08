@@ -263,6 +263,173 @@ function encodePowerShellUtf16(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+}
+
+function runCommandAsync(
+  command: string,
+  args: readonly string[],
+  options?: { timeout?: number; ignoreStdio?: boolean; windowsHide?: boolean }
+): Promise<{ status: number | null; stdout: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (status: number | null, stdout: string) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ status, stdout });
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, [...args], {
+        windowsHide: options?.windowsHide ?? true,
+        stdio: options?.ignoreStdio ? 'ignore' : ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      finish(null, '');
+      return;
+    }
+    let stdout = '';
+    if (!options?.ignoreStdio && child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        if (stdout.length < 2 * 1024 * 1024) stdout += chunk;
+      });
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      finish(null, stdout);
+    }, options?.timeout ?? 8000);
+    timer.unref?.();
+    child.once('error', () => finish(null, stdout));
+    child.once('close', (code) => finish(code, stdout));
+  });
+}
+
+function runPowerShellAsync(
+  script: string,
+  options?: { timeout?: number; ignoreStdio?: boolean }
+): Promise<{ status: number | null; stdout: string }> {
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-EncodedCommand',
+    encodePowerShellUtf16(script),
+  ];
+  return runCommandAsync('powershell', args, {
+    timeout: options?.timeout ?? 8000,
+    ignoreStdio: options?.ignoreStdio,
+    windowsHide: true,
+  });
+}
+
+function parseProbeOutput(
+  stdout: string,
+  platform: NodeJS.Platform
+): HostProcessInfo[] {
+  if (!stdout) return [];
+  if (platform === 'darwin') {
+    const found: HostProcessInfo[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);
+      if (!m) continue;
+      const pid = Number.parseInt(m[1], 10);
+      const etimeRaw = m[2];
+      const cmd = m[3];
+      if (!pid || NON_HOST_CMD_RE.test(cmd) || /Helper(?:\s|\.|\/)/i.test(cmd)) continue;
+      const appMatch = cmd.match(/^(\S.*?\/Antigravity\.app)\/Contents\/MacOS\/Antigravity(?:\s|$)/);
+      if (!appMatch) continue;
+      const appPath = appMatch[1];
+      found.push({
+        pid,
+        elapsedSec: parsePosixEtimeSeconds(etimeRaw),
+        appPath,
+        exePath: `${appPath}/Contents/MacOS/Antigravity`,
+        hasCdpFlag: /--remote-debugging-port(?:=|\s|$)/.test(cmd),
+        hasUpdatedFlag: /--updated(?:\s|$)/.test(cmd),
+      });
+    }
+    return found;
+  }
+  if (platform === 'linux') {
+    const found: HostProcessInfo[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);
+      if (!m) continue;
+      const pid = Number.parseInt(m[1], 10);
+      const etimeRaw = m[2];
+      const cmd = m[3];
+      if (!pid || NON_HOST_CMD_RE.test(cmd) || /daemon\.mjs|cli\.mjs/i.test(cmd)) continue;
+      const binMatch = cmd.match(/^(\/\S*\/antigravity)(?:\s|$)/i);
+      if (!binMatch) continue;
+      found.push({
+        pid,
+        elapsedSec: parsePosixEtimeSeconds(etimeRaw),
+        appPath: '',
+        exePath: binMatch[1],
+        hasCdpFlag: /--remote-debugging-port(?:=|\s|$)/.test(cmd),
+        hasUpdatedFlag: /--updated(?:\s|$)/.test(cmd),
+      });
+    }
+    return found;
+  }
+  if (platform === 'win32') {
+    const trimmed = stdout.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return list
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const cmd = String(item.cmd || '');
+          return {
+            pid: Number(item.pid) || 0,
+            elapsedSec: Number.isFinite(Number(item.elapsedSec)) ? Number(item.elapsedSec) : Infinity,
+            appPath: '',
+            exePath: String(item.exe || ''),
+            hasCdpFlag: /--remote-debugging-port(?:=|\s|$)/i.test(cmd),
+            hasUpdatedFlag: /--updated(?:\s|$)/i.test(cmd),
+          };
+        })
+        .filter((p) => p.pid > 0);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+const WIN_PROBE_HOST_PS_SCRIPT = [
+  `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
+  `$ErrorActionPreference = 'SilentlyContinue'`,
+  `$now = [DateTime]::UtcNow`,
+  `$procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe'" | Where-Object { $_.CommandLine -notmatch '--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node' } | ForEach-Object { $age = if ($_.CreationDate) { [Math]::Max(0, [int][Math]::Round(($now - ([DateTime]$_.CreationDate).ToUniversalTime()).TotalSeconds)) } else { 999999 }; @{ pid = [int]$_.ProcessId; exe = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine; elapsedSec = $age } })`,
+  `$procs | ConvertTo-Json -Compress -Depth 3`,
+].join('\n');
+
+export async function probeAntigravityHostProcessesAsync(
+  platform: NodeJS.Platform = process.platform
+): Promise<HostProcessInfo[]> {
+  if (platform === 'darwin' || platform === 'linux') {
+    const res = await runCommandAsync('ps', ['-axo', 'pid=,etime=,command='], { timeout: 2500 });
+    return res.status === 0 ? parseProbeOutput(res.stdout, platform) : [];
+  }
+  if (platform === 'win32') {
+    const r = await runPowerShellAsync(WIN_PROBE_HOST_PS_SCRIPT, { timeout: 5000 });
+    return r.status === 0 ? parseProbeOutput(r.stdout, 'win32') : [];
+  }
+  return [];
+}
+
 function runPowerShellSync(
   script: string,
   options?: { timeout?: number; ignoreStdio?: boolean }
@@ -739,6 +906,61 @@ function writeGuardFile(guardFile: string, state: RelaunchGuardState): void {
   }
 }
 
+async function stopHostProcessAsync(
+  proc: HostProcessInfo,
+  platform: NodeJS.Platform
+): Promise<void> {
+  if (platform === 'darwin' && proc.appPath) {
+    await runCommandAsync(
+      'osascript',
+      [
+        '-e',
+        'on run argv',
+        '-e',
+        'tell application (item 1 of argv) to quit',
+        '-e',
+        'end run',
+        '--',
+        proc.appPath,
+      ],
+      { ignoreStdio: true, timeout: 3000 }
+    );
+    for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) await sleepAsync(100);
+  } else if (platform === 'win32') {
+    const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
+    await runPowerShellAsync(stopPs, { timeout: 7000, ignoreStdio: true });
+  }
+
+  if (isPidAlive(proc.pid)) {
+    try {
+      process.kill(proc.pid, 'SIGTERM');
+    } catch {
+      // Ignore already exited process.
+    }
+    for (let i = 0; i < 35 && isPidAlive(proc.pid); i += 1) await sleepAsync(100);
+  }
+
+  if (isPidAlive(proc.pid) && platform !== 'win32') {
+    try {
+      process.kill(proc.pid, 'SIGKILL');
+    } catch {
+      // Ignore already exited process.
+    }
+    for (let i = 0; i < 15 && isPidAlive(proc.pid); i += 1) await sleepAsync(80);
+  }
+}
+
+async function waitForHostExitAndLockReleaseAsync(
+  pids: number[],
+  platform: NodeJS.Platform
+): Promise<void> {
+  if (pids.length === 0) return;
+  for (let i = 0; i < 15 && pids.some((pid) => isPidAlive(pid)); i += 1) {
+    await sleepAsync(100);
+  }
+  await sleepAsync(platform === 'win32' ? 650 : 220);
+}
+
 function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void {
   if (platform === 'darwin' && proc.appPath) {
     spawnSync(
@@ -910,7 +1132,7 @@ export interface ColdStartRelaunchController {
     config: ThemeConfig;
     paths: ResolvedPaths;
     hasReachableCdp: boolean;
-  }) => boolean;
+  }) => Promise<boolean>;
   markCdpAttached: (guardFile: string) => void;
 }
 
@@ -943,7 +1165,7 @@ export function createColdStartRelaunchController(
       }
     },
 
-    maybeRelaunch({ config, paths, hasReachableCdp }) {
+    async maybeRelaunch({ config, paths, hasReachableCdp }) {
       if (relaunching || !config.enabled || !config.cdp.autoRelaunch || hasReachableCdp) {
         return false;
       }
@@ -954,66 +1176,66 @@ export function createColdStartRelaunchController(
       }
       lastProbeAtMs = nowMs;
 
-      pruneDead();
-      const procs = probeAntigravityHostProcesses();
-      if (procs.length === 0) {
-        idleProbeStreak += 1;
-        return false;
-      }
-
-      // On macOS, `osascript tell application ... to quit` terminates all instances of the bundle.
-      // Never trigger it if any host process is already exempted/running beyond the cold-start window.
-      const hasProtectedHost = procs.some(
-        (p) =>
-          p.hasCdpFlag ||
-          ignoredPids.has(p.pid) ||
-          p.elapsedSec > (p.hasUpdatedFlag ? 25 : 12)
-      );
-
-      for (const proc of procs) {
-        if (proc.hasCdpFlag || ignoredPids.has(proc.pid)) {
-          continue;
-        }
-        const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
-        if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec > maxWindowSec) {
-          ignoredPids.add(proc.pid);
-          log(
-            `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
-          );
-          continue;
-        }
-        if (process.platform === 'darwin' && hasProtectedHost) {
-          ignoredPids.add(proc.pid);
-          continue;
+      relaunching = true;
+      try {
+        pruneDead();
+        const procs = await probeAntigravityHostProcessesAsync();
+        if (procs.length === 0) {
+          idleProbeStreak += 1;
+          return false;
         }
 
-        const activeWals = findActiveConversationWals(paths.conversationsDir, {
-          windowSec: 15,
-          procElapsedSec: proc.elapsedSec,
-        });
-        const guard = readGuardFile(paths.relaunchGuardFile);
-        const decision = evaluateColdStartDecision({
-          proc,
-          hasActivePort: hasReachableCdp,
-          hasActiveWal: activeWals.length > 0,
-          guard,
-          isIgnored: false,
-        });
+        // On macOS, `osascript tell application ... to quit` terminates all instances of the bundle.
+        // Never trigger it if any host process is already exempted/running beyond the cold-start window.
+        const hasProtectedHost = procs.some(
+          (p) =>
+            p.hasCdpFlag ||
+            ignoredPids.has(p.pid) ||
+            p.elapsedSec > (p.hasUpdatedFlag ? 25 : 12)
+        );
 
-        if (decision.action === 'skip') continue;
-        if (decision.action === 'exempt') {
-          ignoredPids.add(proc.pid);
-          if (decision.reason === 'uptime-exceeded') {
+        for (const proc of procs) {
+          if (proc.hasCdpFlag || ignoredPids.has(proc.pid)) {
+            continue;
+          }
+          const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+          if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec > maxWindowSec) {
+            ignoredPids.add(proc.pid);
             log(
               `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
             );
+            continue;
           }
-          continue;
-        }
+          if (process.platform === 'darwin' && hasProtectedHost) {
+            ignoredPids.add(proc.pid);
+            continue;
+          }
 
-        idleProbeStreak = 0;
-        relaunching = true;
-        try {
+          const activeWals = findActiveConversationWals(paths.conversationsDir, {
+            windowSec: 15,
+            procElapsedSec: proc.elapsedSec,
+          });
+          const guard = readGuardFile(paths.relaunchGuardFile);
+          const decision = evaluateColdStartDecision({
+            proc,
+            hasActivePort: hasReachableCdp,
+            hasActiveWal: activeWals.length > 0,
+            guard,
+            isIgnored: false,
+          });
+
+          if (decision.action === 'skip') continue;
+          if (decision.action === 'exempt') {
+            ignoredPids.add(proc.pid);
+            if (decision.reason === 'uptime-exceeded') {
+              log(
+                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+              );
+            }
+            continue;
+          }
+
+          idleProbeStreak = 0;
           ignoredPids.add(proc.pid);
           const prevHandled = Array.isArray(guard.handledPids) ? guard.handledPids : [];
           writeGuardFile(paths.relaunchGuardFile, {
@@ -1023,8 +1245,8 @@ export function createColdStartRelaunchController(
             handledPids: Array.from(new Set([...prevHandled.slice(-15), proc.pid])),
           });
 
-          stopHostProcess(proc, process.platform);
-          waitForHostExitAndLockRelease([proc.pid], process.platform);
+          await stopHostProcessAsync(proc, process.platform);
+          await waitForHostExitAndLockReleaseAsync([proc.pid], process.platform);
           const launched = launchHostWithDebugPort(
             { appPath: proc.appPath, exePath: proc.exePath },
             0,
@@ -1039,13 +1261,13 @@ export function createColdStartRelaunchController(
             );
           }
           return launched;
-        } finally {
-          relaunching = false;
         }
-      }
 
-      idleProbeStreak += 1;
-      return false;
+        idleProbeStreak += 1;
+        return false;
+      } finally {
+        relaunching = false;
+      }
     },
   };
 }

@@ -1918,16 +1918,13 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
 
 @keyframes agt-update-line-indet {
   0% {
-    transform: translateX(-60%);
-    width: 38%;
+    transform: translateX(-60%) scaleX(0.95);
   }
   50% {
-    transform: translateX(95%);
-    width: 46%;
+    transform: translateX(95%) scaleX(1.15);
   }
   100% {
-    transform: translateX(260%);
-    width: 38%;
+    transform: translateX(260%) scaleX(0.95);
   }
 }
 
@@ -1956,8 +1953,16 @@ html[data-agt-theme='light'] .agt-act-btn[data-tone='accent']:hover:not(:disable
   bottom: 0;
   left: 0;
   width: 40%;
+  transform-origin: left center;
   transition: none;
   animation: agt-update-line-indet 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.agt-toolbar-card[data-open='false'] .agt-toolbar-refresh-icon.is-spinning,
+.agt-toolbar-card[data-open='false'] .agt-act-icon.is-spinning,
+.agt-toolbar-card[data-open='false'] .agt-update-dot[data-pulse='true'],
+.agt-toolbar-card[data-open='false'] .agt-update-progress-fill[data-indeterminate='true'] {
+  animation: none;
 }
 
 .agt-update-progress-track[data-tone='done'] .agt-update-progress-fill {

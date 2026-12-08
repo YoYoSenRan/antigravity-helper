@@ -51,7 +51,9 @@ import {
   type HostReduxStore,
 } from '../../host/adapter.ts';
 import {
+  BROWSER_HOLE_BODY_ATTRS,
   createSharedSplitOverlayWatcher,
+  hasActiveBrowserHole,
   isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
@@ -59,7 +61,7 @@ import {
 } from '../../host/dom-bus.ts';
 import { executeQuickAction } from '../../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../../host/rpc.ts';
-import { setComposerRimPetSignal } from '../composer-rim.ts';
+import { setComposerRimPetSignal } from '../ambient/rim.ts';
 import {
   createPetRenderer,
   type PetRenderer,
@@ -1090,17 +1092,6 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   };
 
   let windowFocused = true;
-
-  const hasActiveBrowserHole = (): boolean => {
-    const body = typeof document !== 'undefined' ? document.body : null;
-    if (!body || typeof body.getAttribute !== 'function') return false;
-    return (
-      body.getAttribute('data-has-browser-hole') === 'true' ||
-      body.getAttribute('data-has-drawer-browser-hole') === 'true' ||
-      body.getAttribute('data-has-three-layer-browser-hole') === 'true' ||
-      document.documentElement?.getAttribute('data-agt-wallpaper-hole') === '1'
-    );
-  };
 
   const syncRendererVisibility = () => {
     renderer?.setVisible(
@@ -2181,6 +2172,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       unsubRootAttrs = subscribeRootAttributes(
         () => {
           if (isStale() || !activeRunning) return;
+          syncRendererVisibility();
           const nextMode = resolveThemeMode();
           renderer?.setThemeMode(nextMode);
           if (nextMode !== lastThemeMode) {
@@ -2191,8 +2183,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           }
         },
         {
-          htmlAttributes: ['data-agt-theme', 'class', 'style'],
-          bodyAttributes: ['class'],
+          htmlAttributes: ['data-agt-theme', 'class', 'style', 'data-agt-wallpaper-hole'],
+          bodyAttributes: ['class', ...BROWSER_HOLE_BODY_ATTRS],
         }
       );
 

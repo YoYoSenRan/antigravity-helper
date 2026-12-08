@@ -458,6 +458,7 @@ export async function applyReleaseUpdate(options: {
   nodeVersion?: string;
   timeoutMs?: number;
   onProgress?: (progress: UpdateProgressSnapshot) => void;
+  onBeforeRuntimeSwap?: () => void;
 }): Promise<UpdateApplyResult> {
   const meta = options.meta ?? APP_META;
   const fetchImpl: FetchLike = options.fetchImpl ?? globalThis.fetch;
@@ -704,6 +705,7 @@ export async function applyReleaseUpdate(options: {
       barPct: 96,
     });
 
+    options.onBeforeRuntimeSwap?.();
     const deployRes: DeployResult = deployFromMemoryBuffers(
       remote,
       buffers,

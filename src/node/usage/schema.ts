@@ -6,7 +6,7 @@ import {
 } from '../core/sqlite.ts';
 
 export const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i;
-export const USAGE_STORE_SCHEMA_VERSION = 1;
+export const USAGE_STORE_SCHEMA_VERSION = 2;
 export const MONITOR_MAX_SINGLE_CALL_DUR_SEC = 600;
 export const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -95,7 +95,16 @@ export function resolveUsageCacheDbTarget(
 export function initUsageStoreSchema(db: LocalSqliteDb): void {
   const verRow = db.prepare('PRAGMA user_version').get();
   const curVer = Number(verRow?.user_version) || 0;
-  if (curVer !== USAGE_STORE_SCHEMA_VERSION) {
+  if (curVer === 1 && USAGE_STORE_SCHEMA_VERSION === 2) {
+    // In-place index upgrade from v1 without discarding synced usage_events.
+    db.exec(`
+      DROP INDEX IF EXISTS idx_ue_mon_model_ts;
+      DROP INDEX IF EXISTS idx_ue_mon_drop_ts;
+      DROP INDEX IF EXISTS idx_ue_mon_err_ts;
+      DROP INDEX IF EXISTS idx_ue_conv_ts;
+      PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION};
+    `);
+  } else if (curVer !== USAGE_STORE_SCHEMA_VERSION) {
     db.exec(`
       DROP TABLE IF EXISTS usage_events;
       DROP TABLE IF EXISTS conv_active_spans;
@@ -174,11 +183,13 @@ export function initUsageStoreSchema(db: LocalSqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_ue_mon_ts
       ON usage_events(in_monitor, ts_ms DESC, gen_idx DESC, cascade_id ASC);
     CREATE INDEX IF NOT EXISTS idx_ue_mon_model_ts
-      ON usage_events(in_monitor, model_monitor, ts_ms DESC);
+      ON usage_events(in_monitor, model_monitor, ts_ms DESC, gen_idx DESC, cascade_id ASC);
     CREATE INDEX IF NOT EXISTS idx_ue_mon_drop_ts
-      ON usage_events(ts_ms DESC) WHERE in_monitor = 1 AND cache_drop = 1;
+      ON usage_events(in_monitor, cache_drop, ts_ms DESC, gen_idx DESC, cascade_id ASC)
+      WHERE in_monitor = 1 AND cache_drop = 1;
     CREATE INDEX IF NOT EXISTS idx_ue_mon_err_ts
-      ON usage_events(ts_ms DESC) WHERE in_monitor = 1 AND has_error = 1;
+      ON usage_events(in_monitor, has_error, ts_ms DESC, gen_idx DESC, cascade_id ASC)
+      WHERE in_monitor = 1 AND has_error = 1;
     CREATE INDEX IF NOT EXISTS idx_ue_mon_conv
       ON usage_events(in_monitor, cascade_id, cache_drop);
     CREATE INDEX IF NOT EXISTS idx_ue_home_day
@@ -186,7 +197,7 @@ export function initUsageStoreSchema(db: LocalSqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_ue_home_model_ts
       ON usage_events(in_home, model_home, ts_ms DESC, gen_idx DESC);
     CREATE INDEX IF NOT EXISTS idx_ue_conv_ts
-      ON usage_events(cascade_id, ts_ms DESC);
+      ON usage_events(in_monitor, cascade_id, ts_ms DESC, gen_idx DESC);
     CREATE INDEX IF NOT EXISTS idx_spans_conv
       ON conv_active_spans(cascade_id, start_sec);
   `);

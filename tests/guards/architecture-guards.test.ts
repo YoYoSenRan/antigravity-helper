@@ -12,7 +12,7 @@ import {
   RUNTIME_SLICE_NAMES,
 } from '../../src/shared/core/slices.ts';
 // @ts-expect-error ESM helper script without .d.ts
-import { buildIndexedRuntimeBundle } from '../../scripts/runtime-bundler.mjs';
+import { buildIndexedRuntimeBundle, CORE_MOD_BRIDGES } from '../../scripts/runtime-bundler.mjs';
 
 const ROOT_DIR = path.resolve('.');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
@@ -390,4 +390,111 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     styles.bytes <= MAX_STYLES_BUNDLE_BYTES,
     `styles.bundle.css (${styles.bytes} B / ${(styles.bytes / 1024).toFixed(1)} KiB from ${styles.source}) exceeded red-line ${MAX_STYLES_BUNDLE_BYTES} B (${MAX_STYLES_BUNDLE_BYTES / 1024} KiB)`
   );
+});
+
+test('architecture guard: every slice bridged import exists on runtime core __AGT_HOST_MODS__', async () => {
+  const indexSrc = stripComments(
+    fs.readFileSync(path.join(SRC_DIR, 'runtime', 'index.ts'), 'utf8')
+  );
+
+  // Extract each host mod assignment inside `globalThis.__AGT_HOST_MODS__ = { ... }`.
+  const hostModsMatch = indexSrc.match(/globalThis\.__AGT_HOST_MODS__\s*=\s*\{([\s\S]*?)\};/);
+  assert.ok(hostModsMatch, 'src/runtime/index.ts must assign globalThis.__AGT_HOST_MODS__');
+  const assignedRefs = new Map<string, string>();
+  for (const rawEntry of hostModsMatch[1]!.split(',')) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx >= 0) {
+      assignedRefs.set(entry.slice(0, colonIdx).trim(), entry.slice(colonIdx + 1).trim());
+    } else {
+      assignedRefs.set(entry, entry);
+    }
+  }
+
+  // Parse `const <ident> = { a, b, ... };` literal definitions and `import * as <ident> from '...'` exports.
+  const resolveAvailableKeys = (bridgeKey: string): ReadonlySet<string> | null => {
+    const refIdent = assignedRefs.get(bridgeKey);
+    if (!refIdent) return null;
+
+    const objMatch = indexSrc.match(
+      new RegExp(`\\bconst\\s+${refIdent}\\s*=\\s*\\{([\\s\\S]*?)\\};`)
+    );
+    if (objMatch) {
+      const keys = new Set<string>();
+      for (const rawItem of objMatch[1]!.split(',')) {
+        const item = rawItem.trim();
+        if (!item) continue;
+        const colonIdx = item.indexOf(':');
+        keys.add((colonIdx >= 0 ? item.slice(0, colonIdx) : item).trim());
+      }
+      return keys;
+    }
+
+    const starMatch = indexSrc.match(
+      new RegExp(`import\\s+\\*\\s+as\\s+${refIdent}\\s+from\\s+['"]([^'"]+)['"]`)
+    );
+    if (starMatch) {
+      const absTarget = path.resolve(path.join(SRC_DIR, 'runtime'), starMatch[1]!);
+      const modSrc = stripComments(fs.readFileSync(absTarget, 'utf8'));
+      const keys = new Set<string>();
+      for (const m of modSrc.matchAll(
+        /\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g
+      )) {
+        keys.add(m[1]!);
+      }
+      return keys;
+    }
+    return null;
+  };
+
+  // Bundle each slice against virtual externals for CORE_MOD_BRIDGES to capture direct AND transitive imports.
+  const missing: string[] = [];
+  for (const sliceName of RUNTIME_SLICE_NAMES) {
+    const res = await esbuild.build({
+      entryPoints: [path.join(SRC_DIR, 'runtime', 'features', sliceName, 'slice.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      target: 'es2022',
+      minify: false,
+      write: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'agt-bridge-audit',
+          setup(build) {
+            build.onResolve({ filter: /\.ts$/ }, (args) => {
+              if (!args.path.startsWith('.')) return null;
+              const resolved = path.resolve(args.resolveDir, args.path);
+              const rel = toPosixRel(resolved);
+              const key = (CORE_MOD_BRIDGES as Record<string, string | undefined>)[rel];
+              if (!key) return null;
+              return { path: `__BRIDGE__/${key}`, external: true };
+            });
+          },
+        },
+      ],
+    });
+
+    const code = res.outputFiles[0]?.text ?? '';
+    for (const m of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*"__BRIDGE__\/([^"]+)"/g)) {
+      const [, spec, bridgeKey] = m;
+      const available = resolveAvailableKeys(bridgeKey!);
+      if (!available) {
+        missing.push(`slice "${sliceName}": bridge "${bridgeKey}" missing on __AGT_HOST_MODS__`);
+        continue;
+      }
+      for (const part of spec!.split(',')) {
+        const orig = part.trim().split(/\s+as\s+/)[0]?.trim();
+        if (orig && !available.has(orig)) {
+          missing.push(
+            `slice "${sliceName}": "${orig}" imported from bridge "${bridgeKey}" is not exported on __AGT_HOST_MODS__.${bridgeKey}`
+          );
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], missing.join('\n'));
 });

@@ -950,9 +950,6 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       };
 
       const isAllowedRpcContext = (contextId?: number): boolean => {
-        if (!entry.hasTrackedContexts) {
-          return true;
-        }
         return (
           typeof contextId === 'number' &&
           Number.isInteger(contextId) &&
@@ -1034,12 +1031,7 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
                 defaultContextsByFrame.set(aux.frameId, ctxId);
                 if (entry.mainFrameId && aux.frameId === entry.mainFrameId) {
                   entry.mainDefaultContextId = ctxId;
-                } else if (!entry.mainFrameId && entry.mainDefaultContextId === null) {
-                  // Tentatively bind the first default context until Page.getFrameTree confirms mainFrameId.
-                  entry.mainDefaultContextId = ctxId;
                 }
-              } else if (entry.mainDefaultContextId === null) {
-                entry.mainDefaultContextId = ctxId;
               }
             }
           } else if (msg.method === 'Runtime.executionContextDestroyed') {
@@ -1086,13 +1078,6 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
           return;
         }
         attached.set(target.id, entry);
-        const setupRpc = options.rpcHandlers
-          ? ensureTargetRpcBinding(entry.send, { forceRebind: true }).then((res) => {
-              if (!res.ok) {
-                log(`Initial RPC binding failed on ${target.id}: ${res.error || 'unknown error'}`);
-              }
-            })
-          : Promise.resolve();
 
         void entry
           .send('Page.enable')
@@ -1108,14 +1093,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
               const matchedCtx = defaultContextsByFrame.get(rootFrameId);
               if (matchedCtx !== undefined) {
                 entry.mainDefaultContextId = matchedCtx;
-              } else if (entry.hasTrackedContexts) {
+              } else {
                 entry.mainDefaultContextId = null;
               }
             }
           })
-          .then(() => {
-            if (isInactive()) return;
-            return setupRpc;
+          .then(async () => {
+            if (isInactive() || !options.rpcHandlers) return;
+            const res = await ensureTargetRpcBinding(entry.send, { forceRebind: true });
+            if (!res.ok) {
+              log(`Initial RPC binding failed on ${target.id}: ${res.error || 'unknown error'}`);
+            }
           })
           .then(async () => {
             if (isInactive()) return;

@@ -22,14 +22,16 @@ import {
   SELECTORS,
 } from '../../host/adapter.ts';
 import {
+  BROWSER_HOLE_BODY_ATTRS,
   createSharedSplitOverlayWatcher,
+  hasActiveBrowserHole,
   isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
   type SplitOverlayWatcher,
 } from '../../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../../host/rpc.ts';
-import { getComposerRimMotion } from '../composer-rim.ts';
+import { getComposerRimMotion } from './rim.ts';
 
 export const AMBIENT_STAGE_ID = 'agt-ambient-stage';
 export const AMBIENT_MENU_ID = 'agt-amb-ctx-menu';
@@ -251,17 +253,6 @@ function isReducedMotion(): boolean {
 
 function isAmbientMotionPaused(): boolean {
   return isReducedMotion();
-}
-
-function hasActiveBrowserHole(): boolean {
-  const body = typeof document !== 'undefined' ? document.body : null;
-  if (!body || typeof body.getAttribute !== 'function') return false;
-  return (
-    body.getAttribute('data-has-browser-hole') === 'true' ||
-    body.getAttribute('data-has-drawer-browser-hole') === 'true' ||
-    body.getAttribute('data-has-three-layer-browser-hole') === 'true' ||
-    document.documentElement?.getAttribute('data-agt-wallpaper-hole') === '1'
-  );
 }
 
 function parseCssColorToRgbTriplet(raw: string): string | null {
@@ -3891,12 +3882,16 @@ export function mountAmbient(
                 drawTopLayer(0, 0, getPetBridge()?.getLiveSnapshot() ?? null);
               }
             }
-            ensureLoopRunning();
+            if (canRunLoop()) {
+              ensureLoopRunning();
+            } else {
+              stopLoop();
+            }
           });
         },
         {
-          htmlAttributes: ['data-agt-theme', 'class', 'style'],
-          bodyAttributes: ['class'],
+          htmlAttributes: ['data-agt-theme', 'class', 'style', 'data-agt-wallpaper-hole'],
+          bodyAttributes: ['class', ...BROWSER_HOLE_BODY_ATTRS],
         }
       );
 

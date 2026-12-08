@@ -405,9 +405,12 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-perf-drawe
     var(--agt-host-onyx-raised, var(--agt-perf-bg)) var(--agt-wp-surface-elevated, 82%),
     transparent
   );
+  border-color: var(--agt-perf-border-strong);
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-perf-drawer[data-open='true'] {
   backdrop-filter: var(--agt-wp-surface-blur, none);
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
-  border-color: var(--agt-perf-border-strong);
 }
 
 /* Independent KPI Cards */

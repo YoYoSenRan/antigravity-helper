@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createMonitorDataReader } from '../../src/node/usage/monitor.ts';
+import { initUsageStoreSchema, USAGE_STORE_SCHEMA_VERSION } from '../../src/node/usage/schema.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../../src/shared/core/config.ts';
@@ -633,6 +634,127 @@ test('SQLite monitor queryRequests scopes concurrency metrics to active model/se
     assert.equal(geminiOnly.snapshot?.concurrency?.rpm1m, 1);
     assert.equal(geminiOnly.snapshot?.concurrency?.peakRpm, 1);
     assert.equal(geminiOnly.snapshot?.concurrency?.activeNow, 1);
+    reader.clear();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('usage store schema upgrades v1 -> v2 in place preserving rows and indexes Monitor filters cleanly', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    // Seed a legacy v1 schema matching production columns and v1 indexes (without full sort suffixes)
+    db.exec(`
+      CREATE TABLE usage_events (
+        cascade_id TEXT NOT NULL,
+        gen_idx INTEGER NOT NULL,
+        step_idx INTEGER NOT NULL,
+        ts_ms INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        hour_local INTEGER NOT NULL,
+        dow_local INTEGER NOT NULL,
+        dedup_key TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '',
+        model_monitor TEXT NOT NULL DEFAULT '',
+        model_monitor_lower TEXT NOT NULL DEFAULT '',
+        model_id_lower TEXT NOT NULL DEFAULT '',
+        model_home TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        response_output_tokens INTEGER NOT NULL DEFAULT 0,
+        thinking_output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        hit_rate REAL,
+        prev_hit_rate REAL,
+        cache_drop INTEGER NOT NULL DEFAULT 0,
+        tps REAL,
+        ttft_sec REAL,
+        stream_sec REAL,
+        monitor_dur_sec REAL NOT NULL DEFAULT 0,
+        home_dur_sec REAL NOT NULL DEFAULT 0,
+        cost_usd REAL,
+        cost_estimated INTEGER NOT NULL DEFAULT 0,
+        long_context INTEGER NOT NULL DEFAULT 0,
+        has_error INTEGER NOT NULL DEFAULT 0,
+        in_monitor INTEGER NOT NULL DEFAULT 1,
+        in_home INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (cascade_id, gen_idx)
+      );
+      CREATE INDEX idx_ue_mon_model_ts ON usage_events(in_monitor, model_monitor, ts_ms DESC);
+      CREATE INDEX idx_ue_mon_drop_ts ON usage_events(in_monitor, cache_drop, ts_ms DESC) WHERE in_monitor = 1 AND cache_drop = 1;
+      CREATE INDEX idx_ue_mon_err_ts ON usage_events(in_monitor, has_error, ts_ms DESC) WHERE in_monitor = 1 AND has_error = 1;
+      CREATE INDEX idx_ue_conv_ts ON usage_events(in_monitor, cascade_id, ts_ms DESC);
+      PRAGMA user_version = 1;
+    `);
+    db.prepare(
+      `INSERT INTO usage_events (
+        cascade_id, gen_idx, step_idx, ts_ms, day_key, hour_local, dow_local,
+        model_id, model_monitor, model_monitor_lower, model_id_lower, model_home,
+        input_tokens, output_tokens, cache_read_tokens, total_tokens, cache_drop, has_error, in_monitor, in_home
+      ) VALUES (
+        'cid-1', 0, 1, 1796000000000, '2026-12-01', 10, 2,
+        'gemini-4-neon', 'Gemini 4 Neon', 'gemini 4 neon', 'gemini-4-neon', 'Gemini 4 Neon',
+        1000, 200, 5000, 6200, 1, 0, 1, 1
+      )`
+    ).run();
+
+    // Upgrading v1 -> v2 must keep existing rows intact without forcing full resync
+    initUsageStoreSchema(db as unknown as Parameters<typeof initUsageStoreSchema>[0]);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, USAGE_STORE_SCHEMA_VERSION);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_events').get()?.n, 1);
+
+    const planOf = (sql: string, ...args: unknown[]) =>
+      db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(args as Array<string | number>))
+        .map((r) => String(r.detail || ''))
+        .join(' | ');
+
+    const dropPlan = planOf(
+      `SELECT * FROM usage_events WHERE in_monitor = 1 AND cache_drop = 1
+       ORDER BY ts_ms DESC, gen_idx DESC, cascade_id ASC LIMIT 50`
+    );
+    assert.match(dropPlan, /idx_ue_mon_drop_ts/);
+    assert.doesNotMatch(dropPlan, /TEMP B-TREE/i);
+
+    const modelPlan = planOf(
+      `SELECT * FROM usage_events WHERE in_monitor = 1 AND model_monitor = ?
+       ORDER BY ts_ms DESC, gen_idx DESC, cascade_id ASC LIMIT 50`,
+      'Gemini 4 Neon'
+    );
+    assert.match(modelPlan, /idx_ue_mon_model_ts/);
+    assert.doesNotMatch(modelPlan, /TEMP B-TREE/i);
+
+    const convPlan = planOf(
+      `SELECT * FROM usage_events WHERE in_monitor = 1 AND cascade_id = ?
+       ORDER BY ts_ms DESC, gen_idx DESC LIMIT 50`,
+      'cid-1'
+    );
+    assert.match(convPlan, /idx_ue_conv_ts/);
+    assert.doesNotMatch(convPlan, /TEMP B-TREE/i);
+  } finally {
+    db.close();
+  }
+});
+
+test('monitor 84-day heatmap produces 84 distinct contiguous local calendar dayKeys across DST month boundaries', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-mon-dst-'));
+  const convDir = path.join(tmpDir, 'conversations');
+  const cacheDbFile = path.join(tmpDir, 'usage-cache.db');
+  fs.mkdirSync(convDir, { recursive: true });
+  try {
+    const reader = createMonitorDataReader();
+    // Mid-April covers March spring-forward DST in US/EU zones; mid-November covers fall-back DST
+    for (const nowMs of [new Date(2026, 3, 15, 0, 30, 0).getTime(), new Date(2026, 10, 15, 0, 30, 0).getTime()]) {
+      const ov = await reader.getOverview({ range: 'all', force: true }, convDir, cacheDbFile, nowMs);
+      assert.equal(ov.ok, true);
+      const days = ov.snapshot?.heatmap ?? [];
+      assert.equal(days.length, MONITOR_HEATMAP_DAYS);
+      const uniqueKeys = new Set(days.map((d) => d.dayKey));
+      assert.equal(uniqueKeys.size, MONITOR_HEATMAP_DAYS, 'heatmap must not duplicate or skip days across DST');
+    }
     reader.clear();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

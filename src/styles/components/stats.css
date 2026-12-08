@@ -25,7 +25,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 4px 6px 4px 8px;
+  padding: 4px 8px;
   margin: 0;
   border: 0;
   border-radius: 8px;
@@ -39,7 +39,7 @@
 }
 
 .agt-ov-stats[data-layout='cards'] .agt-ov-stats-head {
-  padding: 8px 6px 8px 10px;
+  padding: 8px 10px;
 }
 
 .agt-ov-stats-head:focus-visible {

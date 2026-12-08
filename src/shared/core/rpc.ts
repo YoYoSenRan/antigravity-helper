@@ -35,6 +35,7 @@ import type {
   PerfReloadUiResult,
 } from '../features/perf.ts';
 import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from '../features/quota.ts';
+import type { SubagentProgressSnapshot } from '../features/progress.ts';
 import type { RuntimeSliceName } from './slices.ts';
 import type { ConversationTelemetrySnapshot } from '../features/telemetry.ts';
 import type {
@@ -366,6 +367,14 @@ export interface RpcContract {
       error?: string;
     };
   };
+  'progress.subagent': {
+    req: { cascadeId: string; locale?: 'zh' | 'en'; activeHint?: boolean };
+    res: {
+      ok: boolean;
+      snapshot: SubagentProgressSnapshot | null;
+      error?: string;
+    };
+  };
   'analytics.getHome': {
     req: HomeAnalyticsRequest | undefined;
     res: HomeAnalyticsResponse;
@@ -448,6 +457,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'update.dismiss',
   'telemetry.get',
   'telemetry.quotaUsage',
+  'progress.subagent',
   'analytics.getHome',
   'monitor.queryRequests',
   'monitor.getOverview',
@@ -480,6 +490,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'update.dismiss': 5_000,
   'telemetry.get': 5_000,
   'telemetry.quotaUsage': 10_000,
+  'progress.subagent': 4_000,
   'analytics.getHome': 15_000,
   'monitor.queryRequests': 15_000,
   'monitor.getOverview': 15_000,

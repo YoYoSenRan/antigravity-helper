@@ -54,8 +54,16 @@ import {
   createConversationTelemetryReader,
   type ConversationTelemetryReader,
 } from '../features/telemetry.ts';
+import {
+  createSubagentProgressReader,
+  type SubagentProgressReader,
+} from '../features/progress.ts';
 import { createHomeAnalyticsReader, type HomeAnalyticsReader } from '../usage/home.ts';
-import { createFileOpsService, type FileOpsService } from '../features/file-ops.ts';
+import {
+  createFileOpsService,
+  isBlockedCustomEditorCommand,
+  type FileOpsService,
+} from '../features/file-ops.ts';
 import { savePastedFileAttachment, savePastedTextAttachment } from '../features/paste-cache.ts';
 import { createMonitorDataReader, type MonitorDataReader } from '../usage/monitor.ts';
 import { createUsageStore, type UsageStore } from '../usage/store.ts';
@@ -238,6 +246,7 @@ export interface DaemonRpcContext {
   currencyCoordinator?: CurrencyRateCoordinator;
   currencyFetchImpl?: CurrencyFetchLike;
   telemetryReader?: ConversationTelemetryReader;
+  subagentProgressReader?: SubagentProgressReader;
   usageStore?: UsageStore;
   homeAnalyticsReader?: HomeAnalyticsReader;
   monitorDataReader?: MonitorDataReader;
@@ -265,6 +274,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       : undefined);
   const telemetryReader =
     ctx.telemetryReader ?? createConversationTelemetryReader({ store: sharedUsageStore });
+  const subagentProgressReader = ctx.subagentProgressReader ?? createSubagentProgressReader();
   const homeAnalyticsReader =
     ctx.homeAnalyticsReader ?? createHomeAnalyticsReader({ store: sharedUsageStore });
   const monitorDataReader =
@@ -299,6 +309,19 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
     },
 
     'config.update': (patch) => {
+      if (
+        patch &&
+        typeof patch === 'object' &&
+        patch.menu &&
+        typeof patch.menu === 'object' &&
+        typeof patch.menu.customEditorCommand === 'string' &&
+        isBlockedCustomEditorCommand(
+          patch.menu.customEditorCommand,
+          process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux'
+        )
+      ) {
+        throw new Error('Shells and script interpreters are blocked as custom editor commands for safety');
+      }
       const paths = ctx.getPaths();
       const next = mergeConfigPatch(ctx.getConfig(), patch);
       saveConfig(paths.configFile, next);
@@ -560,6 +583,18 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
         paths.conversationsDir,
         paths.usageCacheDbFile
       );
+    },
+
+    'progress.subagent': async (params) => {
+      const cascadeId =
+        params && typeof params === 'object' && typeof params.cascadeId === 'string'
+          ? params.cascadeId
+          : '';
+      const locale =
+        params && typeof params === 'object' && params.locale === 'en' ? 'en' : 'zh';
+      const activeHint = Boolean(params && typeof params === 'object' && params.activeHint);
+      const paths = ctx.getPaths();
+      return subagentProgressReader.read(cascadeId, paths.conversationsDir, locale, activeHint);
     },
 
     'analytics.getHome': async (params) => {
@@ -872,6 +907,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     legacyJsonFiles: [currentPaths.monitorCacheFile, currentPaths.homeAnalyticsCacheFile],
   });
   const telemetryReader = createConversationTelemetryReader({ store: usageStore });
+  const subagentProgressReader = createSubagentProgressReader();
   const perfCollector = createAppPerfCollector({
     sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
     disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
@@ -938,6 +974,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     currencyCoordinator,
     wallpaperStore,
     telemetryReader,
+    subagentProgressReader,
     usageStore,
     perfCollector,
     loadSliceTarget: (targetId, name) => loadSliceTargetFn(targetId, name),
@@ -1067,7 +1104,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
     onScanComplete: ({ portReachable }) => {
       if (!portReachable) {
-        relaunchCtrl.maybeRelaunch({
+        void relaunchCtrl.maybeRelaunch({
           config: currentConfig,
           paths: currentPaths,
           hasReachableCdp: false,
@@ -1124,11 +1161,24 @@ export function startDaemon(options?: StartDaemonOptions): void {
   reloadUiTargetFn = (targetId, req) => bridge.reloadUiTarget(targetId, req);
   loadSliceTargetFn = (targetId, name) => bridge.loadSliceTarget(targetId, name);
 
+  let pendingReloadReason: string | null = null;
+  let pendingReloadForce = false;
+
   scheduleReload = (reason: string) => {
     if (shuttingDown || standbyMode) return;
+    if (reason !== 'config.json') {
+      pendingReloadForce = true;
+      pendingReloadReason = reason;
+    } else if (!pendingReloadReason) {
+      pendingReloadReason = reason;
+    }
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
       reloadTimer = null;
+      const effectiveReason = pendingReloadReason ?? reason;
+      const forceReload = pendingReloadForce;
+      pendingReloadReason = null;
+      pendingReloadForce = false;
       if (shuttingDown || standbyMode) return;
       const nextConfigStat = readFileStatSig(currentPaths.configFile);
       const nextRuntimeStat = readFileStatSig(runtimePath);
@@ -1136,16 +1186,22 @@ export function startDaemon(options?: StartDaemonOptions): void {
       const nextI18nStat = readFileStatSig(currentPaths.i18nOverrideFile);
 
       if (
-        reason === 'config.json' &&
+        !forceReload &&
+        effectiveReason === 'config.json' &&
         nextConfigStat === configStatSig &&
         nextRuntimeStat === runtimeStatSig &&
         nextStylesStat === stylesStatSig &&
-        nextI18nStat === i18nOverrideStatSig
+        nextI18nStat === i18nOverrideStatSig &&
+        computeReloadSignature() === lastReloadSig
       ) {
         return;
       }
 
-      if (nextConfigStat !== configStatSig || reason === 'rpc:config.update' || reason === 'currency:rate-sync') {
+      if (
+        nextConfigStat !== configStatSig ||
+        effectiveReason === 'rpc:config.update' ||
+        effectiveReason === 'currency:rate-sync'
+      ) {
         configStatSig = nextConfigStat;
         currentConfig = loadConfig(currentPaths.configFile);
         currentPaths = resolvePaths(currentConfig);
@@ -1353,6 +1409,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     await bridge.suspend();
     perfCollector.dispose();
     telemetryReader.clear();
+    subagentProgressReader.clear();
     usageStore.close();
     if (shuttingDown) return;
     writeDevStandby(currentPaths.devStandbyFile, {
@@ -1493,6 +1550,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     currencyCoordinator.stop();
     perfCollector.dispose();
     telemetryReader.clear();
+    subagentProgressReader.clear();
     usageStore.close();
     if (reloadTimer) clearTimeout(reloadTimer);
     if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);

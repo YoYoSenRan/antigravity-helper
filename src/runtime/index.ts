@@ -1,9 +1,30 @@
-import * as sharedAmbient from '../shared/features/ambient.ts';
-import * as sharedConfig from '../shared/core/config.ts';
-import type { ThemeConfig } from '../shared/core/config.ts';
-import * as sharedContext from '../shared/features/context.ts';
-import * as sharedCurrency from '../shared/features/currency.ts';
-import * as sharedDigitRoll from '../shared/ui/digit-roll.ts';
+import {
+  AMBIENT_GROUP_IDS,
+  AMBIENT_THEME_IDS,
+  AMBIENT_THEMES,
+  getAmbientThemeMeta,
+  isAmbientThemeChoice,
+  normalizeAmbientConfig,
+  resolveAmbientTheme,
+} from '../shared/features/ambient.ts';
+import {
+  GO_MEM_LIMIT_OPTIONS,
+  normalizeConfig,
+  normalizeGoMemLimitGb,
+  UPDATE_CHECK_MODES,
+  type ThemeConfig,
+} from '../shared/core/config.ts';
+import { formatCacheHitPct } from '../shared/features/context.ts';
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  DISPLAY_CURRENCIES,
+  formatExchangeRate,
+  formatMonitorCurrency,
+  isDisplayCurrency,
+  shouldAutoRefreshCurrencyRate,
+  validateCnyRateDraft,
+} from '../shared/features/currency.ts';
+import { applyDigitRoll } from '../shared/ui/digit-roll.ts';
 import {
   detectRendererPlatform,
   getKnownEditorLabel,
@@ -13,13 +34,14 @@ import {
   tokenizeCommandLine,
 } from '../shared/features/file-menu.ts';
 import type { I18nDict, TextTranslator } from '../shared/features/i18n.ts';
-import * as sharedMeta from '../shared/core/meta.ts';
+import { APP_META, compareSemver, parseSemverTuple } from '../shared/core/meta.ts';
 import { extractTurnProgressSnapshot } from '../shared/features/progress.ts';
 import {
   extractLiveConfigSnapshot,
   formatUpdateBytes,
   formatUpdateErrorMessage,
   hasPendingUpdate,
+  RPC_MAX_REASSEMBLED_CHARS,
   type UpdateStatusSnapshot,
 } from '../shared/core/rpc.ts';
 import {
@@ -28,7 +50,18 @@ import {
   RUNTIME_SLICE_NAMES,
   type RuntimeSliceName,
 } from '../shared/core/slices.ts';
-import * as sharedSidebar from '../shared/features/sidebar.ts';
+import {
+  extractLastViewedMs,
+  extractRunningFromStoreState,
+  extractSummaryModifiedMap,
+  formatElapsedClock,
+  parsePersistedCompletedRuns,
+  parsePersistedRunStarts,
+  parseProtobufTimestampMs,
+  reconcileRunningStarts,
+  serializePersistedCompletedRuns,
+  serializePersistedRunStarts,
+} from '../shared/features/sidebar.ts';
 import {
   DEFAULT_WALLPAPER_CONFIG,
   formatWallpaperBytes,
@@ -43,9 +76,14 @@ import {
   WALLPAPER_SCOPES,
   type WallpaperMeta,
 } from '../shared/features/wallpaper.ts';
-import * as featureComposerRim from './features/composer-rim.ts';
+import {
+  getComposerRimMotion,
+  mountComposerRim,
+  setComposerRimPetSignal,
+  type ComposerRimHandle,
+} from './features/ambient/rim.ts';
 import { mountMenu } from './features/menu/index.ts';
-import { mountOverviewCollapseLock } from './features/overview/collapse-lock.ts';
+import { mountOverviewCollapseLock } from './features/overview/collapse.ts';
 import { mountOverviewMenu } from './features/overview/menu.ts';
 import { mountOverviewProgress } from './features/overview/progress.ts';
 import { mountSessionStats } from './features/overview/stats.ts';
@@ -53,14 +91,50 @@ import { mountSettingsLoader } from './features/settings/loader.ts';
 import { mountPrivacyMask, mountSidebar, type SidebarHandle } from './features/sidebar/index.ts';
 import { mountOverviewSubagents } from './features/overview/subagents.ts';
 import { mountTheme } from './features/theme/index.ts';
-import * as hostAdapter from './host/adapter.ts';
+import {
+  detectHostThemeMode,
+  findActiveComposerSurface,
+  findAgentStateManager,
+  findComposerEditor,
+  findHostReduxStore,
+  findSplitOverlayTargets,
+  getActiveConversationId,
+  isComposerCompacting,
+  isComposerRunning,
+  isDynamicUpperSlotObstructing,
+  measureVisibleComposerSurface,
+  readContextFromProvider,
+  readEditorPlainText,
+  SELECTORS,
+} from './host/adapter.ts';
 import * as hostDomBus from './host/dom-bus.ts';
-import * as hostExecutor from './host/executor.ts';
-import * as hostOverlayBus from './host/overlay-bus.ts';
-import * as hostPerfAccelerators from './host/perf-accelerators.ts';
-import * as hostRpc from './host/rpc.ts';
+import { executeQuickAction } from './host/executor.ts';
+import { notifyOverlayOpen, registerOverlay, resetOverlayBus } from './host/overlay-bus.ts';
+import {
+  countActiveHostSessions,
+  mountPerfAccelerators,
+  readLocalJsHeap,
+} from './host/perf-accelerators.ts';
+import {
+  callDaemon,
+  emitLocalLiveConfig,
+  emitLocalPerfReliefOptions,
+  emitLocalUpdateProgress,
+  emitLocalUpdateStatus,
+  emitLocalWallpaperState,
+  getLatestUpdateProgress,
+  getLatestUpdateStatus,
+  getLatestWallpaperState,
+  isDaemonRpcAvailable,
+  mountRpc,
+  subscribeLiveConfig,
+  subscribePerfReliefOptions,
+  subscribeUpdateProgress,
+  subscribeUpdateStatus,
+  subscribeWallpaperState,
+} from './host/rpc.ts';
 import { resetSharedTelemetryStore } from './host/telemetry-store.ts';
-import * as hostWallpaperCache from './host/wallpaper-cache.ts';
+import { clearWallpaperBlobCache, seedWallpaperBlobCache } from './host/wallpaper-cache.ts';
 import type {
   RuntimeShellApi,
   RuntimeSliceFactory,
@@ -77,6 +151,121 @@ export interface BootPayload {
   wallpaperMedia?: WallpaperMeta | null;
   rpcAvailable?: boolean;
 }
+
+const bridgedAdapter = {
+  detectHostThemeMode,
+  findActiveComposerSurface,
+  findAgentStateManager,
+  findComposerEditor,
+  findHostReduxStore,
+  findSplitOverlayTargets,
+  getActiveConversationId,
+  isComposerCompacting,
+  isComposerRunning,
+  isDynamicUpperSlotObstructing,
+  measureVisibleComposerSurface,
+  readContextFromProvider,
+  readEditorPlainText,
+  SELECTORS,
+};
+
+const bridgedExecutor = {
+  executeQuickAction,
+};
+
+const bridgedOverlayBus = {
+  notifyOverlayOpen,
+  registerOverlay,
+};
+
+const bridgedPerfAccelerators = {
+  countActiveHostSessions,
+  mountPerfAccelerators,
+  readLocalJsHeap,
+};
+
+const bridgedRpcHost = {
+  callDaemon,
+  emitLocalLiveConfig,
+  emitLocalPerfReliefOptions,
+  emitLocalUpdateProgress,
+  emitLocalUpdateStatus,
+  emitLocalWallpaperState,
+  getLatestUpdateProgress,
+  getLatestUpdateStatus,
+  getLatestWallpaperState,
+  isDaemonRpcAvailable,
+  mountRpc,
+  subscribeLiveConfig,
+  subscribePerfReliefOptions,
+  subscribeUpdateProgress,
+  subscribeUpdateStatus,
+  subscribeWallpaperState,
+};
+
+const bridgedWallpaperCache = {
+  clearWallpaperBlobCache,
+  seedWallpaperBlobCache,
+};
+
+const bridgedComposerRim = {
+  getComposerRimMotion,
+  setComposerRimPetSignal,
+};
+
+const bridgedSidebar = {
+  extractLastViewedMs,
+  extractRunningFromStoreState,
+  extractSummaryModifiedMap,
+  formatElapsedClock,
+  parsePersistedCompletedRuns,
+  parsePersistedRunStarts,
+  parseProtobufTimestampMs,
+  reconcileRunningStarts,
+  serializePersistedCompletedRuns,
+  serializePersistedRunStarts,
+};
+
+const bridgedAmbient = {
+  AMBIENT_GROUP_IDS,
+  AMBIENT_THEME_IDS,
+  AMBIENT_THEMES,
+  getAmbientThemeMeta,
+  isAmbientThemeChoice,
+  normalizeAmbientConfig,
+  resolveAmbientTheme,
+};
+
+const bridgedConfig = {
+  GO_MEM_LIMIT_OPTIONS,
+  normalizeConfig,
+  normalizeGoMemLimitGb,
+  UPDATE_CHECK_MODES,
+};
+
+const bridgedContext = {
+  formatCacheHitPct,
+};
+
+const bridgedCurrency = {
+  DEFAULT_CURRENCY_CONFIG,
+  DISPLAY_CURRENCIES,
+  formatExchangeRate,
+  formatMonitorCurrency,
+  isDisplayCurrency,
+  shouldAutoRefreshCurrencyRate,
+  validateCnyRateDraft,
+};
+
+const bridgedDigitRoll = {
+  applyDigitRoll,
+};
+
+const bridgedMeta = {
+  APP_META,
+  compareSemver,
+  parseSemverTuple,
+};
 
 const bridgedFileMenu = {
   detectRendererPlatform,
@@ -96,6 +285,7 @@ const bridgedRpc = {
   formatUpdateBytes,
   formatUpdateErrorMessage,
   hasPendingUpdate,
+  RPC_MAX_REASSEMBLED_CHARS,
 };
 
 const bridgedWallpaper = {
@@ -118,24 +308,24 @@ declare global {
   var __AGT_GEN__: number | undefined;
   var __AGT_HOST_MODS__:
     | {
-        adapter: typeof hostAdapter;
+        adapter: typeof bridgedAdapter;
         domBus: typeof hostDomBus;
-        executor: typeof hostExecutor;
-        overlayBus: typeof hostOverlayBus;
-        perfAccelerators: typeof hostPerfAccelerators;
-        rpc: typeof hostRpc;
-        wallpaperCache: typeof hostWallpaperCache;
-        composerRim: typeof featureComposerRim;
-        sharedAmbient: typeof sharedAmbient;
-        sharedConfig: typeof sharedConfig;
-        sharedContext: typeof sharedContext;
-        sharedCurrency: typeof sharedCurrency;
-        sharedDigitRoll: typeof sharedDigitRoll;
+        executor: typeof bridgedExecutor;
+        overlayBus: typeof bridgedOverlayBus;
+        perfAccelerators: typeof bridgedPerfAccelerators;
+        rpc: typeof bridgedRpcHost;
+        wallpaperCache: typeof bridgedWallpaperCache;
+        composerRim: typeof bridgedComposerRim;
+        sharedAmbient: typeof bridgedAmbient;
+        sharedConfig: typeof bridgedConfig;
+        sharedContext: typeof bridgedContext;
+        sharedCurrency: typeof bridgedCurrency;
+        sharedDigitRoll: typeof bridgedDigitRoll;
         sharedFileMenu: typeof bridgedFileMenu;
-        sharedMeta: typeof sharedMeta;
+        sharedMeta: typeof bridgedMeta;
         sharedProgress: typeof bridgedProgress;
         sharedRpc: typeof bridgedRpc;
-        sharedSidebar: typeof sharedSidebar;
+        sharedSidebar: typeof bridgedSidebar;
         sharedWallpaper: typeof bridgedWallpaper;
       }
     | undefined;
@@ -180,33 +370,33 @@ function createRuntimeShell(): void {
   const boot = globalThis.__AGT_BOOT__;
   if (!boot) return;
 
-  let activeConfig = sharedConfig.normalizeConfig(boot.config);
+  let activeConfig = normalizeConfig(boot.config);
   if (!activeConfig.enabled) {
-    hostWallpaperCache.clearWallpaperBlobCache();
+    clearWallpaperBlobCache();
     resetSharedTelemetryStore();
-    hostOverlayBus.resetOverlayBus();
+    resetOverlayBus();
     return;
   }
 
   globalThis.__AGT_HOST_MODS__ = {
-    adapter: hostAdapter,
+    adapter: bridgedAdapter,
     domBus: hostDomBus,
-    executor: hostExecutor,
-    overlayBus: hostOverlayBus,
-    perfAccelerators: hostPerfAccelerators,
-    rpc: hostRpc,
-    wallpaperCache: hostWallpaperCache,
-    composerRim: featureComposerRim,
-    sharedAmbient,
-    sharedConfig,
-    sharedContext,
-    sharedCurrency,
-    sharedDigitRoll,
+    executor: bridgedExecutor,
+    overlayBus: bridgedOverlayBus,
+    perfAccelerators: bridgedPerfAccelerators,
+    rpc: bridgedRpcHost,
+    wallpaperCache: bridgedWallpaperCache,
+    composerRim: bridgedComposerRim,
+    sharedAmbient: bridgedAmbient,
+    sharedConfig: bridgedConfig,
+    sharedContext: bridgedContext,
+    sharedCurrency: bridgedCurrency,
+    sharedDigitRoll: bridgedDigitRoll,
     sharedFileMenu: bridgedFileMenu,
-    sharedMeta,
+    sharedMeta: bridgedMeta,
     sharedProgress: bridgedProgress,
     sharedRpc: bridgedRpc,
-    sharedSidebar,
+    sharedSidebar: bridgedSidebar,
     sharedWallpaper: bridgedWallpaper,
   };
 
@@ -216,7 +406,7 @@ function createRuntimeShell(): void {
   let disposed = false;
 
   const cleanups: Array<() => void> = [];
-  let composerRimHandle: featureComposerRim.ComposerRimHandle | null = null;
+  let composerRimHandle: ComposerRimHandle | null = null;
   const factories = new Map<RuntimeSliceName, RuntimeSliceFactory<RuntimeSliceName>>();
   const handles: Partial<RuntimeSliceHandleMap> = {};
   const sliceChangeListeners = new Set<(name: RuntimeSliceName, mounted: boolean) => void>();
@@ -282,7 +472,7 @@ function createRuntimeShell(): void {
   ): boolean => {
     if (disposed) return false;
     if (nextConfig) {
-      activeConfig = sharedConfig.normalizeConfig(nextConfig);
+      activeConfig = normalizeConfig(nextConfig);
     }
     if (wallpaperMedia !== undefined) {
       activeWallpaperMedia = wallpaperMedia;
@@ -299,7 +489,7 @@ function createRuntimeShell(): void {
 
   const syncSlices = (nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null): void => {
     if (disposed) return;
-    activeConfig = sharedConfig.normalizeConfig(nextConfig);
+    activeConfig = normalizeConfig(nextConfig);
     if (wallpaperMedia !== undefined) {
       activeWallpaperMedia = wallpaperMedia;
     }
@@ -349,7 +539,7 @@ function createRuntimeShell(): void {
     globalThis.__AGT_CLEANUP__ = runCleanups;
     const config = activeConfig;
     const rpcDispose = safeMount(() =>
-      hostRpc.mountRpc(
+      mountRpc(
         boot.updateStatus ?? null,
         {
           config: config.wallpaper,
@@ -365,14 +555,14 @@ function createRuntimeShell(): void {
     if (rpcDispose) cleanups.push(rpcDispose);
     resetSharedTelemetryStore();
     cleanups.push(resetSharedTelemetryStore);
-    hostOverlayBus.resetOverlayBus();
-    cleanups.push(hostOverlayBus.resetOverlayBus);
+    resetOverlayBus();
+    cleanups.push(resetOverlayBus);
 
     const themeDispose = safeMount(() => mountTheme(boot.cssText || ''));
     if (themeDispose) cleanups.push(themeDispose);
 
     composerRimHandle = safeMount(() =>
-      featureComposerRim.mountComposerRim(config, { generation: gen })
+      mountComposerRim(config, { generation: gen })
     );
     if (composerRimHandle) cleanups.push(composerRimHandle.dispose);
 
@@ -416,7 +606,7 @@ function createRuntimeShell(): void {
     );
     if (maskDispose) cleanups.push(maskDispose);
     const perfAcceleratorsDispose = safeMount(() =>
-      hostPerfAccelerators.mountPerfAccelerators({
+      mountPerfAccelerators({
         idleAutoGc: config.perf.idleAutoGc,
       })
     );

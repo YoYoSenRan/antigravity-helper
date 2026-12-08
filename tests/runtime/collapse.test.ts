@@ -6,7 +6,7 @@ import {
   mountOverviewCollapseLock,
   OVERVIEW_COLLAPSED_STORAGE_KEY,
   resolveNativeOverviewSectionKey,
-} from '../../src/runtime/features/overview/collapse-lock.ts';
+} from '../../src/runtime/features/overview/collapse.ts';
 import { OVERVIEW_SECTION_ATTR } from '../../src/runtime/host/adapter.ts';
 import { getBodyChildListSubscriberCount } from '../../src/runtime/host/dom-bus.ts';
 
@@ -760,10 +760,35 @@ test('mountOverviewCollapseLock captures delayed React state commit via retry an
     const stored = JSON.parse(env.storage.get(OVERVIEW_COLLAPSED_STORAGE_KEY) ?? '{}');
     assert.equal(stored.modified_files, 1);
 
+    // Intervening mutation while an async collapse is still committing must not double-click and re-open it.
+    const clicksBeforeAsync = delayed.headerBtn.clickCount;
+    delayed.setExpanded(true);
+    env.emitMutations([{ target: delayed.sectionEl }]);
+    env.flushRaf();
+    assert.equal(delayed.headerBtn.clickCount, clicksBeforeAsync + 1, 'triggers one auto-collapse click');
+    // Immediate follow-up mutation inside 80ms cooldown does not re-click before React commits
+    env.emitMutations([{ target: delayed.sectionEl }]);
+    env.flushRaf();
+    assert.equal(
+      delayed.headerBtn.clickCount,
+      clicksBeforeAsync + 1,
+      'skips rapid re-click while async collapse commit is in flight'
+    );
+    await waitMs(40);
+    assert.equal(delayed.isExpanded(), false, 'delayed section settles collapsed without reopening');
+
     // Stubborn host ignores clicks -> breaker stops clicking after 4 attempts within 1s
-    for (let i = 0; i < 10; i += 1) {
-      env.emitMutations([{ target: stubborn.sectionEl }]);
-      env.flushRaf();
+    const origDateNow = Date.now;
+    let fakeNow = origDateNow() + 200;
+    Date.now = () => fakeNow;
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        env.emitMutations([{ target: stubborn.sectionEl }]);
+        env.flushRaf();
+        fakeNow += 95;
+      }
+    } finally {
+      Date.now = origDateNow;
     }
     assert.equal(stubborn.headerBtn.clickCount, 4, 'circuit breaker caps auto-collapse retries');
 

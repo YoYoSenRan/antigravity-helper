@@ -503,14 +503,14 @@ export function queryMonitorOverviewSql(
     activeSec += Math.max(0, curEnd - curStart);
   }
 
-  // 84-day heatmap anchored to local midnight.
+  // 84-day heatmap anchored to local calendar midnight (DST-safe).
   const nowDate = new Date(nowMs);
-  const todayMidnight = new Date(
+  const heatmapStartDate = new Date(
     nowDate.getFullYear(),
     nowDate.getMonth(),
-    nowDate.getDate()
-  ).getTime();
-  const heatmapStartMs = todayMidnight - (MONITOR_HEATMAP_DAYS - 1) * DAY_MS;
+    nowDate.getDate() - (MONITOR_HEATMAP_DAYS - 1)
+  );
+  const heatmapStartMs = heatmapStartDate.getTime();
 
   const dayRows = db
     .prepare(
@@ -536,8 +536,12 @@ export function queryMonitorOverviewSql(
 
   const heatmap: MonitorHeatmapDay[] = [];
   for (let i = 0; i < MONITOR_HEATMAP_DAYS; i += 1) {
-    const ms = heatmapStartMs + i * DAY_MS;
-    const dayKey = formatLocalDayKey(ms);
+    const dayDate = new Date(
+      heatmapStartDate.getFullYear(),
+      heatmapStartDate.getMonth(),
+      heatmapStartDate.getDate() + i
+    );
+    const dayKey = formatLocalDayKey(dayDate.getTime());
     const b = dayBuckets.get(dayKey);
     const tokens = b?.tokens ?? 0;
     let level: 0 | 1 | 2 | 3 | 4 = 0;

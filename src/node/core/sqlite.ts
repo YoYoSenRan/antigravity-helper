@@ -68,6 +68,30 @@ export function getSqliteFileStatInfo(dbPath: string): SqliteFileStatInfo | null
   }
 }
 
+export async function getSqliteFileStatInfoAsync(dbPath: string): Promise<SqliteFileStatInfo | null> {
+  try {
+    const dbStat = await fs.promises.stat(dbPath);
+    if (!dbStat.isFile()) return null;
+    let latestMtimeMs = dbStat.mtimeMs;
+    let walPart = '0:0';
+    try {
+      const walStat = await fs.promises.stat(`${dbPath}-wal`);
+      if (walStat.size > 0) {
+        walPart = `${Math.trunc(walStat.mtimeMs)}:${walStat.size}`;
+        if (walStat.mtimeMs > latestMtimeMs) latestMtimeMs = walStat.mtimeMs;
+      }
+    } catch {
+      // WAL file may not exist when checkpointed.
+    }
+    return {
+      signature: `${Math.trunc(dbStat.mtimeMs)}:${dbStat.size}:${walPart}`,
+      mtimeMs: latestMtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
 let sqliteCtorPromise: Promise<DatabaseSyncCtor | null> | null = null;
 
 export async function loadDatabaseSync(): Promise<DatabaseSyncCtor | null> {

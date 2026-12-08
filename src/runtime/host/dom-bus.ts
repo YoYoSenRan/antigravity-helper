@@ -293,9 +293,24 @@ export function getBodyChildListSubscriberCount(): number {
   return subscribers.size;
 }
 
-const ROOT_HTML_ATTR_FILTER = ['class', 'style', 'data-agt-theme'];
-const ROOT_BODY_ATTR_FILTER = ['class'];
+export const BROWSER_HOLE_BODY_ATTRS = [
+  'data-has-browser-hole',
+  'data-has-drawer-browser-hole',
+  'data-has-three-layer-browser-hole',
+] as const;
+
+const ROOT_HTML_ATTR_FILTER = ['class', 'style', 'data-agt-theme', 'data-agt-wallpaper-hole'];
+const ROOT_BODY_ATTR_FILTER = ['class', ...BROWSER_HOLE_BODY_ATTRS];
 const SPLIT_OVERLAY_ATTR_FILTER = ['data-split-overlaid', 'inert', 'aria-hidden'];
+
+export function hasActiveBrowserHole(): boolean {
+  const body = typeof document !== 'undefined' ? document.body : null;
+  if (!body || typeof body.getAttribute !== 'function') return false;
+  for (let i = 0; i < BROWSER_HOLE_BODY_ATTRS.length; i += 1) {
+    if (body.getAttribute(BROWSER_HOLE_BODY_ATTRS[i]!) === 'true') return true;
+  }
+  return document.documentElement?.getAttribute('data-agt-wallpaper-hole') === '1';
+}
 
 export type RootAttributeListener = (records: readonly MutationRecord[]) => void;
 

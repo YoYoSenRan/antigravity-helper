@@ -5,21 +5,24 @@ import {
   type TextTranslator,
 } from '../../../shared/features/i18n.ts';
 import {
+  buildSubagentProgressSnapshot,
   extractProgressNodeDetail,
   extractTurnProgressSnapshot,
+  extractTurnSubagentInvocations,
   formatProgressStepDuration,
   formatProgressTurnClock,
   getProgressStrings,
-  type PlanStepItem,
   type ProgressNodeDetail,
   type ProgressRoundItem,
   type ProgressStepItem,
   type ProgressStrings,
   type ProgressSysEventItem,
   type ProgressTraceEntry,
+  type SubagentProgressSnapshot,
   type TurnProgressLiveSummary,
   type TurnProgressSnapshot,
 } from '../../../shared/features/progress.ts';
+import { parseProtobufTimestampMs } from '../../../shared/features/sidebar.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
   findAgentStateManager,
@@ -33,10 +36,13 @@ import {
   type AgentStateProvider,
   type HostReduxStore,
 } from '../../host/adapter.ts';
-import { subscribeBodyChildList } from '../../host/dom-bus.ts';
+import { hasActiveBrowserHole, subscribeBodyChildList } from '../../host/dom-bus.ts';
+import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
+import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 import type { RuntimeShellApi } from '../../registry.ts';
 
 export const OVERVIEW_PROGRESS_ID = 'agt-overview-progress';
+export const PROGRESS_CARD_ID = 'agt-op-card';
 export const MAX_COLLAPSED_STEPS = 5;
 
 const RETRY_DISCOVER_MS = 1_200;
@@ -45,13 +51,28 @@ const LIST_ANIM_MS = 220;
 const LIST_ANIM_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const COPY_FEEDBACK_MS = 1_100;
 const LOCATE_FLASH_MS = 700;
+const HOVER_OPEN_DELAY_MS = 150;
+const HOVER_SWITCH_DELAY_MS = 40;
+const HOVER_LEAVE_GRACE_MS = 220;
+const CARD_LEAVE_GRACE_MS = 180;
 const PROGRAMMATIC_SCROLL_GUARD_MS = 450;
 const PROVIDER_SYNC_MIN_INTERVAL_MS = 120;
+const SUBAGENT_RPC_POLL_MS = 2_000;
+const MAX_SUBAGENT_CARDS = 4;
+const MAX_CONCURRENT_SUBAGENT_RPCS = 3;
+const SUBAGENT_NODE_SELECTOR = '[data-testid="subagent-node"][data-cascade-id]';
 
 export interface OverviewProgressHandle {
   dispose: () => void;
   setEnabled: (enabled: boolean) => void;
   isEnabled: () => boolean;
+}
+
+export interface SubagentCandidateInput {
+  cascadeId: string;
+  title?: string;
+  active: boolean;
+  summary?: TurnProgressLiveSummary | null;
 }
 
 export interface MountOverviewProgressOptions {
@@ -63,6 +84,13 @@ export interface MountOverviewProgressOptions {
     conversationId: string | null;
     provider: AgentStateProvider | null;
   };
+  resolveSubagentProvider?: (cascadeId: string) => AgentStateProvider | null;
+  fetchSubagentProgress?: (
+    cascadeId: string,
+    locale: 'zh' | 'en',
+    activeHint: boolean
+  ) => Promise<SubagentProgressSnapshot | null>;
+  listActiveSubagents?: (parentConversationId: string) => SubagentCandidateInput[];
 }
 
 interface RoundRowRefs {
@@ -74,9 +102,9 @@ interface RoundRowRefs {
 
 interface StepRowRefs {
   row: HTMLButtonElement;
-  dot: HTMLSpanElement;
+  icon: HTMLSpanElement;
   main: HTMLSpanElement;
-  tool: HTMLSpanElement;
+  verb: HTMLSpanElement;
   label: HTMLSpanElement;
   dur: HTMLSpanElement;
 }
@@ -86,89 +114,149 @@ interface SysRowRefs {
   text: HTMLSpanElement;
 }
 
-interface PlanRowRefs {
-  row: HTMLDivElement;
-  dot: HTMLSpanElement;
-  label: HTMLSpanElement;
-}
-
-interface DetailDomRefs {
+interface CardDomRefs {
   root: HTMLDivElement;
-  errEl: HTMLDivElement;
-  warnEl: HTMLDivElement;
-  warnEvidenceEl: HTMLDivElement;
-  warnSepEl: HTMLDivElement;
-  linesEl: HTMLDivElement;
-  metaRow: HTMLDivElement;
-  metaText: HTMLSpanElement;
-  toggleArgsBtn: HTMLButtonElement;
-  copyBtn: HTMLButtonElement;
-  codeEl: HTMLPreElement;
+  title: HTMLSpanElement;
+  badge: HTMLSpanElement;
+  hint: HTMLSpanElement;
+  close: HTMLButtonElement;
+  kpis: HTMLDivElement;
+  err: HTMLDivElement;
+  wBox: HTMLDivElement;
+  warn: HTMLDivElement;
+  ev: HTMLDivElement;
+  lines: HTMLDivElement;
+  code: HTMLPreElement;
+  foot: HTMLDivElement;
+  tabs: HTMLSpanElement;
+  tOut: HTMLButtonElement;
+  tArg: HTMLButtonElement;
+  tool: HTMLSpanElement;
+  meta: HTMLSpanElement;
+  copy: HTMLButtonElement;
 }
 
 interface ProgressDomRefs {
   root: HTMLElement;
-  headerBtn: HTMLButtonElement;
-  badgeEl: HTMLSpanElement;
-  chevronEl: SVGSVGElement;
-  summaryEl: HTMLSpanElement;
-  summaryDotEl: HTMLSpanElement;
-  summaryTextEl: HTMLSpanElement;
-  collapseEl: HTMLDivElement;
-  bodyEl: HTMLDivElement;
-  iconEl: HTMLSpanElement;
-  statusTitleEl: HTMLDivElement;
-  heroClockEl: HTMLSpanElement;
-  splitEl: HTMLDivElement;
-  splitLlmEl: HTMLDivElement;
-  splitToolEl: HTMLDivElement;
-  splitWaitEl: HTMLDivElement;
-  splitLineEl: HTMLDivElement;
-  listEl: HTMLDivElement;
-  listBarEl: HTMLDivElement;
-  expandBtn: HTMLButtonElement;
-  backBottomBtn: HTMLButtonElement;
-  footerEl: HTMLDivElement;
-  footerCountBtn: HTMLButtonElement;
-  footerCountLabelEl: HTMLSpanElement;
-  footerCountChevEl: SVGSVGElement;
-  footerElapsedEl: HTMLSpanElement;
-  planWrapEl: HTMLDivElement;
-  barEl: HTMLDivElement;
-  barFillEl: HTMLDivElement;
-  planListEl: HTMLDivElement;
+  head: HTMLButtonElement;
+  badge: HTMLSpanElement;
+  sum: HTMLSpanElement;
+  sumDot: HTMLSpanElement;
+  sumTxt: HTMLSpanElement;
+  col: HTMLDivElement;
+  icon: HTMLSpanElement;
+  title: HTMLDivElement;
+  split: HTMLDivElement;
+  splitLine: HTMLDivElement;
+  subs: HTMLDivElement;
+  listWrap: HTMLDivElement;
+  list: HTMLDivElement;
+  listBar: HTMLDivElement;
+  expand: HTMLButtonElement;
+  back: HTMLButtonElement;
 }
 
-const ICON_LAYERS_HTML =
-  `<span class="agt-op-layer" data-kind="running" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none">` +
-  `<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.1" />` +
-  `<path class="agt-op-spin-arc" d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />` +
-  `</svg>` +
-  `</span>` +
-  `<span class="agt-op-layer" data-kind="done" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
-  `stroke-linecap="round" stroke-linejoin="round">` +
-  `<circle cx="12" cy="12" r="9" />` +
-  `<polyline class="agt-op-check-path" points="8.5 12.2 10.9 14.6 15.8 9.6" />` +
-  `</svg>` +
-  `</span>` +
-  `<span class="agt-op-layer" data-kind="waiting" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
-  `stroke-linecap="round">` +
-  `<circle cx="12" cy="12" r="9" />` +
-  `<line x1="10" y1="8.8" x2="10" y2="15.2" />` +
-  `<line x1="14" y1="8.8" x2="14" y2="15.2" />` +
-  `</svg>` +
-  `</span>` +
-  `<span class="agt-op-layer" data-kind="error" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
-  `stroke-linecap="round">` +
-  `<circle cx="12" cy="12" r="9" />` +
-  `<line x1="9.2" y1="9.2" x2="14.8" y2="14.8" />` +
-  `<line x1="14.8" y1="9.2" x2="9.2" y2="14.8" />` +
-  `</svg>` +
-  `</span>`;
+interface SubagentCardRefs {
+  card: HTMLDivElement;
+  head: HTMLButtonElement;
+  icon: HTMLSpanElement;
+  name: HTMLSpanElement;
+  meta: HTMLSpanElement;
+  clock: HTMLSpanElement;
+  act: HTMLDivElement;
+  det: HTMLDivElement;
+  split: HTMLDivElement;
+  steps: HTMLDivElement;
+}
+
+const SVG_BASE = 'viewBox="0 0 24 24" fill="none"';
+const SVG_STROKE = `${SVG_BASE} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
+const mkIconSvg = (cls: string, body: string, attrs = SVG_STROKE) =>
+  `<svg class="${cls}" ${attrs}>${body}</svg>`;
+const SPIN_BODY = (r: number, sw: string, d: string) =>
+  `<circle cx="12" cy="12" r="${r}" stroke="currentColor" stroke-opacity="0.22" stroke-width="${sw}"/>` +
+  `<path class="agt-op-spin-arc" d="${d}" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round"/>`;
+
+const ICON_LAYERS_HTML = (
+  [
+    ['running', SPIN_BODY(9, '2.1', 'M12 3a9 9 0 0 1 9 9'), SVG_BASE],
+    ['done', '<circle cx="12" cy="12" r="9"/><polyline class="agt-op-check-path" points="8.5 12.2 10.9 14.6 15.8 9.6"/>'],
+    ['waiting', '<circle cx="12" cy="12" r="9"/><line x1="10" y1="8.8" x2="10" y2="15.2"/><line x1="14" y1="8.8" x2="14" y2="15.2"/>'],
+    ['error', '<circle cx="12" cy="12" r="9"/><line x1="9.2" y1="9.2" x2="14.8" y2="14.8"/><line x1="14.8" y1="9.2" x2="9.2" y2="14.8"/>'],
+  ] as const
+)
+  .map(
+    ([kind, body, attrs]) =>
+      `<span class="agt-op-layer" data-kind="${kind}" aria-hidden="true">${mkIconSvg('agt-op-svg', body, attrs)}</span>`
+  )
+  .join('');
+
+const STEP_ICON_SVGS: Readonly<Record<string, string>> = /*#__PURE__*/ (() => {
+  const bodies: Record<string, string> = {
+    waiting: '<circle cx="12" cy="12" r="8.5"/><line x1="10" y1="9" x2="10" y2="15"/><line x1="14" y1="9" x2="14" y2="15"/>',
+    error: '<circle cx="12" cy="12" r="8.5"/><line x1="9.5" y1="9.5" x2="14.5" y2="14.5"/><line x1="14.5" y1="9.5" x2="9.5" y2="14.5"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    cmd: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+    read: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>',
+    web: '<circle cx="12" cy="12" r="8.5"/><line x1="3.5" y1="12" x2="20.5" y2="12"/><path d="M12 3.5a13 13 0 0 1 0 17a13 13 0 0 1 0-17Z"/>',
+    agent: '<circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5a6 6 0 0 1-6 6H8.5"/>',
+  };
+  const out: Record<string, string> = {
+    running: mkIconSvg('agt-op-step-svg', SPIN_BODY(8.5, '2.2', 'M12 3.5A8.5 8.5 0 0 1 20.5 12'), SVG_BASE),
+    generic: mkIconSvg('agt-op-step-svg', '<circle cx="12" cy="12" r="3.2"/>', 'viewBox="0 0 24 24" fill="currentColor"'),
+  };
+  for (const [k, b] of Object.entries(bodies)) out[k] = mkIconSvg('agt-op-step-svg', b);
+  return out;
+})();
+
+function resolveStepIconKey(step: ProgressStepItem): string {
+  if (step.state === 'running' || step.state === 'waiting' || step.state === 'error') {
+    return step.state;
+  }
+  const tool = (step.toolName || step.popover.toolName || '').toLowerCase();
+  if (tool) {
+    if (/edit|write|replace|patch|create|save/.test(tool)) return 'edit';
+    if (/command|bash|shell|terminal|exec|^run_/.test(tool)) return 'cmd';
+    if (/grep|find|search_code|search_files|glob/.test(tool)) return 'search';
+    if (/web|url|browser|fetch|http/.test(tool)) return 'web';
+    if (/subagent|agent|swarm|workflow|message/.test(tool)) return 'agent';
+    if (/read|view|list_dir|outline|code_item|resource/.test(tool)) return 'read';
+  }
+  const lbl = step.label;
+  if (/^(?:已|正在)?(?:编辑|写入|创建|修改)|^(?:Edit|Writ|Creat)/i.test(lbl)) return 'edit';
+  if (/^(?:已|正在)?(?:运行|执行)|^(?:Ran|Run|Exec)/i.test(lbl)) return 'cmd';
+  if (/^(?:已|正在)?(?:搜索|查找|检索)|^(?:Search|Find|Grep)/i.test(lbl)) return 'search';
+  if (/^(?:已|正在)?(?:读取|查看|分析|列出)|^(?:Read|View|Analyz|List)/i.test(lbl)) return 'read';
+  if (/^(?:已|正在)?(?:启动|派发|调用子代理)|^(?:Start|Invok).*agent/i.test(lbl)) return 'agent';
+  return 'generic';
+}
+
+function splitStepVerbAndTarget(
+  rawLabel: string,
+  state: ProgressStepItem['state']
+): { verb: string; target: string } {
+  const trimmed = rawLabel.trim();
+  if (!trimmed) return { verb: '', target: '' };
+  const zhPref = /^(已|正在)([\u4e00-\u9fff]{1,3})\s+(.+)$/.exec(trimmed);
+  if (zhPref) {
+    const prefix = zhPref[1]!;
+    const core = zhPref[2]!;
+    return {
+      verb: prefix === '已' && state === 'done' ? core : `${prefix}${core}`,
+      target: zhPref[3]!.trim(),
+    };
+  }
+  const zhPlain = /^([\u4e00-\u9fff]{2,4})\s+(.+)$/.exec(trimmed);
+  if (zhPlain) {
+    return { verb: zhPlain[1]!, target: zhPlain[2]!.trim() };
+  }
+  const en = /^([A-Z][a-z]{2,12})\s+(.+)$/.exec(trimmed);
+  if (en) {
+    return { verb: en[1]!, target: en[2]!.trim() };
+  }
+  return { verb: '', target: trimmed };
+}
 
 function findVisibleOverviewPanel(): HTMLElement | null {
   try {
@@ -208,7 +296,8 @@ function mkEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className: string,
   attrs?: Record<string, string>,
-  hidden?: boolean
+  hidden?: boolean,
+  text?: string
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (className) el.className = className;
@@ -217,7 +306,71 @@ function mkEl<K extends keyof HTMLElementTagNameMap>(
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   }
   if (hidden) el.hidden = true;
+  if (text !== undefined) el.textContent = text;
   return el;
+}
+
+function findAttrUp(node: unknown, boundary: unknown, attr: string): string | null {
+  let cur = node as { parentElement?: unknown; getAttribute?: (k: string) => string | null } | null;
+  while (cur && cur !== boundary) {
+    if (typeof cur.getAttribute === 'function') {
+      const val = cur.getAttribute(attr);
+      if (val) return val;
+    }
+    cur = (cur.parentElement ?? null) as typeof cur;
+  }
+  return null;
+}
+
+function syncChildrenOrder(parent: HTMLElement, nodes: readonly HTMLElement[]): void {
+  let changed = parent.children.length !== nodes.length;
+  for (let i = 0; !changed && i < nodes.length; i += 1) {
+    if (parent.children[i] !== nodes[i]) changed = true;
+  }
+  if (changed) parent.replaceChildren(...nodes);
+}
+
+function clearSafeTimeout(timer: ReturnType<typeof globalThis.setTimeout> | number | null): void {
+  if (timer === null) return;
+  if (typeof window.clearTimeout === 'function') {
+    window.clearTimeout(timer as number);
+  } else {
+    globalThis.clearTimeout(timer as ReturnType<typeof globalThis.setTimeout>);
+  }
+}
+
+function scheduleSafeTimeout(fn: () => void, ms: number): ReturnType<typeof globalThis.setTimeout> | number {
+  return typeof window.setTimeout === 'function' ? window.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms);
+}
+
+function containsTarget(root: HTMLElement | null, target: unknown): boolean {
+  let cur = target as { parentElement?: unknown; parentNode?: unknown } | null;
+  while (cur) {
+    if (cur === root) return true;
+    cur = (cur.parentElement ?? cur.parentNode ?? null) as typeof cur;
+  }
+  return false;
+}
+
+function subscribeProviderChange(provider: AgentStateProvider, cb: () => void): (() => void) | null {
+  if (typeof provider.onDidChange !== 'function') return null;
+  try {
+    const sub = provider.onDidChange(cb);
+    if (typeof sub === 'function') return sub;
+    if (sub && typeof sub.dispose === 'function') return () => sub.dispose();
+  } catch {
+    // Ignore host subscribe errors.
+  }
+  return null;
+}
+
+function safeInvoke(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Ignore host teardown errors.
+  }
 }
 
 function mkSvg(
@@ -229,74 +382,11 @@ function mkSvg(
   return el;
 }
 
-function createProgressDom(strings: ProgressStrings): ProgressDomRefs {
-  const root = mkEl('section', 'agt-op', {
-    [OVERVIEW_SECTION_ATTR]: 'progress',
-    'data-agt-i18n-ignore': 'true',
-    'aria-label': strings.sectionTitle,
-  });
-  root.id = OVERVIEW_PROGRESS_ID;
-
-  const headerBtn = mkEl('button', 'agt-op-head', { 'aria-expanded': 'true' });
-  const titleEl = mkEl('span', 'agt-op-title text-sm font-medium select-none');
-  titleEl.textContent = strings.sectionTitle;
-  const badgeEl = mkEl('span', 'agt-op-badge');
-  badgeEl.textContent = '0';
-
-  const chevronEl = mkSvg('svg', {
-    class: 'agt-op-chevron',
-    width: '16',
-    height: '16',
-    viewBox: '0 -960 960 960',
-    fill: 'currentColor',
-    'aria-hidden': 'true',
-  }) as SVGSVGElement;
-  chevronEl.appendChild(
-    mkSvg('path', { d: 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z' })
-  );
-
-  const summaryEl = mkEl('span', 'agt-op-summary', { 'aria-hidden': 'true' });
-  const summaryDotEl = mkEl('span', 'agt-op-summary-dot', undefined, true);
-  const summaryTextEl = mkEl('span', 'agt-op-summary-text');
-  summaryEl.append(summaryDotEl, summaryTextEl);
-  headerBtn.append(titleEl, badgeEl, chevronEl, summaryEl);
-
-  const collapseEl = mkEl('div', 'agt-op-collapse', { 'aria-hidden': 'false' });
-  const collapseInner = mkEl('div', 'agt-op-collapse-inner');
-  const bodyEl = mkEl('div', 'agt-op-body');
-
-  const heroEl = mkEl('div', 'agt-op-hero');
-  const iconEl = mkEl('span', 'agt-op-icon', { 'aria-hidden': 'true' });
-  iconEl.innerHTML = ICON_LAYERS_HTML;
-  const heroMeta = mkEl('div', 'agt-op-hero-meta');
-  const statusTitleEl = mkEl('div', 'agt-op-status-title');
-  heroMeta.append(statusTitleEl);
-  const heroClockEl = mkEl('span', 'agt-op-hero-clock text-sm');
-  heroEl.append(iconEl, heroMeta, heroClockEl);
-
-  const splitEl = mkEl('div', 'agt-op-split', undefined, true);
-  const splitTrack = mkEl('div', 'agt-op-split-track');
-  const splitLlmEl = mkEl('div', 'agt-op-split-seg', { 'data-kind': 'llm' });
-  const splitToolEl = mkEl('div', 'agt-op-split-seg', { 'data-kind': 'tool' });
-  const splitWaitEl = mkEl('div', 'agt-op-split-seg', { 'data-kind': 'wait' });
-  splitTrack.append(splitLlmEl, splitToolEl, splitWaitEl);
-  const splitLineEl = mkEl('div', 'agt-op-split-line');
-  splitEl.append(splitTrack, splitLineEl);
-
-  const listEl = mkEl('div', 'agt-op-list');
-  const listBarEl = mkEl('div', 'agt-op-list-bar', undefined, true);
-  const expandBtn = mkEl('button', 'agt-op-expand text-sm', undefined, true);
-  const backBottomBtn = mkEl('button', 'agt-op-back-bottom text-sm', undefined, true);
-  backBottomBtn.textContent = strings.backToBottomAction;
-  listBarEl.append(expandBtn, backBottomBtn);
-
-  const footerEl = mkEl('div', 'agt-op-footer text-sm');
-  const footerCountBtn = mkEl('button', 'agt-op-footer-count', { 'aria-expanded': 'false' });
-  const footerCountLabelEl = mkEl('span', '');
-  const footerCountChevEl = mkSvg('svg', {
-    class: 'agt-op-footer-chev',
-    width: '13',
-    height: '13',
+function mkChevSvg(className: string, size: string): SVGSVGElement {
+  const svg = mkSvg('svg', {
+    class: className,
+    width: size,
+    height: size,
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
@@ -305,169 +395,366 @@ function createProgressDom(strings: ProgressStrings): ProgressDomRefs {
     'stroke-linejoin': 'round',
     'aria-hidden': 'true',
   }) as SVGSVGElement;
-  footerCountChevEl.appendChild(mkSvg('polyline', { points: '9 18 15 12 9 6' }));
-  footerCountBtn.append(footerCountLabelEl, footerCountChevEl);
-  const footerElapsedEl = mkEl('span', 'agt-op-footer-elapsed');
-  footerEl.append(footerCountBtn, footerElapsedEl);
+  svg.appendChild(mkSvg('polyline', { points: '9 18 15 12 9 6' }));
+  return svg;
+}
 
-  const planWrapEl = mkEl('div', 'agt-op-plan-wrap', { 'data-open': 'false' }, true);
-  const planInner = mkEl('div', 'agt-op-plan-inner');
-  const barEl = mkEl('div', 'agt-op-bar', {
-    role: 'progressbar',
-    'aria-valuemin': '0',
-    'aria-valuemax': '100',
-    'aria-valuenow': '0',
+const ARIA_HIDDEN = { 'aria-hidden': 'true' } as const;
+const ARIA_COLLAPSED = { 'aria-expanded': 'false' } as const;
+const DETAIL_ACT = (a: string) => ({ 'data-agt-detail-act': a });
+
+function mkOp<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  sub: string,
+  attrs?: Record<string, string>,
+  hidden?: boolean,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  return mkEl(tag, `agt-op-${sub}`, attrs, hidden, text);
+}
+
+function createProgressDom(strings: ProgressStrings): ProgressDomRefs {
+  const root = mkEl('section', 'agt-op', {
+    [OVERVIEW_SECTION_ATTR]: 'progress',
+    'data-agt-i18n-ignore': 'true',
+    'aria-label': strings.sectionTitle,
   });
-  const barFillEl = mkEl('div', 'agt-op-bar-fill');
-  barFillEl.style.width = '0%';
-  barEl.appendChild(barFillEl);
-  const planListEl = mkEl('div', 'agt-op-plan-list');
-  planInner.append(barEl, planListEl);
-  planWrapEl.appendChild(planInner);
+  root.id = OVERVIEW_PROGRESS_ID;
 
-  bodyEl.append(heroEl, splitEl, listEl, listBarEl, footerEl, planWrapEl);
-  collapseInner.appendChild(bodyEl);
-  collapseEl.appendChild(collapseInner);
-  root.append(headerBtn, collapseEl);
+  const head = mkOp('button', 'head', { 'aria-expanded': 'true' });
+  const titleEl = mkOp('span', 'title text-sm font-medium select-none', undefined, false, strings.sectionTitle);
+  const badge = mkOp('span', 'badge', undefined, false, '0');
+  const chev = mkSvg('svg', {
+    class: 'agt-op-chevron',
+    width: '16',
+    height: '16',
+    viewBox: '0 -960 960 960',
+    fill: 'currentColor',
+    ...ARIA_HIDDEN,
+  });
+  chev.appendChild(
+    mkSvg('path', { d: 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z' })
+  );
+
+  const sum = mkOp('span', 'summary');
+  const sumDot = mkOp('span', 'summary-dot', ARIA_HIDDEN, true);
+  const sumTxt = mkOp('span', 'summary-text');
+  sum.append(sumDot, sumTxt);
+  head.append(titleEl, badge, chev, sum);
+
+  const col = mkOp('div', 'collapse', { 'aria-hidden': 'false' });
+  const colInner = mkOp('div', 'collapse-inner');
+  const body = mkOp('div', 'body');
+
+  const hero = mkOp('div', 'hero');
+  const icon = mkOp('span', 'icon', ARIA_HIDDEN);
+  icon.innerHTML = ICON_LAYERS_HTML;
+  const heroMeta = mkOp('div', 'hero-meta');
+  const title = mkOp('div', 'status-title');
+  heroMeta.append(title);
+  hero.append(icon, heroMeta);
+
+  const split = mkOp('div', 'split', undefined, true);
+  const splitLine = mkOp('div', 'split-line');
+  split.append(splitLine);
+
+  const subs = mkOp('div', 'subagents', undefined, true);
+
+  const listWrap = mkOp('div', 'list-wrap', undefined, true);
+  const list = mkOp('div', 'list');
+  const back = mkOp('button', 'back-bottom', undefined, true, strings.backToBottomAction);
+  listWrap.append(list, back);
+
+  const listBar = mkOp('div', 'list-bar', undefined, true);
+  const expand = mkOp('button', 'expand text-sm', undefined, true);
+  listBar.append(expand);
+
+  body.append(hero, split, subs, listWrap, listBar);
+  colInner.appendChild(body);
+  col.appendChild(colInner);
+  root.append(head, col);
+
+  return { root, head, badge, sum, sumDot, sumTxt, col, icon, title, split, splitLine, subs, listWrap, list, listBar, expand, back };
+}
+
+function createSubagentCard(): SubagentCardRefs {
+  const s = <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    sub: string,
+    attrs?: Record<string, string>,
+    hidden?: boolean
+  ) => mkOp(tag, `sub-${sub}`, attrs, hidden);
+  const card = s('div', 'card');
+  const head = s('button', 'head', ARIA_COLLAPSED);
+  const top = s('div', 'top');
+  const icon = mkOp('span', 'icon agt-op-sub-icon', ARIA_HIDDEN);
+  icon.innerHTML = ICON_LAYERS_HTML;
+  const name = s('span', 'name');
+  const meta = s('span', 'meta', undefined, true);
+  const clock = s('span', 'clock');
+  top.append(icon, name, meta, clock, mkChevSvg('agt-op-sub-chev', '12'));
+  const act = s('div', 'action');
+  head.append(top, act);
+  const det = s('div', 'detail', undefined, true);
+  const split = s('div', 'split', undefined, true);
+  const steps = s('div', 'steps');
+  det.append(split, steps);
+  card.append(head, det);
+  return { card, head, icon, name, meta, clock, act, det, split, steps };
+}
+
+function setRowCardAttrs(row: HTMLElement | null, active: boolean, pinned: boolean): void {
+  if (!row) return;
+  const a = active ? 'true' : 'false';
+  setAttrIfChanged(row, 'aria-expanded', a);
+  setAttrIfChanged(row, 'data-card-active', a);
+  setAttrIfChanged(row, 'data-card-pinned', pinned ? 'true' : 'false');
+}
+
+function positionCardEl(panel: HTMLElement | null, card: HTMLElement, rowEl: HTMLElement | null): void {
+  if (!panel || typeof panel.getBoundingClientRect !== 'function' || !card.style) return;
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const pRect = panel.getBoundingClientRect();
+  const rRect =
+    rowEl && typeof rowEl.getBoundingClientRect === 'function' ? rowEl.getBoundingClientRect() : pRect;
+  const hasHole = hasActiveBrowserHole();
+  const w = card.offsetWidth || Math.min(364, Math.max(240, vw - 24));
+  const h = card.offsetHeight || 220;
+  const left = hasHole
+    ? Math.max(12, Math.min(vw - w - 12, Math.round(pRect.right - w)))
+    : Math.max(12, Math.round(pRect.left - 10 - w));
+  const top = Math.max(12, Math.min(Math.max(12, vh - h - 12), Math.round(rRect.top - 12)));
+  card.style.left = `${left}px`;
+  card.style.top = `${top}px`;
+}
+
+function fillCardEl(
+  c: CardDomRefs,
+  d: ProgressNodeDetail,
+  strings: ProgressStrings,
+  showArgs: boolean
+): { hasContent: boolean; copiedText: string } {
+  setTextIfChanged(c.title, d.title || strings.sectionTitle);
+  const hasBadge = Boolean(d.badge);
+  setHiddenIfChanged(c.badge, !hasBadge);
+  if (hasBadge) {
+    setTextIfChanged(c.badge, d.badge!);
+    setAttrIfChanged(c.badge, 'data-tone', d.badgeTone ?? '');
+  }
+
+  const hasKpis = Boolean(d.kpis && d.kpis.length > 0);
+  setHiddenIfChanged(c.kpis, !hasKpis);
+  if (hasKpis) {
+    c.kpis.replaceChildren(
+      ...d.kpis!.map((k) => {
+        const cell = mkEl('div', 'agt-op-card-kpi');
+        cell.append(
+          mkEl('div', 'agt-op-card-kpi-lbl', undefined, false, k.label),
+          mkEl('div', 'agt-op-card-kpi-val', k.tone ? { 'data-tone': k.tone } : undefined, false, k.value)
+        );
+        return cell;
+      })
+    );
+  }
+
+  const hasErr = Boolean(d.errorMessage || d.errorCode);
+  setHiddenIfChanged(c.err, !hasErr);
+  if (hasErr) {
+    setTextIfChanged(
+      c.err,
+      d.errorCode && d.errorMessage ? `${d.errorCode}: ${d.errorMessage}` : d.errorCode || d.errorMessage
+    );
+  }
+
+  const hasWarn = Boolean(d.warnNote);
+  const hasEv = Boolean(d.warnEvidence);
+  setHiddenIfChanged(c.wBox, !(hasWarn || hasEv));
+  setHiddenIfChanged(c.warn, !hasWarn);
+  if (hasWarn) {
+    const tone = d.warnTone ?? 'warn';
+    setAttrIfChanged(c.wBox, 'data-tone', tone);
+    setAttrIfChanged(c.warn, 'data-tone', tone);
+    setTextIfChanged(c.warn, d.warnNote);
+  }
+  setHiddenIfChanged(c.ev, !hasEv);
+  if (hasEv) setTextIfChanged(c.ev, d.warnEvidence!);
+
+  const displayLines = hasKpis ? d.summaryLines.slice(1) : d.summaryLines;
+  const hasLines = displayLines.length > 0;
+  setHiddenIfChanged(c.lines, !hasLines);
+  if (hasLines) {
+    c.lines.replaceChildren(
+      ...displayLines.map((line, i) =>
+        mkEl('div', i === 0 && !hasKpis ? 'agt-op-card-line' : 'agt-op-card-line is-muted', undefined, false, line)
+      )
+    );
+  }
+
+  const canSwitchTabs = d.hasArgs && d.hasOutput;
+  const showingArgs = showArgs && d.hasArgs;
+  const codeText = showingArgs ? d.argsJson : d.hasOutput ? d.outputText : d.hasArgs ? d.argsJson : '';
+  const copiedText = codeText || d.errorMessage || d.summaryLines.join('\n') || '';
+
+  setHiddenIfChanged(c.code, !codeText);
+  if (codeText) setTextIfChanged(c.code, codeText);
+
+  const hasTool = Boolean(d.toolName);
+  const showFoot = Boolean(canSwitchTabs || hasTool || d.timingMeta || copiedText);
+  setHiddenIfChanged(c.foot, !showFoot);
+  if (showFoot) {
+    setHiddenIfChanged(c.tabs, !canSwitchTabs);
+    if (canSwitchTabs) {
+      setAttrIfChanged(c.tOut, 'data-active', showingArgs ? 'false' : 'true');
+      setAttrIfChanged(c.tArg, 'data-active', showingArgs ? 'true' : 'false');
+    }
+    setHiddenIfChanged(c.tool, !hasTool);
+    if (hasTool) setTextIfChanged(c.tool, d.toolName!);
+    setTextIfChanged(c.meta, d.timingMeta);
+    setHiddenIfChanged(c.copy, !copiedText);
+  }
 
   return {
-    root,
-    headerBtn,
-    badgeEl,
-    chevronEl,
-    summaryEl,
-    summaryDotEl,
-    summaryTextEl,
-    collapseEl,
-    bodyEl,
-    iconEl,
-    statusTitleEl,
-    heroClockEl,
-    splitEl,
-    splitLlmEl,
-    splitToolEl,
-    splitWaitEl,
-    splitLineEl,
-    listEl,
-    listBarEl,
-    expandBtn,
-    backBottomBtn,
-    footerEl,
-    footerCountBtn,
-    footerCountLabelEl,
-    footerCountChevEl,
-    footerElapsedEl,
-    planWrapEl,
-    barEl,
-    barFillEl,
-    planListEl,
+    hasContent: hasKpis || hasErr || hasWarn || hasLines || showFoot || Boolean(codeText),
+    copiedText,
   };
 }
 
-function createDetailDom(strings: ProgressStrings): DetailDomRefs {
-  const root = mkEl('div', 'agt-op-detail', { 'data-agt-detail': 'true' });
-  const errEl = mkEl('div', 'agt-op-detail-err', undefined, true);
-  const warnEl = mkEl('div', 'agt-op-detail-warn', undefined, true);
-  const warnEvidenceEl = mkEl('div', 'agt-op-detail-evidence', undefined, true);
-  const warnSepEl = mkEl('div', 'agt-op-detail-sep', { 'aria-hidden': 'true' }, true);
-  const linesEl = mkEl('div', 'agt-op-detail-lines', undefined, true);
-  const metaRow = mkEl('div', 'agt-op-detail-meta', undefined, true);
-  const metaText = mkEl('span', 'agt-op-detail-meta-text');
-  const actions = mkEl('span', 'agt-op-detail-actions');
-  const toggleArgsBtn = mkEl('button', 'agt-op-detail-act', { 'data-agt-detail-act': 'toggle-args' }, true);
-  toggleArgsBtn.textContent = strings.showArgsAction;
-  const copyBtn = mkEl('button', 'agt-op-detail-act', { 'data-agt-detail-act': 'copy' }, true);
-  copyBtn.textContent = strings.copyAction;
-  actions.append(toggleArgsBtn, copyBtn);
-  metaRow.append(metaText, actions);
-  const codeEl = mkEl('pre', 'agt-op-detail-code', undefined, true);
-  root.append(errEl, warnEl, warnEvidenceEl, warnSepEl, linesEl, metaRow, codeEl);
-  return {
-    root,
-    errEl,
-    warnEl,
-    warnEvidenceEl,
-    warnSepEl,
-    linesEl,
-    metaRow,
-    metaText,
-    toggleArgsBtn,
-    copyBtn,
-    codeEl,
-  };
+function createCardDom(strings: ProgressStrings): CardDomRefs {
+  const c = <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    sub: string,
+    attrs?: Record<string, string>,
+    hidden?: boolean,
+    text?: string
+  ) => mkOp(tag, `card-${sub}`, attrs, hidden, text);
+
+  const root = mkOp('div', 'card', {
+    'data-agt-detail': 'true',
+    'data-agt-i18n-ignore': 'true',
+    'data-pinned': 'false',
+    role: 'dialog',
+    'aria-label': strings.sectionTitle,
+  });
+  root.id = PROGRESS_CARD_ID;
+
+  const head = c('div', 'head');
+  const titleWrap = c('div', 'title-wrap');
+  const title = c('span', 'title');
+  const badge = c('span', 'badge', undefined, true);
+  titleWrap.append(title, badge);
+  const hint = c('span', 'hint', undefined, false, strings.pinHint);
+  const close = c('button', 'btn agt-op-card-close', DETAIL_ACT('close'), true, strings.unpinAction);
+  head.append(titleWrap, hint, close);
+
+  const body = c('div', 'body');
+  const kpis = c('div', 'kpis', undefined, true);
+  const err = c('div', 'err', undefined, true);
+  const wBox = c('div', 'warn-box', undefined, true);
+  const warn = c('div', 'warn', undefined, true);
+  const ev = c('div', 'evidence', undefined, true);
+  wBox.append(warn, ev);
+  const lines = c('div', 'lines', undefined, true);
+  const code = c('pre', 'code', undefined, true);
+  body.append(kpis, err, wBox, lines, code);
+
+  const foot = c('div', 'foot', undefined, true);
+  const footL = c('div', 'foot-left');
+  const tabs = c('span', 'tabs', undefined, true);
+  const tOut = c('button', 'tab', DETAIL_ACT('tab-output'), false, strings.showOutputAction);
+  const tArg = c('button', 'tab', DETAIL_ACT('tab-args'), false, strings.showArgsAction);
+  tabs.append(tOut, tArg);
+  const tool = c('span', 'tool', undefined, true);
+  footL.append(tabs, tool);
+
+  const footR = c('div', 'foot-right');
+  const meta = c('span', 'meta');
+  const copy = c('button', 'btn', DETAIL_ACT('copy'), true, strings.copyAction);
+  footR.append(meta, copy);
+  foot.append(footL, footR);
+
+  root.append(head, body, foot);
+  return { root, title, badge, hint, close, kpis, err, wBox, warn, ev, lines, code, foot, tabs, tOut, tArg, tool, meta, copy };
 }
 
 function createRoundRow(): RoundRowRefs {
-  const row = mkEl('button', 'agt-op-round', { 'aria-expanded': 'false' });
-  const label = mkEl('span', 'agt-op-round-label');
-  const meta = mkEl('span', 'agt-op-round-meta');
-  const dur = mkEl('span', 'agt-op-round-dur text-sm');
-  row.append(label, meta, dur);
+  const row = mkOp('button', 'round', ARIA_COLLAPSED);
+  const label = mkOp('span', 'round-label');
+  const meta = mkOp('span', 'round-meta', undefined, true);
+  const dur = mkOp('span', 'round-dur text-sm');
+  row.append(label, meta, mkOp('span', 'round-rule', ARIA_HIDDEN), dur);
   return { row, label, meta, dur };
 }
 
 function createStepRow(): StepRowRefs {
-  const row = mkEl('button', 'agt-op-step', { 'aria-expanded': 'false' });
-  const dot = mkEl('span', 'agt-op-step-dot', { 'aria-hidden': 'true' });
-  const main = mkEl('span', 'agt-op-step-main text-compact');
-  const tool = mkEl('span', 'agt-op-step-tool', undefined, true);
-  const label = mkEl('span', 'agt-op-step-label');
-  main.append(tool, label);
-  const dur = mkEl('span', 'agt-op-step-dur text-sm');
-  row.append(dot, main, dur);
-  return { row, dot, main, tool, label, dur };
+  const row = mkOp('button', 'step', ARIA_COLLAPSED);
+  const icon = mkOp('span', 'step-icon', ARIA_HIDDEN);
+  const main = mkOp('span', 'step-main text-compact');
+  const verb = mkOp('span', 'step-verb', undefined, true);
+  const label = mkOp('span', 'step-label');
+  main.append(verb, label);
+  const dur = mkOp('span', 'step-dur text-sm');
+  row.append(icon, main, dur);
+  return { row, icon, main, verb, label, dur };
 }
 
 function createSysRow(): SysRowRefs {
-  const row = mkEl('button', 'agt-op-sys', { 'aria-expanded': 'false' });
-  const ruleL = mkEl('span', 'agt-op-sys-rule', { 'aria-hidden': 'true' });
-  const text = mkEl('span', 'agt-op-sys-text');
-  const ruleR = mkEl('span', 'agt-op-sys-rule', { 'aria-hidden': 'true' });
-  row.append(ruleL, text, ruleR);
+  const row = mkOp('button', 'sys', ARIA_COLLAPSED);
+  const text = mkOp('span', 'sys-text');
+  row.append(mkOp('span', 'sys-rule', ARIA_HIDDEN), text, mkOp('span', 'sys-rule', ARIA_HIDDEN));
   return { row, text };
 }
 
-function createPlanRow(): PlanRowRefs {
-  const row = mkEl('div', 'agt-op-plan-step');
-  const dot = mkEl('span', 'agt-op-plan-dot', { 'aria-hidden': 'true' });
-  const label = mkEl('span', 'agt-op-plan-label text-compact');
-  row.append(dot, label);
-  return { row, dot, label };
+function prefersReducedMotion(): boolean {
+  try {
+    return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  } catch {
+    return false;
+  }
+}
+
+type TrajSummariesRec = {
+  summaries?: Record<string, unknown>;
+  indexes?: { activeSubagentsByParent?: Record<string, unknown> };
+};
+
+function getTrajRec(storeState: Record<string, unknown> | null | undefined): TrajSummariesRec | null {
+  const traj = storeState?.trajectorySummaries;
+  return traj && typeof traj === 'object' ? (traj as TrajSummariesRec) : null;
+}
+
+function peekProvider(mgr: AgentStateManager | null, cid: string): AgentStateProvider | null {
+  if (!mgr || !cid) return null;
+  try {
+    return mgr.peek(cid) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function readLiveSummaryFromStore(
   storeState: Record<string, unknown> | null | undefined,
   conversationId: string | null
 ): TurnProgressLiveSummary | null {
-  if (!storeState || !conversationId) return null;
-  const traj = storeState.trajectorySummaries;
-  if (!traj || typeof traj !== 'object') return null;
-  const trajRec = traj as {
-    summaries?: Record<string, unknown>;
-    indexes?: { activeSubagentsByParent?: Record<string, unknown> };
-  };
+  const trajRec = conversationId ? getTrajRec(storeState) : null;
+  if (!trajRec || !conversationId) return null;
   const rawSummary = trajRec.summaries?.[conversationId];
   const subBucket = trajRec.indexes?.activeSubagentsByParent?.[conversationId];
   const hasActiveSubagents = Boolean(
-    subBucket &&
-      typeof subBucket === 'object' &&
-      Object.keys(subBucket as Record<string, unknown>).length > 0
+    subBucket && typeof subBucket === 'object' && Object.keys(subBucket as Record<string, unknown>).length > 0
   );
-  if ((!rawSummary || typeof rawSummary !== 'object') && !hasActiveSubagents) {
-    return null;
-  }
-  const summaryRec =
-    rawSummary && typeof rawSummary === 'object' ? (rawSummary as Record<string, unknown>) : null;
+  if ((!rawSummary || typeof rawSummary !== 'object') && !hasActiveSubagents) return null;
+  const r = rawSummary && typeof rawSummary === 'object' ? (rawSummary as Record<string, unknown>) : null;
   return {
-    status: summaryRec?.status,
-    notFullyIdle: summaryRec?.notFullyIdle,
-    killed: summaryRec?.killed,
-    hasRunningSubagents: summaryRec?.hasRunningSubagents,
+    status: r?.status,
+    notFullyIdle: r?.notFullyIdle,
+    killed: r?.killed,
+    hasRunningSubagents: r?.hasRunningSubagents,
     hasActiveSubagents,
-    waitingSteps: summaryRec?.waitingSteps,
-    backgroundTaskCount: summaryRec?.backgroundTaskCount,
-    lastUserInputTime: summaryRec?.lastUserInputTime,
-    interrupted: summaryRec?.interrupted,
+    waitingSteps: r?.waitingSteps,
+    backgroundTaskCount: r?.backgroundTaskCount,
+    lastUserInputTime: r?.lastUserInputTime,
+    interrupted: r?.interrupted,
   };
 }
 
@@ -505,33 +792,134 @@ function formatHeroSingleLine(
     const text = `${snapshot.statusTitle}${sep}${snapshot.subtitle}`;
     return { text, tooltip: text };
   }
+  if (snapshot.phase === 'done' && snapshot.subtitle) {
+    return {
+      text: snapshot.subtitle,
+      tooltip: `${snapshot.statusTitle} — ${snapshot.subtitle}`,
+    };
+  }
   return {
     text: snapshot.statusTitle,
     tooltip: snapshot.subtitle || snapshot.statusTitle,
   };
 }
 
-function formatCollapsedSummary(
+function readActiveSubagentIdsFromStore(
+  storeState: Record<string, unknown> | null | undefined,
+  conversationId: string | null
+): SubagentCandidateInput[] {
+  const trajRec = conversationId ? getTrajRec(storeState) : null;
+  const bucket = conversationId ? trajRec?.indexes?.activeSubagentsByParent?.[conversationId] : null;
+  if (!trajRec || !bucket || typeof bucket !== 'object') return [];
+
+  const rawIds = Array.isArray(bucket)
+    ? bucket.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : Object.keys(bucket as Record<string, unknown>);
+  if (rawIds.length === 0) return [];
+
+  const out: SubagentCandidateInput[] = [];
+  for (let i = 0; i < rawIds.length; i += 1) {
+    const cid = rawIds[i]!.trim().toLowerCase();
+    if (!cid) continue;
+    const rawSubSummary = trajRec.summaries?.[rawIds[i]!] ?? trajRec.summaries?.[cid];
+    const subRec =
+      rawSubSummary && typeof rawSubSummary === 'object'
+        ? (rawSubSummary as Record<string, unknown>)
+        : null;
+    const title =
+      (typeof subRec?.summary === 'string' && subRec.summary.trim()) ||
+      (typeof subRec?.title === 'string' && subRec.title.trim()) ||
+      (typeof subRec?.role === 'string' && subRec.role.trim()) ||
+      '';
+    out.push({
+      cascadeId: cid,
+      title,
+      active: true,
+      summary: subRec
+        ? {
+            status: subRec.status,
+            notFullyIdle: subRec.notFullyIdle,
+            killed: subRec.killed,
+            waitingSteps: subRec.waitingSteps,
+            lastUserInputTime: subRec.lastUserInputTime,
+            interrupted: subRec.interrupted,
+          }
+        : null,
+    });
+  }
+  return out;
+}
+
+function readSubagentTitlesFromPanel(panel: HTMLElement | null): Map<string, string> {
+  const titles = new Map<string, string>();
+  if (!panel) return titles;
+  try {
+    const rows = panel.querySelectorAll<HTMLElement>(SUBAGENT_NODE_SELECTOR);
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const cid = row?.getAttribute('data-cascade-id')?.trim().toLowerCase();
+      if (!cid || titles.has(cid)) continue;
+      const spans = row.querySelectorAll<HTMLElement>('span');
+      for (let j = 0; j < spans.length; j += 1) {
+        const sp = spans[j];
+        if (!sp || sp.getAttribute('data-testid') === 'subagent-expand') continue;
+        if (sp.classList.contains('truncate')) {
+          const txt = (sp.textContent || '').trim();
+          if (txt) {
+            titles.set(cid, txt);
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore mocked DOM panels without full querySelectorAll support.
+  }
+  return titles;
+}
+
+function formatHeaderStatusPill(
   snapshot: TurnProgressSnapshot,
-  strings: ProgressStrings
+  strings: ProgressStrings,
+  activeSubagentCount: number
 ): {
   showDot: boolean;
-  dotKind: 'active' | 'waiting';
+  tone: 'run' | 'warn' | 'ok' | 'err';
   text: string;
 } {
   const clock = formatProgressTurnClock(snapshot.elapsedMs);
   if (snapshot.phase === 'waiting') {
-    return { showDot: true, dotKind: 'waiting', text: strings.waitingTitle };
+    return { showDot: true, tone: 'warn', text: strings.waitingTitle };
   }
-  if (snapshot.phase === 'running' || snapshot.phase === 'compacting') {
-    return { showDot: true, dotKind: 'active', text: clock };
+  if (snapshot.phase === 'compacting') {
+    return { showDot: true, tone: 'warn', text: strings.compactingTitle };
+  }
+  if (snapshot.phase === 'running') {
+    if (activeSubagentCount >= 2) {
+      return {
+        showDot: true,
+        tone: 'run',
+        text: strings.subagentsRunningLabel(activeSubagentCount),
+      };
+    }
+    if (activeSubagentCount === 1) {
+      const hasMainRunningStep = snapshot.steps.some((st) => st.state === 'running');
+      if (!hasMainRunningStep) {
+        return {
+          showDot: true,
+          tone: 'run',
+          text: `${strings.waitingSubagentLabel} ${clock}`,
+        };
+      }
+    }
+    return { showDot: true, tone: 'run', text: `${strings.runningTitle} ${clock}` };
   }
   if (snapshot.phase === 'error') {
-    return { showDot: false, dotKind: 'active', text: snapshot.statusTitle };
+    return { showDot: false, tone: 'err', text: snapshot.statusTitle };
   }
   return {
     showDot: false,
-    dotKind: 'active',
+    tone: 'ok',
     text: snapshot.elapsedMs > 0 ? `${strings.doneTitle} ${clock}` : strings.doneTitle,
   };
 }
@@ -554,11 +942,18 @@ function formatRoundSummary(
     const reasonText = strings.cacheDropReasons[round.cacheDrop.reason];
     parts.push(strings.cacheDropShort(round.cacheDrop.currPct, reasonText, round.cacheDrop.expected));
     if (!round.cacheDrop.expected && !tone) tone = 'warn';
-  } else if (round.cacheHitPct !== null) {
-    parts.push(strings.cacheHitLabel(round.cacheHitPct));
   }
   if (round.parallelCount >= 2) {
     parts.push(strings.parallelTag(round.parallelCount));
+  }
+  if (round.stepIds.length === 0) {
+    if (round.state === 'running') {
+      parts.push(round.hasReplyText ? strings.roundReplyingTag : strings.thinkingTitle);
+    } else if (round.hasReplyText) {
+      parts.push(strings.roundReplyTag);
+    } else if (round.hasThinkingText) {
+      parts.push(strings.roundThoughtTag);
+    }
   }
 
   return { text: parts.join(METRIC_GAP), tone };
@@ -567,17 +962,6 @@ function formatRoundSummary(
 function formatSysLabel(event: ProgressSysEventItem): string {
   const dur = formatProgressStepDuration(event.durationMs);
   return dur ? `${event.label}${METRIC_GAP}${dur}` : event.label;
-}
-
-function shouldShowStepToolPrefix(step: ProgressStepItem): boolean {
-  const tool = step.toolName || step.popover.toolName;
-  if (!tool || tool === 'generic') return false;
-  const lowerLabel = step.label.toLowerCase();
-  const lowerTool = tool.toLowerCase();
-  if (lowerLabel === lowerTool || lowerLabel.startsWith(`${lowerTool} `) || lowerLabel.startsWith(`${lowerTool}:`)) {
-    return false;
-  }
-  return true;
 }
 
 function selectVisibleTimeline(
@@ -630,26 +1014,6 @@ function selectVisibleTimeline(
   return { entries, totalLeafCount, hiddenCount };
 }
 
-function findNodeIdTarget(
-  node: unknown,
-  boundary: unknown
-): {
-  nodeId: string | null;
-  detailAct: string | null;
-} {
-  let cur = node as { parentElement?: unknown; getAttribute?: (k: string) => string | null } | null;
-  while (cur && cur !== boundary) {
-    if (typeof cur.getAttribute === 'function') {
-      const act = cur.getAttribute('data-agt-detail-act');
-      if (act) return { nodeId: null, detailAct: act };
-      const id = cur.getAttribute('data-node-id');
-      if (id) return { nodeId: id, detailAct: null };
-    }
-    cur = (cur.parentElement ?? null) as typeof cur;
-  }
-  return { nodeId: null, detailAct: null };
-}
-
 /**
  * Mounts the live underlying Task Progress section inside Antigravity's Overview panel.
  */
@@ -682,13 +1046,16 @@ export function mountOverviewProgress(
   let programmaticScrollTop: number | null = null;
   let copyResetTimer: ReturnType<typeof globalThis.setTimeout> | number | null = null;
   let locateResetTimer: ReturnType<typeof globalThis.setTimeout> | number | null = null;
+  let hoverOpenTimer: ReturnType<typeof globalThis.setTimeout> | number | null = null;
+  let hoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | number | null = null;
   let ignoreScrollUntilMs = 0;
   let isSyncingDom = false;
 
   let collapsed = false;
   let expandedAll = false;
-  let planDrawerOpen = false;
-  let expandedNodeId: string | null = null;
+  let activeCardNodeId: string | null = null;
+  let pinnedCardNodeId: string | null = null;
+  let isPointerOverCard = false;
   let locateCycleKind: 'cacheDrop' | 'retry' | null = null;
   let locateCycleIdx = -1;
   let locatedNodeId: string | null = null;
@@ -700,54 +1067,63 @@ export function mountOverviewProgress(
   let lastLeafCount = 0;
   let lastTailNodeId = '';
   let lastActiveState = false;
-  let hasPlan = false;
 
   // Live 1s tick fast-path cache: updates active elapsed + tail running duration in O(1).
   let activeTickDurEl: HTMLSpanElement | null = null;
   let activeTickDurBaseMs: number | null = null;
   let activeTickNodeIsExpanded = false;
+  let lastActiveSubagentCount = 0;
+
+  interface SubagentRpcCacheEntry {
+    snapshot: SubagentProgressSnapshot | null;
+    fetchedAtMs: number;
+    activeHint: boolean;
+    failed: boolean;
+  }
+
+  let subRpcEpoch = 0;
+  let lastSplitLineSig = '';
+  let cachedSubInvRawState: unknown = Symbol('uninitialized');
+  let cachedSubInvList: ReturnType<typeof extractTurnSubagentInvocations> = [];
+  const subStepsSigMap = new WeakMap<HTMLElement, string>();
 
   const locale = resolveUiLocale(config);
   const strings = getProgressStrings(locale);
   const roundPool = new Map<string, RoundRowRefs>();
   const stepPool = new Map<string, StepRowRefs>();
   const sysPool = new Map<string, SysRowRefs>();
-  const planRowPool = new Map<string, PlanRowRefs>();
+  const subagentCardPool = new Map<string, SubagentCardRefs>();
+  const subProviderSubs = new Map<string, { provider: AgentStateProvider; unsub: () => void }>();
+  const subRpcCache = new Map<string, SubagentRpcCacheEntry>();
+  const inflightSubRpc = new Set<string>();
+  const expandedSubagentIds = new Set<string>();
+  const subTickClocks = new Map<string, { el: HTMLSpanElement; baseMs: number; capturedAtMs: number }>();
   const rowAnimations = new WeakMap<HTMLElement, Animation>();
   const dom = createProgressDom(strings);
-  const detailDom = createDetailDom(strings);
+  const cardDom = createCardDom(strings);
 
-  const resolveTranslator = (): TextTranslator | null => {
-    if (locale !== 'zh') return null;
-    const explicit = opts.getTranslator?.();
-    if (explicit) return explicit;
-    const shell = (globalThis as { __AGT_SHELL__?: RuntimeShellApi }).__AGT_SHELL__;
-    return shell?.getI18nTranslator?.() ?? null;
-  };
+  const resolveTranslator = (): TextTranslator | null =>
+    locale !== 'zh'
+      ? null
+      : (opts.getTranslator?.() ??
+        (globalThis as { __AGT_SHELL__?: RuntimeShellApi }).__AGT_SHELL__?.getI18nTranslator?.() ??
+        null);
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
 
-  const clearCopyTimer = () => {
-    if (copyResetTimer !== null) {
-      if (typeof window.clearTimeout === 'function') {
-        window.clearTimeout(copyResetTimer as number);
-      } else {
-        globalThis.clearTimeout(copyResetTimer as ReturnType<typeof globalThis.setTimeout>);
-      }
-      copyResetTimer = null;
-    }
+  const getRowEl = (nodeId: string): HTMLButtonElement | null =>
+    roundPool.get(nodeId)?.row ?? stepPool.get(nodeId)?.row ?? sysPool.get(nodeId)?.row ?? null;
+
+  const clearHoverTimers = () => {
+    clearSafeTimeout(hoverOpenTimer);
+    clearSafeTimeout(hoverCloseTimer);
+    hoverOpenTimer = hoverCloseTimer = null;
   };
 
   const clearLocateTimer = () => {
-    if (locateResetTimer !== null) {
-      if (typeof window.clearTimeout === 'function') {
-        window.clearTimeout(locateResetTimer as number);
-      } else {
-        globalThis.clearTimeout(locateResetTimer as ReturnType<typeof globalThis.setTimeout>);
-      }
-      locateResetTimer = null;
-    }
+    clearSafeTimeout(locateResetTimer);
+    locateResetTimer = null;
     if (locatedNodeId) {
       const prevRow = roundPool.get(locatedNodeId)?.row;
       if (prevRow) setAttrIfChanged(prevRow, 'data-located', 'false');
@@ -755,21 +1131,11 @@ export function mountOverviewProgress(
     }
   };
 
-  const stopDiscoverTimer = () => {
-    if (discoverTimer !== null) {
-      window.clearInterval(discoverTimer);
-      discoverTimer = null;
-    }
-  };
-
   const startDiscoverTimer = () => {
     if (isStale() || discoverTimer !== null) return;
     discoverTimer = window.setInterval(() => {
-      if (isStale()) {
-        dispose();
-        return;
-      }
-      syncAll();
+      if (isStale()) dispose();
+      else syncAll();
     }, RETRY_DISCOVER_MS);
   };
 
@@ -788,15 +1154,9 @@ export function mountOverviewProgress(
     }
     if (tickTimer === null) {
       tickTimer = window.setInterval(() => {
-        if (isStale()) {
-          dispose();
-          return;
-        }
-        if (document.hidden || !lastActiveState || !currentPanel?.isConnected) {
-          stopTickTimer();
-          return;
-        }
-        renderCurrentSnapshot(true);
+        if (isStale()) dispose();
+        else if (document.hidden || !lastActiveState || !currentPanel?.isConnected) stopTickTimer();
+        else renderCurrentSnapshot(true);
       }, TICK_INTERVAL_MS);
     }
   };
@@ -809,31 +1169,15 @@ export function mountOverviewProgress(
     }
   };
 
-  const cancelRaf = () => {
-    syncScheduled = false;
-    if (providerThrottleTimer !== null) {
-      window.clearTimeout(providerThrottleTimer);
-      providerThrottleTimer = null;
-    }
-    if (rafId !== null) {
-      window.cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    cancelScrollRaf();
-  };
-
   const scheduleSync = () => {
     if (isStale() || syncScheduled) return;
     syncScheduled = true;
     const id = window.requestAnimationFrame(() => {
       syncScheduled = false;
       rafId = null;
-      if (isStale()) return;
-      syncAll();
+      if (!isStale()) syncAll();
     });
-    if (syncScheduled) {
-      rafId = id;
-    }
+    if (syncScheduled) rafId = id;
   };
 
   const scheduleProviderSync = () => {
@@ -859,34 +1203,14 @@ export function mountOverviewProgress(
     }
   };
 
-  const prefersReducedMotion = (): boolean => {
-    try {
-      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    } catch {
-      return false;
-    }
-  };
-
-  const disconnectScrollObserver = () => {
-    if (scrollObserver) {
-      scrollObserver.disconnect();
-      scrollObserver = null;
-    }
-  };
-
   const detachProvider = () => {
-    if (unsubProvider) {
-      try {
-        unsubProvider();
-      } catch {
-        // Ignore host listener cleanup errors.
-      }
-      unsubProvider = null;
-    }
+    safeInvoke(unsubProvider);
+    unsubProvider = null;
     currentProvider = null;
   };
 
   const detachRootNode = () => {
+    closeDetailCard();
     cancelScrollRaf();
     programmaticScrollTop = null;
     hasRenderedList = false;
@@ -916,7 +1240,7 @@ export function mountOverviewProgress(
   };
 
   const scrollListToBottom = (animate: boolean) => {
-    const el = dom.listEl;
+    const el = dom.list;
     const target = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
     if (target <= 0) {
       cancelScrollRaf();
@@ -977,15 +1301,14 @@ export function mountOverviewProgress(
   };
 
   const syncBackBottomVisibility = () => {
-    const el = dom.listEl;
+    const el = dom.list;
     const hasOverflow = (el.scrollHeight || 0) - (el.clientHeight || 0) > 8;
-    const showBack = !collapsed && !dom.listEl.hidden && !pinnedToBottom && hasOverflow;
-    setHiddenIfChanged(dom.backBottomBtn, !showBack);
-    setHiddenIfChanged(dom.listBarEl, dom.expandBtn.hidden && dom.backBottomBtn.hidden);
+    const showBack = !collapsed && !dom.list.hidden && !pinnedToBottom && hasOverflow;
+    setHiddenIfChanged(dom.back, !showBack);
   };
 
   const scrollNodeIntoListView = (nodeId: string) => {
-    const el = dom.listEl;
+    const el = dom.list;
     const row = roundPool.get(nodeId)?.row;
     if (!row || row.parentElement !== el) return;
     cancelScrollRaf();
@@ -1017,7 +1340,7 @@ export function mountOverviewProgress(
 
   const onListScroll = () => {
     if (scrollRafId !== null || Date.now() < ignoreScrollUntilMs) return;
-    const el = dom.listEl;
+    const el = dom.list;
     if (
       programmaticScrollTop !== null &&
       Math.abs((el.scrollTop || 0) - programmaticScrollTop) <= 2
@@ -1030,186 +1353,137 @@ export function mountOverviewProgress(
     const gapToBottom = (el.scrollHeight || 0) - (el.scrollTop || 0) - (el.clientHeight || 0);
     pinnedToBottom = gapToBottom <= 16;
     syncBackBottomVisibility();
-  };
-
-  const onListTransitionEnd = (e: Event) => {
-    if ((e as TransitionEvent)?.propertyName !== 'max-height') return;
-    if (pinnedToBottom && scrollRafId === null && !expandedNodeId) {
-      scrollListToBottom(false);
+    if (activeCardNodeId) {
+      if (pinnedCardNodeId) positionCardEl(currentPanel, cardDom.root, getRowEl(activeCardNodeId));
+      else closeDetailCard();
     }
   };
 
-  const renderPlanList = (items: readonly PlanStepItem[]) => {
-    const activeKeys = new Set<string>();
-    const orderedNodes: HTMLElement[] = [];
-
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      activeKeys.add(item.key);
-      let refs = planRowPool.get(item.key);
-      if (!refs) {
-        refs = createPlanRow();
-        planRowPool.set(item.key, refs);
-      }
-      setAttrIfChanged(refs.row, 'data-state', item.status);
-      setTextIfChanged(refs.label, item.title);
-      if (refs.row.title !== item.title) {
-        refs.row.title = item.title;
-      }
-      orderedNodes.push(refs.row);
-    }
-
-    for (const [key, refs] of planRowPool) {
-      if (!activeKeys.has(key)) {
-        refs.row.remove();
-        planRowPool.delete(key);
+  const closeDetailCard = () => {
+    clearHoverTimers();
+    isPointerOverCard = false;
+    if (!activeCardNodeId && !pinnedCardNodeId && !cardDom.root.parentElement) return;
+    const prevId = activeCardNodeId;
+    activeCardNodeId = pinnedCardNodeId = null;
+    detailShowingArgs = activeTickNodeIsExpanded = false;
+    clearSafeTimeout(copyResetTimer);
+    copyResetTimer = null;
+    if (prevId) setRowCardAttrs(getRowEl(prevId), false, false);
+    if (cardDom.root.parentElement) {
+      const prevSync = isSyncingDom;
+      isSyncingDom = true;
+      try {
+        cardDom.root.remove();
+      } finally {
+        isSyncingDom = prevSync;
       }
     }
+  };
 
-    let needsReorder = dom.planListEl.children.length !== orderedNodes.length;
-    if (!needsReorder) {
-      for (let i = 0; i < orderedNodes.length; i += 1) {
-        if (dom.planListEl.children[i] !== orderedNodes[i]) {
-          needsReorder = true;
+  const syncCardView = (
+    nodeId: string,
+    rawState: unknown,
+    nowMs: number,
+    pin: boolean
+  ): boolean => {
+    if (isStale() || !enabled || collapsed || !document.body) {
+      closeDetailCard();
+      return false;
+    }
+    let roundNumberHint: number | undefined;
+    if (lastExtractedSnapshot) {
+      for (let i = 0; i < lastExtractedSnapshot.timeline.length; i += 1) {
+        const entry = lastExtractedSnapshot.timeline[i];
+        if (entry?.kind === 'round' && entry.id === nodeId) {
+          roundNumberHint = entry.round.roundNumber;
           break;
         }
       }
     }
-    if (needsReorder) {
-      dom.planListEl.replaceChildren(...orderedNodes);
+    const detail = extractProgressNodeDetail(rawState, nodeId, {
+      locale,
+      nowMs,
+      translator: resolveTranslator(),
+      ...(roundNumberHint !== undefined ? { roundNumber: roundNumberHint } : {}),
+    });
+    if (!detail) {
+      closeDetailCard();
+      return false;
     }
+    const filled = fillCardEl(cardDom, detail, strings, detailShowingArgs);
+    lastCopiedText = filled.copiedText;
+    if (!filled.hasContent) {
+      closeDetailCard();
+      return false;
+    }
+    if (activeCardNodeId && activeCardNodeId !== nodeId) {
+      setRowCardAttrs(getRowEl(activeCardNodeId), false, false);
+    }
+    activeCardNodeId = nodeId;
+    if (pin) pinnedCardNodeId = nodeId;
+    const isPinned = pinnedCardNodeId === nodeId;
+    setAttrIfChanged(cardDom.root, 'data-pinned', isPinned ? 'true' : 'false');
+    setHiddenIfChanged(cardDom.hint, isPinned);
+    setHiddenIfChanged(cardDom.close, !isPinned);
+    const rowEl = getRowEl(nodeId);
+    setRowCardAttrs(rowEl, true, isPinned);
+    if (cardDom.root.parentElement !== document.body) {
+      notifyOverlayOpen('hover-card');
+      const prevSync = isSyncingDom;
+      isSyncingDom = true;
+      try {
+        document.body.appendChild(cardDom.root);
+      } finally {
+        isSyncingDom = prevSync;
+      }
+    }
+    positionCardEl(currentPanel, cardDom.root, rowEl);
+    activeTickNodeIsExpanded = Boolean(activeTickDurEl && containsTarget(rowEl, activeTickDurEl));
+    return true;
   };
 
-  const fillDetailDom = (detail: ProgressNodeDetail): boolean => {
-    const hasErr = Boolean(detail.errorMessage || detail.errorCode);
-    setHiddenIfChanged(detailDom.errEl, !hasErr);
-    if (hasErr) {
-      const errText = detail.errorCode && detail.errorMessage
-        ? `${detail.errorCode}: ${detail.errorMessage}`
-        : detail.errorCode || detail.errorMessage;
-      setTextIfChanged(detailDom.errEl, errText);
-    }
-
-    const hasWarn = Boolean(detail.warnNote);
-    setHiddenIfChanged(detailDom.warnEl, !hasWarn);
-    if (hasWarn) {
-      setAttrIfChanged(detailDom.warnEl, 'data-tone', detail.warnTone ?? 'warn');
-      setTextIfChanged(detailDom.warnEl, detail.warnNote);
-    }
-
-    const hasEvidence = Boolean(detail.warnEvidence);
-    setHiddenIfChanged(detailDom.warnEvidenceEl, !hasEvidence);
-    if (hasEvidence) {
-      setTextIfChanged(detailDom.warnEvidenceEl, detail.warnEvidence!);
-    }
-
-    const hasLines = detail.summaryLines.length > 0;
-    setHiddenIfChanged(detailDom.warnSepEl, !((hasWarn || hasEvidence || hasErr) && hasLines));
-    setHiddenIfChanged(detailDom.linesEl, !hasLines);
-    if (hasLines) {
-      const lineNodes: HTMLDivElement[] = [];
-      for (let i = 0; i < detail.summaryLines.length; i += 1) {
-        const div = document.createElement('div');
-        div.className = i === 0 ? 'agt-op-detail-line' : 'agt-op-detail-line is-muted';
-        div.textContent = detail.summaryLines[i];
-        lineNodes.push(div);
-      }
-      detailDom.linesEl.replaceChildren(...lineNodes);
-    }
-
-    const canToggleArgs = detail.hasArgs && (detail.hasOutput || detail.kind === 'step');
-    const showingArgs = detailShowingArgs && detail.hasArgs;
-    const codeText = showingArgs
-      ? detail.argsJson
-      : detail.hasOutput
-        ? detail.outputText
-        : detail.hasArgs
-          ? detail.argsJson
-          : '';
-    lastCopiedText = codeText || detail.errorMessage || detail.summaryLines.join('\n') || '';
-
-    const showMetaRow = Boolean(detail.timingMeta || canToggleArgs || lastCopiedText);
-    setHiddenIfChanged(detailDom.metaRow, !showMetaRow);
-    if (showMetaRow) {
-      setTextIfChanged(detailDom.metaText, detail.timingMeta);
-      setHiddenIfChanged(detailDom.toggleArgsBtn, !canToggleArgs);
-      if (canToggleArgs) {
-        setTextIfChanged(
-          detailDom.toggleArgsBtn,
-          showingArgs ? strings.showOutputAction : strings.showArgsAction
-        );
-      }
-      setHiddenIfChanged(detailDom.copyBtn, !lastCopiedText);
-    }
-
-    setHiddenIfChanged(detailDom.codeEl, !codeText);
-    if (codeText) {
-      setTextIfChanged(detailDom.codeEl, codeText);
-    }
-
-    return hasErr || hasWarn || hasLines || showMetaRow || Boolean(codeText);
-  };
-
-  const renderTimingSplit = (snapshot: TurnProgressSnapshot) => {
-    const { llmMs, toolMs, waitMs, waitKind } = snapshot.timing;
-    const totalMs = llmMs + toolMs + waitMs;
+  const renderSignals = (snapshot: TurnProgressSnapshot) => {
     const sig = snapshot.signals;
-    const hasExtra = Boolean(
+    const hasHook = Boolean(sig.activeHook && sig.activeHook !== 'context_summary');
+    const hasSignals = Boolean(
       sig.cacheDrop ||
         sig.retryCount > 0 ||
         sig.compactionCount > 0 ||
         sig.backgroundCount > 0 ||
-        sig.activeHook
+        hasHook
     );
 
-    if (totalMs <= 0 && !hasExtra) {
-      setHiddenIfChanged(dom.splitEl, true);
+    if (!hasSignals) {
+      setHiddenIfChanged(dom.split, true);
+      if (lastSplitLineSig !== '') {
+        lastSplitLineSig = '';
+        dom.splitLine.replaceChildren();
+      }
       return;
     }
 
-    setHiddenIfChanged(dom.splitEl, false);
-    const llmPct = totalMs > 0 ? Math.round((llmMs / totalMs) * 100) : 0;
-    const toolPct = totalMs > 0 ? Math.round((toolMs / totalMs) * 100) : 0;
-    const waitPct = totalMs > 0 ? Math.max(0, 100 - llmPct - toolPct) : 0;
-
-    const llmW = `${llmPct}%`;
-    const toolW = `${toolPct}%`;
-    const waitW = `${waitPct}%`;
-    if (dom.splitLlmEl.style.width !== llmW) dom.splitLlmEl.style.width = llmW;
-    if (dom.splitToolEl.style.width !== toolW) dom.splitToolEl.style.width = toolW;
-    if (dom.splitWaitEl.style.width !== waitW) dom.splitWaitEl.style.width = waitW;
-
+    setHiddenIfChanged(dom.split, false);
+    const sigTokens: string[] = [];
     const lineNodes: HTMLElement[] = [];
     const pushPart = (text: string, tone?: 'warn') => {
-      const span = document.createElement('span');
-      span.className = tone ? `agt-op-split-item is-${tone}` : 'agt-op-split-item';
-      span.textContent = text;
-      lineNodes.push(span);
+      sigTokens.push(`p:${tone ?? ''}:${text}`);
+      lineNodes.push(
+        mkEl(
+          'span',
+          tone ? `agt-op-split-item is-${tone}` : 'agt-op-split-item agt-op-split-meta',
+          undefined,
+          false,
+          text
+        )
+      );
     };
     const pushJump = (text: string, kind: 'cacheDrop' | 'retry') => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'agt-op-split-link is-warn';
-      btn.setAttribute('data-agt-split-jump', kind);
-      btn.textContent = text;
-      lineNodes.push(btn);
+      sigTokens.push(`j:${kind}:${text}`);
+      lineNodes.push(
+        mkEl('button', 'agt-op-split-link is-warn', { 'data-agt-split-jump': kind }, false, text)
+      );
     };
 
-    if (llmMs > 0) {
-      pushPart(`${strings.llmTimeLabel} ${formatProgressStepDuration(llmMs)}`);
-    }
-    if (toolMs > 0) {
-      pushPart(`${strings.toolTimeLabel} ${formatProgressStepDuration(toolMs)}`);
-    }
-    if (waitMs > 0) {
-      const waitLabel =
-        waitKind === 'compacting'
-          ? strings.waitCompactLabel
-          : waitKind === 'waiting'
-            ? strings.waitApprovalLabel
-            : strings.waitGenericLabel;
-      pushPart(`${waitLabel} ${formatProgressStepDuration(waitMs)}`);
-    }
     if (sig.cacheDropRoundIds.length > 0) {
       const ids = sig.cacheDropRoundIds;
       const nums = sig.cacheDropRoundNumbers;
@@ -1222,7 +1496,7 @@ export function mountOverviewProgress(
           locateCycleKind === 'cacheDrop' && locateCycleIdx >= 0 && locateCycleIdx < ids.length
             ? ids[ids.length - 1 - locateCycleIdx]
             : null;
-        if (activeId && expandedNodeId === activeId) {
+        if (activeId && activeCardNodeId === activeId) {
           label = strings.cacheDropCycleFlag(locateCycleIdx + 1, ids.length, nums[nums.length - 1 - locateCycleIdx]);
         } else {
           label = strings.cacheDropMultiFlag(ids.length);
@@ -1241,7 +1515,7 @@ export function mountOverviewProgress(
             ? ids[ids.length - 1 - locateCycleIdx]
             : null;
         const label =
-          ids.length > 1 && activeId && expandedNodeId === activeId
+          ids.length > 1 && activeId && activeCardNodeId === activeId
             ? strings.retryCycleFlag(locateCycleIdx + 1, ids.length, nums[nums.length - 1 - locateCycleIdx])
             : strings.retryFlag(sig.retryCount);
         pushJump(label, 'retry');
@@ -1255,11 +1529,15 @@ export function mountOverviewProgress(
     if (sig.backgroundCount > 0) {
       pushPart(strings.backgroundFlag(sig.backgroundCount));
     }
-    if (sig.activeHook && sig.activeHook !== 'context_summary') {
+    if (hasHook) {
       pushPart(`Hook ${sig.activeHook}`);
     }
 
-    dom.splitLineEl.replaceChildren(...lineNodes);
+    const nextSplitSig = sigTokens.join('\0');
+    if (nextSplitSig !== lastSplitLineSig) {
+      lastSplitLineSig = nextSplitSig;
+      dom.splitLine.replaceChildren(...lineNodes);
+    }
   };
 
   let lastExtractedRawState: unknown = Symbol('uninitialized');
@@ -1287,7 +1565,6 @@ export function mountOverviewProgress(
       listGrew &&
       hasRenderedList &&
       !pendingExpandToggle &&
-      !expandedNodeId &&
       !prefersReducedMotion() &&
       Boolean(dom.root.parentElement);
 
@@ -1296,7 +1573,7 @@ export function mountOverviewProgress(
     if (canMeasureFlip) {
       const collect = (map: Map<string, { row: HTMLElement }>) => {
         for (const [id, refs] of map) {
-          if (refs.row.parentElement === dom.listEl) {
+          if (refs.row.parentElement === dom.list) {
             prevIds.add(id);
             if (typeof refs.row.getBoundingClientRect === 'function') {
               prevTops.set(id, refs.row.getBoundingClientRect().top);
@@ -1313,7 +1590,6 @@ export function mountOverviewProgress(
     const activeStepIds = new Set<string>();
     const activeSysIds = new Set<string>();
     const orderedNodes: HTMLElement[] = [];
-    let expandedFound = false;
 
     activeTickDurEl = null;
     activeTickDurBaseMs = null;
@@ -1321,7 +1597,9 @@ export function mountOverviewProgress(
 
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
-      const isExpanded = expandedNodeId === entry.id;
+      const isCardActive = activeCardNodeId === entry.id;
+      const isCardPinned = pinnedCardNodeId === entry.id;
+      let rowEl: HTMLElement;
 
       if (entry.kind === 'round') {
         const round = entry.round;
@@ -1331,22 +1609,19 @@ export function mountOverviewProgress(
           refs = createRoundRow();
           roundPool.set(round.id, refs);
         }
-        setAttrIfChanged(refs.row, 'data-node-id', round.id);
+        rowEl = refs.row;
         setAttrIfChanged(refs.row, 'data-state', round.state);
         setAttrIfChanged(refs.row, 'data-located', locatedNodeId === round.id ? 'true' : 'false');
-        setAttrIfChanged(refs.row, 'aria-expanded', isExpanded ? 'true' : 'false');
         setTextIfChanged(refs.label, strings.roundLabel(round.roundNumber));
-
         const summary = formatRoundSummary(round, strings);
+        setHiddenIfChanged(refs.meta, !summary.text);
         setTextIfChanged(refs.meta, summary.text);
         setAttrIfChanged(refs.meta, 'data-tone', summary.tone);
         setTextIfChanged(refs.dur, formatProgressStepDuration(round.durationMs));
-        orderedNodes.push(refs.row);
-
         if (round.state === 'running' && round.durationMs !== null) {
           activeTickDurEl = refs.dur;
           activeTickDurBaseMs = round.durationMs;
-          activeTickNodeIsExpanded = isExpanded;
+          activeTickNodeIsExpanded = isCardActive;
         }
       } else if (entry.kind === 'step') {
         const step = entry.step;
@@ -1356,25 +1631,24 @@ export function mountOverviewProgress(
           refs = createStepRow();
           stepPool.set(step.id, refs);
         }
-        setAttrIfChanged(refs.row, 'data-node-id', step.id);
+        rowEl = refs.row;
         setAttrIfChanged(refs.row, 'data-step-id', step.id);
         setAttrIfChanged(refs.row, 'data-state', step.state);
         setAttrIfChanged(refs.row, 'data-indented', step.roundId ? 'true' : 'false');
-        setAttrIfChanged(refs.row, 'aria-expanded', isExpanded ? 'true' : 'false');
-
-        const showTool = shouldShowStepToolPrefix(step);
-        setHiddenIfChanged(refs.tool, !showTool);
-        if (showTool) {
-          setTextIfChanged(refs.tool, step.toolName || step.popover.toolName);
+        const iconKey = resolveStepIconKey(step);
+        if (refs.icon.getAttribute('data-icon') !== iconKey) {
+          refs.icon.setAttribute('data-icon', iconKey);
+          refs.icon.innerHTML = STEP_ICON_SVGS[iconKey] ?? STEP_ICON_SVGS.generic;
         }
-        setTextIfChanged(refs.label, step.label);
+        const { verb, target } = splitStepVerbAndTarget(step.label, step.state);
+        setHiddenIfChanged(refs.verb, !verb);
+        if (verb) setTextIfChanged(refs.verb, verb);
+        setTextIfChanged(refs.label, target);
         setTextIfChanged(refs.dur, formatProgressStepDuration(step.durationMs));
-        orderedNodes.push(refs.row);
-
         if ((step.state === 'running' || step.state === 'waiting') && step.durationMs !== null) {
           activeTickDurEl = refs.dur;
           activeTickDurBaseMs = step.durationMs;
-          activeTickNodeIsExpanded = isExpanded;
+          activeTickNodeIsExpanded = isCardActive;
         }
       } else {
         const event = entry.event;
@@ -1384,34 +1658,21 @@ export function mountOverviewProgress(
           refs = createSysRow();
           sysPool.set(event.id, refs);
         }
-        setAttrIfChanged(refs.row, 'data-node-id', event.id);
+        rowEl = refs.row;
         setAttrIfChanged(refs.row, 'data-kind', event.kind);
         setAttrIfChanged(refs.row, 'data-state', event.state);
-        setAttrIfChanged(refs.row, 'aria-expanded', isExpanded ? 'true' : 'false');
         setTextIfChanged(refs.text, formatSysLabel(event));
-        orderedNodes.push(refs.row);
       }
-
-      if (isExpanded) {
-        expandedFound = true;
-        const detail = extractProgressNodeDetail(rawState, entry.id, { locale, nowMs });
-        if (detail && fillDetailDom(detail)) {
-          setAttrIfChanged(
-            detailDom.root,
-            'data-indented',
-            entry.kind === 'step' && entry.step.roundId ? 'true' : 'false'
-          );
-          orderedNodes.push(detailDom.root);
-        }
-      }
+      setAttrIfChanged(rowEl, 'data-node-id', entry.id);
+      setRowCardAttrs(rowEl, isCardActive, isCardPinned);
+      orderedNodes.push(rowEl);
     }
 
-    if (expandedNodeId && !expandedFound) {
-      expandedNodeId = null;
-      detailShowingArgs = false;
-    }
-
-    const prunePool = (pool: Map<string, { row: HTMLElement }>, activeIds: Set<string>) => {
+    for (const [pool, activeIds] of [
+      [roundPool, activeRoundIds],
+      [stepPool, activeStepIds],
+      [sysPool, activeSysIds],
+    ] as const) {
       for (const [id, refs] of pool) {
         if (!activeIds.has(id)) {
           rowAnimations.get(refs.row)?.cancel();
@@ -1420,25 +1681,12 @@ export function mountOverviewProgress(
           pool.delete(id);
         }
       }
-    };
-    prunePool(roundPool, activeRoundIds);
-    prunePool(stepPool, activeStepIds);
-    prunePool(sysPool, activeSysIds);
+    }
 
-    let needsReorder = dom.listEl.children.length !== orderedNodes.length;
-    if (!needsReorder) {
-      for (let i = 0; i < orderedNodes.length; i += 1) {
-        if (dom.listEl.children[i] !== orderedNodes[i]) {
-          needsReorder = true;
-          break;
-        }
-      }
-    }
-    if (needsReorder) {
-      dom.listEl.replaceChildren(...orderedNodes);
-    }
+    syncChildrenOrder(dom.list, orderedNodes);
 
     if (canMeasureFlip && prevIds.size > 0) {
+      const animOpts = { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING };
       for (let i = 0; i < orderedNodes.length; i += 1) {
         const row = orderedNodes[i];
         if (!row) continue;
@@ -1453,61 +1701,353 @@ export function mountOverviewProgress(
         const prevTop = prevTops.get(id);
         if (prevTop !== undefined && typeof row.getBoundingClientRect === 'function') {
           const deltaY = prevTop - row.getBoundingClientRect().top;
-          if (Math.abs(deltaY) >= 1 && Math.abs(deltaY) <= 180) {
-            pendingAnims.push({ row, deltaY });
-          }
+          if (Math.abs(deltaY) >= 1 && Math.abs(deltaY) <= 180) pendingAnims.push({ row, deltaY });
         } else if (!prevIds.has(id)) {
           pendingAnims.push({ row, deltaY: null });
         }
       }
       for (let i = 0; i < pendingAnims.length; i += 1) {
         const { row, deltaY } = pendingAnims[i];
-        const anim =
+        const frames =
           deltaY !== null
-            ? row.animate(
-                [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
-                { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
-              )
-            : row.animate(
-                [
-                  { opacity: 0, transform: 'translateY(8px)' },
-                  { opacity: 1, transform: 'translateY(0)' },
-                ],
-                { duration: LIST_ANIM_MS, easing: LIST_ANIM_EASING }
-              );
-        rowAnimations.set(row, anim);
+            ? [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }]
+            : [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'translateY(0)' }];
+        rowAnimations.set(row, row.animate(frames, animOpts));
+      }
+    }
+
+    if (activeCardNodeId) {
+      if (
+        activeRoundIds.has(activeCardNodeId) ||
+        activeStepIds.has(activeCardNodeId) ||
+        activeSysIds.has(activeCardNodeId)
+      ) {
+        syncCardView(activeCardNodeId, rawState, nowMs, Boolean(pinnedCardNodeId));
+      } else {
+        closeDetailCard();
       }
     }
 
     hasRenderedList = true;
 
     if (hiddenCount > 0) {
-      setHiddenIfChanged(dom.expandBtn, false);
+      setHiddenIfChanged(dom.expand, false);
+      setHiddenIfChanged(dom.listBar, false);
       setTextIfChanged(
-        dom.expandBtn,
+        dom.expand,
         expandedAll ? strings.collapseSteps : strings.expandAllSteps(totalLeafCount)
       );
     } else {
-      setHiddenIfChanged(dom.expandBtn, true);
+      setHiddenIfChanged(dom.expand, true);
+      setHiddenIfChanged(dom.listBar, true);
     }
 
-    setHiddenIfChanged(dom.listEl, entries.length === 0);
-    syncBackBottomVisibility();
+    const emptyList = entries.length === 0;
+    setHiddenIfChanged(dom.listWrap, emptyList);
+    setHiddenIfChanged(dom.list, emptyList);
     return listGrew;
+  };
+
+  const clearSubagentSubs = (keepIds?: ReadonlySet<string>) => {
+    for (const [id, entry] of subProviderSubs) {
+      if (keepIds && keepIds.has(id)) continue;
+      safeInvoke(entry.unsub);
+      subProviderSubs.delete(id);
+    }
+  };
+
+  const resetSubagentTracking = () => {
+    subRpcEpoch += 1;
+    clearSubagentSubs();
+    subRpcCache.clear();
+    inflightSubRpc.clear();
+    expandedSubagentIds.clear();
+    subTickClocks.clear();
+    lastActiveSubagentCount = 0;
+  };
+
+  const triggerSubagentRpcFetch = (subCid: string, activeHint: boolean, nowMs: number) => {
+    if (isStale() || !enabled || document.hidden || collapsed || inflightSubRpc.has(subCid)) return;
+    if (inflightSubRpc.size >= MAX_CONCURRENT_SUBAGENT_RPCS) return;
+    if (!opts.fetchSubagentProgress && !isDaemonRpcAvailable()) return;
+
+    const cached = subRpcCache.get(subCid);
+    if (cached) {
+      if (cached.failed) {
+        if (nowMs - cached.fetchedAtMs < SUBAGENT_RPC_POLL_MS) return;
+      } else {
+        if (!activeHint && !cached.activeHint) return;
+        if (activeHint && nowMs - cached.fetchedAtMs < SUBAGENT_RPC_POLL_MS) return;
+      }
+    }
+
+    const reqEpoch = subRpcEpoch;
+    inflightSubRpc.add(subCid);
+    const req: Promise<{ ok: boolean; snapshot: SubagentProgressSnapshot | null }> =
+      opts.fetchSubagentProgress
+        ? opts
+            .fetchSubagentProgress(subCid, locale, activeHint)
+            .then((snap) => ({ ok: true, snapshot: snap }))
+            .catch(() => ({ ok: false, snapshot: null }))
+        : callDaemon('progress.subagent', { cascadeId: subCid, locale, activeHint })
+            .then((res) => ({ ok: Boolean(res?.ok), snapshot: res?.ok ? (res.snapshot ?? null) : null }))
+            .catch(() => ({ ok: false, snapshot: null }));
+
+    req
+      .then((res) => {
+        if (isStale() || !enabled || reqEpoch !== subRpcEpoch) return;
+        subRpcCache.set(subCid, {
+          snapshot: res.snapshot,
+          fetchedAtMs: Date.now(),
+          activeHint,
+          failed: !res.ok,
+        });
+        scheduleSync();
+      })
+      .finally(() => {
+        if (reqEpoch === subRpcEpoch) {
+          inflightSubRpc.delete(subCid);
+        }
+      });
+  };
+
+  const collectTurnSubagents = (
+    rawState: unknown,
+    storeState: Record<string, unknown> | null | undefined,
+    parentIsActive: boolean
+  ): Array<{
+    cascadeId: string;
+    title: string;
+    active: boolean;
+    summary: TurnProgressLiveSummary | null;
+  }> => {
+    const byId = new Map<
+      string,
+      { cascadeId: string; title: string; active: boolean; summary: TurnProgressLiveSummary | null }
+    >();
+
+    const activeList =
+      opts.listActiveSubagents && currentConversationId
+        ? opts.listActiveSubagents(currentConversationId)
+        : readActiveSubagentIdsFromStore(storeState, currentConversationId);
+
+    for (let i = 0; i < activeList.length; i += 1) {
+      const item = activeList[i]!;
+      const cid = item.cascadeId.trim().toLowerCase();
+      if (!cid || cid === currentConversationId?.toLowerCase()) continue;
+      byId.set(cid, {
+        cascadeId: cid,
+        title: item.title?.trim() ?? '',
+        active: item.active !== false,
+        summary: item.summary ?? null,
+      });
+    }
+
+    if (parentIsActive || byId.size > 0) {
+      if (rawState !== cachedSubInvRawState) {
+        cachedSubInvRawState = rawState;
+        cachedSubInvList = extractTurnSubagentInvocations(rawState);
+      }
+      const invocations = cachedSubInvList;
+      for (let i = 0; i < invocations.length; i += 1) {
+        const inv = invocations[i]!;
+        if (inv.cascadeId === currentConversationId?.toLowerCase()) continue;
+        const existing = byId.get(inv.cascadeId);
+        if (existing) {
+          if (!existing.title && inv.title) existing.title = inv.title;
+        } else if (parentIsActive) {
+          byId.set(inv.cascadeId, {
+            cascadeId: inv.cascadeId,
+            title: inv.title,
+            active: false,
+            summary: null,
+          });
+        }
+      }
+    }
+
+    if (byId.size === 0) return [];
+    const domTitles = readSubagentTitlesFromPanel(currentPanel);
+    for (const [cid, entry] of byId) {
+      if (!entry.title) {
+        entry.title = domTitles.get(cid) ?? '';
+      }
+    }
+
+    const list = Array.from(byId.values());
+    list.sort((a, b) => Number(b.active) - Number(a.active));
+    return list.slice(0, MAX_SUBAGENT_CARDS);
+  };
+
+  const renderSubagents = (
+    rawState: unknown,
+    storeState: Record<string, unknown> | null | undefined,
+    parentIsActive: boolean,
+    nowMs: number
+  ): number => {
+    const entries = collectTurnSubagents(rawState, storeState, parentIsActive);
+    subTickClocks.clear();
+    if (entries.length === 0) {
+      clearSubagentSubs();
+      setHiddenIfChanged(dom.subs, true);
+      if (dom.subs.children.length > 0) dom.subs.replaceChildren();
+      return 0;
+    }
+
+    const activeIds = new Set(entries.map((e) => e.cascadeId));
+    clearSubagentSubs(activeIds);
+
+    const nodes: HTMLElement[] = [];
+    let runningCount = 0;
+    const translator = resolveTranslator();
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      const cid = entry.cascadeId;
+
+      let snap: SubagentProgressSnapshot | null = null;
+      let snapBaseMs = nowMs;
+      const provider = opts.resolveSubagentProvider
+        ? opts.resolveSubagentProvider(cid)
+        : peekProvider((manager ??= findAgentStateManager()), cid);
+      if (provider) {
+        const existingSub = subProviderSubs.get(cid);
+        if (!existingSub || existingSub.provider !== provider) {
+          safeInvoke(existingSub?.unsub);
+          subProviderSubs.set(cid, {
+            provider,
+            unsub: subscribeProviderChange(provider, scheduleProviderSync) ?? (() => {}),
+          });
+        }
+        try {
+          snap = buildSubagentProgressSnapshot(cid, provider.getState(), nowMs, {
+            locale,
+            translator,
+            liveSummary: entry.summary,
+          });
+        } catch {
+          snap = null;
+        }
+      }
+
+      if (!snap) {
+        triggerSubagentRpcFetch(cid, entry.active, nowMs);
+        const cached = subRpcCache.get(cid);
+        if (cached?.snapshot) {
+          snap = cached.snapshot;
+          snapBaseMs = cached.fetchedAtMs;
+        }
+      }
+
+      const isSubActive = snap ? snap.isActive : entry.active;
+      if (isSubActive) runningCount += 1;
+
+      let ref = subagentCardPool.get(cid);
+      if (!ref) {
+        ref = createSubagentCard();
+        subagentCardPool.set(cid, ref);
+      }
+
+      const phase = snap?.phase ?? (entry.active ? 'running' : 'done');
+      const isOpen = expandedSubagentIds.has(cid);
+      setAttrIfChanged(ref.card, 'data-sub-id', cid);
+      setAttrIfChanged(ref.card, 'data-state', phase);
+      setAttrIfChanged(ref.head, 'aria-expanded', isOpen ? 'true' : 'false');
+      setAttrIfChanged(ref.icon, 'data-phase', phase);
+
+      const displayName =
+        entry.title || (locale === 'zh' ? '子代理' : 'Subagent');
+      setTextIfChanged(ref.name, displayName);
+
+      const metaParts: string[] = [];
+      if (snap?.modelBadge) metaParts.push(snap.modelBadge);
+      if (snap && (snap.roundCount > 0 || snap.toolCount > 0)) {
+        metaParts.push(strings.roundsToolsBadge(snap.roundCount, snap.toolCount));
+      }
+      const metaText = metaParts.join(' · ');
+      setHiddenIfChanged(ref.meta, !metaText);
+      if (metaText) setTextIfChanged(ref.meta, metaText);
+
+      const baseElapsed = snap?.elapsedMs ?? 0;
+      const liveElapsed = isSubActive
+        ? baseElapsed + Math.max(0, nowMs - snapBaseMs)
+        : baseElapsed;
+      const clockText = liveElapsed > 0 ? formatProgressTurnClock(liveElapsed) : '';
+      setTextIfChanged(ref.clock, clockText);
+      if (isSubActive && liveElapsed >= 0) {
+        subTickClocks.set(cid, { el: ref.clock, baseMs: baseElapsed, capturedAtMs: snapBaseMs });
+      }
+
+      const actionText =
+        snap?.headline ||
+        (entry.active ? strings.thinkingTitle : strings.doneTitle);
+      setTextIfChanged(ref.act, actionText);
+      if (ref.act.title !== actionText) ref.act.title = actionText;
+
+      const hasDetail = Boolean(snap && (snap.recentSteps.length > 0 || snap.llmMs > 0 || snap.toolMs > 0));
+      setHiddenIfChanged(ref.det, !isOpen || !hasDetail);
+      if (isOpen && snap && hasDetail) {
+        const splitText = [
+          [snap.llmMs, strings.llmTimeLabel],
+          [snap.toolMs, strings.toolTimeLabel],
+          [snap.waitMs, strings.waitGenericLabel],
+        ]
+          .filter(([ms]) => (ms as number) >= 100)
+          .map(([ms, lbl]) => `${lbl} ${formatProgressStepDuration(ms as number)}`)
+          .join(' · ');
+        setHiddenIfChanged(ref.split, !splitText);
+        if (splitText) setTextIfChanged(ref.split, splitText);
+
+        const stepsSig = snap.recentSteps
+          .map((st) => `${st.state}|${st.label}|${formatProgressStepDuration(st.durationMs)}`)
+          .join('\0');
+        if (subStepsSigMap.get(ref.steps) !== stepsSig) {
+          subStepsSigMap.set(ref.steps, stepsSig);
+          ref.steps.replaceChildren(
+            ...snap.recentSteps.map((st) => {
+              const row = mkOp('div', 'sub-step', { 'data-state': st.state });
+              const lbl = mkOp('span', 'sub-step-lbl', undefined, false, st.label);
+              lbl.title = st.label;
+              row.append(
+                mkOp('span', 'sub-step-dot', ARIA_HIDDEN),
+                lbl,
+                mkOp('span', 'sub-step-dur', undefined, false, formatProgressStepDuration(st.durationMs))
+              );
+              return row;
+            })
+          );
+        }
+      }
+
+      nodes.push(ref.card);
+    }
+
+    for (const key of Array.from(subagentCardPool.keys())) {
+      if (!activeIds.has(key)) subagentCardPool.delete(key);
+    }
+
+    setHiddenIfChanged(dom.subs, nodes.length === 0);
+    syncChildrenOrder(dom.subs, nodes);
+    return runningCount;
   };
 
   const applySnapshotToDom = (
     snapshot: TurnProgressSnapshot,
     rawState: unknown,
-    nowMs: number
+    nowMs: number,
+    explicitStoreState?: Record<string, unknown> | null
   ) => {
     if (!currentPanel || !currentScrollContainer) return;
+    let storeState: Record<string, unknown> | null | undefined = explicitStoreState;
+    if (storeState === undefined && store) {
+      try {
+        storeState = store.getState();
+      } catch {
+        storeState = null;
+      }
+    }
 
     const wasConnected = Boolean(dom.root.parentElement);
-    const plan = snapshot.plan;
-    hasPlan = Boolean(plan && plan.totalCount > 0);
-    const hasTimeline = snapshot.timeline.length > 0;
-    const planOpen = hasPlan && (planDrawerOpen || !hasTimeline);
     let listGrew = false;
 
     isSyncingDom = true;
@@ -1515,91 +2055,41 @@ export function mountOverviewProgress(
       setAttrIfChanged(dom.root, 'data-phase', snapshot.phase);
       setAttrIfChanged(dom.root, 'data-collapsed', collapsed ? 'true' : 'false');
       setAttrIfChanged(dom.root, 'data-expanded', expandedAll ? 'true' : 'false');
-      setAttrIfChanged(dom.headerBtn, 'aria-expanded', collapsed ? 'false' : 'true');
-      setAttrIfChanged(dom.collapseEl, 'aria-hidden', collapsed ? 'true' : 'false');
-      setAttrIfChanged(dom.iconEl, 'data-phase', snapshot.phase);
+      setAttrIfChanged(dom.head, 'aria-expanded', collapsed ? 'false' : 'true');
+      setAttrIfChanged(dom.col, 'aria-hidden', collapsed ? 'true' : 'false');
+      setAttrIfChanged(dom.icon, 'data-phase', snapshot.phase);
 
-      let badgeText: string;
-      if (snapshot.roundCount > 0 || snapshot.toolCount > 0) {
-        badgeText = strings.roundsToolsBadge(snapshot.roundCount, snapshot.toolCount);
-      } else if (hasPlan && plan) {
-        badgeText = `${plan.completedCount}/${plan.totalCount}`;
+      const badgeText =
+        snapshot.roundCount > 0 || snapshot.toolCount > 0
+          ? strings.roundsToolsBadge(snapshot.roundCount, snapshot.toolCount)
+          : '0';
+      setTextIfChanged(dom.badge, badgeText);
+
+      let activeSubagentCount: number;
+      if (collapsed) {
+        clearSubagentSubs();
+        subTickClocks.clear();
+        activeSubagentCount = readActiveSubagentIdsFromStore(storeState, currentConversationId).length;
       } else {
-        badgeText = '0';
+        activeSubagentCount = renderSubagents(rawState, storeState, snapshot.isActive, nowMs);
       }
-      setTextIfChanged(dom.badgeEl, badgeText);
+      lastActiveSubagentCount = activeSubagentCount;
 
-      const summary = formatCollapsedSummary(snapshot, strings);
-      setHiddenIfChanged(dom.summaryDotEl, !summary.showDot);
-      setAttrIfChanged(dom.summaryDotEl, 'data-kind', summary.dotKind);
-      setTextIfChanged(dom.summaryTextEl, summary.text);
+      const pill = formatHeaderStatusPill(snapshot, strings, activeSubagentCount);
+      setAttrIfChanged(dom.sum, 'data-tone', pill.tone);
+      setHiddenIfChanged(dom.sumDot, !pill.showDot);
+      setAttrIfChanged(dom.sumDot, 'data-kind', pill.tone === 'warn' ? 'waiting' : 'active');
+      setTextIfChanged(dom.sumTxt, pill.text);
 
       if (!collapsed) {
         const heroLine = formatHeroSingleLine(snapshot, strings);
-        setTextIfChanged(dom.statusTitleEl, heroLine.text);
-        if (dom.statusTitleEl.title !== heroLine.tooltip) {
-          dom.statusTitleEl.title = heroLine.tooltip;
+        setTextIfChanged(dom.title, heroLine.text);
+        if (dom.title.title !== heroLine.tooltip) {
+          dom.title.title = heroLine.tooltip;
         }
 
-        const clockText = formatProgressTurnClock(snapshot.elapsedMs);
-        setTextIfChanged(dom.heroClockEl, clockText);
-
-        renderTimingSplit(snapshot);
+        renderSignals(snapshot);
         listGrew = renderTimelineList(snapshot, rawState, nowMs);
-
-        const canTogglePlan = hasPlan && hasTimeline;
-        setAttrIfChanged(dom.footerCountBtn, 'data-interactive', canTogglePlan ? 'true' : 'false');
-        setAttrIfChanged(
-          dom.footerCountBtn,
-          'aria-expanded',
-          canTogglePlan && planDrawerOpen ? 'true' : 'false'
-        );
-        dom.footerCountBtn.disabled = !canTogglePlan;
-        if (dom.footerCountChevEl.style.display !== (canTogglePlan ? '' : 'none')) {
-          dom.footerCountChevEl.style.display = canTogglePlan ? '' : 'none';
-        }
-
-        if (hasPlan && plan) {
-          setTextIfChanged(
-            dom.footerCountLabelEl,
-            strings.planFooterLabel(plan.completedCount, plan.totalCount)
-          );
-          setTextIfChanged(
-            dom.footerElapsedEl,
-            snapshot.toolCount > 0
-              ? strings.footerTools(snapshot.toolCount, snapshot.failedCount)
-              : strings.footerElapsed(clockText)
-          );
-        } else {
-          setTextIfChanged(
-            dom.footerCountLabelEl,
-            strings.footerTools(snapshot.toolCount, snapshot.failedCount)
-          );
-          setTextIfChanged(dom.footerElapsedEl, strings.footerElapsed(clockText));
-        }
-
-        setHiddenIfChanged(dom.planWrapEl, !hasPlan);
-        setAttrIfChanged(dom.planWrapEl, 'data-open', planOpen ? 'true' : 'false');
-        setAttrIfChanged(dom.planWrapEl, 'aria-hidden', planOpen ? 'false' : 'true');
-        if (hasPlan && plan && planOpen) {
-          setAttrIfChanged(dom.barEl, 'aria-valuenow', String(plan.pct));
-          setAttrIfChanged(
-            dom.barEl,
-            'data-state',
-            snapshot.phase === 'done' || plan.pct >= 100
-              ? 'done'
-              : plan.pct <= 0
-                ? 'empty'
-                : snapshot.isActive
-                  ? 'running'
-                  : 'idle'
-          );
-          const nextWidth = `${plan.pct}%`;
-          if (dom.barFillEl.style.width !== nextWidth) {
-            dom.barFillEl.style.width = nextWidth;
-          }
-          renderPlanList(plan.items);
-        }
       }
     } finally {
       scrollObserver?.takeRecords();
@@ -1607,7 +2097,7 @@ export function mountOverviewProgress(
     }
 
     attachRootToContainer(currentPanel, currentScrollContainer);
-    if (!collapsed && !expandedNodeId) {
+    if (!collapsed && !pinnedCardNodeId) {
       const shouldSnap = !wasConnected || pendingExpandToggle;
       pendingExpandToggle = false;
       if (pinnedToBottom) {
@@ -1622,7 +2112,7 @@ export function mountOverviewProgress(
       pendingExpandToggle = false;
       if (!collapsed) syncBackBottomVisibility();
     }
-    syncTickLifecycle(snapshot.isActive);
+    syncTickLifecycle(snapshot.isActive || lastActiveSubagentCount > 0);
   };
 
   const renderCurrentSnapshot = (isClockTick = false) => {
@@ -1640,42 +2130,76 @@ export function mountOverviewProgress(
       rawState = null;
     }
 
+    let storeState: Record<string, unknown> | null | undefined = null;
     let liveSummary: TurnProgressLiveSummary | null = null;
     if (store && currentConversationId) {
       try {
-        liveSummary = readLiveSummaryFromStore(store.getState(), currentConversationId);
+        storeState = store.getState();
+        liveSummary = readLiveSummaryFromStore(storeState, currentConversationId);
       } catch {
+        storeState = null;
         liveSummary = null;
       }
     }
 
     const nowMs = Date.now();
+    const serializeWaitingSig = (waiting: unknown): string => {
+      if (typeof waiting === 'number' || typeof waiting === 'string') return String(waiting);
+      if (Array.isArray(waiting)) {
+        return `${waiting.length}:${waiting
+          .slice(0, 4)
+          .map((w) =>
+            w && typeof w === 'object'
+              ? String((w as Record<string, unknown>).stepIndex ?? (w as Record<string, unknown>).id ?? '')
+              : String(w ?? '')
+          )
+          .join(',')}`;
+      }
+      return waiting ? '1' : '';
+    };
+    const userInputTsSig = liveSummary?.lastUserInputTime
+      ? String(parseProtobufTimestampMs(liveSummary.lastUserInputTime) ?? '')
+      : '';
     const liveSig = liveSummary
-      ? `${liveSummary.status ?? ''}|${liveSummary.notFullyIdle ? 1 : 0}|${liveSummary.killed ? 1 : 0}|${liveSummary.hasRunningSubagents ? 1 : 0}|${liveSummary.hasActiveSubagents ? 1 : 0}|${liveSummary.waitingSteps ?? ''}|${liveSummary.backgroundTaskCount ?? ''}|${liveSummary.lastUserInputTime ?? ''}|${liveSummary.interrupted ? 1 : 0}`
+      ? `${liveSummary.status ?? ''}|${liveSummary.notFullyIdle ? 1 : 0}|${liveSummary.killed ? 1 : 0}|${liveSummary.hasRunningSubagents ? 1 : 0}|${liveSummary.hasActiveSubagents ? 1 : 0}|${serializeWaitingSig(liveSummary.waitingSteps)}|${liveSummary.backgroundTaskCount ?? ''}|${userInputTsSig}|${liveSummary.interrupted ? 1 : 0}`
       : '';
 
-    // Zero-allocation 1s tick fast path: updates active clock + running tail step duration in place.
+    // Zero-allocation 1s tick fast path: updates header pill clock, tail step duration, and active subagent clocks in place.
     if (
       isClockTick &&
       rawState === lastExtractedRawState &&
       liveSig === lastExtractedLiveSig &&
       lastExtractedSnapshot &&
-      lastExtractedSnapshot.isActive &&
-      !collapsed &&
+      (lastExtractedSnapshot.isActive || lastActiveSubagentCount > 0) &&
       !activeTickNodeIsExpanded &&
       dom.root.parentElement === currentScrollContainer
     ) {
       const deltaMs = Math.max(0, nowMs - lastExtractedAtMs);
-      const clock = formatProgressTurnClock(lastExtractedSnapshot.elapsedMs + deltaMs);
-      setTextIfChanged(dom.heroClockEl, clock);
-      if (!hasPlan || lastExtractedSnapshot.toolCount === 0) {
-        setTextIfChanged(dom.footerElapsedEl, strings.footerElapsed(clock));
-      }
-      if (activeTickDurEl && activeTickDurBaseMs !== null) {
-        setTextIfChanged(
-          activeTickDurEl,
-          formatProgressStepDuration(activeTickDurBaseMs + deltaMs)
-        );
+      const tickedSnap: TurnProgressSnapshot = {
+        ...lastExtractedSnapshot,
+        elapsedMs: lastExtractedSnapshot.elapsedMs + deltaMs,
+      };
+      const pill = formatHeaderStatusPill(tickedSnap, strings, lastActiveSubagentCount);
+      setTextIfChanged(dom.sumTxt, pill.text);
+      if (!collapsed) {
+        if (activeTickDurEl && activeTickDurBaseMs !== null) {
+          setTextIfChanged(
+            activeTickDurEl,
+            formatProgressStepDuration(activeTickDurBaseMs + deltaMs)
+          );
+        }
+        for (const [subCid, entry] of subTickClocks) {
+          const subElapsed = entry.baseMs + Math.max(0, nowMs - entry.capturedAtMs);
+          setTextIfChanged(entry.el, formatProgressTurnClock(subElapsed));
+          if (!subProviderSubs.has(subCid)) {
+            triggerSubagentRpcFetch(subCid, true, nowMs);
+          }
+        }
+        for (const [subCid, cached] of subRpcCache) {
+          if (cached.failed && !subProviderSubs.has(subCid)) {
+            triggerSubagentRpcFetch(subCid, cached.activeHint, nowMs);
+          }
+        }
       }
       syncTickLifecycle(true);
       return;
@@ -1705,7 +2229,7 @@ export function mountOverviewProgress(
       return;
     }
 
-    applySnapshotToDom(snapshot, rawState, nowMs);
+    applySnapshotToDom(snapshot, rawState, nowMs, storeState);
   };
 
   const ensureProviderBound = (panel: HTMLElement) => {
@@ -1718,28 +2242,18 @@ export function mountOverviewProgress(
       nextProvider = resolved.provider;
     } else {
       cid = getOverviewConversationId(panel);
-      if (!manager) {
-        manager = findAgentStateManager();
-      }
-      if (manager && cid) {
-        try {
-          nextProvider = manager.peek(cid) ?? null;
-        } catch {
-          nextProvider = null;
-        }
-      }
+      if (!manager) manager = findAgentStateManager();
+      nextProvider = cid ? peekProvider(manager, cid) : null;
     }
 
     if (cid !== currentConversationId) {
       currentConversationId = cid;
       expandedAll = false;
-      planDrawerOpen = false;
-      expandedNodeId = null;
+      closeDetailCard();
       locateCycleKind = null;
       locateCycleIdx = -1;
       clearLocateTimer();
       ignoreScrollUntilMs = 0;
-      detailShowingArgs = false;
       pinnedToBottom = true;
       hasRenderedList = false;
       pendingExpandToggle = false;
@@ -1754,32 +2268,23 @@ export function mountOverviewProgress(
       activeTickDurEl = null;
       activeTickDurBaseMs = null;
       activeTickNodeIsExpanded = false;
+      resetSubagentTracking();
     }
 
     if (nextProvider === currentProvider) return;
 
     detachProvider();
     currentProvider = nextProvider;
-    if (nextProvider && typeof nextProvider.onDidChange === 'function') {
-      try {
-        const sub = nextProvider.onDidChange(() => {
-          scheduleProviderSync();
-        });
-        if (typeof sub === 'function') {
-          unsubProvider = sub;
-        } else if (sub && typeof sub.dispose === 'function') {
-          unsubProvider = () => sub.dispose();
-        }
-      } catch {
-        unsubProvider = null;
-      }
+    if (nextProvider) {
+      unsubProvider = subscribeProviderChange(nextProvider, scheduleProviderSync);
     }
   };
 
   const ensurePanelAttached = (): boolean => {
     const foundPanel = opts.findPanel ? opts.findPanel() : findVisibleOverviewPanel();
     if (!foundPanel || !foundPanel.isConnected) {
-      disconnectScrollObserver();
+      scrollObserver?.disconnect();
+      scrollObserver = null;
       currentPanel = null;
       currentScrollContainer = null;
       detachRootNode();
@@ -1793,28 +2298,17 @@ export function mountOverviewProgress(
     currentScrollContainer = nextContainer;
 
     if (panelChanged) {
-      disconnectScrollObserver();
+      scrollObserver?.disconnect();
       scrollObserver = new MutationObserver((mutations) => {
         if (isStale() || isSyncingDom || !enabled) return;
-        let relevant = !mutations || mutations.length === 0;
-        if (!relevant) {
-          for (const m of mutations) {
-            for (const n of Array.from(m.addedNodes)) {
-              if (n instanceof HTMLElement && !n.getAttribute(OVERVIEW_SECTION_ATTR)) {
-                relevant = true;
-                break;
-              }
-            }
-            if (relevant) break;
-            for (const n of Array.from(m.removedNodes)) {
-              if (n instanceof HTMLElement && !n.getAttribute(OVERVIEW_SECTION_ATTR)) {
-                relevant = true;
-                break;
-              }
-            }
-            if (relevant) break;
-          }
-        }
+        const relevant =
+          !mutations ||
+          mutations.length === 0 ||
+          mutations.some((m) =>
+            [...m.addedNodes, ...m.removedNodes].some(
+              (n) => n instanceof HTMLElement && !n.getAttribute(OVERVIEW_SECTION_ATTR)
+            )
+          );
         if (relevant) scheduleSync();
       });
       // Observe direct children only (no subtree/attributes) to keep our section pinned safely.
@@ -1844,12 +2338,7 @@ export function mountOverviewProgress(
         if (!s || typeof s !== 'object') return;
         const convRef = s.conversation;
         const sidePanelRef = s.sidePanelV2 ?? s.sidePanel;
-        const traj = s.trajectorySummaries as
-          | {
-              summaries?: Record<string, unknown>;
-              indexes?: { activeSubagentsByParent?: Record<string, unknown> };
-            }
-          | undefined;
+        const traj = getTrajRec(s);
         const cid = currentConversationId;
         const summaryRef = cid ? traj?.summaries?.[cid] : undefined;
         const subagentRef = cid ? traj?.indexes?.activeSubagentsByParent?.[cid] : undefined;
@@ -1887,65 +2376,20 @@ export function mountOverviewProgress(
     renderCurrentSnapshot();
 
     if (currentProvider || opts.resolveProvider) {
-      stopDiscoverTimer();
+      if (discoverTimer !== null) {
+        window.clearInterval(discoverTimer);
+        discoverTimer = null;
+      }
     } else {
       startDiscoverTimer();
     }
   };
 
-  const onHeaderClick = () => {
-    collapsed = !collapsed;
-    if (!collapsed) pendingExpandToggle = true;
-    renderCurrentSnapshot();
-  };
-
-  const onFooterCountClick = () => {
-    if (!hasPlan) return;
-    planDrawerOpen = !planDrawerOpen;
-    renderCurrentSnapshot();
-  };
-
-  const onExpandClick = () => {
-    expandedAll = !expandedAll;
-    if (!expandedAll) {
-      locateCycleKind = null;
-      locateCycleIdx = -1;
-    }
-    pinnedToBottom = true;
-    pendingExpandToggle = true;
-    renderCurrentSnapshot();
-  };
-
-  const onBackBottomClick = () => {
-    if (isStale() || !enabled || collapsed) return;
-    pinnedToBottom = true;
-    expandedNodeId = null;
-    detailShowingArgs = false;
-    locateCycleKind = null;
-    locateCycleIdx = -1;
-    clearLocateTimer();
-    if (lastExtractedSnapshot) {
-      applySnapshotToDom(lastExtractedSnapshot, lastExtractedRawState, Date.now());
-    }
-    scrollListToBottom(true);
-    syncBackBottomVisibility();
-  };
-
   const onSplitLineClick = (e: Event) => {
     if (isStale() || !enabled || collapsed || !lastExtractedSnapshot) return;
-    let cur = e?.target as { parentElement?: unknown; getAttribute?: (k: string) => string | null } | null;
-    let kind: 'cacheDrop' | 'retry' | null = null;
-    while (cur && cur !== dom.splitLineEl) {
-      if (typeof cur.getAttribute === 'function') {
-        const attr = cur.getAttribute('data-agt-split-jump');
-        if (attr === 'cacheDrop' || attr === 'retry') {
-          kind = attr;
-          break;
-        }
-      }
-      cur = (cur.parentElement ?? null) as typeof cur;
-    }
-    if (!kind) return;
+    const rawKind = findAttrUp(e?.target, dom.splitLine, 'data-agt-split-jump');
+    if (rawKind !== 'cacheDrop' && rawKind !== 'retry') return;
+    const kind = rawKind;
     const sig = lastExtractedSnapshot.signals;
     const ids = kind === 'cacheDrop' ? sig.cacheDropRoundIds : sig.retryRoundIds;
     if (ids.length === 0) return;
@@ -1957,21 +2401,23 @@ export function mountOverviewProgress(
       locateCycleIdx = 0;
     }
     const targetId = ids[ids.length - 1 - locateCycleIdx];
+    clearHoverTimers();
     expandedAll = true;
-    expandedNodeId = targetId;
+    activeCardNodeId = targetId;
+    pinnedCardNodeId = targetId;
     detailShowingArgs = false;
     pinnedToBottom = false;
-    setTextIfChanged(detailDom.copyBtn, strings.copyAction);
-    clearCopyTimer();
+    setTextIfChanged(cardDom.copy, strings.copyAction);
+    clearSafeTimeout(copyResetTimer);
+    copyResetTimer = null;
     clearLocateTimer();
     locatedNodeId = targetId;
 
     applySnapshotToDom(lastExtractedSnapshot, lastExtractedRawState, Date.now());
     scrollNodeIntoListView(targetId);
+    positionCardEl(currentPanel, cardDom.root, getRowEl(targetId));
 
-    const schedule =
-      typeof window.setTimeout === 'function' ? window.setTimeout : globalThis.setTimeout;
-    locateResetTimer = schedule(() => {
+    locateResetTimer = scheduleSafeTimeout(() => {
       locateResetTimer = null;
       if (!isStale() && locatedNodeId === targetId) {
         const row = roundPool.get(targetId)?.row;
@@ -1981,132 +2427,277 @@ export function mountOverviewProgress(
     }, LOCATE_FLASH_MS);
   };
 
-  const onListClick = (e: Event) => {
-    if (isStale() || !enabled || collapsed) return;
-    const { nodeId, detailAct } = findNodeIdTarget(e?.target, dom.listEl);
-    if (detailAct === 'toggle-args') {
-      detailShowingArgs = !detailShowingArgs;
-      if (lastExtractedSnapshot) {
-        applySnapshotToDom(lastExtractedSnapshot, lastExtractedRawState, Date.now());
-      }
-      return;
-    }
-    if (detailAct === 'copy') {
-      if (lastCopiedText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(lastCopiedText).catch(() => {});
-      }
-      setTextIfChanged(detailDom.copyBtn, strings.copiedAction);
-      clearCopyTimer();
-      const schedule =
-        typeof window.setTimeout === 'function' ? window.setTimeout : globalThis.setTimeout;
-      copyResetTimer = schedule(() => {
-        copyResetTimer = null;
-        if (!isStale()) {
-          setTextIfChanged(detailDom.copyBtn, strings.copyAction);
+  const resetCycleAndClose = () => {
+    locateCycleKind = null;
+    locateCycleIdx = -1;
+    closeDetailCard();
+    if (lastExtractedSnapshot) renderSignals(lastExtractedSnapshot);
+  };
+
+  const scheduleCardClose = (ms: number) => {
+    clearSafeTimeout(hoverCloseTimer);
+    hoverCloseTimer = scheduleSafeTimeout(() => {
+      hoverCloseTimer = null;
+      if (!isPointerOverCard && !pinnedCardNodeId) closeDetailCard();
+    }, ms);
+  };
+
+  const openCardFresh = (nodeId: string, pin: boolean) => {
+    detailShowingArgs = false;
+    setTextIfChanged(cardDom.copy, strings.copyAction);
+    clearSafeTimeout(copyResetTimer);
+    copyResetTimer = null;
+    syncCardView(nodeId, lastExtractedRawState, Date.now(), pin);
+  };
+
+  const passive = { passive: true } as const;
+  const boundEvents: ReadonlyArray<
+    readonly [EventTarget, string, EventListener, AddEventListenerOptions?]
+  > = [
+    [
+      dom.head,
+      'click',
+      () => {
+        collapsed = !collapsed;
+        if (collapsed) closeDetailCard();
+        else pendingExpandToggle = true;
+        renderCurrentSnapshot();
+      },
+    ],
+    [
+      dom.expand,
+      'click',
+      () => {
+        expandedAll = !expandedAll;
+        if (!expandedAll) {
+          locateCycleKind = null;
+          locateCycleIdx = -1;
         }
-      }, COPY_FEEDBACK_MS);
-      return;
-    }
-    if (!nodeId) return;
-
-    if (expandedNodeId === nodeId) {
-      expandedNodeId = null;
-      detailShowingArgs = false;
-      locateCycleKind = null;
-      locateCycleIdx = -1;
-    } else {
-      expandedNodeId = nodeId;
-      detailShowingArgs = false;
-      locateCycleKind = null;
-      locateCycleIdx = -1;
-      setTextIfChanged(detailDom.copyBtn, strings.copyAction);
-      clearCopyTimer();
-    }
-    if (lastExtractedSnapshot) {
-      applySnapshotToDom(lastExtractedSnapshot, lastExtractedRawState, Date.now());
-    }
-  };
-
-  const onVisibilityChange = () => {
-    if (isStale()) {
-      dispose();
-      return;
-    }
-    if (document.hidden) {
-      stopTickTimer();
-      return;
-    }
-    syncAll();
-  };
-
-  const onPopState = () => {
-    scheduleSync();
-  };
-
-  dom.headerBtn.addEventListener('click', onHeaderClick);
-  dom.footerCountBtn.addEventListener('click', onFooterCountClick);
-  dom.expandBtn.addEventListener('click', onExpandClick);
-  dom.backBottomBtn.addEventListener('click', onBackBottomClick);
-  dom.splitLineEl.addEventListener('click', onSplitLineClick);
-  dom.listEl.addEventListener('click', onListClick);
-  dom.listEl.addEventListener('scroll', onListScroll, { passive: true });
-  dom.listEl.addEventListener('wheel', onUserScrollIntent, { passive: true });
-  dom.listEl.addEventListener('touchstart', onUserScrollIntent, { passive: true });
-  dom.listEl.addEventListener('pointerdown', onUserScrollIntent, { passive: true });
-  dom.listEl.addEventListener('transitionend', onListTransitionEnd);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('popstate', onPopState);
-
-  const staleExisting = document.getElementById(OVERVIEW_PROGRESS_ID);
-  if (staleExisting && staleExisting !== dom.root) {
-    staleExisting.remove();
+        pinnedToBottom = pendingExpandToggle = true;
+        renderCurrentSnapshot();
+      },
+    ],
+    [
+      dom.back,
+      'click',
+      () => {
+        if (isStale() || !enabled || collapsed) return;
+        pinnedToBottom = true;
+        closeDetailCard();
+        locateCycleKind = null;
+        locateCycleIdx = -1;
+        clearLocateTimer();
+        if (lastExtractedSnapshot) applySnapshotToDom(lastExtractedSnapshot, lastExtractedRawState, Date.now());
+        scrollListToBottom(true);
+        syncBackBottomVisibility();
+      },
+    ],
+    [dom.splitLine, 'click', onSplitLineClick],
+    [
+      dom.subs,
+      'click',
+      (ev: Event) => {
+        if (isStale()) return;
+        const rawTarget = ev.target as {
+          closest?: (sel: string) => Element | null;
+          parentElement?: Element | null;
+        } | null;
+        const target =
+          rawTarget && typeof rawTarget.closest === 'function'
+            ? rawTarget
+            : rawTarget?.parentElement ?? null;
+        const head = target?.closest?.('.agt-op-sub-head');
+        const subId = head?.closest?.('.agt-op-sub-card')?.getAttribute('data-sub-id') ?? '';
+        if (!subId) return;
+        if (expandedSubagentIds.has(subId)) expandedSubagentIds.delete(subId);
+        else expandedSubagentIds.add(subId);
+        syncAll();
+      },
+    ],
+    [
+      dom.list,
+      'mouseover',
+      (e: Event) => {
+        if (isStale() || !enabled || collapsed || pinnedCardNodeId || !lastExtractedSnapshot) return;
+        const nodeId = findAttrUp(e?.target, dom.list, 'data-node-id');
+        if (!nodeId) return;
+        clearSafeTimeout(hoverCloseTimer);
+        hoverCloseTimer = null;
+        clearSafeTimeout(hoverOpenTimer);
+        hoverOpenTimer = null;
+        if (nodeId === activeCardNodeId) return;
+        hoverOpenTimer = scheduleSafeTimeout(() => {
+          hoverOpenTimer = null;
+          if (!isStale() && enabled && !collapsed && !pinnedCardNodeId && lastExtractedSnapshot) {
+            openCardFresh(nodeId, false);
+          }
+        }, activeCardNodeId ? HOVER_SWITCH_DELAY_MS : HOVER_OPEN_DELAY_MS);
+      },
+    ],
+    [
+      dom.list,
+      'mouseleave',
+      () => {
+        if (pinnedCardNodeId) return;
+        clearSafeTimeout(hoverOpenTimer);
+        hoverOpenTimer = null;
+        if (activeCardNodeId) scheduleCardClose(HOVER_LEAVE_GRACE_MS);
+      },
+    ],
+    [
+      dom.list,
+      'click',
+      (e: Event) => {
+        if (isStale() || !enabled || collapsed || !lastExtractedSnapshot) return;
+        const nodeId = findAttrUp(e?.target, dom.list, 'data-node-id');
+        if (!nodeId) return;
+        clearHoverTimers();
+        if (pinnedCardNodeId === nodeId) {
+          resetCycleAndClose();
+          return;
+        }
+        locateCycleKind = null;
+        locateCycleIdx = -1;
+        openCardFresh(nodeId, true);
+        renderSignals(lastExtractedSnapshot);
+      },
+    ],
+    [dom.list, 'scroll', onListScroll, passive],
+    [dom.list, 'wheel', onUserScrollIntent, passive],
+    [dom.list, 'touchstart', onUserScrollIntent, passive],
+    [dom.list, 'pointerdown', onUserScrollIntent, passive],
+    [
+      dom.list,
+      'transitionend',
+      (e: Event) => {
+        if ((e as TransitionEvent)?.propertyName === 'max-height' && pinnedToBottom && scrollRafId === null && !pinnedCardNodeId) {
+          scrollListToBottom(false);
+        }
+      },
+    ],
+    [
+      cardDom.root,
+      'mouseenter',
+      () => {
+        isPointerOverCard = true;
+        clearSafeTimeout(hoverCloseTimer);
+        hoverCloseTimer = null;
+      },
+    ],
+    [
+      cardDom.root,
+      'mouseleave',
+      () => {
+        isPointerOverCard = false;
+        if (!pinnedCardNodeId && activeCardNodeId) scheduleCardClose(CARD_LEAVE_GRACE_MS);
+      },
+    ],
+    [
+      cardDom.root,
+      'click',
+      (e: Event) => {
+        if (isStale() || !enabled) return;
+        const act = findAttrUp(e?.target, cardDom.root, 'data-agt-detail-act');
+        if (act === 'close') {
+          resetCycleAndClose();
+        } else if (act === 'tab-output' || act === 'tab-args') {
+          const nextArgs = act === 'tab-args';
+          if (detailShowingArgs !== nextArgs && activeCardNodeId && lastExtractedSnapshot) {
+            detailShowingArgs = nextArgs;
+            syncCardView(activeCardNodeId, lastExtractedRawState, Date.now(), Boolean(pinnedCardNodeId));
+          }
+        } else if (act === 'copy') {
+          if (lastCopiedText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(lastCopiedText).catch(() => {});
+          }
+          setTextIfChanged(cardDom.copy, strings.copiedAction);
+          clearSafeTimeout(copyResetTimer);
+          copyResetTimer = scheduleSafeTimeout(() => {
+            copyResetTimer = null;
+            if (!isStale()) setTextIfChanged(cardDom.copy, strings.copyAction);
+          }, COPY_FEEDBACK_MS);
+        }
+      },
+    ],
+    [
+      document,
+      'keydown',
+      (e: Event) => {
+        if ((e as KeyboardEvent)?.key === 'Escape' && (activeCardNodeId || pinnedCardNodeId)) resetCycleAndClose();
+      },
+    ],
+    [
+      document,
+      'pointerdown',
+      (e: Event) => {
+        if (
+          pinnedCardNodeId &&
+          !containsTarget(cardDom.root, e?.target) &&
+          !containsTarget(dom.list, e?.target) &&
+          !containsTarget(dom.splitLine, e?.target)
+        ) {
+          resetCycleAndClose();
+        }
+      },
+    ],
+    [
+      document,
+      'visibilitychange',
+      () => {
+        if (isStale()) {
+          dispose();
+        } else if (document.hidden) {
+          closeDetailCard();
+          stopTickTimer();
+        } else {
+          syncAll();
+        }
+      },
+    ],
+    [
+      window,
+      'resize',
+      () => {
+        if (activeCardNodeId && cardDom.root.parentElement) {
+          positionCardEl(currentPanel, cardDom.root, getRowEl(activeCardNodeId));
+        }
+      },
+      passive,
+    ],
+    [window, 'popstate', () => scheduleSync()],
+  ];
+  for (let i = 0; i < boundEvents.length; i += 1) {
+    const [target, type, fn, evOpts] = boundEvents[i]!;
+    target.addEventListener(type, fn, evOpts);
   }
+  const unsubOverlay = registerOverlay('hover-card', closeDetailCard);
+
+  const removeStaleNodes = () => {
+    const staleRoot = document.getElementById(OVERVIEW_PROGRESS_ID);
+    if (staleRoot && staleRoot !== dom.root) staleRoot.remove();
+    const staleCard = document.getElementById(PROGRESS_CARD_ID);
+    if (staleCard && staleCard !== cardDom.root) staleCard.remove();
+  };
+  removeStaleNodes();
 
   let bodyObsTimer: number | null = null;
-  const clearBodyObsTimer = () => {
-    if (bodyObsTimer !== null) {
-      window.clearTimeout(bodyObsTimer);
-      bodyObsTimer = null;
-    }
-  };
 
   const startBodyObserver = () => {
     if (!document.body || unsubBodyDom) return;
+    const isSelf = (n: Node) =>
+      n instanceof Element && (n.id === OVERVIEW_PROGRESS_ID || n.id === PROGRESS_CARD_ID);
     unsubBodyDom = subscribeBodyChildList((mutations) => {
-      if (isStale() || isSyncingDom || !enabled || document.hidden) return;
-      let relevant = false;
-      for (let i = 0; i < mutations.length; i += 1) {
-        const m = mutations[i];
+      if (isStale() || isSyncingDom || !enabled || document.hidden || bodyObsTimer !== null) return;
+      const relevant = mutations.some((m) => {
         const t = m?.target;
-        if (!(t instanceof Element)) {
-          relevant = true;
-          break;
+        if (!(t instanceof Element)) return true;
+        if (t.closest(`#${OVERVIEW_PROGRESS_ID}, #${PROGRESS_CARD_ID}, [data-testid="conversation-list-sidebar"]`)) {
+          return false;
         }
-        if (
-          t.closest(
-            `#${OVERVIEW_PROGRESS_ID}, [data-testid="conversation-list-sidebar"]`
-          )
-        ) {
-          continue;
-        }
-        let onlySelf = m.addedNodes.length + m.removedNodes.length > 0;
-        for (let j = 0; onlySelf && j < m.addedNodes.length; j += 1) {
-          const n = m.addedNodes[j];
-          if (!(n instanceof Element) || n.id !== OVERVIEW_PROGRESS_ID) {
-            onlySelf = false;
-          }
-        }
-        for (let j = 0; onlySelf && j < m.removedNodes.length; j += 1) {
-          const n = m.removedNodes[j];
-          if (!(n instanceof Element) || n.id !== OVERVIEW_PROGRESS_ID) {
-            onlySelf = false;
-          }
-        }
-        if (onlySelf) continue;
-        relevant = true;
-        break;
-      }
-      if (!relevant || bodyObsTimer !== null) return;
+        const nodes = [...m.addedNodes, ...m.removedNodes];
+        return nodes.length === 0 || !nodes.every(isSelf);
+      });
+      if (!relevant) return;
       bodyObsTimer = window.setTimeout(() => {
         bodyObsTimer = null;
         if (isStale() || isSyncingDom || !enabled || document.hidden) return;
@@ -2114,41 +2705,54 @@ export function mountOverviewProgress(
           scheduleSync();
         } else {
           const nextCid = opts.resolveProvider ? null : getOverviewConversationId(currentPanel);
-          if (nextCid && nextCid !== currentConversationId) {
-            scheduleSync();
-          }
+          if (nextCid && nextCid !== currentConversationId) scheduleSync();
         }
       }, 180);
     });
   };
 
   const stopActiveRuntime = (removeDom: boolean) => {
-    clearCopyTimer();
+    closeDetailCard();
+    clearSafeTimeout(copyResetTimer);
+    copyResetTimer = null;
     clearLocateTimer();
-    stopDiscoverTimer();
+    if (discoverTimer !== null) {
+      window.clearInterval(discoverTimer);
+      discoverTimer = null;
+    }
     stopTickTimer();
-    clearBodyObsTimer();
-    cancelRaf();
-    disconnectScrollObserver();
+    if (bodyObsTimer !== null) {
+      window.clearTimeout(bodyObsTimer);
+      bodyObsTimer = null;
+    }
+    syncScheduled = false;
+    if (providerThrottleTimer !== null) {
+      window.clearTimeout(providerThrottleTimer);
+      providerThrottleTimer = null;
+    }
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    cancelScrollRaf();
+    scrollObserver?.disconnect();
+    scrollObserver = null;
     if (unsubBodyDom) {
       unsubBodyDom();
       unsubBodyDom = null;
     }
     detachProvider();
-    if (unsubscribeStore) {
-      try {
-        unsubscribeStore();
-      } catch {
-        // Ignore store unsubscribe failures.
-      }
-      unsubscribeStore = null;
-    }
-    store = null;
-    currentPanel = null;
-    currentScrollContainer = null;
-    if (removeDom) {
-      detachRootNode();
-    }
+    resetSubagentTracking();
+    safeInvoke(unsubscribeStore);
+    unsubscribeStore = null;
+    store = currentPanel = currentScrollContainer = null;
+    if (removeDom) detachRootNode();
+  };
+
+  const startActiveRuntime = () => {
+    startBodyObserver();
+    syncAll();
+    if (!currentProvider && !opts.resolveProvider) startDiscoverTimer();
   };
 
   const setEnabled = (next: boolean) => {
@@ -2158,49 +2762,28 @@ export function mountOverviewProgress(
       stopActiveRuntime(true);
       return;
     }
-    const stale = document.getElementById(OVERVIEW_PROGRESS_ID);
-    if (stale && stale !== dom.root) {
-      stale.remove();
-    }
-    startBodyObserver();
-    syncAll();
-    if (!currentProvider && !opts.resolveProvider) {
-      startDiscoverTimer();
-    }
+    removeStaleNodes();
+    startActiveRuntime();
   };
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     enabled = false;
+    unsubOverlay();
     stopActiveRuntime(opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation);
     manager = null;
-    dom.headerBtn.removeEventListener('click', onHeaderClick);
-    dom.footerCountBtn.removeEventListener('click', onFooterCountClick);
-    dom.expandBtn.removeEventListener('click', onExpandClick);
-    dom.backBottomBtn.removeEventListener('click', onBackBottomClick);
-    dom.splitLineEl.removeEventListener('click', onSplitLineClick);
-    dom.listEl.removeEventListener('click', onListClick);
-    dom.listEl.removeEventListener('scroll', onListScroll);
-    dom.listEl.removeEventListener('wheel', onUserScrollIntent);
-    dom.listEl.removeEventListener('touchstart', onUserScrollIntent);
-    dom.listEl.removeEventListener('pointerdown', onUserScrollIntent);
-    dom.listEl.removeEventListener('transitionend', onListTransitionEnd);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('popstate', onPopState);
+    for (let i = 0; i < boundEvents.length; i += 1) {
+      const [target, type, fn] = boundEvents[i]!;
+      target.removeEventListener(type, fn);
+    }
     roundPool.clear();
     stepPool.clear();
     sysPool.clear();
-    planRowPool.clear();
+    subagentCardPool.clear();
   };
 
-  if (enabled) {
-    startBodyObserver();
-    syncAll();
-    if (!currentProvider && !opts.resolveProvider) {
-      startDiscoverTimer();
-    }
-  }
+  if (enabled) startActiveRuntime();
 
   return {
     dispose,

@@ -5,6 +5,7 @@ import {
   MAX_COLLAPSED_STEPS,
   mountOverviewProgress,
   OVERVIEW_PROGRESS_ID,
+  PROGRESS_CARD_ID,
 } from '../../src/runtime/features/overview/progress.ts';
 import type { AgentStateProvider } from '../../src/runtime/host/adapter.ts';
 import { DEFAULT_CONFIG } from '../../src/shared/core/config.ts';
@@ -1044,21 +1045,12 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
       },
     };
     hooks.listener?.();
-    // Underlying tools stay visible in main stream; plan checklist sits cleanly in the on-demand footer drawer
+    // Underlying tools stay visible in main stream; update_steps drives active hero title without a plan drawer
     assert.equal(root.findByClass('agt-op-badge')?.textContent, '1');
     assert.equal(listEl.children.length, 1);
-
-    const planWrap = root.findByClass('agt-op-plan-wrap')!;
-    const footerCountBtn = root.findByClass('agt-op-footer-count')!;
-    assert.equal(footerCountBtn.children[0]?.textContent, 'Plan 2/4');
-    assert.equal(planWrap.getAttribute('data-open'), 'false');
-    footerCountBtn.click();
-    assert.equal(planWrap.getAttribute('data-open'), 'true');
-    assert.equal(footerCountBtn.getAttribute('aria-expanded'), 'true');
-    assert.equal(root.findByClass('agt-op-bar-fill')?.style.width, '50%');
-    assert.equal(root.findByClass('agt-op-plan-list')?.children.length, 4);
-    footerCountBtn.click();
-    assert.equal(planWrap.getAttribute('data-open'), 'false');
+    assert.equal(root.findByClass('agt-op-plan-wrap'), null);
+    assert.equal(root.findByClass('agt-op-footer'), null);
+    assert.equal(root.findByClass('agt-op-status-title')?.textContent, '运行单测验证');
 
     // Transition to done stops 1s tick timer and crossfades icon without rewriting innerHTML
     currentState = {
@@ -2112,7 +2104,7 @@ test('extractTurnProgressSnapshot extracts underlying ReAct rounds, cache drops,
   assert.match(cmdDetail.argsJson, /"CommandLine": "pnpm typecheck"/);
 });
 
-test('mountOverviewProgress toggles single inline detail drawer with args/output switch and copy without body portals', () => {
+test('mountOverviewProgress lazily mounts left-side floating hover card with hover bridge, pin, tabs, and clean teardown', () => {
   class MiniEl {
     nodeType = 1;
     tagName: string;
@@ -2289,9 +2281,25 @@ test('mountOverviewProgress toggles single inline detail drawer with args/output
     }
   }
 
+  const pendingTimers = new Map<number, () => void>();
+  let nextTimerId = 1;
+  const flushTimers = () => {
+    const entries = Array.from(pendingTimers.entries());
+    pendingTimers.clear();
+    for (const [, cb] of entries) cb();
+  };
+  const docListeners = new Map<string, Array<(e?: unknown) => void>>();
   const fakeWindow = {
-    setTimeout: () => 1,
-    clearTimeout: () => {},
+    innerWidth: 1280,
+    innerHeight: 800,
+    setTimeout: (cb: () => void) => {
+      const id = nextTimerId++;
+      pendingTimers.set(id, cb);
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      pendingTimers.delete(id);
+    },
     setInterval: () => 1,
     clearInterval: () => {},
     requestAnimationFrame: (cb: () => void) => {
@@ -2312,8 +2320,20 @@ test('mountOverviewProgress toggles single inline detail drawer with args/output
       docBody.children.find((c) => c.id === id) ??
       scrollContainer.children.find((c) => c.id === id) ??
       null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, fn: (e?: unknown) => void) => {
+      const list = docListeners.get(type) ?? [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: (e?: unknown) => void) => {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+  };
+  const dispatchDoc = (type: string, ev: Record<string, unknown>) => {
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn(ev);
   };
 
   Object.assign(globalThis, {
@@ -2373,12 +2393,10 @@ test('mountOverviewProgress toggles single inline detail drawer with args/output
 
     const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
     assert.ok(root);
-    assert.equal(docBody.children.length, 1, 'mounts zero extra body portals');
+    assert.equal(docBody.children.length, 1, 'mounts zero idle body portals');
     assert.equal(root.findByClass('agt-op-badge')?.textContent, '1R 1T');
     const splitEl = root.findByClass('agt-op-split')!;
-    assert.equal(splitEl.hidden, false);
-    assert.match(splitEl.collectText(), /Model 3\.0s/);
-    assert.match(splitEl.collectText(), /Tools 2\.0s/);
+    assert.equal(splitEl.hidden, true, 'normal turns without anomaly signals hide the signal strip');
 
     const listEl = root.findByClass('agt-op-list')!;
     assert.equal(listEl.children.length, 2, 'renders round row + indented tool step row');
@@ -2386,31 +2404,57 @@ test('mountOverviewProgress toggles single inline detail drawer with args/output
     const stepRow = listEl.findByAttr('data-node-id', 'step-2')!;
     assert.equal(stepRow.getAttribute('data-indented'), 'true');
 
-    // Click round row -> expands single inline detail drawer with LLM metrics
-    listEl.dispatch('click', { target: roundRow });
-    assert.equal(listEl.children.length, 3);
-    const detailEl = listEl.findByClass('agt-op-detail')!;
-    assert.ok(detailEl);
-    assert.match(detailEl.collectText(), /TTFT 1\.0s/);
-    assert.match(detailEl.collectText(), /Gemini 4/);
+    // Hover round row -> debounced preview lazily mounts #agt-op-card without reflowing listEl
+    listEl.dispatch('mouseover', { target: roundRow });
+    assert.equal(docBody.children.length, 1, 'waits for hover debounce before mounting card');
+    flushTimers();
+    assert.equal(listEl.children.length, 2, 'list stays 2 rows with zero inline reflow');
+    const cardEl = docBody.children.find((c) => c.id === PROGRESS_CARD_ID)!;
+    assert.ok(cardEl, 'lazily mounts #agt-op-card to document.body');
+    assert.equal(cardEl.getAttribute('data-pinned'), 'false');
+    assert.equal(roundRow.getAttribute('data-card-active'), 'true');
+    assert.match(cardEl.collectText(), /TTFT 1\.0s/);
+    assert.match(cardEl.collectText(), /Gemini 4/);
 
-    // Click tool row -> moves single detail drawer to tool row (only 1 open at a time)
-    listEl.dispatch('click', { target: stepRow });
-    assert.equal(listEl.children.length, 3);
-    assert.equal(roundRow.getAttribute('aria-expanded'), 'false');
-    assert.equal(stepRow.getAttribute('aria-expanded'), 'true');
-    assert.match(detailEl.collectText(), /ERR_FAIL/);
-    assert.match(detailEl.collectText(), /failed case/);
+    // Hover bridge: leaving list then entering card cancels close; leaving card removes portal
+    listEl.dispatch('mouseleave', {});
+    cardEl.dispatch('mouseenter', {});
+    flushTimers();
+    assert.equal(cardEl.parentElement, docBody, 'hover bridge keeps card open when pointer enters card');
+    cardEl.dispatch('mouseleave', {});
+    flushTimers();
+    assert.equal(docBody.children.length, 1, 'removes #agt-op-card cleanly after leaving card');
 
-    // Toggle Args view inside detail drawer
-    const toggleArgsBtn = detailEl.findByAttr('data-agt-detail-act', 'toggle-args')!;
-    listEl.dispatch('click', { target: toggleArgsBtn });
-    assert.match(detailEl.collectText(), /"CommandLine": "pnpm test"/);
-
-    // Click same row again -> collapses detail drawer cleanly
+    // Click tool row -> pins floating card on tool step with error + output
     listEl.dispatch('click', { target: stepRow });
     assert.equal(listEl.children.length, 2);
+    assert.equal(docBody.children.length, 2);
+    assert.equal(cardEl.getAttribute('data-pinned'), 'true');
+    assert.equal(roundRow.getAttribute('aria-expanded'), 'false');
+    assert.equal(stepRow.getAttribute('aria-expanded'), 'true');
+    assert.equal(stepRow.getAttribute('data-card-pinned'), 'true');
+    assert.match(cardEl.collectText(), /ERR_FAIL/);
+    assert.match(cardEl.collectText(), /failed case/);
+
+    // Switch Args / Output tabs inside floating card
+    const argsTab = cardEl.findByAttr('data-agt-detail-act', 'tab-args')!;
+    const outTab = cardEl.findByAttr('data-agt-detail-act', 'tab-output')!;
+    cardEl.dispatch('click', { target: argsTab });
+    assert.match(cardEl.collectText(), /"CommandLine": "pnpm test"/);
+    cardEl.dispatch('click', { target: outTab });
+    assert.match(cardEl.collectText(), /failed case/);
+
+    // Escape closes pinned card cleanly and removes portal
+    dispatchDoc('keydown', { key: 'Escape' });
+    assert.equal(docBody.children.length, 1);
     assert.equal(stepRow.getAttribute('aria-expanded'), 'false');
+
+    // Click row to pin again, then click same row to unpin
+    listEl.dispatch('click', { target: stepRow });
+    assert.equal(docBody.children.length, 2);
+    listEl.dispatch('click', { target: stepRow });
+    assert.equal(docBody.children.length, 1);
+    assert.equal(stepRow.getAttribute('data-card-pinned'), 'false');
 
     handle.dispose();
   } finally {
@@ -2780,8 +2824,10 @@ test('mountOverviewProgress cycles multi-drop top links, locates folded rounds i
 
     const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
     const splitLine = root.findByClass('agt-op-split-line')!;
+    const listWrap = root.findByClass('agt-op-list-wrap')!;
     const listEl = root.findByClass('agt-op-list')!;
     const backBottomBtn = root.findByClass('agt-op-back-bottom')!;
+    assert.equal(backBottomBtn.parentElement, listWrap, 'back-to-bottom overlays listWrap without altering listBar height');
 
     // Initially collapsed: round-3 (R2 drop #1) is folded, top shows 缓存骤降 ×2, back-to-bottom hidden
     assert.equal(listEl.findByAttr('data-node-id', 'round-3'), null);
@@ -2804,13 +2850,16 @@ test('mountOverviewProgress cycles multi-drop top links, locates folded rounds i
     assert.equal(r2Row.getAttribute('aria-expanded'), 'true');
     assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 2/2 第 2 轮');
     assert.equal(listEl.scrollTop, Math.max(0, r2Row.offsetTop - listEl.offsetTop - 4));
-    const detailEl = listEl.findByClass('agt-op-detail')!;
-    assert.match(detailEl.collectText(), /缓存过期/);
-    assert.match(detailEl.collectText(), /缓存读取 148K → 0/);
+    const cardEl = docBody.children.find((c) => c.id === PROGRESS_CARD_ID)!;
+    assert.ok(cardEl, 'pins floating detail card on located cache-drop round');
+    assert.equal(cardEl.getAttribute('data-pinned'), 'true');
+    assert.match(cardEl.collectText(), /缓存过期/);
+    assert.match(cardEl.collectText(), /缓存读取 148K → 0/);
 
-    // Click back-to-bottom -> closes detail, resets cycle label, scrolls to bottom, hides back-to-bottom
+    // Click back-to-bottom -> closes pinned card, resets cycle label, scrolls to bottom, hides back-to-bottom
     backBottomBtn.dispatch('click', {});
     assert.equal(r2Row.getAttribute('aria-expanded'), 'false');
+    assert.equal(docBody.children.length, 1, 'removes #agt-op-card when returning to bottom');
     assert.equal(backBottomBtn.hidden, true);
     assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 ×2');
     assert.equal(listEl.scrollTop, listEl.scrollHeight - listEl.clientHeight);
@@ -3161,6 +3210,819 @@ test('extractTurnProgressSnapshot and hero DOM track main headline across focus,
     notifyRef.fn?.();
     flushTimers();
     assert.equal(heroTitle.textContent, '正在输出回复');
+
+    handle.dispose();
+  } finally {
+    Object.assign(globalThis, origGlobal);
+  }
+});
+
+test('mountOverviewProgress renders redesigned status pill, status card, and expandable in-memory + RPC subagent cards', async () => {
+  class SubUiEl {
+    tagName: string;
+    id = '';
+    className = '';
+    type = '';
+    title = '';
+    hidden = false;
+    disabled = false;
+    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: SubUiEl[] = [];
+    parentElement: SubUiEl | null = null;
+    listeners = new Map<string, Array<(e?: unknown) => void>>();
+    scrollHeight = 100;
+    clientHeight = 100;
+    scrollTop = 0;
+    offsetTop = 0;
+    private _text = '';
+    innerHTML = '';
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get textContent() {
+      return this._text;
+    }
+    set textContent(v: string) {
+      this._text = String(v ?? '');
+    }
+    get isConnected(): boolean {
+      return this.tagName === 'BODY' || Boolean(this.parentElement);
+    }
+    get firstElementChild() {
+      return this.children[0] ?? null;
+    }
+    get lastElementChild() {
+      return this.children[this.children.length - 1] ?? null;
+    }
+    get nextElementSibling(): SubUiEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+    }
+    get classList() {
+      return {
+        contains: (t: string) => this.className.split(/\s+/).includes(t),
+        add: () => {},
+        remove: () => {},
+        toggle: () => false,
+      };
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+      if (k === 'class') this.className = String(v);
+      if (k === 'id') this.id = String(v);
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    append(...nodes: SubUiEl[]) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(c: SubUiEl) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c: SubUiEl, ref: SubUiEl | null) {
+      if (!ref) return this.appendChild(c);
+      if (c.parentElement) c.remove();
+      const idx = this.children.indexOf(ref);
+      c.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    replaceChildren(...nodes: SubUiEl[]) {
+      for (const old of this.children) old.parentElement = null;
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    addEventListener(type: string, fn: (e?: unknown) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type: string, fn: (e?: unknown) => void) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatch(type: string, ev: Record<string, unknown> = {}) {
+      for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+    }
+    closest(sel: string): SubUiEl | null {
+      const cls = sel.startsWith('.') ? sel.slice(1) : '';
+      let cur: SubUiEl | null = this;
+      while (cur) {
+        if (cls && cur.classList.contains(cls)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): SubUiEl | null {
+      if (sel.includes('overflow-y-auto')) return this.findByClass('overflow-y-auto');
+      return null;
+    }
+    querySelectorAll() {
+      return [];
+    }
+    findByClass(cls: string): SubUiEl | null {
+      if (this.className.split(/\s+/).includes(cls)) return this;
+      for (const c of this.children) {
+        const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    findAllByClass(cls: string): SubUiEl[] {
+      const out: SubUiEl[] = [];
+      if (this.className.split(/\s+/).includes(cls)) out.push(this);
+      for (const c of this.children) out.push(...c.findAllByClass(cls));
+      return out;
+    }
+  }
+
+  const origGlobal = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    MutationObserver: globalThis.MutationObserver,
+  };
+
+  const docBody = new SubUiEl('body');
+  const overviewPanel = new SubUiEl('div');
+  overviewPanel.setAttribute('data-testid', 'overview-panel');
+  const scrollContainer = new SubUiEl('div');
+  scrollContainer.className = 'flex flex-col overflow-y-auto gap-2';
+  overviewPanel.appendChild(scrollContainer);
+  docBody.appendChild(overviewPanel);
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  const tickRef: { fn: (() => void) | null } = { fn: null };
+  Object.assign(globalThis, {
+    document: {
+      body: docBody,
+      hidden: false,
+      createElement: (tag: string) => new SubUiEl(tag),
+      createElementNS: (_ns: string, tag: string) => new SubUiEl(tag),
+      getElementById: (id: string) =>
+        docBody.children.find((c) => c.id === id) ??
+        scrollContainer.children.find((c) => c.id === id) ??
+        null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    window: {
+      setTimeout: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      clearTimeout: () => {},
+      setInterval: (cb: () => void) => {
+        tickRef.fn = cb;
+        return 1;
+      },
+      clearInterval: () => {
+        tickRef.fn = null;
+      },
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    HTMLElement: SubUiEl,
+    MutationObserver: FakeObserver,
+  });
+
+  const subMemCid = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const subRpcCid = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const mainState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(nowSec - 120) } },
+        {
+          step: {
+            case: 'generic',
+            value: {
+              args: { Role: 'Code Review Agent', TypeName: 'research' },
+              result: { conversationId: subMemCid },
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-main',
+            toolCall: { name: 'invoke_subagent' },
+            createdAt: ts(nowSec - 90),
+            completedAt: ts(nowSec - 89),
+          },
+        },
+      ],
+    },
+  };
+
+  const subMemState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    selectedModelLabel: 'Gemini 3.1 Pro (High)',
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(nowSec - 88) } },
+        {
+          step: { case: 'plannerResponse', value: {} },
+          status: 3,
+          metadata: { executionId: 'e-sub', createdAt: ts(nowSec - 88), viewableAt: ts(nowSec - 86), finishedGeneratingAt: ts(nowSec - 60) },
+        },
+        {
+          step: { case: 'generic', value: { args: { Path: '/repo/src/webgpu-upscale.ts' } } },
+          status: 2,
+          metadata: { executionId: 'e-sub', toolCall: { name: 'read_file' }, createdAt: ts(nowSec - 60) },
+        },
+      ],
+    },
+  };
+
+  let subUnsubCalls = 0;
+  let rpcCalls = 0;
+
+  try {
+    const mainProvider: AgentStateProvider = { getState: () => mainState };
+    const subMemProvider: AgentStateProvider = {
+      getState: () => subMemState,
+      onDidChange: () => () => {
+        subUnsubCalls += 1;
+      },
+    };
+
+    const handle = mountOverviewProgress(
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      {
+        findPanel: () => overviewPanel as unknown as HTMLElement,
+        resolveProvider: () => ({ conversationId: 'parent-conv-1', provider: mainProvider }),
+        listActiveSubagents: () => [
+          { cascadeId: subMemCid, title: 'Code Review Agent', active: true },
+          { cascadeId: subRpcCid, title: 'Test Verifier', active: true },
+        ],
+        resolveSubagentProvider: (cid) => (cid === subMemCid ? subMemProvider : null),
+        fetchSubagentProgress: async (cid, _locale, activeHint) => {
+          rpcCalls += 1;
+          assert.equal(cid, subRpcCid);
+          assert.equal(activeHint, true);
+          return {
+            cascadeId: subRpcCid,
+            phase: 'waiting',
+            headline: '等待审批：运行 pnpm test',
+            roundCount: 5,
+            toolCount: 9,
+            failedCount: 0,
+            modelBadge: 'Flash',
+            elapsedMs: 160_000,
+            llmMs: 90_000,
+            toolMs: 30_000,
+            waitMs: 40_000,
+            isActive: true,
+            recentSteps: [
+              { id: 's-1', label: '运行 pnpm test', toolName: 'run_command', state: 'waiting', durationMs: 40_000 },
+            ],
+          };
+        },
+      }
+    );
+
+    // Wait one microtask for async RPC fallback to resolve
+    await new Promise((r) => globalThis.setTimeout(r, 10));
+
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+    assert.equal(root.findByClass('agt-op-status-card'), null, 'main hero stays flat without outer card box');
+    assert.equal(root.findByClass('agt-op-summary')?.getAttribute('data-tone'), 'run');
+    assert.equal(root.findByClass('agt-op-summary-text')?.textContent, '2 子代理运行中');
+
+    const subContainer = root.findByClass('agt-op-subagents')!;
+    assert.equal(subContainer.hidden, false);
+    const cards = subContainer.findAllByClass('agt-op-sub-card');
+    assert.equal(cards.length, 2);
+
+    // Card 1: in-memory subagent
+    assert.equal(cards[0]?.getAttribute('data-state'), 'running');
+    assert.equal(cards[0]?.findByClass('agt-op-sub-name')?.textContent, 'Code Review Agent');
+    assert.match(cards[0]?.findByClass('agt-op-sub-meta')?.textContent ?? '', /Pro · 1 轮 1 工具/);
+    assert.match(cards[0]?.findByClass('agt-op-sub-action')?.textContent ?? '', /读取 webgpu-upscale\.ts/);
+    assert.equal(cards[0]?.findByClass('agt-op-sub-detail')?.hidden, true);
+
+    // Card 2: unmounted RPC fallback subagent (waiting state)
+    assert.equal(rpcCalls, 1);
+    assert.equal(cards[1]?.getAttribute('data-state'), 'waiting');
+    assert.equal(cards[1]?.findByClass('agt-op-sub-name')?.textContent, 'Test Verifier');
+    assert.equal(cards[1]?.findByClass('agt-op-sub-meta')?.textContent, 'Flash · 5 轮 9 工具');
+    assert.equal(cards[1]?.findByClass('agt-op-sub-action')?.textContent, '等待审批：运行 pnpm test');
+
+    // Clicking an SVG child inside card 1 head expands its inline detail tray
+    const card1Head = cards[0]!.findByClass('agt-op-sub-head')!;
+    const card1SvgChild = card1Head.findByClass('agt-op-sub-chev') ?? card1Head;
+    subContainer.dispatch('click', { target: card1SvgChild });
+    assert.equal(card1Head.getAttribute('aria-expanded'), 'true');
+    const card1Detail = cards[0]!.findByClass('agt-op-sub-detail')!;
+    assert.equal(card1Detail.hidden, false);
+    assert.equal(card1Detail.findAllByClass('agt-op-sub-step').length, 1);
+
+    // Clicking inside the detail tray body must NOT collapse the expanded card
+    subContainer.dispatch('click', { target: card1Detail });
+    assert.equal(card1Head.getAttribute('aria-expanded'), 'true');
+    assert.equal(card1Detail.hidden, false);
+
+    // Clicking head again collapses it cleanly
+    subContainer.dispatch('click', { target: card1Head });
+    assert.equal(card1Head.getAttribute('aria-expanded'), 'false');
+    assert.equal(card1Detail.hidden, true);
+
+    // Live 1s tick runs without error
+    assert.ok(tickRef.fn);
+    tickRef.fn?.();
+
+    handle.dispose();
+    assert.equal(subUnsubCalls, 1, 'disposing progress unsubscribes subagent providers cleanly');
+
+    // Verify failed subagent RPC is retried (never permanently negative-cached) and epoch discards stale in-flight RPCs
+    let activeConvId = 'parent-retry-1';
+    let retryRpcCount = 0;
+    const providerSub: { emit?: () => void } = {};
+    const retryProvider: AgentStateProvider = {
+      getState: () => mainState,
+      onDidChange: (cb) => {
+        providerSub.emit = cb;
+        return () => {
+          providerSub.emit = undefined;
+        };
+      },
+    };
+    const staleHold: { resolve?: () => void } = {};
+    const retryHandle = mountOverviewProgress(
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      {
+        findPanel: () => overviewPanel as unknown as HTMLElement,
+        resolveProvider: () => ({ conversationId: activeConvId, provider: retryProvider }),
+        listActiveSubagents: () => [{ cascadeId: subRpcCid, title: 'Retry Agent', active: false }],
+        resolveSubagentProvider: (cid) => (cid === subMemCid ? subMemProvider : null),
+        fetchSubagentProgress: async () => {
+          retryRpcCount += 1;
+          if (retryRpcCount === 1) throw new Error('transient rpc error');
+          if (retryRpcCount === 2) {
+            return {
+              cascadeId: subRpcCid,
+              phase: 'done',
+              headline: '已完成',
+              roundCount: 2,
+              toolCount: 3,
+              failedCount: 0,
+              modelBadge: 'Pro',
+              elapsedMs: 12_000,
+              llmMs: 8_000,
+              toolMs: 4_000,
+              waitMs: 0,
+              isActive: false,
+              recentSteps: [],
+            };
+          }
+          await new Promise<void>((r) => {
+            staleHold.resolve = r;
+          });
+          return {
+            cascadeId: subRpcCid,
+            phase: 'error',
+            headline: 'stale result',
+            roundCount: 99,
+            toolCount: 99,
+            failedCount: 1,
+            modelBadge: 'Stale',
+            elapsedMs: 0,
+            llmMs: 0,
+            toolMs: 0,
+            waitMs: 0,
+            isActive: false,
+            recentSteps: [],
+          };
+        },
+      }
+    );
+
+    await new Promise((r) => globalThis.setTimeout(r, 10));
+    assert.equal(retryRpcCount, 1);
+    const origDateNow = Date.now;
+    Date.now = () => origDateNow() + 3_000;
+    try {
+      tickRef.fn?.();
+      await new Promise((r) => globalThis.setTimeout(r, 10));
+      assert.equal(retryRpcCount, 2, 'failed RPC for inactive subagent must retry after cooldown');
+      const retryRoot = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+      const retryCard = retryRoot
+        .findAllByClass('agt-op-sub-card')
+        .find((c) => c.getAttribute('data-sub-id') === subRpcCid)!;
+      assert.equal(retryCard.findByClass('agt-op-sub-meta')?.textContent, 'Pro · 2 轮 3 工具');
+
+      // Switch conversation -> starts attempt 3, then disable before attempt 3 resolves -> stale RPC discarded by epoch
+      activeConvId = 'parent-retry-2';
+      Date.now = () => origDateNow() + 6_000;
+      providerSub.emit?.();
+      await new Promise((r) => globalThis.setTimeout(r, 10));
+      assert.equal(retryRpcCount, 3);
+      retryHandle.setEnabled(false);
+      staleHold.resolve?.();
+      await new Promise((r) => globalThis.setTimeout(r, 10));
+      assert.equal(retryHandle.isEnabled(), false);
+      assert.notEqual(
+        retryCard.findByClass('agt-op-sub-meta')?.textContent,
+        'Stale · 99 轮 99 工具',
+        'stale in-flight RPC must never populate UI after epoch change / disable'
+      );
+    } finally {
+      Date.now = origDateNow;
+      retryHandle.dispose();
+    }
+  } finally {
+    Object.assign(globalThis, origGlobal);
+  }
+});
+
+test('signal strip stays flat without timing bar/legend on normal turns and shows only event chips when present', () => {
+  class SplitUiEl {
+    tagName: string;
+    id = '';
+    className = '';
+    hidden = false;
+    disabled = false;
+    title = '';
+    style: Record<string, string> = {};
+    children: SplitUiEl[] = [];
+    parentElement: SplitUiEl | null = null;
+    private attrs = new Map<string, string>();
+    private listeners = new Map<string, Array<(e?: unknown) => void>>();
+    private _text = '';
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      return true;
+    }
+    get classList() {
+      return {
+        contains: (c: string) => this.className.split(/\s+/).includes(c),
+      };
+    }
+    get textContent(): string {
+      return this._text;
+    }
+    set textContent(v: string) {
+      this._text = v;
+      this.children = [];
+    }
+    set innerHTML(_v: string) {
+      this.children = [];
+    }
+    get nextElementSibling(): SplitUiEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    append(...nodes: SplitUiEl[]) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(node: SplitUiEl) {
+      if (node.parentElement) node.remove();
+      node.parentElement = this;
+      this.children.push(node);
+      return node;
+    }
+    replaceChildren(...nodes: SplitUiEl[]) {
+      for (const c of this.children) c.parentElement = null;
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    addEventListener(type: string, fn: (e?: unknown) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type: string, fn: (e?: unknown) => void) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatch(type: string, ev: Record<string, unknown>) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+    querySelector(sel: string): SplitUiEl | null {
+      if (sel.includes('.overflow-y-auto')) return this.findByClass('overflow-y-auto');
+      return null;
+    }
+    querySelectorAll(): SplitUiEl[] {
+      return [];
+    }
+    findByClass(cls: string): SplitUiEl | null {
+      if (this.className.split(/\s+/).includes(cls)) return this;
+      for (const c of this.children) {
+        const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    findAllByClass(cls: string, out: SplitUiEl[] = []): SplitUiEl[] {
+      if (this.className.split(/\s+/).includes(cls)) out.push(this);
+      for (const c of this.children) c.findAllByClass(cls, out);
+      return out;
+    }
+    collectText(): string {
+      if (this.hidden) return '';
+      const kids = this.children.map((c) => c.collectText()).filter(Boolean);
+      return [this._text, ...kids].filter(Boolean).join(' ');
+    }
+  }
+
+  const origGlobal = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    MutationObserver: globalThis.MutationObserver,
+  };
+
+  const docBody = new SplitUiEl('body');
+  const overviewPanel = new SplitUiEl('div');
+  overviewPanel.setAttribute('data-testid', 'overview-panel');
+  const scrollContainer = new SplitUiEl('div');
+  scrollContainer.className = 'flex flex-col overflow-y-auto gap-2';
+  overviewPanel.appendChild(scrollContainer);
+  docBody.appendChild(overviewPanel);
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  const pendingTimeouts: Array<() => void> = [];
+  const flushTimeouts = () => {
+    while (pendingTimeouts.length > 0) {
+      pendingTimeouts.shift()?.();
+    }
+  };
+
+  Object.assign(globalThis, {
+    document: {
+      body: docBody,
+      hidden: false,
+      createElement: (tag: string) => new SplitUiEl(tag),
+      createElementNS: (_ns: string, tag: string) => new SplitUiEl(tag),
+      getElementById: (id: string) =>
+        scrollContainer.children.find((c) => c.id === id) ?? null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    window: {
+      setTimeout: (cb: () => void) => {
+        pendingTimeouts.push(cb);
+        return pendingTimeouts.length;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    HTMLElement: SplitUiEl,
+    MutationObserver: FakeObserver,
+  });
+
+  try {
+    const baseSec = 1_700_000_000;
+    const mkState = (compactions: number) => {
+      const steps: Record<string, unknown>[] = [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(baseSec) } },
+        {
+          step: { case: 'plannerResponse', value: {} },
+          status: 3,
+          metadata: { createdAt: ts(baseSec), completedAt: ts(baseSec + 70) },
+        },
+        {
+          step: { case: 'viewFile', value: { absolutePathUri: 'file:///a.ts' } },
+          status: 3,
+          metadata: { createdAt: ts(baseSec + 70), completedAt: ts(baseSec + 73) },
+        },
+        {
+          step: {
+            case: 'generic',
+            value: {
+              result: {
+                stepRenderInfo: {
+                  titlePrefix: '已编辑',
+                  titleParts: [{ part: { case: 'text', value: 'progress.css' } }],
+                },
+              },
+            },
+          },
+          status: 3,
+          metadata: {
+            toolCall: { name: 'edit_file' },
+            createdAt: ts(baseSec + 73),
+            completedAt: ts(baseSec + 76),
+          },
+        },
+      ];
+      for (let i = 0; i < compactions; i += 1) {
+        const s = baseSec + 76 + i * 19;
+        steps.push({
+          step: { case: 'checkpoint', value: {} },
+          status: 3,
+          metadata: { createdAt: ts(s), completedAt: ts(s + 19) },
+        });
+      }
+      return {
+        status: 1,
+        executorLoopStatus: 1,
+        fullyIdle: true,
+        trajectorySlice: { stepsInSlice: steps },
+      };
+    };
+
+    let currentState = mkState(1);
+    const listeners = new Set<() => void>();
+    const provider: AgentStateProvider = {
+      getState: () => currentState,
+      onDidChange: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    };
+
+    const handle = mountOverviewProgress(
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      {
+        findPanel: () => overviewPanel as unknown as HTMLElement,
+        resolveProvider: () => ({ conversationId: 'conv-split', provider }),
+      }
+    );
+
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+    const splitEl = root.findByClass('agt-op-split')!;
+
+    assert.equal(root.findByClass('agt-op-status-card'), null);
+    assert.equal(splitEl.findByClass('agt-op-split-track'), null);
+    assert.equal(splitEl.findAllByClass('agt-op-split-legend').length, 0);
+
+    // 1 compaction: shows compact event chip only, no timing bar or Model/Tools legend
+    assert.equal(splitEl.hidden, false);
+    const text1 = splitEl.collectText();
+    assert.match(text1, /压缩 ×1/);
+    assert.doesNotMatch(text1, /模型|工具/);
+
+    // 2 compactions: updates chip cleanly
+    currentState = mkState(2);
+    for (const cb of listeners) cb();
+    flushTimeouts();
+    assert.match(splitEl.collectText(), /压缩 ×2/);
+
+    // 0 compactions (normal turn): hides signal strip completely
+    currentState = mkState(0);
+    for (const cb of listeners) cb();
+    flushTimeouts();
+    assert.equal(splitEl.hidden, true);
+
+    // Hierarchy: done turn keeps hero row visible (falls back to 已完成 when no focus/plan); round hides healthy cache
+    const heroEl = root.findByClass('agt-op-hero')!;
+    assert.equal(heroEl.hidden, false, 'hero row stays visible on completed turns without layout jump');
+    assert.equal(root.findByClass('agt-op-status-title')?.textContent, '已完成');
+    const roundRow = root.findByClass('agt-op-round')!;
+    assert.ok(roundRow.findByClass('agt-op-round-rule'), 'round row includes hairline divider rule');
+    const roundMeta = roundRow.findByClass('agt-op-round-meta')!;
+    assert.equal(roundMeta.hidden, true, 'healthy cache hit is hidden from inline round header');
+
+    // Step rows: monochrome semantic icons + split verb/target (no redundant raw English tool prefix)
+    const stepRows = root.findAllByClass('agt-op-step');
+    assert.equal(stepRows.length, 2);
+    assert.equal(stepRows[0]!.findByClass('agt-op-step-icon')?.getAttribute('data-icon'), 'read');
+    assert.equal(stepRows[0]!.findByClass('agt-op-step-tool'), null);
+    assert.equal(stepRows[0]!.findByClass('agt-op-step-label')?.textContent, 'viewFile: a.ts');
+
+    const editRow = stepRows[1]!;
+    assert.equal(editRow.findByClass('agt-op-step-icon')?.getAttribute('data-icon'), 'edit');
+    assert.equal(editRow.findByClass('agt-op-step-verb')?.textContent, '编辑');
+    assert.equal(editRow.findByClass('agt-op-step-label')?.textContent, 'progress.css');
+    assert.equal(editRow.title, '', 'step row omits native OS title tooltip so floating card has no duplicate');
+
+    // Active running turn keeps hero visible and switches running step icon to spinner
+    currentState = {
+      status: 2,
+      executorLoopStatus: 2,
+      fullyIdle: false,
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(baseSec) } },
+          {
+            step: { case: 'runCommand', value: { commandLine: 'pnpm test' } },
+            status: 2,
+            metadata: { toolCall: { name: 'run_command' }, createdAt: ts(baseSec + 1) },
+          },
+        ],
+      },
+    };
+    for (const cb of listeners) cb();
+    flushTimeouts();
+    assert.equal(heroEl.hidden, false, 'running turn keeps hero row visible');
+    const runningIcon = root.findByClass('agt-op-step-icon')!;
+    assert.equal(runningIcon.getAttribute('data-icon'), 'running');
+
+    // Empty round semantics: meta-only update_steps round is omitted from timeline, while text reply round displays "回复"
+    currentState = {
+      status: 1,
+      executorLoopStatus: 1,
+      fullyIdle: true,
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(baseSec) } },
+          {
+            step: { case: 'plannerResponse', value: { thinking: 'plan edit' } },
+            status: 3,
+            metadata: { createdAt: ts(baseSec), completedAt: ts(baseSec + 5) },
+          },
+          {
+            step: { case: 'generic', value: { args: { steps: [{ title: '收尾', status: 'done' }] } } },
+            status: 3,
+            metadata: { toolCall: { name: 'update_steps' }, createdAt: ts(baseSec + 5), completedAt: ts(baseSec + 6) },
+          },
+          {
+            step: { case: 'plannerResponse', value: { modifiedResponse: '已全部完成。' } },
+            status: 3,
+            metadata: { createdAt: ts(baseSec + 6), completedAt: ts(baseSec + 12) },
+          },
+        ],
+      },
+    };
+    for (const cb of listeners) cb();
+    flushTimeouts();
+    const finalRounds = root.findAllByClass('agt-op-round');
+    assert.equal(finalRounds.length, 1, 'silent update_steps-only round is omitted from visible timeline');
+    assert.equal(finalRounds[0]!.findByClass('agt-op-round-meta')?.hidden, false);
+    assert.equal(finalRounds[0]!.findByClass('agt-op-round-meta')?.textContent, '回复');
+    assert.equal(
+      root.findByClass('agt-op-badge')?.textContent,
+      '1 轮',
+      'omitting silent meta-only round keeps roundCount aligned with visible rounds'
+    );
+    assert.equal(heroEl.hidden, false, 'hero row stays visible after completion');
+    assert.equal(
+      root.findByClass('agt-op-status-title')?.textContent,
+      '收尾',
+      'completed hero preserves latest done plan/focus title instead of repeating 已完成'
+    );
 
     handle.dispose();
   } finally {

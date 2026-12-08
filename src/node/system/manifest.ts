@@ -260,7 +260,9 @@ function swapStagedDirectory(
 
   let backupCreated = false;
   const oldBackupTmp = `${backupDir}.old-${process.pid}-${Date.now()}`;
+  const oldRuntimeTmp = `${runtimeDir}.old-${process.pid}-${Date.now()}`;
   let movedOldBackup = false;
+  let movedOldRuntime = false;
 
   try {
     if (shouldBackup) {
@@ -271,7 +273,8 @@ function swapStagedDirectory(
       renameSyncWinSafe(runtimeDir, backupDir);
       backupCreated = true;
     } else if (fs.existsSync(runtimeDir)) {
-      fs.rmSync(runtimeDir, RM_RETRY_OPTIONS);
+      renameSyncWinSafe(runtimeDir, oldRuntimeTmp);
+      movedOldRuntime = true;
     }
 
     renameSyncWinSafe(stagingDir, runtimeDir);
@@ -279,13 +282,20 @@ function swapStagedDirectory(
     if (movedOldBackup) {
       fs.rmSync(oldBackupTmp, RM_RETRY_OPTIONS);
     }
+    if (movedOldRuntime) {
+      fs.rmSync(oldRuntimeTmp, RM_RETRY_OPTIONS);
+    }
   } catch (err) {
     // Attempt rollback of partial directory swap if runtimeDir is missing.
-    if (!fs.existsSync(runtimeDir) && backupCreated && fs.existsSync(backupDir)) {
+    if (!fs.existsSync(runtimeDir)) {
       try {
-        renameSyncWinSafe(backupDir, runtimeDir);
-        if (movedOldBackup && fs.existsSync(oldBackupTmp)) {
-          renameSyncWinSafe(oldBackupTmp, backupDir);
+        if (backupCreated && fs.existsSync(backupDir)) {
+          renameSyncWinSafe(backupDir, runtimeDir);
+          if (movedOldBackup && fs.existsSync(oldBackupTmp)) {
+            renameSyncWinSafe(oldBackupTmp, backupDir);
+          }
+        } else if (movedOldRuntime && fs.existsSync(oldRuntimeTmp)) {
+          renameSyncWinSafe(oldRuntimeTmp, runtimeDir);
         }
       } catch {
         // Best-effort restore.

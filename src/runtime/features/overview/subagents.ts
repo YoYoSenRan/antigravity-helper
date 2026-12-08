@@ -463,18 +463,26 @@ export function mountOverviewSubagents(
             scheduleSync();
             return;
           }
-          if (target === document.body && m.addedNodes.length > 0) {
-            for (let j = 0; j < m.addedNodes.length; j += 1) {
-              const added = m.addedNodes[j];
+          const touchesOverview = (nodes: NodeList): boolean => {
+            for (let j = 0; j < nodes.length; j += 1) {
+              const node = nodes[j];
               if (
-                added instanceof Element &&
-                (added.matches(SELECTORS.overviewPanel) ||
-                  added.querySelector(SELECTORS.overviewPanel))
+                node instanceof Element &&
+                (node.matches(SELECTORS.overviewPanel) ||
+                  node.matches(SELECTORS.overviewPanelHost) ||
+                  (node.childElementCount > 0 && Boolean(node.querySelector(SELECTORS.overviewPanel))))
               ) {
-                scheduleSync();
-                return;
+                return true;
               }
             }
+            return false;
+          };
+          if (
+            (m.addedNodes.length > 0 && touchesOverview(m.addedNodes)) ||
+            (m.removedNodes.length > 0 && touchesOverview(m.removedNodes))
+          ) {
+            scheduleSync();
+            return;
           }
         }
       }

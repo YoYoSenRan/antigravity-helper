@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createHomeAnalyticsReader } from '../../src/node/usage/home.ts';
+import { USAGE_STORE_SCHEMA_VERSION } from '../../src/node/usage/schema.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
 import { findVisibleHomeMount, HOME_SEAT_ID } from '../../src/runtime/features/home/index.ts';
@@ -593,7 +594,7 @@ test('createHomeAnalyticsReader performs fork deduplication, persistent disk cac
     assert.equal(fs.existsSync(dbCacheFile), true);
     assert.equal(fs.existsSync(cacheFile), false);
     const verifyDb = new DatabaseSync(dbCacheFile, { readOnly: true });
-    assert.equal(verifyDb.prepare('PRAGMA user_version').get()?.user_version, 1);
+    assert.equal(verifyDb.prepare('PRAGMA user_version').get()?.user_version, USAGE_STORE_SCHEMA_VERSION);
     verifyDb.close();
 
     // Fresh reader loads directly from SQLite disk cache

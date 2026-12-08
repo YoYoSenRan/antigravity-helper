@@ -7,8 +7,10 @@ import {
   getKnownEditorLabel,
   isKnownEditorId,
   KNOWN_EDITORS,
+  normalizeCustomEditorCommand,
   parseCustomEditorCommand,
   parseLocalFileUri,
+  tokenizeCommandLine,
   type DetectedEditorInfo,
   type EditorDiscoveryResult,
   type FileInspectResult,
@@ -20,6 +22,97 @@ import {
   type HostPlatform,
   type KnownEditorId,
 } from '../../shared/features/file-menu.ts';
+
+const BLOCKED_CUSTOM_EDITOR_EXECUTABLES = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ash',
+  'csh',
+  'tcsh',
+  'ksh',
+  'fish',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'osascript',
+  'wscript',
+  'cscript',
+  'mshta',
+  'rundll32',
+  'regsvr32',
+  'msiexec',
+  'certutil',
+  'bitsadmin',
+  'curl',
+  'wget',
+  'nc',
+  'ncat',
+  'netcat',
+  'socat',
+  'python',
+  'python2',
+  'python3',
+  'perl',
+  'ruby',
+  'php',
+  'lua',
+  'node',
+  'deno',
+  'bun',
+  'npx',
+  'npm',
+  'pnpm',
+  'yarn',
+  'env',
+  'sudo',
+  'su',
+  'doas',
+  'xargs',
+  'open',
+  'xdg-open',
+  'explorer',
+  'awk',
+  'sed',
+]);
+
+const BLOCKED_WIN_SCRIPT_EXT_RE = /\.(?:cmd|bat|vbs|vbe|js|jse|ps1|psm1|wsf|wsh|hta|scr|pif|com)$/i;
+
+/**
+ * Returns true if the executable in a custom editor command is a shell, script interpreter,
+ * or Windows script wrapper that must not be launched as a file editor.
+ */
+export function isBlockedCustomEditorExecutable(
+  executable: string,
+  platform?: HostPlatform
+): boolean {
+  const trimmed = String(executable || '').trim();
+  if (!trimmed) return true;
+  if (platform === 'win32' && BLOCKED_WIN_SCRIPT_EXT_RE.test(trimmed)) {
+    return true;
+  }
+  const base = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const stripped = base.replace(/\.(?:exe|cmd|bat|com|ps1|sh|app)$/i, '').toLowerCase();
+  if (!stripped) return true;
+  if (BLOCKED_CUSTOM_EDITOR_EXECUTABLES.has(stripped)) return true;
+  if (/^python\d+(?:\.\d+)*$/.test(stripped)) return true;
+  return false;
+}
+
+/**
+ * Returns true if a custom editor command template targets a blocked shell/interpreter executable.
+ */
+export function isBlockedCustomEditorCommand(
+  template: string,
+  platform?: HostPlatform
+): boolean {
+  const cleaned = normalizeCustomEditorCommand(template);
+  if (!cleaned) return false;
+  const tokens = tokenizeCommandLine(cleaned);
+  if (!tokens || tokens.length === 0) return false;
+  return isBlockedCustomEditorExecutable(tokens[0]!, platform);
+}
 
 type LineJumpStyle = 'goto' | 'colon' | 'line-flag' | 'plain' | 'mac-open-app';
 
@@ -192,11 +285,48 @@ export function toHostPlatform(rawPlatform: NodeJS.Platform = process.platform):
 }
 
 const SENSITIVE_READ_PATH_RE =
-  /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|keychains)(?:\/|$)|(?:^|\/)(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|shadow|sudoers)$|(?:^|\/)\.docker\/config\.json$|(?:^|\/)login data$/i;
+  /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|keychains|sudoers\.d)(?:\/|$)|(?:^|\/)(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials|shadow|sudoers)$|(?:^|\/)\.docker\/config\.json$|(?:^|\/)login data$|^\/proc(?:\/|$)|^\/sys(?:\/|$)|^\/dev(?:\/|$)/i;
 
 function isBlockedSensitiveReadPath(absPath: string): boolean {
-  const normalized = absPath.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(absPath.replace(/\\/g, '/'));
   return SENSITIVE_READ_PATH_RE.test(normalized);
+}
+
+async function resolveSafeReadablePath(
+  absPath: string
+): Promise<
+  | { ok: true; resolvedPath: string }
+  | { ok: false; code: 'INVALID_PATH' | 'NOT_FOUND' | 'ERROR'; error: string }
+> {
+  if (isBlockedSensitiveReadPath(absPath)) {
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      error: 'Reading sensitive credential or system secret files is blocked',
+    };
+  }
+  let resolvedPath: string;
+  try {
+    resolvedPath = await fs.promises.realpath(absPath);
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { ok: false, code: 'NOT_FOUND', error: 'File does not exist locally' };
+    }
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      error: 'Unable to safely resolve local file path',
+    };
+  }
+  if (isBlockedSensitiveReadPath(resolvedPath)) {
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      error: 'Reading sensitive credential or system secret files is blocked',
+    };
+  }
+  return { ok: true, resolvedPath };
 }
 
 /**
@@ -212,13 +342,18 @@ export function validateLocalAbsPath(
 
   if (/^(?:(?:staged|unstaged):)?file:\/\//i.test(trimmed)) {
     const parsed = parseLocalFileUri(trimmed, platform);
-    return parsed?.absPath ?? null;
+    if (!parsed?.absPath) return null;
+    if (platform === 'win32' && /^\\\\/.test(parsed.absPath)) {
+      return validateLocalAbsPath(parsed.absPath, platform);
+    }
+    return parsed.absPath;
   }
 
   if (platform === 'win32') {
+    if (/^\\\\[?.]\\/.test(trimmed)) return null;
     const isDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
-    const isUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(trimmed);
-    if (!isDrive && !isUnc) return null;
+    const isLocalUnc = /^\\\\(?:localhost|127\.0\.0\.1|wsl\$|wsl\.localhost)\\[^\\/]+/i.test(trimmed);
+    if (!isDrive && !isLocalUnc) return null;
     return trimmed;
   }
 
@@ -867,10 +1002,13 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
         if (!parsed) {
           return { ok: false, error: 'Custom editor command is empty or invalid' };
         }
-        if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(parsed.executable)) {
+        if (isBlockedCustomEditorExecutable(parsed.executable, platform)) {
           return {
             ok: false,
-            error: 'Windows .cmd/.bat wrappers are blocked for safety; specify the .exe path directly',
+            error:
+              platform === 'win32' && /\.(?:cmd|bat)$/i.test(parsed.executable)
+                ? 'Windows .cmd/.bat wrappers are blocked for safety; specify the .exe path directly'
+                : 'Shells and script interpreters are blocked as custom editor commands for safety',
           };
         }
         if (platform === 'darwin' && /\.app$/i.test(parsed.executable)) {
@@ -951,52 +1089,52 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
         return { ok: false, code: 'INVALID_PATH', error: 'Invalid local path' };
       }
 
-      let resolvedPath = absPath;
-      try {
-        resolvedPath = await fs.promises.realpath(absPath);
-      } catch {
-        // Fall through to stat() so missing files still return NOT_FOUND cleanly.
-      }
-      if (isBlockedSensitiveReadPath(resolvedPath) || isBlockedSensitiveReadPath(absPath)) {
-        return {
-          ok: false,
-          code: 'INVALID_PATH',
-          error: 'Reading sensitive credential or system secret files is blocked',
-        };
+      const safe = await resolveSafeReadablePath(absPath);
+      if (!safe.ok) {
+        return { ok: false, code: safe.code, error: safe.error };
       }
 
-      let st: fs.Stats;
+      const openFlags =
+        fs.constants.O_RDONLY | (platform !== 'win32' && fs.constants.O_NOFOLLOW ? fs.constants.O_NOFOLLOW : 0);
+      let fh: fs.promises.FileHandle | null = null;
       try {
-        st = await fs.promises.stat(absPath);
-      } catch (err) {
-        const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-          return { ok: false, code: 'NOT_FOUND', error: 'File does not exist locally' };
+        fh = await fs.promises.open(safe.resolvedPath, openFlags);
+        const st = await fh.stat();
+        if (st.isDirectory()) {
+          return { ok: false, code: 'IS_DIRECTORY', error: 'Directories cannot be saved as a single file' };
         }
-        return {
-          ok: false,
-          code: 'ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-
-      if (st.isDirectory()) {
-        return { ok: false, code: 'IS_DIRECTORY', error: 'Directories cannot be saved as a single file' };
-      }
-      if (!st.isFile()) {
-        return { ok: false, code: 'NOT_REGULAR_FILE', error: 'Only regular files can be saved' };
-      }
-      if (st.size > FILE_SAVE_MAX_BRIDGE_BYTES) {
-        return {
-          ok: false,
-          code: 'TOO_LARGE',
-          size: st.size,
-          error: 'File exceeds bridge transfer size limit',
-        };
-      }
-
-      try {
-        const buf = await fs.promises.readFile(absPath);
+        if (!st.isFile()) {
+          return { ok: false, code: 'NOT_REGULAR_FILE', error: 'Only regular files can be saved' };
+        }
+        if (st.size > FILE_SAVE_MAX_BRIDGE_BYTES) {
+          return {
+            ok: false,
+            code: 'TOO_LARGE',
+            size: st.size,
+            error: 'File exceeds bridge transfer size limit',
+          };
+        }
+        // Bounded read prevents race growth or virtual 0-byte files from exhausting daemon memory.
+        const maxRead = FILE_SAVE_MAX_BRIDGE_BYTES + 1;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const scratch = Buffer.allocUnsafe(Math.min(64 * 1024, maxRead));
+        while (total < maxRead) {
+          const toRead = Math.min(scratch.length, maxRead - total);
+          const { bytesRead } = await fh.read(scratch, 0, toRead, null);
+          if (bytesRead <= 0) break;
+          chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+          total += bytesRead;
+        }
+        if (total > FILE_SAVE_MAX_BRIDGE_BYTES) {
+          return {
+            ok: false,
+            code: 'TOO_LARGE',
+            size: total,
+            error: 'File exceeds bridge transfer size limit',
+          };
+        }
+        const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
         return {
           ok: true,
           base64: buf.toString('base64'),
@@ -1004,11 +1142,23 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
           fileName: path.basename(absPath),
         };
       } catch (err) {
+        const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { ok: false, code: 'NOT_FOUND', error: 'File does not exist locally' };
+        }
+        if (code === 'EISDIR') {
+          return { ok: false, code: 'IS_DIRECTORY', error: 'Directories cannot be saved as a single file' };
+        }
+        if (code === 'ELOOP') {
+          return { ok: false, code: 'INVALID_PATH', error: 'Symbolic link target changed during read' };
+        }
         return {
           ok: false,
           code: 'ERROR',
           error: err instanceof Error ? err.message : String(err),
         };
+      } finally {
+        await fh?.close().catch(() => {});
       }
     },
 
@@ -1022,9 +1172,14 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
         return { ok: false, code: 'INVALID_PATH', error: 'Invalid local path' };
       }
 
+      const safe = await resolveSafeReadablePath(absPath);
+      if (!safe.ok) {
+        return { ok: false, code: safe.code, error: safe.error };
+      }
+
       let st: fs.Stats;
       try {
-        st = await fs.promises.stat(absPath);
+        st = await fs.promises.stat(safe.resolvedPath);
       } catch (err) {
         const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
         if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -1056,7 +1211,7 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
         }
 
         const destPath = picked.destPath;
-        const resolvedSrc = path.resolve(absPath);
+        const resolvedSrc = path.resolve(safe.resolvedPath);
         const resolvedDest = path.resolve(destPath);
         let sameFile =
           platform === 'win32'
@@ -1072,7 +1227,7 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
               sameFile = true;
             } else {
               const [realSrc, realDest] = await Promise.all([
-                fs.promises.realpath(absPath),
+                fs.promises.realpath(safe.resolvedPath),
                 fs.promises.realpath(destPath),
               ]);
               sameFile =
@@ -1086,7 +1241,7 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
         }
 
         if (!sameFile) {
-          await fs.promises.copyFile(absPath, destPath);
+          await fs.promises.copyFile(safe.resolvedPath, destPath);
         }
         return { ok: true, savedPath: destPath };
       } catch (err) {

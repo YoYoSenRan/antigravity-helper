@@ -10,6 +10,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { createHomeAnalyticsReader } from '../../src/node/usage/home.ts';
 import { buildEffectiveScript, createCdpBridge } from '../../src/node/core/bridge.ts';
+import { purgeSingleWebviewTarget } from '../../src/node/features/cdp-purge.ts';
 import { createMonitorDataReader } from '../../src/node/usage/monitor.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { computeCoreReloadSignature } from '../../src/node/core/runner.ts';
@@ -25,6 +26,7 @@ import {
   type DatabaseSyncCtor,
   type SqliteDatabaseLike,
 } from '../../src/node/core/sqlite.ts';
+import { createUsageDbEngine } from '../../src/node/usage/db.ts';
 import { createUsageStore } from '../../src/node/usage/store.ts';
 import { initUsageStoreSchema } from '../../src/node/usage/schema.ts';
 import { queryModelSpeedBaselinesSql } from '../../src/node/usage/speed.ts';
@@ -41,7 +43,7 @@ import {
   measureVisibleComposerSurface,
   readContextFromProvider,
 } from '../../src/runtime/host/adapter.ts';
-import { mountComposerRim } from '../../src/runtime/features/composer-rim.ts';
+import { mountComposerRim } from '../../src/runtime/features/ambient/rim.ts';
 import { mountHomePanel } from '../../src/runtime/features/home/index.ts';
 import { mountSessionStats } from '../../src/runtime/features/overview/stats.ts';
 import { mountWallpaper } from '../../src/runtime/features/wallpaper/index.ts';
@@ -437,7 +439,7 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(baseCss, /transform:\s*translateZ\(0\)/);
   assert.doesNotMatch(baseCss, /will-change:\s*background-position/);
 
-  const statsCss = fs.readFileSync(path.resolve('src/styles/components/session-stats.css'), 'utf8');
+  const statsCss = fs.readFileSync(path.resolve('src/styles/components/stats.css'), 'utf8');
   const ovStatsBlock = statsCss.match(/\.agt-ov-stats\s*\{[^}]*\}/);
   assert.ok(ovStatsBlock);
   assert.match(ovStatsBlock[0], /isolation:\s*isolate/);
@@ -453,6 +455,9 @@ test('CSS regressions: closed monitor drawer mask avoids backdrop-filter and per
   assert.match(progressCss, /\.agt-op\[data-collapsed='true'\]\s+\.agt-op-summary-dot/);
   assert.doesNotMatch(progressCss, /mask-image\s*:/);
   assert.doesNotMatch(progressCss, /\.agt-op-popover\b/);
+  const opCardBlock = progressCss.match(/\.agt-op-card\s*\{[^}]*\}/);
+  assert.ok(opCardBlock);
+  assert.doesNotMatch(opCardBlock[0], /backdrop-filter/);
 
   const petCss = fs.readFileSync(path.resolve('src/styles/components/pet.css'), 'utf8');
   assert.doesNotMatch(petCss, /\.agt-pet-beam\b/);
@@ -2697,4 +2702,138 @@ test('speed baseline SQL query uses idx_ue_mon_model_ts in one pass with zero TE
   } finally {
     db.close();
   }
+});
+
+test('purgeSingleWebviewTarget aborts on real CDP Runtime.evaluate visible+focused envelope without closing target', async () => {
+  const seenMethods: string[] = [];
+  let closeRequested = false;
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/json/close/')) {
+      closeRequested = true;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('ok');
+  });
+
+  const encodeWsTextFrame = (text: string): Buffer => {
+    const payload = Buffer.from(text, 'utf8');
+    const len = payload.length;
+    if (len < 126) return Buffer.concat([Buffer.from([0x81, len]), payload]);
+    const hdr = Buffer.alloc(4);
+    hdr[0] = 0x81;
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+    return Buffer.concat([hdr, payload]);
+  };
+
+  const sockets = new Set<Duplex>();
+  server.on('upgrade', (req, socket: Duplex) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const key = String(req.headers['sec-websocket-key'] || '');
+    const accept = crypto
+      .createHash('sha1')
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    let buf = Buffer.alloc(0);
+    socket.on('data', (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0]! & 0x0f;
+        const masked = (buf[1]! & 0x80) !== 0;
+        let payloadLen = buf[1]! & 0x7f;
+        let offset = 2;
+        if (payloadLen === 126) {
+          if (buf.length < 4) return;
+          payloadLen = buf.readUInt16BE(2);
+          offset = 4;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < offset + maskLen + payloadLen) return;
+        const payload = Buffer.alloc(payloadLen);
+        if (masked) {
+          const mask = buf.subarray(offset, offset + 4);
+          offset += 4;
+          for (let i = 0; i < payloadLen; i += 1) {
+            payload[i] = buf[offset + i]! ^ mask[i & 3]!;
+          }
+        } else {
+          buf.copy(payload, 0, offset, offset + payloadLen);
+        }
+        buf = buf.subarray(offset + payloadLen);
+        if (opcode === 8) {
+          socket.end();
+          return;
+        }
+        if (opcode !== 1) continue;
+        const msg = JSON.parse(payload.toString('utf8')) as { id: number; method: string };
+        seenMethods.push(msg.method);
+        const reply = JSON.stringify({
+          id: msg.id,
+          result: { result: { type: 'boolean', value: true } },
+        });
+        socket.write(encodeWsTextFrame(reply));
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  try {
+    const purged = await purgeSingleWebviewTarget(
+      port,
+      {
+        id: 'webview-active-1',
+        type: 'webview',
+        url: 'https://example.com/app',
+        webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/webview-active-1`,
+      },
+      { skipIfVisibleAndFocused: true }
+    );
+    assert.equal(purged, false, 'active visible+focused webview must not be purged');
+    assert.equal(closeRequested, false, 'must not call /json/close when visibility guard aborts');
+    assert.deepEqual(seenMethods, ['Runtime.evaluate'], 'must abort immediately after visibility probe');
+  } finally {
+    for (const s of sockets) s.destroy();
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('usage store concurrent ensureRefreshed shares single DatabaseSync handle and CSS/bridge hardening guards hold', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-usage-race-'));
+  const convDir = path.join(tmpDir, 'conversations');
+  const dbPath = path.join(tmpDir, 'usage-cache.db');
+  fs.mkdirSync(convDir, { recursive: true });
+  try {
+    const engine = createUsageDbEngine();
+    const [r1, r2, r3] = await Promise.all([
+      engine.ensureRefreshed(convDir, dbPath, false),
+      engine.ensureRefreshed(convDir, dbPath, false),
+      engine.ensureRefreshed(convDir, dbPath, false),
+    ]);
+    assert.ok(r1.ok && r2.ok && r3.ok && r1.db && r2.db && r3.db);
+    assert.equal(r1.db, r2.db, 'concurrent open/refresh must share one DatabaseSync handle');
+    assert.equal(r2.db, r3.db);
+    engine.clear();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Verify zero-visual-change CSS guards: backdrop-filter gated to open overlays, reduced-motion specificity matched
+  const wpCss = fs.readFileSync(path.resolve('src/styles/components/wallpaper.css'), 'utf8');
+  assert.match(wpCss, /\.agt-toolbar-card\[data-open='true'\]/);
+  assert.match(wpCss, /\.agt-menu\[data-open='true'\]/);
+  const progCss = fs.readFileSync(path.resolve('src/styles/components/progress.css'), 'utf8');
+  assert.match(progCss, /\.agt-op-icon\[data-phase='running'\]\s+\.agt-op-spin-arc/);
+  const bridgeSrc = fs.readFileSync(path.resolve('src/node/core/bridge.ts'), 'utf8');
+  assert.ok(
+    bridgeSrc.indexOf("send('Page.getFrameTree')") < bridgeSrc.indexOf('ensureTargetRpcBinding'),
+    'Page.getFrameTree must run before ensureTargetRpcBinding so mainDefaultContextId is established fail-closed'
+  );
 });

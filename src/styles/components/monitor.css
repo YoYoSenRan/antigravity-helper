@@ -374,9 +374,13 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-dd-men
     var(--agt-host-onyx-raised, var(--agt-mon-bg)) var(--agt-wp-surface-elevated, 82%),
     transparent
   );
+  border-color: var(--agt-mon-border-strong);
+}
+
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-drawer[data-open='true'],
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-dd-menu {
   backdrop-filter: var(--agt-wp-surface-blur, none);
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
-  border-color: var(--agt-mon-border-strong);
 }
 
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-mon-table thead th {

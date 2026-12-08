@@ -3,6 +3,7 @@ import { formatTokenCount, formatTps } from './context.ts';
 import type { TextTranslator, UiLocale } from './i18n.ts';
 import { cleanModelLabel } from './quota.ts';
 import { parseProtobufTimestampMs } from './sidebar.ts';
+import { extractSubagentRowStatsFromState, formatSubagentModelBadge } from './subagents.ts';
 
 export type TurnProgressPhase = 'running' | 'waiting' | 'compacting' | 'error' | 'done';
 export type ProgressStepState = 'running' | 'waiting' | 'error' | 'done';
@@ -17,6 +18,8 @@ export interface ProgressStrings {
   waitingConfirmSubtitle: string;
   stoppingTitle: string;
   subagentRunningTitle: string;
+  waitingSubagentLabel: string;
+  subagentsRunningLabel: (count: number) => string;
   runningTitle: string;
   thinkingTitle: string;
   respondingTitle: string;
@@ -28,16 +31,14 @@ export interface ProgressStrings {
   retryingModel: (waitSec: number, suffix: string) => string;
   collapseSteps: string;
   expandAllSteps: (count: number) => string;
-  footerTools: (total: number, failed: number) => string;
-  footerElapsed: (clock: string) => string;
   roundLabel: (n: number) => string;
+  roundReplyTag: string;
+  roundReplyingTag: string;
+  roundThoughtTag: string;
   roundsToolsBadge: (rounds: number, tools: number) => string;
   llmTimeLabel: string;
   toolTimeLabel: string;
-  waitApprovalLabel: string;
-  waitCompactLabel: string;
   waitGenericLabel: string;
-  cacheHitLabel: (pct: number) => string;
   cacheDropShort: (currPct: number, reasonText?: string, expected?: boolean) => string;
   cacheDropFlag: string;
   cacheDropReasons: Record<CacheDropReason, string>;
@@ -50,11 +51,12 @@ export interface ProgressStrings {
   parallelTag: (count: number) => string;
   compactedFlag: (count: number) => string;
   backgroundFlag: (count: number) => string;
-  planFooterLabel: (done: number, total: number) => string;
   showArgsAction: string;
   showOutputAction: string;
   copyAction: string;
   copiedAction: string;
+  pinHint: string;
+  unpinAction: string;
 }
 
 const EN_PROGRESS_STRINGS: ProgressStrings = {
@@ -65,6 +67,8 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
   waitingConfirmSubtitle: 'Waiting for confirmation',
   stoppingTitle: 'Stopping',
   subagentRunningTitle: 'Subagent running',
+  waitingSubagentLabel: 'Waiting for subagent',
+  subagentsRunningLabel: (n) => (n === 1 ? '1 subagent' : `${n} subagents`),
   runningTitle: 'Running',
   thinkingTitle: 'Thinking',
   respondingTitle: 'Generating reply',
@@ -77,14 +81,10 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
     waitSec > 0 ? `Retrying model in ${waitSec}s${suffix}` : `Retrying model${suffix}`,
   collapseSteps: 'Show fewer steps',
   expandAllSteps: (n) => `Show all ${n} steps`,
-  footerTools: (total, failed) =>
-    failed > 0
-      ? `${total} tool calls (${failed} failed)`
-      : total === 1
-        ? '1 tool call'
-        : `${total} tool calls`,
-  footerElapsed: (clock) => `Elapsed ${clock}`,
   roundLabel: (n) => `Round ${n}`,
+  roundReplyTag: 'Reply',
+  roundReplyingTag: 'Replying',
+  roundThoughtTag: 'Thought',
   roundsToolsBadge: (rounds, tools) =>
     rounds > 0 && tools > 0
       ? `${rounds}R ${tools}T`
@@ -93,10 +93,7 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
         : String(tools),
   llmTimeLabel: 'Model',
   toolTimeLabel: 'Tools',
-  waitApprovalLabel: 'Approval',
-  waitCompactLabel: 'Compact',
   waitGenericLabel: 'Wait',
-  cacheHitLabel: (pct) => `Cache ${pct}%`,
   cacheDropShort: (currPct, reasonText, expected) =>
     expected
       ? `Cache ${currPct}%${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`
@@ -119,11 +116,12 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
   parallelTag: (n) => `Parallel ×${n}`,
   compactedFlag: (n) => `Compact ×${n}`,
   backgroundFlag: (n) => `Bg ${n}`,
-  planFooterLabel: (done, total) => `Plan ${done}/${total}`,
   showArgsAction: 'Args',
   showOutputAction: 'Output',
   copyAction: 'Copy',
   copiedAction: 'Copied',
+  pinHint: 'Click row to pin',
+  unpinAction: 'Unpin ×',
 };
 
 const ZH_PROGRESS_STRINGS: ProgressStrings = {
@@ -134,6 +132,8 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
   waitingConfirmSubtitle: '等待确认操作',
   stoppingTitle: '正在中止',
   subagentRunningTitle: '子智能体运行中',
+  waitingSubagentLabel: '等待子代理',
+  subagentsRunningLabel: (n) => `${n} 子代理运行中`,
   runningTitle: '执行中',
   thinkingTitle: '思考中',
   respondingTitle: '正在输出回复',
@@ -146,10 +146,10 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
     waitSec > 0 ? `模型重试中 ${waitSec}s${suffix}` : `模型重试中${suffix}`,
   collapseSteps: '收起较早步骤',
   expandAllSteps: (n) => `展开全部 ${n} 条步骤`,
-  footerTools: (total, failed) =>
-    failed > 0 ? `工具调用 ${total}（${failed} 失败）` : `工具调用 ${total}`,
-  footerElapsed: (clock) => `用时 ${clock}`,
   roundLabel: (n) => `第 ${n} 轮`,
+  roundReplyTag: '回复',
+  roundReplyingTag: '回复中',
+  roundThoughtTag: '思考',
   roundsToolsBadge: (rounds, tools) =>
     rounds > 0 && tools > 0
       ? `${rounds} 轮 ${tools} 工具`
@@ -158,10 +158,7 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
         : String(tools),
   llmTimeLabel: '模型',
   toolTimeLabel: '工具',
-  waitApprovalLabel: '审批',
-  waitCompactLabel: '压缩',
   waitGenericLabel: '等待',
-  cacheHitLabel: (pct) => `缓存 ${pct}%`,
   cacheDropShort: (currPct, reasonText, expected) =>
     expected
       ? `缓存 ${currPct}%${reasonText ? `${METRIC_GAP}${reasonText}` : ''}`
@@ -184,11 +181,12 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
   parallelTag: (n) => `并行 ×${n}`,
   compactedFlag: (n) => `压缩 ×${n}`,
   backgroundFlag: (n) => `后台 ${n}`,
-  planFooterLabel: (done, total) => `计划 ${done}/${total}`,
-  showArgsAction: '看入参',
-  showOutputAction: '看输出',
+  showArgsAction: '入参',
+  showOutputAction: '输出',
   copyAction: '复制',
   copiedAction: '已复制',
+  pinHint: '点击行可钉住',
+  unpinAction: '取消钉住 ×',
 };
 
 export function getProgressStrings(locale: UiLocale): ProgressStrings {
@@ -292,6 +290,8 @@ export interface ProgressRoundItem {
   retryCount: number;
   parallelCount: number;
   stepIds: string[];
+  hasReplyText?: boolean;
+  hasThinkingText?: boolean;
 }
 
 export interface ProgressSysEventItem {
@@ -329,9 +329,20 @@ export interface TurnUnderlyingSignals {
   activeHook: string;
 }
 
+export interface ProgressDetailKpi {
+  label: string;
+  value: string;
+  tone?: 'ok' | 'warn' | 'err';
+}
+
 export interface ProgressNodeDetail {
   id: string;
   kind: 'round' | 'step' | 'sys';
+  title?: string;
+  badge?: string;
+  badgeTone?: 'ok' | 'warn' | 'err';
+  toolName?: string;
+  kpis?: ProgressDetailKpi[];
   summaryLines: string[];
   warnNote: string;
   warnEvidence?: string;
@@ -359,6 +370,36 @@ export interface TurnProgressSnapshot {
   timeline: ProgressTraceEntry[];
   timing: TurnTimingBreakdown;
   signals: TurnUnderlyingSignals;
+}
+
+export interface SubagentProgressStepItem {
+  id: string;
+  label: string;
+  toolName: string;
+  state: ProgressStepState;
+  durationMs: number | null;
+}
+
+export interface SubagentProgressSnapshot {
+  cascadeId: string;
+  phase: TurnProgressPhase;
+  headline: string;
+  roundCount: number;
+  toolCount: number;
+  failedCount: number;
+  modelBadge: string;
+  elapsedMs: number;
+  llmMs: number;
+  toolMs: number;
+  waitMs: number;
+  isActive: boolean;
+  recentSteps: SubagentProgressStepItem[];
+}
+
+export interface TurnSubagentInvocation {
+  cascadeId: string;
+  title: string;
+  startedAtMs: number | null;
 }
 
 const NON_TOOL_STEP_CASES = new Set<string>([
@@ -490,20 +531,15 @@ function isUsefulSummary(text: string): boolean {
   return true;
 }
 
-const REDUNDANT_PREFIX_VERBS: Readonly<Record<string, RegExp>> = {
-  ran: /^(?:ran|run|running)\s+/i,
-  running: /^(?:running|run)\s+/i,
-  edited: /^(?:edited|edit|editing)\s+/i,
-  editing: /^(?:editing|edit)\s+/i,
-  created: /^(?:created|create|creating)\s+/i,
-  creating: /^(?:creating|create)\s+/i,
-  read: /^(?:read|reading)\s+/i,
-  reading: /^(?:reading|read)\s+/i,
-  searched: /^(?:searched|search|searching)\s+/i,
-  searching: /^(?:searching|search)\s+/i,
-  listed: /^(?:listed|list|listing)\s+/i,
-  listing: /^(?:listing|list)\s+/i,
-};
+const REDUNDANT_PREFIX_VERBS: Readonly<Record<string, RegExp>> = /*#__PURE__*/ (() => {
+  const out: Record<string, RegExp> = {};
+  for (const row of 'ran,running:ran|run|running;edited,editing:edited|edit|editing;created,creating:created|create|creating;read,reading:read|reading;searched,searching:searched|search|searching;listed,listing:listed|list|listing'.split(';')) {
+    const [keys, pat] = row.split(':');
+    const re = new RegExp(`^(?:${pat})\\s+`, 'i');
+    for (const k of keys.split(',')) out[k] = re;
+  }
+  return out;
+})();
 
 /**
  * Fallback Chinese translations & gerund normalization for English action verbs in progress labels.
@@ -539,43 +575,39 @@ const CONTEXTUAL_PREFIX_BASE_COLLISIONS: Readonly<Record<string, string>> = {
   view: '视图',
 };
 
-const PROGRESS_TOOL_LABELS_ZH: Readonly<Record<string, string>> = {
-  read_file: '读取',
-  view_file: '读取',
-  view_file_outline: '查看大纲',
-  view_code_item: '查看代码',
-  read_resource: '读取资源',
-  edit_file: '编辑',
-  replace_file_content: '编辑',
-  multi_replace_file_content: '编辑',
-  write_file: '写入',
-  write_to_file: '写入',
-  delete_file: '删除',
-  list_dir: '列出目录',
-  list_resources: '列出资源',
-  grep_search: '搜索',
-  find_by_name: '查找文件',
-  code_search: '代码搜索',
-  search_web: '网页搜索',
-  read_url_content: '读取网页',
-  run_command: '运行命令',
-  command_status: '检查命令',
-  send_command_input: '发送命令输入',
-  invoke_subagent: '调用子智能体',
-  define_subagent: '定义子智能体',
-  manage_subagents: '管理子智能体',
-  send_message: '发送消息',
-  manage_task: '管理任务',
-  schedule: '定时任务',
-  run_workflow: '运行工作流',
-  ask_question: '询问用户',
-  search_marketplace: '搜索插件市场',
-  list_plugin_accounts: '查看插件账号',
-  call_mcp_tool: '调用 MCP 工具',
-  mcp_tool: 'MCP 工具',
-  generic: '工具调用',
-  'tool call': '工具调用',
-};
+const PROGRESS_TOOL_LABELS_ZH: Readonly<Record<string, string>> = /*#__PURE__*/ (() => {
+  const out: Record<string, string> = {};
+  for (const row of (
+    'read_file,view_file:读取;view_file_outline:查看大纲;view_code_item:查看代码;read_resource:读取资源;' +
+    'edit_file,replace_file_content,multi_replace_file_content:编辑;write_file,write_to_file:写入;' +
+    'delete_file:删除;list_dir:列出目录;list_resources:列出资源;grep_search:搜索;find_by_name:查找文件;' +
+    'code_search:代码搜索;search_web:网页搜索;read_url_content:读取网页;run_command:运行命令;' +
+    'command_status:检查命令;send_command_input:发送命令输入;invoke_subagent:调用子智能体;' +
+    'define_subagent:定义子智能体;manage_subagents:管理子智能体;send_message:发送消息;' +
+    'manage_task:管理任务;schedule:定时任务;run_workflow:运行工作流;ask_question:询问用户;' +
+    'search_marketplace:搜索插件市场;list_plugin_accounts:查看插件账号;call_mcp_tool:调用 MCP 工具;' +
+    'mcp_tool:MCP 工具;generic,tool call:工具调用'
+  ).split(';')) {
+    const [keys, label] = row.split(':');
+    for (const k of keys.split(',')) out[k] = label;
+  }
+  return out;
+})();
+
+const FILE_VAL_KEYS = ['filePath', 'absolutePathUri', 'directoryPathUri'] as const;
+const FILE_ARG_KEYS = ['Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath'] as const;
+const CMD_ARG_KEYS = ['CommandLine', 'commandLine', 'command'] as const;
+const QUERY_VAL_KEYS = ['query', 'pattern'] as const;
+const QUERY_ARG_KEYS = ['Query', 'query', 'Pattern'] as const;
+
+function pickStr(rec: Record<string, unknown> | null | undefined, keys: readonly string[]): string {
+  if (!rec) return '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const s = readTrimmedString(rec[keys[i]!]);
+    if (s) return s;
+  }
+  return '';
+}
 
 const LEADING_VERB_RE = /^([A-Za-z]+)\s+([\s\S]+)$/;
 
@@ -591,11 +623,11 @@ function translateActionPrefix(
 ): string {
   if (!prefix || !translator) return prefix;
   const lower = prefix.toLowerCase();
+  const translated = translator.translate(prefix)?.trim() ?? null;
   const exact =
     translator.lookupExact(prefix) ??
     translator.lookupExact(toTitleCaseWord(prefix)) ??
-    translator.translate(prefix)?.trim() ??
-    null;
+    (translated && translated.toLowerCase() !== lower ? translated : null);
 
   if (exact) {
     if (hasBody && CONTEXTUAL_PREFIX_BASE_COLLISIONS[lower] === exact) {
@@ -965,17 +997,8 @@ function extractStepPopoverData(
   }
 
   if (stepCase === 'runCommand' || rawToolName === 'run_command' || command) {
-    command =
-      command ||
-      readTrimmedString(val?.commandLine) ||
-      readTrimmedString(args?.CommandLine) ||
-      readTrimmedString(args?.commandLine) ||
-      readTrimmedString(args?.command);
-    rawCwd =
-      rawCwd ||
-      readTrimmedString(val?.cwd) ||
-      readTrimmedString(args?.Cwd) ||
-      readTrimmedString(args?.cwd);
+    command ||= readTrimmedString(val?.commandLine) || pickStr(args, CMD_ARG_KEYS);
+    rawCwd ||= readTrimmedString(val?.cwd) || pickStr(args, ['Cwd', 'cwd']);
     if (exitCode === null && typeof val?.exitCode === 'number' && Number.isFinite(val.exitCode)) {
       exitCode = Math.trunc(val.exitCode);
     }
@@ -987,16 +1010,7 @@ function extractStepPopoverData(
     }
   }
 
-  if (!rawFilePath) {
-    rawFilePath =
-      readTrimmedString(val?.filePath) ||
-      readTrimmedString(val?.absolutePathUri) ||
-      readTrimmedString(val?.directoryPathUri) ||
-      readTrimmedString(args?.Path) ||
-      readTrimmedString(args?.AbsolutePath) ||
-      readTrimmedString(args?.TargetFile) ||
-      readTrimmedString(args?.DirectoryPath);
-  }
+  rawFilePath ||= pickStr(val, FILE_VAL_KEYS) || pickStr(args, FILE_ARG_KEYS);
   startLine ??= readPositiveInt(val?.startLine ?? args?.StartLine ?? args?.startLine);
   endLine ??= readPositiveInt(val?.endLine ?? args?.EndLine ?? args?.endLine);
 
@@ -1009,23 +1023,14 @@ function extractStepPopoverData(
     if (interaction?.case === 'permission' && isRecord(interaction.value)) {
       note = readTrimmedString(interaction.value.actionDescription);
     }
-    if (!note) {
-      note = readTrimmedString(args?.Description) || readTrimmedString(args?.description);
-    }
+    note ||= pickStr(args, ['Description', 'description']);
   } else if (!errorMessage && !command && !rawFilePath) {
     const candidate =
-      readTrimmedString(val?.query) ||
-      readTrimmedString(val?.pattern) ||
-      readTrimmedString(args?.Query) ||
-      readTrimmedString(args?.query) ||
-      readTrimmedString(args?.Pattern) ||
-      readTrimmedString(args?.Url) ||
-      readTrimmedString(args?.url) ||
+      pickStr(val, QUERY_VAL_KEYS) ||
+      pickStr(args, [...QUERY_ARG_KEYS, 'Url', 'url']) ||
       agentSubtitle ||
       markdownNote;
-    if (candidate && candidate !== label) {
-      note = candidate;
-    }
+    if (candidate && candidate !== label) note = candidate;
   }
 
   const normalizedCommand = command ? truncateText(command.replace(/\s*\r?\n\s*/g, ' '), 260) : '';
@@ -1097,10 +1102,7 @@ function extractStepLabel(
   const args = parsedArgs !== undefined ? parsedArgs : parseToolArgs(step);
 
   if (stepCase === 'runCommand' || toolName === 'run_command') {
-    const cmd =
-      firstLine(readTrimmedString(val?.commandLine)) ||
-      firstLine(readTrimmedString(args?.CommandLine)) ||
-      firstLine(readTrimmedString(args?.commandLine));
+    const cmd = firstLine(readTrimmedString(val?.commandLine) || pickStr(args, ['CommandLine', 'commandLine']));
     if (cmd) {
       if (translator) {
         const prefix = translateActionPrefix('Run', translator, true);
@@ -1112,15 +1114,7 @@ function extractStepLabel(
     return { label: fallback, detail: fallback };
   }
 
-  const filePath =
-    readTrimmedString(val?.filePath) ||
-    readTrimmedString(val?.absolutePathUri) ||
-    readTrimmedString(val?.directoryPathUri) ||
-    readTrimmedString(args?.Path) ||
-    readTrimmedString(args?.AbsolutePath) ||
-    readTrimmedString(args?.TargetFile) ||
-    readTrimmedString(args?.DirectoryPath);
-
+  const filePath = pickStr(val, FILE_VAL_KEYS) || pickStr(args, FILE_ARG_KEYS);
   if (filePath) {
     const base = basenameOfPath(filePath);
     if (base) {
@@ -1132,12 +1126,7 @@ function extractStepLabel(
     }
   }
 
-  const query =
-    readTrimmedString(val?.query) ||
-    readTrimmedString(val?.pattern) ||
-    readTrimmedString(args?.Query) ||
-    readTrimmedString(args?.query) ||
-    readTrimmedString(args?.Pattern);
+  const query = pickStr(val, QUERY_VAL_KEYS) || pickStr(args, QUERY_ARG_KEYS);
   if (query) {
     const rawPrefix = toolName || stepCase;
     const loc = rawPrefix ? localizeToolName(rawPrefix, translator) : { text: '', localized: false };
@@ -1850,6 +1839,12 @@ function extractRoundFromPlannerStep(
     if (Number.isFinite(r) && r > 0 && r <= MAX_SANE_ROUND_TPS) tps = r;
   }
 
+  const val = getStepValue(step);
+  const hasReplyText = Boolean(
+    readTrimmedString(val?.modifiedResponse) || readTrimmedString(val?.response)
+  );
+  const hasThinkingText = Boolean(readTrimmedString(val?.thinking));
+
   const round: ProgressRoundItem = {
     id: resolveStepNodeId(step, 'round', turnIdx),
     roundNumber,
@@ -1864,6 +1859,8 @@ function extractRoundFromPlannerStep(
     retryCount,
     parallelCount: 0,
     stepIds: [],
+    ...(hasReplyText ? { hasReplyText: true } : {}),
+    ...(hasThinkingText ? { hasThinkingText: true } : {}),
   };
 
   return {
@@ -1913,18 +1910,11 @@ function formatBoundedArgsJson(step: Record<string, unknown>): string {
   }
 }
 
-/**
- * Lazily extracts full underlying detail (metrics, formatted JSON args, multi-line output,
- * retry/error diagnostics) for a single expanded node only when the user opens it.
- */
-export function extractProgressNodeDetail(
-  rawState: unknown,
-  nodeId: string,
-  opts?: { locale?: UiLocale; nowMs?: number }
-): ProgressNodeDetail | null {
-  if (!nodeId || !isRecord(rawState)) return null;
-  const isZh = (opts?.locale ?? 'en') === 'zh';
-  const nowMs = opts?.nowMs ?? Date.now();
+function sliceCurrentTurnSteps(rawState: Record<string, unknown>): {
+  validSteps: Record<string, unknown>[];
+  lastUserStep: Record<string, unknown> | null;
+  turnSteps: Record<string, unknown>[];
+} {
   const trajSlice = isRecord(rawState.trajectorySlice) ? rawState.trajectorySlice : null;
   const rawSteps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : [];
   const validSteps: Record<string, unknown>[] = [];
@@ -1932,7 +1922,27 @@ export function extractProgressNodeDetail(
     if (isRecord(rawSteps[i])) validSteps.push(rawSteps[i] as Record<string, unknown>);
   }
   const lastUserIdx = findCurrentTurnUserIdx(validSteps);
-  const turnSteps = lastUserIdx >= 0 ? validSteps.slice(lastUserIdx + 1) : validSteps;
+  return {
+    validSteps,
+    lastUserStep: lastUserIdx >= 0 ? validSteps[lastUserIdx] : null,
+    turnSteps: lastUserIdx >= 0 ? validSteps.slice(lastUserIdx + 1) : validSteps,
+  };
+}
+
+/**
+ * Lazily extracts full underlying detail (metrics, formatted JSON args, multi-line output,
+ * retry/error diagnostics) for a single expanded node only when the user opens it.
+ */
+export function extractProgressNodeDetail(
+  rawState: unknown,
+  nodeId: string,
+  opts?: { locale?: UiLocale; nowMs?: number; translator?: TextTranslator | null; roundNumber?: number }
+): ProgressNodeDetail | null {
+  if (!nodeId || !isRecord(rawState)) return null;
+  const isZh = (opts?.locale ?? 'en') === 'zh';
+  const t = (zh: string, en: string) => (isZh ? zh : en);
+  const nowMs = opts?.nowMs ?? Date.now();
+  const { turnSteps } = sliceCurrentTurnSteps(rawState);
   if (turnSteps.length === 0) return null;
 
   const loopStatus = normalizeRunStatus(rawState.executorLoopStatus);
@@ -1950,98 +1960,122 @@ export function extractProgressNodeDetail(
 
     if (stepCase === 'plannerResponse') {
       const id = resolveStepNodeId(step, 'round', i);
-      roundCounter += 1;
-      const parsed = extractRoundFromPlannerStep(step, i, roundCounter, nowMs, isIdle, cacheTrack);
+      const parsed = extractRoundFromPlannerStep(step, i, roundCounter + 1, nowMs, isIdle, cacheTrack);
+      if (parsed.hasIntrinsicData) {
+        roundCounter += 1;
+      }
       if (id !== nodeId) continue;
+      const effectiveRoundNum =
+        typeof opts?.roundNumber === 'number' && opts.roundNumber > 0
+          ? opts.roundNumber
+          : parsed.hasIntrinsicData
+            ? roundCounter
+            : roundCounter + 1;
+      parsed.round.roundNumber = effectiveRoundNum;
 
       const { round: r, tokens: tk, cacheDiluted } = parsed;
       const l1: string[] = [];
-      if (r.ttftMs !== null) l1.push(`${isZh ? '首字延迟' : 'TTFT'} ${formatProgressStepDuration(r.ttftMs)}`);
-      if (r.genMs !== null) l1.push(`${isZh ? '生成' : 'Gen'} ${formatProgressStepDuration(r.genMs)}`);
+      if (r.ttftMs !== null) l1.push(`${t('首字延迟', 'TTFT')} ${formatProgressStepDuration(r.ttftMs)}`);
+      if (r.genMs !== null) l1.push(`${t('生成', 'Gen')} ${formatProgressStepDuration(r.genMs)}`);
       if (r.tps !== null) l1.push(`${formatTps(r.tps)} tok/s`);
       if (r.modelLabel) l1.push(r.modelLabel);
 
       const l2: string[] = [];
-      if (tk.input > 0) l2.push(`${isZh ? '输入' : 'In'} ${formatTokenCount(tk.input)}`);
-      if (tk.cRead > 0) l2.push(`${isZh ? '缓存读取' : 'Cache read'} ${formatTokenCount(tk.cRead)}`);
-      if (tk.cWrite > 0) l2.push(`${isZh ? '缓存写入' : 'Cache write'} ${formatTokenCount(tk.cWrite)}`);
-      if (tk.thinkOut > 0) l2.push(`${isZh ? '思考' : 'Think'} ${formatTokenCount(tk.thinkOut)}`);
-      if (tk.output > 0) l2.push(`${isZh ? '输出' : 'Out'} ${formatTokenCount(tk.output)}`);
+      if (tk.input > 0) l2.push(`${t('输入', 'In')} ${formatTokenCount(tk.input)}`);
+      if (tk.cRead > 0) l2.push(`${t('缓存读取', 'Cache read')} ${formatTokenCount(tk.cRead)}`);
+      if (tk.cWrite > 0) l2.push(`${t('缓存写入', 'Cache write')} ${formatTokenCount(tk.cWrite)}`);
+      if (tk.thinkOut > 0) l2.push(`${t('思考', 'Think')} ${formatTokenCount(tk.thinkOut)}`);
+      if (tk.output > 0) l2.push(`${t('输出', 'Out')} ${formatTokenCount(tk.output)}`);
 
       const warns: string[] = [];
       let warnEvidence = '';
       let warnTone: 'warn' | 'muted' = 'warn';
+      const crLbl = t('缓存读取', 'Cache read');
+      const recLbl = t('重算输入', 'Recomputed');
+      const gapLbl = t('间隔', 'Gap');
       if (r.cacheDrop) {
         const d = r.cacheDrop;
         const pctSpan = `${d.prevPct}% → ${d.currPct}%`;
         const gapStr = formatProgressStepDuration(d.gapMs);
         warnTone = d.expected ? 'muted' : 'warn';
         if (d.reason === 'compacted') {
-          warns.push(isZh ? `上下文压缩重建：缓存命中 ${pctSpan}` : `Context compacted: cache hit ${pctSpan}`);
-          warnEvidence = isZh
-            ? `总上下文 ${formatTokenCount(d.prevPrompt)} → ${formatTokenCount(d.currPrompt)}${METRIC_GAP}缓存读取 ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`
-            : `Prompt ${formatTokenCount(d.prevPrompt)} → ${formatTokenCount(d.currPrompt)}${METRIC_GAP}Cache read ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`;
+          warns.push(t(`上下文压缩重建：缓存命中 ${pctSpan}`, `Context compacted: cache hit ${pctSpan}`));
+          warnEvidence = `${t('总上下文', 'Prompt')} ${formatTokenCount(d.prevPrompt)} → ${formatTokenCount(d.currPrompt)}${METRIC_GAP}${crLbl} ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`;
         } else if (d.reason === 'model_switched') {
           const pair = d.prevModel && d.currModel ? `${d.prevModel} → ${d.currModel}` : '';
           warns.push(
-            isZh
-              ? `切换模型${pair ? `（${pair}）` : ''}：缓存重建 ${pctSpan}`
-              : `Model switched${pair ? ` (${pair})` : ''}: cache rebuilt ${pctSpan}`
+            t(
+              `切换模型${pair ? `（${pair}）` : ''}：缓存重建 ${pctSpan}`,
+              `Model switched${pair ? ` (${pair})` : ''}: cache rebuilt ${pctSpan}`
+            )
           );
           const ev: string[] = [];
-          if (d.recomputedInput > 0) ev.push(`${isZh ? '重算输入' : 'Recomputed'} ${formatTokenCount(d.recomputedInput)}`);
-          if (gapStr) ev.push(`${isZh ? '间隔' : 'Gap'} ${gapStr}`);
+          if (d.recomputedInput > 0) ev.push(`${recLbl} ${formatTokenCount(d.recomputedInput)}`);
+          if (gapStr) ev.push(`${gapLbl} ${gapStr}`);
           warnEvidence = ev.join(METRIC_GAP);
         } else {
           if (d.reason === 'ttl_expired') {
-            warns.push(isZh ? `间隔 ${gapStr} 缓存过期：缓存命中 ${pctSpan}` : `Cache expired after ${gapStr}: hit ${pctSpan}`);
+            warns.push(t(`间隔 ${gapStr} 缓存过期：缓存命中 ${pctSpan}`, `Cache expired after ${gapStr}: hit ${pctSpan}`));
           } else if (d.reason === 'retried') {
-            warns.push(isZh ? `请求重试后未命中：缓存命中 ${pctSpan}` : `Cache miss after retry: hit ${pctSpan}`);
+            warns.push(t(`请求重试后未命中：缓存命中 ${pctSpan}`, `Cache miss after retry: hit ${pctSpan}`));
           } else if (d.reason === 'prefix_changed') {
-            warns.push(isZh ? `前缀变动：缓存命中 ${pctSpan}` : `Prefix changed: cache hit ${pctSpan}`);
+            warns.push(t(`前缀变动：缓存命中 ${pctSpan}`, `Prefix changed: cache hit ${pctSpan}`));
           } else {
-            warns.push(isZh ? `服务端未命中：缓存命中 ${pctSpan}` : `Server cache miss: hit ${pctSpan}`);
+            warns.push(t(`服务端未命中：缓存命中 ${pctSpan}`, `Server cache miss: hit ${pctSpan}`));
           }
-          const ev: string[] = [
-            `${isZh ? '缓存读取' : 'Cache read'} ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`,
-          ];
-          if (d.recomputedInput > 0) {
-            ev.push(`${isZh ? '重算输入' : 'Recomputed'} ${formatTokenCount(d.recomputedInput)}`);
-          }
+          const ev: string[] = [`${crLbl} ${formatTokenCount(d.prevCacheRead)} → ${formatTokenCount(d.currCacheRead)}`];
+          if (d.recomputedInput > 0) ev.push(`${recLbl} ${formatTokenCount(d.recomputedInput)}`);
           if (d.reason !== 'ttl_expired' && gapStr) {
-            const note = d.reason === 'server_miss' ? (isZh ? '（无压缩/切模型）' : ' (no compact/model switch)') : '';
-            ev.push(`${isZh ? '间隔' : 'Gap'} ${gapStr}${note}`);
+            ev.push(`${gapLbl} ${gapStr}${d.reason === 'server_miss' ? t('（无压缩/切模型）', ' (no compact/model switch)') : ''}`);
           } else if (d.reason === 'server_miss') {
-            ev.push(isZh ? '无压缩/切模型' : 'No compact/model switch');
+            ev.push(t('无压缩/切模型', 'No compact/model switch'));
           }
           warnEvidence = ev.join(METRIC_GAP);
         }
       } else if (cacheDiluted) {
         warnTone = 'muted';
-        warns.push(isZh ? '前缀未失效（新增输入拉低占比）' : 'Prefix intact (added input diluted hit rate)');
-        warnEvidence = isZh
-          ? `缓存读取 ${formatTokenCount(cacheDiluted.prevCacheRead)} → ${formatTokenCount(cacheDiluted.currCacheRead)}${METRIC_GAP}新增输入 +${formatTokenCount(cacheDiluted.addedPrompt)}`
-          : `Cache read ${formatTokenCount(cacheDiluted.prevCacheRead)} → ${formatTokenCount(cacheDiluted.currCacheRead)}${METRIC_GAP}Added +${formatTokenCount(cacheDiluted.addedPrompt)}`;
+        warns.push(t('前缀未失效（新增输入拉低占比）', 'Prefix intact (added input diluted hit rate)'));
+        warnEvidence = `${crLbl} ${formatTokenCount(cacheDiluted.prevCacheRead)} → ${formatTokenCount(cacheDiluted.currCacheRead)}${METRIC_GAP}${t('新增输入', 'Added')} +${formatTokenCount(cacheDiluted.addedPrompt)}`;
       }
       if (r.retryCount > 0) {
         warnTone = 'warn';
-        warns.push(
-          isZh
-            ? `底层模型请求静默重试 ${r.retryCount} 次`
-            : `Retried model request ${r.retryCount} time${r.retryCount > 1 ? 's' : ''}`
-        );
+        warns.push(t(`底层模型请求静默重试 ${r.retryCount} 次`, `Retried model request ${r.retryCount} time${r.retryCount > 1 ? 's' : ''}`));
       }
       const err = extractStepErrorParts(step, 480, false);
+      const val = getStepValue(step);
+      const meta = isRecord(step.metadata) ? step.metadata : null;
+      const hasCalls = Array.isArray(val?.toolCalls) && val.toolCalls.length > 0;
+      const kpis: ProgressDetailKpi[] = [];
+      if (r.ttftMs !== null) kpis.push({ label: t('首字延迟', 'TTFT'), value: formatProgressStepDuration(r.ttftMs) });
+      if (r.tps !== null) kpis.push({ label: t('生成速度', 'Speed'), value: `${formatTps(r.tps)} tok/s` });
+      if (r.cacheHitPct !== null) {
+        kpis.push({
+          label: t('缓存命中', 'Cache'),
+          value: `${r.cacheHitPct}%`,
+          tone: r.cacheDrop ? (r.cacheDrop.expected ? undefined : 'warn') : r.cacheHitPct >= 80 ? 'ok' : undefined,
+        });
+      }
+      const roundMeta: string[] = [];
+      const rClk = formatProgressClockTime(parseProtobufTimestampMs(meta?.createdAt));
+      if (rClk) roundMeta.push(rClk);
+      if (r.durationMs !== null) roundMeta.push(`${t('总耗时', 'Total')} ${formatProgressStepDuration(r.durationMs)}`);
+      if (r.genMs !== null) roundMeta.push(`${t('生成', 'Gen')} ${formatProgressStepDuration(r.genMs)}`);
+      const title = r.hasReplyText && !hasCalls
+        ? t(`第 ${r.roundNumber} 轮 · 回复`, `Round ${r.roundNumber} · Reply`)
+        : t(`第 ${r.roundNumber} 轮模型请求`, `Round ${r.roundNumber}`);
       return {
         id,
         kind: 'round',
+        title,
+        badge: r.modelLabel || undefined,
+        kpis: kpis.length > 0 ? kpis : undefined,
         summaryLines: [l1.join(METRIC_GAP), l2.join(METRIC_GAP)].filter(Boolean),
         warnNote: warns.join(METRIC_GAP),
         warnEvidence,
         warnTone: warns.length > 0 ? warnTone : undefined,
         errorCode: err.code,
         errorMessage: err.message,
-        timingMeta: '',
+        timingMeta: roundMeta.join(METRIC_GAP),
         outputText: '',
         argsJson: '',
         hasArgs: false,
@@ -2071,6 +2105,9 @@ export function extractProgressNodeDetail(
       return {
         id,
         kind: 'sys',
+        title: stepCase === 'checkpoint' ? t('上下文压缩', 'Context compacted') : t('系统错误', 'System error'),
+        badge: stepCase === 'errorMessage' ? (err.code || t('错误', 'Error')) : t('检查点', 'Checkpoint'),
+        badgeTone: stepCase === 'errorMessage' ? 'err' : undefined,
         summaryLines: metaStr ? [metaStr] : [],
         warnNote: '',
         errorCode: err.code,
@@ -2111,8 +2148,10 @@ export function extractProgressNodeDetail(
       isRecord(step.taskDetails) && parseProtobufTimestampMs(step.taskDetails.movedToBackgroundAt) !== null
     );
 
-    const pop = extractStepPopoverData(step, parseToolArgs(step), created, state, '');
+    const parsedArgs = parseToolArgs(step);
+    const pop = extractStepPopoverData(step, parsedArgs, created, state, '');
     const err = extractStepErrorParts(step, 480, false);
+    const stepTitle = extractStepLabel(step, opts?.translator ?? null, state, parsedArgs).label;
 
     let rawOut = '';
     if (Array.isArray(renderInfo?.contentBlocks)) {
@@ -2158,14 +2197,31 @@ export function extractProgressNodeDetail(
           .join(' ')
       );
     }
-    if (qMs !== null) tParts.push(`${isZh ? '排队' : 'Queue'} ${formatProgressStepDuration(qMs)}`);
-    if (eMs !== null) tParts.push(`${isZh ? '执行' : 'Exec'} ${formatProgressStepDuration(eMs)}`);
-    if (movedBg) tParts.push(isZh ? '已转后台' : 'Backgrounded');
+    if (qMs !== null) tParts.push(`${t('排队', 'Queue')} ${formatProgressStepDuration(qMs)}`);
+    if (eMs !== null) tParts.push(`${t('执行', 'Exec')} ${formatProgressStepDuration(eMs)}`);
+    const stepClk = formatProgressClockTime(created);
+    if (stepClk) tParts.push(stepClk);
+    if (movedBg) tParts.push(t('已转后台', 'Backgrounded'));
     if (pop.cwd) tParts.push(pop.cwd);
+
+    const [badge, badgeTone]: [string, 'ok' | 'warn' | 'err' | undefined] =
+      pop.exitCode !== null
+        ? [`exit ${pop.exitCode}`, pop.exitCode === 0 ? 'ok' : 'err']
+        : state === 'error'
+          ? [t('失败', 'Failed'), 'err']
+          : state === 'waiting'
+            ? [t('等待审批', 'Waiting'), 'warn']
+            : state === 'running'
+              ? [t('执行中', 'Running'), undefined]
+              : [t('成功', 'Done'), 'ok'];
 
     return {
       id,
       kind: 'step',
+      title: stepTitle,
+      badge,
+      badgeTone,
+      toolName: pop.toolName && pop.toolName !== 'generic' ? pop.toolName : undefined,
       summaryLines: [],
       warnNote: state === 'waiting' ? pop.note : '',
       errorCode: err.code || pop.errorCode,
@@ -2237,16 +2293,7 @@ export function extractTurnProgressSnapshot(
     !summaryHasRunningSubagents &&
     summaryWaitingCount === 0;
 
-  const trajSlice = isRecord(rawState.trajectorySlice) ? rawState.trajectorySlice : null;
-  const rawSteps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : [];
-  const validSteps: Record<string, unknown>[] = [];
-  for (let i = 0; i < rawSteps.length; i += 1) {
-    if (isRecord(rawSteps[i])) validSteps.push(rawSteps[i] as Record<string, unknown>);
-  }
-
-  const lastUserIdx = findCurrentTurnUserIdx(validSteps);
-  const lastUserStep = lastUserIdx >= 0 ? validSteps[lastUserIdx] : null;
-  const turnSteps = lastUserIdx >= 0 ? validSteps.slice(lastUserIdx + 1) : validSteps;
+  const { lastUserStep, turnSteps } = sliceCurrentTurnSteps(rawState);
 
   const compacting = isStateCompacting(rawState, turnSteps, !isExplicitlyFullyIdle);
   const steps: ProgressStepItem[] = [];
@@ -2277,12 +2324,33 @@ export function extractTurnProgressSnapshot(
     round: ProgressRoundItem;
     interval: [number, number] | null;
     committed: boolean;
+    timelineIdx: number;
+    hasIgnoredMetaTool: boolean;
     toolWindows: [number, number][];
   } | null = null;
 
   const finalizePendingRound = () => {
-    if (pendingRound?.committed && hasParallelToolOverlap(pendingRound.toolWindows)) {
-      pendingRound.round.parallelCount = pendingRound.round.stepIds.length;
+    if (!pendingRound) return;
+    if (pendingRound.committed) {
+      const r = pendingRound.round;
+      if (hasParallelToolOverlap(pendingRound.toolWindows)) {
+        r.parallelCount = r.stepIds.length;
+      }
+      const isSilentMetaOnlyRound =
+        pendingRound.hasIgnoredMetaTool &&
+        r.stepIds.length === 0 &&
+        !r.hasReplyText &&
+        r.state === 'done' &&
+        !r.cacheDrop &&
+        r.retryCount === 0;
+      if (
+        isSilentMetaOnlyRound &&
+        pendingRound.timelineIdx >= 0 &&
+        timeline[pendingRound.timelineIdx]?.id === r.id
+      ) {
+        timeline.splice(pendingRound.timelineIdx, 1);
+        roundCount = Math.max(0, roundCount - 1);
+      }
     }
     pendingRound = null;
   };
@@ -2305,6 +2373,7 @@ export function extractTurnProgressSnapshot(
       retryRoundIds.push(pendingRound.round.id);
       retryRoundNumbers.push(pendingRound.round.roundNumber);
     }
+    pendingRound.timelineIdx = timeline.length;
     timeline.push({ kind: 'round', id: pendingRound.round.id, round: pendingRound.round });
   };
 
@@ -2324,7 +2393,14 @@ export function extractTurnProgressSnapshot(
         isExplicitlyFullyIdle,
         cacheTrack
       );
-      pendingRound = { round: parsed.round, interval: parsed.interval, committed: false, toolWindows: [] };
+      pendingRound = {
+        round: parsed.round,
+        interval: parsed.interval,
+        committed: false,
+        timelineIdx: -1,
+        hasIgnoredMetaTool: false,
+        toolWindows: [],
+      };
       if (parsed.hasIntrinsicData) commitPendingRound();
       continue;
     }
@@ -2388,6 +2464,12 @@ export function extractTurnProgressSnapshot(
           startedAtMs: extractStepStartMs(step),
         },
       });
+      continue;
+    }
+
+    const metaToolName = getToolName(step);
+    if (metaToolName && IGNORED_META_TOOLS.has(metaToolName)) {
+      if (pendingRound) pendingRound.hasIgnoredMetaTool = true;
       continue;
     }
 
@@ -2568,6 +2650,17 @@ export function extractTurnProgressSnapshot(
     subtitle = failedCount > 0 ? strings.failedStepsSubtitle(failedCount) : '';
   } else {
     statusTitle = strings.doneTitle;
+    const doneFocus = extractLatestFocusSubtitle(rawState, turnSteps, translator);
+    let donePlanTitle = '';
+    if (plan) {
+      for (let i = plan.items.length - 1; i >= 0; i -= 1) {
+        if (plan.items[i].status === 'done') {
+          donePlanTitle = plan.items[i].title;
+          break;
+        }
+      }
+    }
+    subtitle = doneFocus || donePlanTitle;
   }
 
   const rawBgCmds = Array.isArray(rawState.backgroundCommands) ? rawState.backgroundCommands.length : 0;
@@ -2611,5 +2704,154 @@ export function extractTurnProgressSnapshot(
       backgroundCount: Math.max(rawBgCmds, summaryBgCnt, movedBgCount),
       activeHook: extractActiveHookName(rawState, isExplicitlyFullyIdle),
     },
+  };
+}
+
+const NOOP_ZH_TRANSLATOR: TextTranslator = {
+  lookupExact: () => null,
+  translate: (text: string) => text,
+};
+
+const SUBAGENT_UUID_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/**
+ * Extracts subagent invocations launched during the current turn (used to keep recently completed
+ * subagent cards and human-readable role titles aligned with the parent turn).
+ */
+export function extractTurnSubagentInvocations(rawState: unknown): TurnSubagentInvocation[] {
+  if (!isRecord(rawState)) return [];
+  const { turnSteps } = sliceCurrentTurnSteps(rawState);
+
+  const out: TurnSubagentInvocation[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < turnSteps.length; i += 1) {
+    const step = turnSteps[i];
+    if (getToolName(step) !== 'invoke_subagent') continue;
+    const val = getStepValue(step);
+    const args = parseToolArgs(step);
+    const result = val && isRecord(val.result) ? val.result : null;
+
+    let cid =
+      readTrimmedString(result?.conversationId) ||
+      readTrimmedString(result?.cascadeId) ||
+      readTrimmedString(val?.conversationId) ||
+      readTrimmedString(val?.cascadeId);
+    if (!cid && result) {
+      const outText =
+        readTrimmedString(result.output) ||
+        readTrimmedString(result.response) ||
+        readTrimmedString(result.text);
+      const m = outText.match(SUBAGENT_UUID_RE);
+      if (m) cid = m[0];
+    }
+    if (!cid) {
+      const renderInfo = result && isRecord(result.stepRenderInfo) ? result.stepRenderInfo : null;
+      if (Array.isArray(renderInfo?.titleParts)) {
+        for (const pw of renderInfo.titleParts) {
+          if (!isRecord(pw) || !isRecord(pw.part) || pw.part.case !== 'agent' || !isRecord(pw.part.value)) {
+            continue;
+          }
+          const agentCid =
+            readTrimmedString(pw.part.value.cascadeId) ||
+            readTrimmedString(pw.part.value.conversationId);
+          if (agentCid) {
+            cid = agentCid;
+            break;
+          }
+        }
+      }
+    }
+    if (!cid) continue;
+    const normCid = cid.toLowerCase();
+    if (seen.has(normCid)) continue;
+    seen.add(normCid);
+
+    const title =
+      readTrimmedString(args?.Role) ||
+      readTrimmedString(args?.role) ||
+      readTrimmedString(args?.TypeName) ||
+      readTrimmedString(args?.typeName) ||
+      '';
+    out.push({
+      cascadeId: normCid,
+      title,
+      startedAtMs: extractStepStartMs(step),
+    });
+  }
+  return out;
+}
+
+/**
+ * Extracts a compact, display-ready subagent progress snapshot reusing the main turn progress
+ * extractor so in-memory and daemon SQLite subagents follow one identical status contract.
+ */
+export function buildSubagentProgressSnapshot(
+  cascadeId: string,
+  rawState: unknown,
+  nowMs = Date.now(),
+  opts?: {
+    locale?: UiLocale;
+    translator?: TextTranslator | null;
+    liveSummary?: TurnProgressLiveSummary | null;
+    fallbackModelLabel?: string;
+    maxRecentSteps?: number;
+  }
+): SubagentProgressSnapshot | null {
+  const locale = opts?.locale ?? 'en';
+  const strings = getProgressStrings(locale);
+  const effectiveTranslator =
+    opts?.translator ?? (locale === 'zh' ? NOOP_ZH_TRANSLATOR : null);
+  const snap = extractTurnProgressSnapshot(rawState, nowMs, {
+    locale,
+    translator: effectiveTranslator,
+    liveSummary: opts?.liveSummary ?? null,
+    includeTrace: true,
+  });
+  if (!snap) return null;
+
+  const rowStats = extractSubagentRowStatsFromState(rawState);
+  const modelBadge =
+    rowStats?.modelBadge ||
+    (opts?.fallbackModelLabel ? formatSubagentModelBadge(opts.fallbackModelLabel) : '');
+
+  let headline = snap.statusTitle;
+  if (snap.phase === 'running' && snap.statusTitle === strings.runningTitle && snap.subtitle) {
+    headline = snap.subtitle;
+  } else if (
+    snap.phase === 'waiting' &&
+    snap.subtitle &&
+    snap.subtitle !== strings.waitingConfirmSubtitle
+  ) {
+    const sep = locale === 'zh' ? '：' : ': ';
+    headline = `${strings.waitingTitle}${sep}${snap.subtitle}`;
+  } else if (snap.phase === 'error' && snap.subtitle) {
+    const sep = locale === 'zh' ? '：' : ': ';
+    headline = `${snap.statusTitle}${sep}${snap.subtitle}`;
+  }
+
+  const maxRecent = Math.max(1, Math.min(8, opts?.maxRecentSteps ?? 5));
+  const recentSteps: SubagentProgressStepItem[] = snap.steps.slice(-maxRecent).map((st) => ({
+    id: st.id,
+    label: st.label,
+    toolName: st.toolName ?? '',
+    state: st.state,
+    durationMs: st.durationMs,
+  }));
+
+  return {
+    cascadeId,
+    phase: snap.phase,
+    headline,
+    roundCount: snap.roundCount,
+    toolCount: snap.toolCount,
+    failedCount: snap.failedCount,
+    modelBadge,
+    elapsedMs: snap.elapsedMs,
+    llmMs: snap.timing.llmMs,
+    toolMs: snap.timing.toolMs,
+    waitMs: snap.timing.waitMs,
+    isActive: snap.isActive,
+    recentSteps,
   };
 }

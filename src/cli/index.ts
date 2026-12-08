@@ -33,6 +33,7 @@ import {
   isDaemonRunning,
   probeCdpVersion,
   restartBackgroundService,
+  stopDaemonByPidFile,
   uninstallBackgroundService,
 } from '../node/system/service.ts';
 import { isDevLeaseActive, isDevStandbyAcked } from '../node/system/dev-lease.ts';
@@ -400,6 +401,10 @@ async function runInstall(sourceDistDir: string, argv: string[], ui: CliReporter
     saveConfig(basePaths.configFile, cfg);
   }
   const paths = resolvePaths(cfg);
+  if (process.platform === 'win32') {
+    // Release any fs.watch(runtimeDir) handle held by an older Windows daemon before atomic directory swap.
+    stopDaemonByPidFile(paths.pidFile, process.pid);
+  }
   const deployRes = deployFromDirectory(sourceDistDir, paths.runtimeDir, paths.backupDir);
   const deployDetails = [
     isZh
@@ -761,7 +766,16 @@ async function runUpdate(sourceDistDir: string, argv: string[], ui: CliReporter)
   }
 
   ui.stepStart(1, 2, isZh ? '下载、校验并部署更新' : 'Download, verify & deploy update');
-  const res = await applyReleaseUpdate({ paths, tag, force });
+  const res = await applyReleaseUpdate({
+    paths,
+    tag,
+    force,
+    onBeforeRuntimeSwap: () => {
+      if (process.platform === 'win32') {
+        stopDaemonByPidFile(paths.pidFile, process.pid);
+      }
+    },
+  });
   if (!res.ok) {
     ui.stepEnd('error', [s.red(res.error || res.message)]);
     ui.errorGuide(new Error(res.error || res.message), { logFile: paths.logFile, cliCmd });
@@ -818,6 +832,9 @@ async function runRollback(sourceDistDir: string, ui: CliReporter): Promise<void
 
   ui.banner({ version: resolveDisplayVersion(sourceDistDir, paths.runtimeDir) });
   ui.stepStart(1, 2, isZh ? '校验并恢复上一版本备份' : 'Verify & restore previous backup');
+  if (process.platform === 'win32') {
+    stopDaemonByPidFile(paths.pidFile, process.pid);
+  }
   const res = rollbackBundles(paths.runtimeDir, paths.backupDir);
   ui.stepEnd('ok', [
     `${s.gray(isZh ? '已恢复' : 'Restored')}  ${s.green(`v${res.restoredVersion}`)}${res.replacedVersion ? s.gray(` (v${res.replacedVersion} -> backup/)`) : ''}`,

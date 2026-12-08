@@ -3,9 +3,9 @@ import {
   resolveAmbientTheme,
   type AmbientConfig,
   type AmbientThemeId,
-} from '../../shared/features/ambient.ts';
-import type { ThemeConfig } from '../../shared/core/config.ts';
-import { normalizePetConfig, type PetMood } from '../../shared/features/pet.ts';
+} from '../../../shared/features/ambient.ts';
+import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { normalizePetConfig, type PetMood } from '../../../shared/features/pet.ts';
 import {
   detectHostThemeMode,
   findActiveComposerSurface,
@@ -19,15 +19,17 @@ import {
   SELECTORS,
   type AgentStateManager,
   type AgentStateProvider,
-} from '../host/adapter.ts';
+} from '../../host/adapter.ts';
 import {
+  BROWSER_HOLE_BODY_ATTRS,
   createSharedSplitOverlayWatcher,
+  hasActiveBrowserHole,
   isRelevantLayoutTransition,
   subscribeBodyChildList,
   subscribeRootAttributes,
   type SplitOverlayWatcher,
-} from '../host/dom-bus.ts';
-import { subscribeLiveConfig } from '../host/rpc.ts';
+} from '../../host/dom-bus.ts';
+import { subscribeLiveConfig } from '../../host/rpc.ts';
 
 export const COMPOSER_RIM_ID = 'agt-composer-rim';
 
@@ -581,6 +583,10 @@ export function mountComposerRim(
   let paceTimer: number | null = null;
   let windowFocused = true;
   let lastActiveAttr = 'false';
+  let lastRailColorKey = '';
+  let lastBeamColorKey = '';
+  let lastInnerBaseColorKey = '';
+  let lastInnerGlowColorKey = '';
 
   const stopLoop = () => {
     if (paceTimer !== null) {
@@ -671,9 +677,17 @@ export function mountComposerRim(
       phase = (phase + dt * speed) % 1;
     }
 
-    // 1. Curved base rail fading softly into left/right rounded corners.
+    const c1Key = `${Math.round(curC1[0])},${Math.round(curC1[1])},${Math.round(curC1[2])}`;
+    const c2Key = `${Math.round(curC2[0])},${Math.round(curC2[1])},${Math.round(curC2[2])}`;
+    const pairColorKey = `${c1Key}|${c2Key}`;
+
+    // 1. Curved base rail fading softly into left/right rounded corners (memoize stops; drive alpha via opacity).
     const railAlpha = env * (lightMode ? 0.24 : 0.28) * RAIL_SCALE;
-    setStopColors(refs.railStops, curC1, curC2, railAlpha, 0.65);
+    if (lastRailColorKey !== pairColorKey) {
+      lastRailColorKey = pairColorKey;
+      setStopColors(refs.railStops, curC1, curC2, 1, 0.65);
+    }
+    refs.railPathEl.setAttribute('opacity', railAlpha.toFixed(3));
 
     // 2. Primary / secondary moving filaments with smooth bell-curve shoulder fade.
     let cx = w * 0.5;
@@ -728,31 +742,41 @@ export function mountComposerRim(
     const corePeak = Math.min(0.92, env * beamFade * 0.78 * LINE_SCALE * sceneScale);
     const haloOpacity = Math.min(0.4, env * beamFade * 0.22 * HALO_SCALE * sceneScale);
 
-    setStopColors(refs.beamStops, curC1, curC2, corePeak, 0.34);
-    refs.haloPathEl.setAttribute('opacity', haloOpacity.toFixed(3));
-    refs.corePathEl.setAttribute('opacity', '1');
+    if (lastBeamColorKey !== pairColorKey) {
+      lastBeamColorKey = pairColorKey;
+      setStopColors(refs.beamStops, curC1, curC2, 1, 0.34);
+      setStopColors(refs.beam2Stops, curC1, curC2, 1, 0.34);
+    }
+    refs.haloPathEl.setAttribute('opacity', (corePeak * haloOpacity).toFixed(3));
+    refs.corePathEl.setAttribute('opacity', corePeak.toFixed(3));
 
     if (showSecond) {
       refs.beam2GradEl.setAttribute('x1', (cx2 - halfSpan * 0.92).toFixed(1));
       refs.beam2GradEl.setAttribute('x2', (cx2 + halfSpan * 0.92).toFixed(1));
       const core2Peak = Math.min(0.84, env * beamFade2 * 0.72 * LINE_SCALE * sceneScale);
-      setStopColors(refs.beam2Stops, curC1, curC2, core2Peak, 0.34);
-      refs.core2PathEl.setAttribute('opacity', '1');
+      refs.core2PathEl.setAttribute('opacity', core2Peak.toFixed(3));
     } else {
       refs.core2PathEl.setAttribute('opacity', '0');
     }
 
     // 3. Inner glass rim refraction clipped strictly by composer's rounded corners.
+    // Keep gradient colors normalized at alpha=1 and animate opacity/transform on the compositor.
     const baseInnerOp = env * (lightMode ? 0.045 : 0.065) * INNER_SCALE;
-    refs.innerBaseEl.style.opacity = '1';
-    refs.innerBaseEl.style.background = `linear-gradient(180deg, ${rgba(curC1, baseInnerOp)} 0%, ${rgba(curC1, 0)} 100%)`;
+    if (lastInnerBaseColorKey !== c1Key) {
+      lastInnerBaseColorKey = c1Key;
+      refs.innerBaseEl.style.background = `linear-gradient(180deg, ${rgba(curC1, 1)} 0%, ${rgba(curC1, 0)} 100%)`;
+    }
+    refs.innerBaseEl.style.opacity = baseInnerOp.toFixed(3);
 
     const innerPeak = env * beamFade * (lightMode ? 0.11 : 0.15) * INNER_SCALE;
     const innerW = Math.max(80, Math.round(halfSpan * 2.15));
     const scaleX = innerW / INNER_GLOW_BASE_PX;
     refs.innerGlowEl.style.transform = `translate3d(${Math.round(cx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
-    refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, innerPeak)} 0%, ${rgba(curC1, innerPeak * 0.42)} 48%, transparent 74%)`;
-    refs.innerGlowEl.style.opacity = '1';
+    if (lastInnerGlowColorKey !== pairColorKey) {
+      lastInnerGlowColorKey = pairColorKey;
+      refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, 1)} 0%, ${rgba(curC1, 0.42)} 48%, transparent 74%)`;
+    }
+    refs.innerGlowEl.style.opacity = innerPeak.toFixed(3);
   };
 
   const shouldAnimate = (): boolean =>
@@ -763,6 +787,7 @@ export function mountComposerRim(
     surfaceInViewport &&
     windowFocused &&
     !document.hidden &&
+    !hasActiveBrowserHole() &&
     (isComposerRimWorkMood(curMood) || activeEnv > 0.002);
 
   const ensureLoop = () => {
@@ -1158,11 +1183,18 @@ export function mountComposerRim(
         const nextLight = resolveHostThemeLight();
         if (nextLight !== lightMode) {
           lightMode = nextLight;
+          lastRailColorKey = '';
+          lastBeamColorKey = '';
+          lastInnerBaseColorKey = '';
+          lastInnerGlowColorKey = '';
           reducedStaticPainted = false;
-          ensureLoop();
         }
+        ensureLoop();
       },
-      { htmlAttributes: ['class', 'data-agt-theme'], bodyAttributes: ['class'] }
+      {
+        htmlAttributes: ['class', 'data-agt-theme', 'data-agt-wallpaper-hole'],
+        bodyAttributes: ['class', ...BROWSER_HOLE_BODY_ATTRS],
+      }
     );
 
     splitOverlayWatcher = createSharedSplitOverlayWatcher(() => {
@@ -1171,6 +1203,10 @@ export function mountComposerRim(
 
     windowFocused = true;
     lastActiveAttr = 'false';
+    lastRailColorKey = '';
+    lastBeamColorKey = '';
+    lastInnerBaseColorKey = '';
+    lastInnerGlowColorKey = '';
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('focus', onWindowFocus);

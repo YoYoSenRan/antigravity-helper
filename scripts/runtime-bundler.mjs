@@ -6,7 +6,7 @@ import {
   RUNTIME_SLICE_NAMES,
 } from '../src/shared/core/slices.ts';
 
-const CORE_MOD_BRIDGES = {
+export const CORE_MOD_BRIDGES = {
   'src/runtime/host/adapter.ts': 'adapter',
   'src/runtime/host/dom-bus.ts': 'domBus',
   'src/runtime/host/executor.ts': 'executor',
@@ -14,7 +14,7 @@ const CORE_MOD_BRIDGES = {
   'src/runtime/host/perf-accelerators.ts': 'perfAccelerators',
   'src/runtime/host/rpc.ts': 'rpc',
   'src/runtime/host/wallpaper-cache.ts': 'wallpaperCache',
-  'src/runtime/features/composer-rim.ts': 'composerRim',
+  'src/runtime/features/ambient/rim.ts': 'composerRim',
   'src/shared/features/ambient.ts': 'sharedAmbient',
   'src/shared/features/context.ts': 'sharedContext',
   'src/shared/features/currency.ts': 'sharedCurrency',

@@ -10,7 +10,7 @@ import {
   mountComposerRim,
   resolveComposerRimPalette,
   setComposerRimPetSignal,
-} from '../../src/runtime/features/composer-rim.ts';
+} from '../../src/runtime/features/ambient/rim.ts';
 
 test('resolveComposerRimPalette harmonizes all 13 ambient themes, provides standalone fallback, and preserves waiting/error semantics', () => {
   for (const themeId of AMBIENT_THEME_IDS) {

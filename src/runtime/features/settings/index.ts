@@ -3397,7 +3397,10 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           mode !== state.config.updates.mode
         ) {
           state.config.updates.mode = mode;
-          const patched = updateRadioGroupInPlace('data-agt-update-mode', mode);
+          const patched = updateRadioGroupInPlace('data-agt-update-mode', mode, {
+            labelId: 'agt-s-lbl-update-mode',
+            text: getStrings().updateCheckModeDescs[mode],
+          });
           void submitConfigPatch({ updates: { mode } }, { silentRerender: patched });
         }
         return;

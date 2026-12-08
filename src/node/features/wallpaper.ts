@@ -45,12 +45,19 @@ function resolveMediaFilePath(wallpaperDir: string, ext: WallpaperExt): string {
   return path.join(wallpaperDir, `current${ext}`);
 }
 
+function getNoFollowReadFlags(): number {
+  return (
+    fs.constants.O_RDONLY |
+    (process.platform !== 'win32' && fs.constants.O_NOFOLLOW ? fs.constants.O_NOFOLLOW : 0)
+  );
+}
+
 function readHeaderBytesSync(filePath: string, length = 64): Uint8Array | null {
   let fd: number | null = null;
   try {
     const lst = fs.lstatSync(filePath);
     if (lst.isSymbolicLink() || !lst.isFile()) return null;
-    fd = fs.openSync(filePath, 'r');
+    fd = fs.openSync(filePath, getNoFollowReadFlags());
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size <= 0) return null;
     const buf = Buffer.alloc(Math.min(length, st.size));
@@ -120,13 +127,19 @@ let cachedWallpaperMeta: CachedWallpaperMeta | null = null;
  */
 export function readWallpaperMetaSync(paths: ResolvedPaths): WallpaperMeta | null {
   try {
+    const dirStat = fs.lstatSync(paths.wallpaperDir, { throwIfNoEntry: false });
+    if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      if (cachedWallpaperMeta?.dirPath === paths.wallpaperDir) cachedWallpaperMeta = null;
+      return null;
+    }
+
     const metaStat = fs.lstatSync(paths.wallpaperMetaFile, { throwIfNoEntry: false });
     if (!metaStat || !metaStat.isFile() || metaStat.isSymbolicLink() || metaStat.size > 16 * 1024) {
       if (cachedWallpaperMeta?.metaFile === paths.wallpaperMetaFile) cachedWallpaperMeta = null;
       return null;
     }
 
-    const metaKey = `${metaStat.mtimeMs}:${metaStat.ctimeMs}:${metaStat.size}`;
+    const metaKey = `${metaStat.ino}:${metaStat.mtimeMs}:${metaStat.ctimeMs}:${metaStat.size}`;
     if (
       cachedWallpaperMeta &&
       cachedWallpaperMeta.dirPath === paths.wallpaperDir &&
@@ -138,15 +151,13 @@ export function readWallpaperMetaSync(paths: ResolvedPaths): WallpaperMeta | nul
         mediaStat &&
         mediaStat.isFile() &&
         !mediaStat.isSymbolicLink() &&
-        `${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}` === cachedWallpaperMeta.mediaKey
+        `${mediaStat.ino}:${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}` ===
+          cachedWallpaperMeta.mediaKey
       ) {
         return cachedWallpaperMeta.meta;
       }
       cachedWallpaperMeta = null;
     }
-
-    const dirStat = fs.lstatSync(paths.wallpaperDir, { throwIfNoEntry: false });
-    if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
 
     const parsed = JSON.parse(fs.readFileSync(paths.wallpaperMetaFile, 'utf8')) as unknown;
     const meta = normalizeWallpaperMeta(parsed);
@@ -179,7 +190,7 @@ export function readWallpaperMetaSync(paths: ResolvedPaths): WallpaperMeta | nul
       metaFile: paths.wallpaperMetaFile,
       metaKey,
       mediaPath,
-      mediaKey: `${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}`,
+      mediaKey: `${mediaStat.ino}:${mediaStat.mtimeMs}:${mediaStat.ctimeMs}:${mediaStat.size}`,
       meta: resolved,
     };
     return resolved;
@@ -335,12 +346,16 @@ async function readMediaFileBase64Async(
   const mediaPath = resolveMediaFilePath(paths.wallpaperDir, meta.ext);
   let fh: fs.promises.FileHandle | null = null;
   try {
-    const lst = fs.lstatSync(mediaPath);
+    const dirStat = await fs.promises.lstat(paths.wallpaperDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return { ok: false, code: 'symlink-blocked', error: 'Invalid wallpaper directory.' };
+    }
+    const lst = await fs.promises.lstat(mediaPath);
     if (lst.isSymbolicLink() || !lst.isFile()) {
       return { ok: false, code: 'symlink-blocked', error: 'Invalid wallpaper file.' };
     }
 
-    fh = await fs.promises.open(mediaPath, 'r');
+    fh = await fs.promises.open(mediaPath, getNoFollowReadFlags());
     const st = await fh.stat();
     const maxBytes = getMaxWallpaperBytesForExt(meta.ext);
     if (!st.isFile() || st.size <= 0) {
