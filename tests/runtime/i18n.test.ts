@@ -71,6 +71,14 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(BASE_ZH_CN_DICT['Banked Resets'], '储备重置');
   assert.equal(BASE_ZH_CN_DICT['Approved Sites'], '已批准站点');
   assert.equal(BASE_ZH_CN_DICT['Computer use: app permissions'], '电脑操控：应用权限');
+  assert.equal(BASE_ZH_CN_DICT['Computer Use'], '电脑操控');
+  assert.equal(BASE_ZH_CN_DICT['Guided model selection'], '引导式模型选择');
+  assert.equal(BASE_ZH_CN_DICT['Snooze conversation'], '延后此对话');
+  assert.equal(BASE_ZH_CN_DICT['Bookmark thread'], '收藏话题');
+  assert.equal(BASE_ZH_CN_DICT['Remove bookmark'], '取消收藏');
+  assert.equal(BASE_ZH_CN_DICT['Open Desktop Hub window required'], '需要打开 Desktop Hub 窗口');
+  assert.equal(BASE_ZH_CN_DICT['Not available on your plan'], '当前方案不可用');
+  assert.equal(BASE_ZH_CN_DICT['Your plan'], '当前方案');
   assert.equal(BASE_ZH_CN_DICT['Hide name and email'], '隐藏姓名和邮箱');
   assert.equal(BASE_ZH_CN_DICT['Delivered to agent'], '已送达 Agent');
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
@@ -242,6 +250,48 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('Configure GitHub'), '配置 GitHub');
   assert.equal(tr.translate('Open in Cursor'), '在 Cursor 中打开');
   assert.equal(tr.translate('Run task now'), '立即运行 task');
+  // Prevent generic-verb half-translation regressions & cover updated client templates
+  assert.equal(tr.translate('Remove context from app.ts'), '移除 app.ts 的上下文');
+  assert.equal(tr.translate('Remove from Workspace'), '从工作区中移除');
+  assert.equal(tr.translate('Remove from MyList'), '从 MyList 中移除');
+  assert.equal(tr.translate('Allow running this command?'), '允许运行此命令？');
+  assert.equal(
+    tr.translate('Save rule to always allow reading this URL?'),
+    '保存规则以始终允许读取此链接？'
+  );
+  assert.equal(tr.translate('2 banked resets'), '2 次储备重置');
+  assert.equal(tr.translate(', expires Dec 31'), '，Dec 31 过期');
+  assert.equal(tr.translate('Until Tomorrow, 9:00 AM.'), '延后至明天 9:00 AM。');
+  assert.equal(tr.translate('Until Mon 9:00 AM.'), '延后至周一 9:00 AM。');
+  assert.equal(tr.translate('Stop 3 selected'), '停止已选的 3 项');
+  assert.equal(tr.translate('Show Demo in sidebar'), '在侧边栏显示 Demo');
+  assert.equal(tr.translate('Hide Demo from sidebar'), '从侧边栏隐藏 Demo');
+  assert.equal(tr.translate('Voice Speed, 1.5x'), '语音速度，1.5x');
+  assert.equal(tr.translate('Cost summary: $0.12'), '费用概览：$0.12');
+  assert.equal(tr.translate('Open Settings for Accessibility'), '打开「Accessibility」设置');
+  assert.equal(
+    tr.translate('Waiting for approval to run (unsandboxed): ls -la'),
+    '正在等待批准在沙箱外运行：ls -la'
+  );
+  assert.equal(
+    tr.translate("This deletes 3 call recordings (1.2 MB) from your machine. You can't undo this."),
+    '此操作将从本机删除 3 条通话录音（1.2 MB），且无法撤销。'
+  );
+  assert.equal(
+    tr.translate('Manage workspace folders, agent settings, and permissions.'),
+    '管理工作区文件夹、Agent 设置与权限。'
+  );
+  assert.equal(tr.translate("Couldn't archive conversation"), '无法归档对话');
+  assert.equal(tr.translate('Failed to mark as unread conversation'), '标记对话为未读失败');
+  assert.equal(tr.translate('This page wants to connect to a USB device'), '此页面请求连接到 USB 设备');
+  assert.equal(tr.translate('Select Sidebar Item 4'), '选择侧边栏第 4 项');
+  assert.equal(tr.translate('Go to page 5'), '跳转到第 5 页');
+  assert.equal(tr.translate('Input: 12K tokens'), 'Input：12K tokens');
+  assert.equal(tr.translate('Blocked origin "https://evil.test"'), '已阻止来源“https://evil.test”');
+  assert.equal(
+    tr.translate('MyBundle. Managed by your organization.'),
+    'MyBundle。由您所在的组织托管。'
+  );
   // Generic verb rules must not partially mangle full English prose sentences
   assert.equal(tr.translate('Open the file and check it.'), null);
   assert.equal(tr.translate('Reading this sentence ends cleanly.'), null);
@@ -458,6 +508,14 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
   const sectionRunsSpan = mkEl('SPAN');
   const sectionRunsText = mkText('Runs', sectionRunsSpan);
 
+  // Topic feed user thread title/summary protection vs built-in "Untitled thread" placeholder
+  const threadUserTitle = mkEl('SPAN', { matchTokens: ['[data-testid="topic-feed-thread-title"]'] });
+  const threadUserTitleText = mkText('Settings', threadUserTitle);
+  const threadUntitled = mkEl('SPAN', { matchTokens: ['[data-testid="topic-feed-thread-title"]'] });
+  const threadUntitledText = mkText('Untitled thread', threadUntitled);
+  const threadSummary = mkEl('DIV', { matchTokens: ['[data-testid="topic-feed-thread-summary"]'] });
+  const threadSummaryText = mkText('Settings', threadSummary);
+
   const allEls = [
     normalBtn,
     dialog,
@@ -490,6 +548,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     customizeGoalsItem,
     autoSentenceP,
     sectionRunsSpan,
+    threadUserTitle,
+    threadUntitled,
+    threadSummary,
   ];
   const allTexts = [
     normalText,
@@ -513,6 +574,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     customizeGoalsText,
     autoRunsText,
     sectionRunsText,
+    threadUserTitleText,
+    threadUntitledText,
+    threadSummaryText,
   ];
   const walkSequence: Array<MockEl | MockText> = [
     normalBtn,
@@ -560,6 +624,12 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     autoRunsText,
     sectionRunsSpan,
     sectionRunsText,
+    threadUserTitle,
+    threadUserTitleText,
+    threadUntitled,
+    threadUntitledText,
+    threadSummary,
+    threadSummaryText,
   ];
 
   const bodyEl = mkEl('BODY');
@@ -639,6 +709,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
         Cancel: '取消',
         'Search settings': '搜索设置',
         'Message input': '消息输入框',
+        'Untitled thread': '未命名话题',
       },
     });
 
@@ -662,6 +733,9 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(codeText.nodeValue, 'Settings');
     assert.equal(toolbarText.nodeValue, 'Settings');
     assert.equal(projectNameText.nodeValue, 'Review');
+    assert.equal(threadUserTitleText.nodeValue, 'Settings');
+    assert.equal(threadUntitledText.nodeValue, '未命名话题');
+    assert.equal(threadSummaryText.nodeValue, 'Settings');
     // Bare "New" badge stays "New" in model/menu badges, while standalone action button translates to "新建"
     assert.equal(modelNewBadgeText.nodeValue, 'New');
     assert.equal(sidecarNewBtnText.nodeValue, '新建');
@@ -688,6 +762,7 @@ test('mountI18n translates UI, respects exclusions and protected aria-labels, an
     assert.equal(sidebarNowText.nodeValue, 'now');
     assert.equal(customizeGoalsText.nodeValue, 'Goals');
     assert.equal(autoRunsText.nodeValue, 'Runs');
+    assert.equal(threadUntitledText.nodeValue, 'Untitled thread');
     assert.equal(ctxUsageOfText.nodeValue, ' of');
     assert.equal(normalAriaBtn.getAttribute('aria-label'), 'More options');
     assert.equal(normalAriaBtn.getAttribute('title'), 'Settings');

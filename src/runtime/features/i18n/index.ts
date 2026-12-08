@@ -62,6 +62,8 @@ const EXTRA_EXCLUDE_SELECTOR = [
   '[data-testid="conversation-row-history"] a[href^="/c/"]',
   '[data-testid="conversation-row-history"] span.truncate',
   '[data-testid="conversation-navigator-turn"]',
+  '[data-testid="topic-feed-thread-summary"]',
+  '[data-testid="topic-feed-thread-last-reply"]',
 ].join(', ');
 
 const FULL_EXCLUDE_SELECTOR = `${TEXT_IMMUTABLE_EXCLUDE_SELECTOR}, ${EXTRA_EXCLUDE_SELECTOR}`;
@@ -84,6 +86,7 @@ const PROTECTED_ARIA_EXACT: ReadonlySet<string> = new Set([
 ]);
 
 const BUILTIN_PROJECT_HEADER_LABELS: ReadonlySet<string> = new Set(['Standalone', 'Archived']);
+const BUILTIN_THREAD_TITLE_LABELS: ReadonlySet<string> = new Set(['Untitled thread']);
 const BUILTIN_BREADCRUMB_LABELS: ReadonlySet<string> = new Set([
   'Standalone',
   'Archived',
@@ -186,6 +189,12 @@ function shouldSkipByEntityContext(
       return true;
     }
     if (el.closest('[data-testid="conversation-group-header"]')) {
+      return true;
+    }
+    if (
+      !BUILTIN_THREAD_TITLE_LABELS.has(trimmed) &&
+      el.closest('[data-testid="topic-feed-thread-title"]')
+    ) {
       return true;
     }
     if (
