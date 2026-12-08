@@ -960,7 +960,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
 
     const iconEl = root.findByClass('agt-op-icon');
     assert.ok(iconEl);
-    assert.ok(iconEl.innerHTML.includes('agt-op-dots'), 'uses native 4-dot indicator while running');
+    assert.ok(iconEl.innerHTML.includes('agt-op-spin-arc'), 'uses circular ring spinner indicator while running');
     const writesAfterInit = iconEl.innerHtmlWrites;
 
     // Live 1s tick must NOT rewrite iconEl.innerHTML or re-render list children (zero-allocation fast path)
@@ -1521,7 +1521,7 @@ test('mountOverviewProgress animates step shifts and smooth auto-scroll without 
 });
 
 test('extractTurnProgressSnapshot aligns with live host run status across thinking gaps, retries, subagents, queued input, and fullyIdle cleanup', () => {
-  // 1. Fresh userInput with no model steps yet while host status=RUNNING -> shows 思考中 and ticks from userInput createdAt
+  // 1. Fresh userInput with no model steps yet while host status=RUNNING -> shows Thinking and ticks from userInput createdAt
   const freshThinking = extractTurnProgressSnapshot(
     {
       status: 2,
@@ -1542,8 +1542,8 @@ test('extractTurnProgressSnapshot aligns with live host run status across thinki
   assert.equal(freshThinking.toolCount, 0);
   assert.equal(freshThinking.elapsedMs, 6_000);
 
-  // 2. Gap between finished tool calls while LLM is thinking (all steps DONE, status=RUNNING) -> stays running, never flashes done
-  const gapThinking = extractTurnProgressSnapshot(
+  // 2. Gap between finished tool calls while LLM plans next step (all steps DONE, status=RUNNING) -> stays running and carries latest step headline
+  const gapLatestStep = extractTurnProgressSnapshot(
     {
       status: 2,
       executorLoopStatus: 2,
@@ -1566,11 +1566,12 @@ test('extractTurnProgressSnapshot aligns with live host run status across thinki
     },
     1115_000
   );
-  assert.ok(gapThinking);
-  assert.equal(gapThinking.phase, 'running');
-  assert.equal(gapThinking.isActive, true);
-  assert.equal(gapThinking.statusTitle, 'Thinking');
-  assert.equal(gapThinking.elapsedMs, 15_000);
+  assert.ok(gapLatestStep);
+  assert.equal(gapLatestStep.phase, 'running');
+  assert.equal(gapLatestStep.isActive, true);
+  assert.equal(gapLatestStep.statusTitle, 'Running');
+  assert.equal(gapLatestStep.subtitle, 'read_file');
+  assert.equal(gapLatestStep.elapsedMs, 15_000);
 
   // 3. Tool failed but agent loop is still RUNNING to recover -> stays running, not error
   const recoveringSnap = extractTurnProgressSnapshot(
@@ -2813,6 +2814,353 @@ test('mountOverviewProgress cycles multi-drop top links, locates folded rounds i
     assert.equal(backBottomBtn.hidden, true);
     assert.equal(splitLine.findByAttr('data-agt-split-jump', 'cacheDrop')?.textContent, '缓存骤降 ×2');
     assert.equal(listEl.scrollTop, listEl.scrollHeight - listEl.clientHeight);
+
+    handle.dispose();
+  } finally {
+    Object.assign(globalThis, origGlobal);
+  }
+});
+
+test('extractTurnProgressSnapshot and hero DOM track main headline across focus, running/latest steps, and streaming reply', () => {
+  // 1. Fresh turn with no steps/focus yet -> 思考中 / Thinking
+  const freshState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+        { step: { case: 'plannerResponse', value: {} }, status: 2, metadata: { createdAt: ts(1000) } },
+      ],
+    },
+  };
+  assert.equal(
+    extractTurnProgressSnapshot(freshState, 1003_000, { locale: 'zh' })?.statusTitle,
+    '思考中'
+  );
+  assert.equal(
+    extractTurnProgressSnapshot(freshState, 1003_000, { locale: 'en' })?.statusTitle,
+    'Thinking'
+  );
+
+  // 2. Active tool call without plan/focus -> hero displays the live step summary
+  const toolRunningState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+        {
+          step: { case: 'runCommand', value: { commandLine: 'pnpm test' } },
+          status: 2,
+          metadata: {
+            executionId: 'exec-live',
+            toolCall: { name: 'run_command' },
+            toolSummary: 'Check references to list bar classes',
+            createdAt: ts(1005),
+          },
+        },
+      ],
+    },
+  };
+  const toolSnapZh = extractTurnProgressSnapshot(toolRunningState, 1009_000, { locale: 'zh' });
+  assert.equal(toolSnapZh?.statusTitle, '执行中');
+  assert.equal(toolSnapZh?.subtitle, 'Check references to list bar classes');
+
+  // 3. Tool completed and model thinking next round -> holds latest step headline instead of resetting to 思考中
+  const postToolState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+        {
+          step: {
+            case: 'runCommand',
+            value: {
+              commandLine: 'rg agt-op-list-bar',
+              result: {
+                stepRenderInfo: {
+                  titlePrefix: 'Ran',
+                  titleParts: [{ part: { case: 'text', value: 'check references to list bar classes' } }],
+                },
+              },
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'exec-live',
+            toolCall: { name: 'run_command' },
+            createdAt: ts(1005),
+            completedAt: ts(1006),
+          },
+        },
+        { step: { case: 'plannerResponse', value: {} }, status: 2, metadata: { createdAt: ts(1007) } },
+      ],
+    },
+  };
+  const postToolSnapZh = extractTurnProgressSnapshot(postToolState, 1012_000, {
+    locale: 'zh',
+    translator: createTextTranslator(BASE_ZH_CN_DICT),
+  });
+  assert.equal(postToolSnapZh?.statusTitle, '执行中');
+  assert.equal(postToolSnapZh?.subtitle, '已运行 check references to list bar classes');
+
+  // 4. Focus set via activeFocus / update_focus takes precedence over tool steps
+  const focusState = {
+    ...toolRunningState,
+    activeFocus: '优化任务进度主文案',
+  };
+  const focusSnapZh = extractTurnProgressSnapshot(focusState, 1013_000, { locale: 'zh' });
+  assert.equal(focusSnapZh?.statusTitle, '执行中');
+  assert.equal(focusSnapZh?.subtitle, '优化任务进度主文案');
+
+  // 5. Active plannerResponse streaming reply text -> 正在输出回复 / Generating reply
+  const respondingState = {
+    status: 2,
+    executorLoopStatus: 2,
+    fullyIdle: false,
+    activeFocus: '优化任务进度主文案',
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(1000) } },
+        {
+          step: { case: 'plannerResponse', value: { response: '已完成调整，详情如下：' } },
+          status: 2,
+          metadata: { createdAt: ts(1010), viewableAt: ts(1011) },
+        },
+      ],
+    },
+  };
+  assert.equal(
+    extractTurnProgressSnapshot(respondingState, 1014_000, { locale: 'zh' })?.statusTitle,
+    '正在输出回复'
+  );
+  assert.equal(
+    extractTurnProgressSnapshot(respondingState, 1014_000, { locale: 'en' })?.statusTitle,
+    'Generating reply'
+  );
+
+  // 6. Verify mounted DOM hero title transitions smoothly across all main headline states
+  class HeroMiniEl {
+    tagName: string;
+    id = '';
+    className = '';
+    type = '';
+    title = '';
+    hidden = false;
+    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: HeroMiniEl[] = [];
+    parentElement: HeroMiniEl | null = null;
+    scrollHeight = 100;
+    clientHeight = 100;
+    scrollTop = 0;
+    offsetTop = 0;
+    private _text = '';
+    innerHTML = '';
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get textContent() {
+      return this._text;
+    }
+    set textContent(v: string) {
+      this._text = String(v ?? '');
+    }
+    get firstElementChild() {
+      return this.children[0] ?? null;
+    }
+    get lastElementChild() {
+      return this.children[this.children.length - 1] ?? null;
+    }
+    get nextElementSibling(): HeroMiniEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+    }
+    get classList() {
+      return {
+        contains: (t: string) => this.className.split(/\s+/).includes(t),
+        add: () => {},
+        remove: () => {},
+        toggle: () => false,
+      };
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+      if (k === 'class') this.className = String(v);
+      if (k === 'id') this.id = String(v);
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    append(...nodes: HeroMiniEl[]) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(c: HeroMiniEl) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c: HeroMiniEl, ref: HeroMiniEl | null) {
+      if (!ref) return this.appendChild(c);
+      if (c.parentElement) c.remove();
+      const idx = this.children.indexOf(ref);
+      c.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    replaceChildren(...nodes: HeroMiniEl[]) {
+      for (const old of this.children) old.parentElement = null;
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    get isConnected(): boolean {
+      return this.tagName === 'BODY' || Boolean(this.parentElement);
+    }
+    closest() {
+      return null;
+    }
+    querySelector(sel: string): HeroMiniEl | null {
+      if (sel.includes('overflow-y-auto')) return this.findByClass('overflow-y-auto');
+      return null;
+    }
+    querySelectorAll() {
+      return [];
+    }
+    findByClass(cls: string): HeroMiniEl | null {
+      if (this.className.split(/\s+/).includes(cls)) return this;
+      for (const c of this.children) {
+        const hit = c.findByClass(cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+  }
+
+  const origGlobal = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    MutationObserver: globalThis.MutationObserver,
+  };
+  const docBody = new HeroMiniEl('body');
+  const overviewPanel = new HeroMiniEl('div');
+  overviewPanel.setAttribute('data-testid', 'overview-panel');
+  const scrollContainer = new HeroMiniEl('div');
+  scrollContainer.className = 'flex flex-col overflow-y-auto gap-2';
+  overviewPanel.appendChild(scrollContainer);
+  docBody.appendChild(overviewPanel);
+
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  const pendingTimers = new Map<number, () => void>();
+  let nextTimerId = 1;
+  const flushTimers = () => {
+    const entries = Array.from(pendingTimers.entries());
+    pendingTimers.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  Object.assign(globalThis, {
+    document: {
+      body: docBody,
+      hidden: false,
+      createElement: (tag: string) => new HeroMiniEl(tag),
+      createElementNS: (_ns: string, tag: string) => new HeroMiniEl(tag),
+      getElementById: (id: string) =>
+        docBody.children.find((c) => c.id === id) ??
+        scrollContainer.children.find((c) => c.id === id) ??
+        null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    window: {
+      setTimeout: (cb: () => void) => {
+        const id = nextTimerId++;
+        pendingTimers.set(id, cb);
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        pendingTimers.delete(id);
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    HTMLElement: HeroMiniEl,
+    MutationObserver: FakeObserver,
+  });
+
+  try {
+    let liveState: Record<string, unknown> = freshState;
+    const notifyRef: { fn: (() => void) | null } = { fn: null };
+    const provider: AgentStateProvider = {
+      getState: () => liveState,
+      onDidChange: (cb) => {
+        notifyRef.fn = cb;
+        return () => {
+          notifyRef.fn = null;
+        };
+      },
+    };
+    const handle = mountOverviewProgress(
+      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      {
+        findPanel: () => overviewPanel as unknown as HTMLElement,
+        resolveProvider: () => ({ conversationId: 'conv-hero-stage', provider }),
+        getTranslator: () => createTextTranslator(BASE_ZH_CN_DICT),
+      }
+    );
+    const root = scrollContainer.children.find((c) => c.id === OVERVIEW_PROGRESS_ID)!;
+    const heroTitle = root.findByClass('agt-op-status-title')!;
+    assert.equal(heroTitle.textContent, '思考中');
+
+    liveState = postToolState;
+    notifyRef.fn?.();
+    flushTimers();
+    assert.equal(heroTitle.textContent, '已运行 check references to list bar classes');
+
+    liveState = focusState;
+    notifyRef.fn?.();
+    flushTimers();
+    assert.equal(heroTitle.textContent, '优化任务进度主文案');
+
+    liveState = respondingState;
+    notifyRef.fn?.();
+    flushTimers();
+    assert.equal(heroTitle.textContent, '正在输出回复');
 
     handle.dispose();
   } finally {

@@ -19,6 +19,7 @@ export interface ProgressStrings {
   subagentRunningTitle: string;
   runningTitle: string;
   thinkingTitle: string;
+  respondingTitle: string;
   canceledTitle: string;
   failedTitle: string;
   failedStepsSubtitle: (count: number) => string;
@@ -66,6 +67,7 @@ const EN_PROGRESS_STRINGS: ProgressStrings = {
   subagentRunningTitle: 'Subagent running',
   runningTitle: 'Running',
   thinkingTitle: 'Thinking',
+  respondingTitle: 'Generating reply',
   canceledTitle: 'Stopped',
   failedTitle: 'Failed',
   failedStepsSubtitle: (n) => (n === 1 ? '1 step failed' : `${n} steps failed`),
@@ -134,6 +136,7 @@ const ZH_PROGRESS_STRINGS: ProgressStrings = {
   subagentRunningTitle: '子智能体运行中',
   runningTitle: '执行中',
   thinkingTitle: '思考中',
+  respondingTitle: '正在输出回复',
   canceledTitle: '已中止',
   failedTitle: '执行失败',
   failedStepsSubtitle: (n) => `${n} 个步骤失败`,
@@ -1345,6 +1348,22 @@ function extractLatestFocusSubtitle(
   return '';
 }
 
+function isPlannerStreamingReply(
+  turnSteps: readonly Record<string, unknown>[],
+  isExplicitlyFullyIdle: boolean
+): boolean {
+  if (isExplicitlyFullyIdle) return false;
+  for (let i = turnSteps.length - 1; i >= 0; i -= 1) {
+    const step = turnSteps[i];
+    if (getStepCase(step) !== 'plannerResponse') continue;
+    const statusKind = normalizeStatusCode(step.status);
+    if (statusKind !== 'active' && statusKind !== 'waiting') return false;
+    const val = getStepValue(step);
+    return Boolean(readTrimmedString(val?.response) || readTrimmedString(val?.modifiedResponse));
+  }
+  return false;
+}
+
 function isStateCompacting(
   state: Record<string, unknown>,
   turnSteps: readonly Record<string, unknown>[],
@@ -2500,26 +2519,42 @@ export function extractTurnProgressSnapshot(
       waitingStepLabel || extractSummaryWaitingLabel(liveSummary, translator) || strings.waitingConfirmSubtitle;
   } else if (phase === 'running') {
     const focus = extractLatestFocusSubtitle(rawState, turnSteps, translator);
+    const streamingReply =
+      !runningStepLabel && isPlannerStreamingReply(turnSteps, isExplicitlyFullyIdle);
+    let latestStepLabel = '';
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const lbl = steps[i].label;
+      if (lbl && lbl !== '工具调用' && lbl !== 'Tool call') {
+        latestStepLabel = lbl;
+        break;
+      }
+    }
     if (isCanceling) {
       statusTitle = strings.stoppingTitle;
-      subtitle = runningStepLabel;
+      subtitle = runningStepLabel || latestStepLabel;
     } else if (executionHint) {
       statusTitle = executionHint;
-      subtitle = plan?.activeTitle || runningStepLabel;
+      subtitle = plan?.activeTitle || runningStepLabel || latestStepLabel;
+    } else if (streamingReply) {
+      statusTitle = strings.respondingTitle;
+      subtitle = plan?.activeTitle || focus;
     } else if (plan?.activeTitle) {
       statusTitle = plan.activeTitle;
       const liveDetail =
         runningStepLabel || focus || (summaryHasRunningSubagents ? strings.subagentRunningTitle : '');
       subtitle = liveDetail && liveDetail !== statusTitle ? liveDetail : '';
+    } else if (focus) {
+      statusTitle = strings.runningTitle;
+      subtitle = focus;
     } else if (runningStepLabel) {
       statusTitle = strings.runningTitle;
       subtitle = runningStepLabel;
     } else if (summaryHasRunningSubagents) {
       statusTitle = strings.subagentRunningTitle;
-      subtitle = focus;
-    } else if (focus) {
+      subtitle = latestStepLabel;
+    } else if (latestStepLabel) {
       statusTitle = strings.runningTitle;
-      subtitle = focus;
+      subtitle = latestStepLabel;
     } else {
       statusTitle = strings.thinkingTitle;
     }

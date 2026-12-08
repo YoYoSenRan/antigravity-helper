@@ -140,31 +140,33 @@ interface ProgressDomRefs {
 }
 
 const ICON_LAYERS_HTML =
-  `<span class="agt-op-layer" data-kind="dots" aria-hidden="true">` +
-  `<span class="agt-op-dots">` +
-  `<span style="animation-delay:0s"></span>` +
-  `<span style="animation-delay:-1.05s"></span>` +
-  `<span style="animation-delay:-0.35s"></span>` +
-  `<span style="animation-delay:-0.7s"></span>` +
-  `</span>` +
+  `<span class="agt-op-layer" data-kind="running" aria-hidden="true">` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none">` +
+  `<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.1" />` +
+  `<path class="agt-op-spin-arc" d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />` +
+  `</svg>` +
   `</span>` +
   `<span class="agt-op-layer" data-kind="done" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
   `stroke-linecap="round" stroke-linejoin="round">` +
-  `<polyline class="agt-op-check-path" points="20 6 9 17 4 12" />` +
+  `<circle cx="12" cy="12" r="9" />` +
+  `<polyline class="agt-op-check-path" points="8.5 12.2 10.9 14.6 15.8 9.6" />` +
   `</svg>` +
   `</span>` +
   `<span class="agt-op-layer" data-kind="waiting" aria-hidden="true">` +
-  `<svg class="agt-op-svg-pause" viewBox="0 0 24 24" fill="currentColor">` +
-  `<rect x="6" y="5" width="4" height="14" rx="1.5" />` +
-  `<rect x="14" y="5" width="4" height="14" rx="1.5" />` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
+  `stroke-linecap="round">` +
+  `<circle cx="12" cy="12" r="9" />` +
+  `<line x1="10" y1="8.8" x2="10" y2="15.2" />` +
+  `<line x1="14" y1="8.8" x2="14" y2="15.2" />` +
   `</svg>` +
   `</span>` +
   `<span class="agt-op-layer" data-kind="error" aria-hidden="true">` +
-  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ` +
+  `<svg class="agt-op-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
   `stroke-linecap="round">` +
-  `<line x1="18" y1="6" x2="6" y2="18" />` +
-  `<line x1="6" y1="6" x2="18" y2="18" />` +
+  `<circle cx="12" cy="12" r="9" />` +
+  `<line x1="9.2" y1="9.2" x2="14.8" y2="14.8" />` +
+  `<line x1="14.8" y1="9.2" x2="9.2" y2="14.8" />` +
   `</svg>` +
   `</span>`;
 
@@ -477,41 +479,17 @@ function formatHeroSingleLine(
   tooltip: string;
 } {
   if (snapshot.phase === 'running') {
-    const isPriorityStatus =
-      snapshot.statusTitle !== strings.runningTitle &&
-      snapshot.statusTitle !== strings.thinkingTitle &&
-      snapshot.statusTitle !== snapshot.plan?.activeTitle;
-    if (isPriorityStatus) {
-      return {
-        text: snapshot.statusTitle,
-        tooltip: snapshot.subtitle
+    if (snapshot.statusTitle === strings.runningTitle) {
+      const text = snapshot.subtitle || snapshot.statusTitle;
+      return { text, tooltip: text };
+    }
+    return {
+      text: snapshot.statusTitle,
+      tooltip:
+        snapshot.subtitle && snapshot.subtitle !== snapshot.statusTitle
           ? `${snapshot.statusTitle} — ${snapshot.subtitle}`
           : snapshot.statusTitle,
-      };
-    }
-
-    // Prefer real live underlying tool execution over echoing plan checklist title.
-    let activeToolLabel = '';
-    for (let i = snapshot.steps.length - 1; i >= 0; i -= 1) {
-      if (snapshot.steps[i].state === 'running') {
-        activeToolLabel = snapshot.steps[i].label;
-        break;
-      }
-    }
-    if (activeToolLabel) {
-      return { text: activeToolLabel, tooltip: activeToolLabel };
-    }
-
-    if (snapshot.plan?.activeTitle) {
-      return {
-        text: snapshot.plan.activeTitle,
-        tooltip: snapshot.subtitle
-          ? `${snapshot.plan.activeTitle} — ${snapshot.subtitle}`
-          : snapshot.plan.activeTitle,
-      };
-    }
-    const text = snapshot.subtitle || snapshot.statusTitle;
-    return { text, tooltip: text };
+    };
   }
   if (
     snapshot.phase === 'waiting' &&

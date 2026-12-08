@@ -45,6 +45,7 @@ import {
 } from '../shared/features/wallpaper.ts';
 import * as featureComposerRim from './features/composer-rim.ts';
 import { mountMenu } from './features/menu/index.ts';
+import { mountOverviewCollapseLock } from './features/overview/collapse-lock.ts';
 import { mountOverviewMenu } from './features/overview/menu.ts';
 import { mountOverviewProgress } from './features/overview/progress.ts';
 import { mountSessionStats } from './features/overview/stats.ts';
@@ -445,6 +446,11 @@ function createRuntimeShell(): void {
 
     const subagentsDispose = safeMount(() => mountOverviewSubagents(config, { generation: gen }));
     if (subagentsDispose) cleanups.push(subagentsDispose);
+
+    const overviewCollapseLockDispose = safeMount(() =>
+      mountOverviewCollapseLock({ generation: gen })
+    );
+    if (overviewCollapseLockDispose) cleanups.push(overviewCollapseLockDispose);
 
     if (overviewProgressHandle || sessionStatsHandle) {
       const overviewMenuDispose = safeMount(() =>
