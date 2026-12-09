@@ -701,6 +701,11 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return fileOpsService.inspectFile(filePath);
     },
 
+    'file.inspectDirs': async (params) => {
+      const paths = params && typeof params === 'object' && Array.isArray(params.paths) ? params.paths : [];
+      return fileOpsService.inspectDirs(paths);
+    },
+
     'file.openInEditor': async (params) => {
       if (!params || typeof params !== 'object') {
         return { ok: false, error: 'Missing file open request' };

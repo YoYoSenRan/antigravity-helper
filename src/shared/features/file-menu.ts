@@ -62,6 +62,20 @@ export interface FileInspectResult {
   error?: string;
 }
 
+export interface ProjectDirInspectItem {
+  rawPath: string;
+  ok: boolean;
+  dirPath?: string;
+  name?: string;
+  fileUri?: string;
+  fromFile?: boolean;
+  error?: string;
+}
+
+export interface ProjectDirsInspectResult {
+  items: ProjectDirInspectItem[];
+}
+
 export interface FileOpenEditorRequest {
   path: string;
   line?: number;

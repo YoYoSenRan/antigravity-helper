@@ -22,6 +22,7 @@ export interface RuntimeSliceHandleMap {
   pet: PetHandle;
   ambient: AmbientHandle;
   'input-assist': DisposableSliceHandle;
+  'folder-drop': DisposableSliceHandle;
   home: DisposableSliceHandle;
   monitor: MonitorHandle;
   perf: AppPerfHandle;

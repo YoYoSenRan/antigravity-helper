@@ -6,6 +6,7 @@ export const RUNTIME_SLICE_NAMES = [
   'pet',
   'ambient',
   'input-assist',
+  'folder-drop',
   'home',
   'monitor',
   'perf',
@@ -61,6 +62,7 @@ export function getActiveRuntimeSlices(config: ThemeConfig): RuntimeSliceName[] 
   if (config.pet.enabled) active.push('pet');
   if (config.ambient.enabled) active.push('ambient');
   if (config.inputAssist.enabled) active.push('input-assist');
+  if (config.sidebar.folderDrop) active.push('folder-drop');
   if (config.home.enabled) active.push('home');
   if (config.monitor.enabled) active.push('monitor');
   if (config.perf.enabled) active.push('perf');

@@ -86,6 +86,7 @@ export interface ThemeConfig {
     enabled: boolean;
     overviewStats: boolean;
     hoverStats: boolean;
+    folderDrop: boolean;
     maskProjectNames: boolean;
     maskConversationTitles: boolean;
   };
@@ -134,6 +135,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     enabled: true,
     overviewStats: true,
     hoverStats: true,
+    folderDrop: true,
     maskProjectNames: false,
     maskConversationTitles: false,
   },
@@ -247,6 +249,10 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
         typeof rawSidebar.hoverStats === 'boolean'
           ? rawSidebar.hoverStats
           : DEFAULT_CONFIG.sidebar.hoverStats,
+      folderDrop:
+        typeof rawSidebar.folderDrop === 'boolean'
+          ? rawSidebar.folderDrop
+          : DEFAULT_CONFIG.sidebar.folderDrop,
       maskProjectNames:
         typeof rawSidebar.maskProjectNames === 'boolean'
           ? rawSidebar.maskProjectNames

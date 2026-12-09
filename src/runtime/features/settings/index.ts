@@ -1688,6 +1688,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           disabled: controlsDisabled,
         }) +
         renderSwitchRowHtml({
+          key: 'sidebar.folderDrop',
+          label: s.sidebarFolderDropLabel,
+          desc: s.sidebarFolderDropDesc,
+          checked: cfg.sidebar.folderDrop,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
           key: 'overview.progress',
           label: s.overviewProgressLabel,
           desc: s.overviewProgressDesc,
@@ -3050,6 +3057,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.sidebar.hoverStats = !cfg.sidebar.hoverStats;
         const patched = updateToggleInPlace(key, cfg.sidebar.hoverStats);
         void submitConfigPatch({ sidebar: { hoverStats: cfg.sidebar.hoverStats } }, { silentRerender: patched });
+        return;
+      }
+      case 'sidebar.folderDrop': {
+        cfg.sidebar.folderDrop = !cfg.sidebar.folderDrop;
+        const patched = updateToggleInPlace(key, cfg.sidebar.folderDrop);
+        void submitConfigPatch({ sidebar: { folderDrop: cfg.sidebar.folderDrop } }, { silentRerender: patched });
         return;
       }
       case 'sidebar.maskProjectNames': {

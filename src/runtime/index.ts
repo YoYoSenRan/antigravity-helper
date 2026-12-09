@@ -337,6 +337,7 @@ const SLICE_UNMOUNT_ORDER: readonly RuntimeSliceName[] = [
   'perf',
   'monitor',
   'home',
+  'folder-drop',
   'input-assist',
   'ambient',
   'pet',
@@ -664,6 +665,7 @@ function createRuntimeShell(): void {
     }
 
     if (config.inputAssist.enabled) mountSlice('input-assist');
+    if (config.sidebar.folderDrop) mountSlice('folder-drop');
     if (config.home.enabled) mountSlice('home');
     if (config.monitor.enabled) mountSlice('monitor');
     if (config.perf.enabled) mountSlice('perf');

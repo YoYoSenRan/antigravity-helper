@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   FILE_SAVE_MAX_BRIDGE_BYTES,
   getKnownEditorLabel,
@@ -21,6 +22,8 @@ import {
   type FileSaveAsResult,
   type HostPlatform,
   type KnownEditorId,
+  type ProjectDirInspectItem,
+  type ProjectDirsInspectResult,
 } from '../../shared/features/file-menu.ts';
 
 const BLOCKED_CUSTOM_EDITOR_EXECUTABLES = new Set([
@@ -841,6 +844,7 @@ async function promptNativeSavePath(
 export interface FileOpsService {
   listEditors: (options?: { force?: boolean }) => Promise<EditorDiscoveryResult>;
   inspectFile: (rawPath: string) => Promise<FileInspectResult>;
+  inspectDirs: (rawPaths: readonly string[]) => Promise<ProjectDirsInspectResult>;
   openInEditor: (req: FileOpenEditorRequest) => Promise<FileOpenEditorResult>;
   revealInFileManager: (rawPath: string) => Promise<FileRevealResult>;
   readForSave: (rawPath: string) => Promise<FileReadForSaveResult>;
@@ -976,6 +980,85 @@ export function createFileOpsService(opts: CreateFileOpsServiceOptions = {}): Fi
           error: err instanceof Error ? err.message : String(err),
         };
       }
+    },
+
+    async inspectDirs(rawPaths) {
+      const list = Array.isArray(rawPaths) ? rawPaths.slice(0, 20) : [];
+      const seen = new Set<string>();
+      const items: ProjectDirInspectItem[] = [];
+      const pathMod = platform === 'win32' ? path.win32 : path.posix;
+      const MAC_BUNDLE_DIR_RE = /\.(?:app|bundle|framework|kext|pkg|prefpane)$/i;
+      const isRootDir = (dir: string): boolean => {
+        if (platform === 'win32') {
+          return /^[A-Za-z]:\\?$/.test(dir) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(dir);
+        }
+        return dir === '/';
+      };
+
+      for (const raw of list) {
+        const rawStr = typeof raw === 'string' ? raw.trim() : '';
+        if (!rawStr) continue;
+        const expanded =
+          rawStr === '~'
+            ? homeDir
+            : rawStr.startsWith('~/') || (platform === 'win32' && rawStr.startsWith('~\\'))
+              ? pathMod.join(homeDir, rawStr.slice(2))
+              : rawStr;
+        const absPath = validateLocalAbsPath(expanded, platform);
+        if (!absPath) {
+          items.push({ rawPath: rawStr, ok: false, error: 'Invalid local path' });
+          continue;
+        }
+        try {
+          const st = await fs.promises.stat(absPath);
+          let dirPath = '';
+          let fromFile = false;
+          if (st.isDirectory()) {
+            if (platform === 'darwin' && MAC_BUNDLE_DIR_RE.test(absPath)) {
+              items.push({ rawPath: rawStr, ok: false, error: 'Application bundles are not supported' });
+              continue;
+            }
+            dirPath = absPath;
+          } else if (st.isFile()) {
+            dirPath = pathMod.dirname(absPath);
+            fromFile = true;
+            const parentStat = await fs.promises.stat(dirPath);
+            if (!parentStat.isDirectory()) {
+              items.push({ rawPath: rawStr, ok: false, error: 'Parent is not a directory' });
+              continue;
+            }
+          } else {
+            items.push({ rawPath: rawStr, ok: false, error: 'Not a local folder or file' });
+            continue;
+          }
+          const normalizedDir = pathMod.resolve(dirPath);
+          let canonicalDir = normalizedDir;
+          try {
+            canonicalDir = pathMod.resolve(await fs.promises.realpath(normalizedDir));
+          } catch {
+            // Keep resolved path when realpath is unavailable.
+          }
+          if (isRootDir(normalizedDir) || isRootDir(canonicalDir)) {
+            items.push({ rawPath: rawStr, ok: false, error: 'Root directory cannot be added as a project' });
+            continue;
+          }
+          const dedupKey = platform === 'linux' ? canonicalDir : canonicalDir.toLowerCase();
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          const name = pathMod.basename(normalizedDir) || pathMod.basename(canonicalDir) || canonicalDir;
+          const fileUri = pathToFileURL(canonicalDir).href;
+          items.push({ rawPath: rawStr, ok: true, dirPath: canonicalDir, name, fileUri, fromFile });
+        } catch (err) {
+          const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+          items.push({
+            rawPath: rawStr,
+            ok: false,
+            error: code === 'ENOENT' ? 'Path does not exist locally' : err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      return { items };
     },
 
     async openInEditor(req) {

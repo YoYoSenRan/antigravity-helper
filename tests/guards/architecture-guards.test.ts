@@ -62,12 +62,12 @@ const MAX_ALLOWLISTED_MUTATION_OBSERVERS = Object.values(MUTATION_OBSERVER_ALLOW
 
 /**
  * Red-line bundle size budgets (minified, UTF-8).
- * Current baseline: runtime.bundle.js ~1,202 KiB (core ~400 KiB, i18n ~244 KiB, pet ~143 KiB, settings ~127 KiB), styles.bundle.css ~239 KiB.
+ * Current baseline: runtime.bundle.js ~1,226 KiB (core ~400 KiB, i18n ~244 KiB, pet ~148 KiB, settings ~128 KiB, folder-drop ~13 KiB), styles.bundle.css ~241 KiB.
  */
-const MAX_RUNTIME_BUNDLE_BYTES = 1_216 * 1024;
+const MAX_RUNTIME_BUNDLE_BYTES = 1_236 * 1024;
 const MAX_RUNTIME_CORE_BYTES = 400 * 1024;
 const MIN_I18N_SKIP_SAVINGS_BYTES = 200 * 1024;
-const MAX_STYLES_BUNDLE_BYTES = 240 * 1024;
+const MAX_STYLES_BUNDLE_BYTES = 244 * 1024;
 const MIN_SANITY_BUNDLE_BYTES = 10 * 1024;
 
 function walkTsFiles(dir: string, out: string[] = []): string[] {
@@ -312,6 +312,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     pet: { ...DEFAULT_CONFIG.pet, enabled: true },
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: true },
     inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: true },
+    sidebar: { ...DEFAULT_CONFIG.sidebar, folderDrop: true },
     home: { enabled: true },
     monitor: { enabled: true },
     perf: { ...DEFAULT_CONFIG.perf, enabled: true },
@@ -324,6 +325,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     pet: { ...DEFAULT_CONFIG.pet, enabled: false },
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: false },
     inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: false },
+    sidebar: { ...DEFAULT_CONFIG.sidebar, folderDrop: false },
     home: { enabled: false },
     monitor: { enabled: false },
     perf: { ...DEFAULT_CONFIG.perf, enabled: false },

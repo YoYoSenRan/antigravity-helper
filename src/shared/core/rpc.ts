@@ -11,6 +11,7 @@ import type {
   FileReadForSaveResult,
   FileRevealResult,
   FileSaveAsResult,
+  ProjectDirsInspectResult,
 } from '../features/file-menu.ts';
 import {
   normalizeInputAssistConfig,
@@ -423,6 +424,10 @@ export interface RpcContract {
     req: { path: string };
     res: FileInspectResult;
   };
+  'file.inspectDirs': {
+    req: { paths: string[] };
+    res: ProjectDirsInspectResult;
+  };
   'file.openInEditor': {
     req: FileOpenEditorRequest;
     res: FileOpenEditorResult;
@@ -470,6 +475,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'runtime.loadSlice',
   'file.listEditors',
   'file.inspect',
+  'file.inspectDirs',
   'file.openInEditor',
   'file.reveal',
   'file.readForSave',
@@ -503,6 +509,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'runtime.loadSlice': 6_000,
   'file.listEditors': 6_000,
   'file.inspect': 3_000,
+  'file.inspectDirs': 5_000,
   'file.openInEditor': 6_000,
   'file.reveal': 5_000,
   'file.readForSave': 15_000,

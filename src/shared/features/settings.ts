@@ -170,6 +170,8 @@ export interface SettingsStrings {
   sidebarOverviewStatsDesc: string;
   sidebarHoverStatsLabel: string;
   sidebarHoverStatsDesc: string;
+  sidebarFolderDropLabel: string;
+  sidebarFolderDropDesc: string;
   sidebarMaskProjectNamesLabel: string;
   sidebarMaskProjectNamesDesc: string;
   sidebarMaskConversationTitlesLabel: string;
@@ -504,6 +506,8 @@ const EN_STRINGS: SettingsStrings = {
   sidebarEnabledDesc: 'Show live elapsed time while running and freeze it until viewed.',
   sidebarHoverStatsLabel: 'Hover card details',
   sidebarHoverStatsDesc: 'Add status, session metrics, and latest message preview to sidebar hover cards.',
+  sidebarFolderDropLabel: 'Drag folders to add projects',
+  sidebarFolderDropDesc: 'Drop local folders or files onto the left sidebar to create or locate projects.',
   sidebarMaskProjectNamesLabel: 'Blur project names',
   sidebarMaskProjectNamesDesc:
     'Blur project names (sidebar, breadcrumb, pickers, Home, Settings) and account info.',
@@ -852,6 +856,8 @@ const ZH_STRINGS: SettingsStrings = {
   sidebarEnabledDesc: '运行中实时计时，完成后保留耗时直到查看已读。',
   sidebarHoverStatsLabel: '悬停详情卡片',
   sidebarHoverStatsDesc: '在侧边栏悬停卡片底部追加状态、统计与最新消息预览。',
+  sidebarFolderDropLabel: '拖拽文件夹添加项目',
+  sidebarFolderDropDesc: '将本地文件夹或文件拖入左侧栏即可静默添加项目，已存在自动定位。',
   sidebarMaskProjectNamesLabel: '项目名打码',
   sidebarMaskProjectNamesDesc:
     '模糊侧边栏、顶部面包屑、选择器、首页与设置中的项目名及左下角账号信息。',
