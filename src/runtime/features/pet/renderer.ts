@@ -16,6 +16,7 @@ import {
   type PetDerivedState,
   type PetFlyingPropKind,
   type PetSkitDef,
+  type PetTaskChip,
   type PetSpriteKey,
   type PetToyKind,
   type PetUserReactionKind,
@@ -182,6 +183,8 @@ export interface PetRendererRefs {
   onEvent?: (ev: PetRendererEvent) => void;
 }
 
+export type PetStepBeat = 'start' | 'ok' | 'fail';
+
 export type PetSpeechCallback = (actor: 0 | 1 | 2, text: string, durationMs: number) => void;
 
 export interface PetStageBounds {
@@ -214,6 +217,9 @@ export interface PetRenderer {
   };
   triggerPat: (actor?: 0 | 1 | 2) => void;
   triggerHoverGreet: (actor: 0 | 1 | 2) => void;
+  setTaskChip: (chip: PetTaskChip | null) => void;
+  setTaskChipHidden: (hidden: boolean) => void;
+  triggerStepBeat: (beat: PetStepBeat) => void;
   triggerTypingTap: (isBackspace?: boolean) => void;
   triggerPasteHop: () => void;
   triggerSendPlane: () => void;
@@ -1046,10 +1052,17 @@ export function createPetRenderer(
   let approachReadyAt = 0;
   let lastApproachX = -9_999;
   const greetReadyAt = [0, 0, 0];
+  // Agent task chip above the lead pet
+  let taskChip: PetTaskChip | null = null;
+  let taskChipHidden = false;
+  let chipBornAt = 0;
+  let chipFitKey = '';
+  let chipFitText = '';
+  let chipFitW = 0;
   // One-shot highlights mirrored by the ambient layer
   let pulse: PetLivePulse | null = null;
-  const emitPulse = (level: 1 | 2, x: number) => {
-    pulse = { level, x, seq: (pulse?.seq ?? 0) + 1 };
+  const emitPulse = (level: 1 | 2, x: number, kind?: 'burst' | 'fail') => {
+    pulse = { level, x, seq: (pulse?.seq ?? 0) + 1, kind };
   };
 
   // Single-actor drag & inertia toss state
@@ -2379,6 +2392,70 @@ export function createPetRenderer(
     }
   };
 
+  const drawTaskChip = (c: CanvasRenderingContext2D, cx: number, headTop: number, nowMs: number) => {
+    if (!taskChip || taskChipHidden || obstructed) return;
+    c.save();
+    c.font = '600 11px system-ui, -apple-system, "PingFang SC", sans-serif';
+    const fitKey = `${taskChip.text}|${trackW}`;
+    if (fitKey !== chipFitKey) {
+      chipFitKey = fitKey;
+      const maxW = Math.min(260, Math.max(80, trackW - 40));
+      let t = taskChip.text;
+      if (c.measureText(t).width > maxW) {
+        while (t.length > 1 && c.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+        t = `${t}…`;
+      }
+      chipFitText = t;
+      chipFitW = Math.ceil(c.measureText(t).width);
+    }
+    const w = chipFitW + 26;
+    const h = 20;
+    const appear = isReducedMotion() ? 1 : Math.min(1, (nowMs - chipBornAt) / 200);
+    const ease = 1 - Math.pow(1 - appear, 3);
+    const x = Math.round(Math.max(4, Math.min(trackW - w - 4, cx - w / 2)));
+    const y = Math.round(Math.max(3, headTop - h - 13) + (1 - ease) * 5);
+    const tone =
+      taskChip.tone === 'ok'
+        ? lightMode
+          ? '#16a34a'
+          : '#4ade80'
+        : taskChip.tone === 'fail'
+          ? lightMode
+            ? '#dc2626'
+            : '#f87171'
+          : lightMode
+            ? '#4f6fd8'
+            : '#8aa8ff';
+    c.globalAlpha = ease;
+    c.fillStyle = lightMode ? 'rgba(255,255,255,0.95)' : 'rgba(18,21,31,0.93)';
+    c.beginPath();
+    c.roundRect(x, y, w, h, 10);
+    c.fill();
+    c.globalAlpha = ease * 0.65;
+    c.strokeStyle = tone;
+    c.lineWidth = 1;
+    c.stroke();
+    const pulseDot = taskChip.tone === 'work' && !isReducedMotion() ? 0.45 + 0.55 * Math.abs(Math.sin(nowMs / 260)) : 1;
+    c.globalAlpha = ease * pulseDot;
+    c.fillStyle = tone;
+    c.beginPath();
+    c.arc(x + 10, y + h / 2, 2.6, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = ease;
+    c.fillStyle = lightMode ? '#1f2430' : '#edf0f7';
+    c.textBaseline = 'middle';
+    c.fillText(chipFitText, x + 17, y + h / 2 + 0.5);
+    if (taskChip.progress !== null) {
+      const barW = w - 20;
+      c.globalAlpha = ease * 0.22;
+      c.fillStyle = tone;
+      c.fillRect(x + 10, y + h - 3, barW, 1.5);
+      c.globalAlpha = ease;
+      c.fillRect(x + 10, y + h - 3, barW * Math.max(0, Math.min(1, taskChip.progress)), 1.5);
+    }
+    c.restore();
+  };
+
   const drawScene = (nowMs: number) => {
     if (!ctx || disposed) return;
     const tSec = nowMs / 1000;
@@ -2394,6 +2471,8 @@ export function createPetRenderer(
     const contactShadowY = baseFloorY + 3;
     const pixel = 2;
     const count = activeActorCount();
+    let leadDrawX = actors[0].x;
+    let leadTopY = baseFloorY - 32;
 
     const resolveActorRenderPose = (a: ActorEntity) => {
       const isDragged = a.behavior === 'dragged';
@@ -2564,6 +2643,10 @@ export function createPetRenderer(
         shadowY: contactShadowY,
         liftAmount: a.y,
       });
+      if (id === 0) {
+        leadDrawX = drawX;
+        leadTopY = box.topY;
+      }
 
       const activeProp = nowMs < a.propUntil ? a.prop : a.behavior === 'skit' ? a.prop : null;
       if (activeProp) {
@@ -2615,16 +2698,31 @@ export function createPetRenderer(
       ctx.fillStyle = pt.color;
       const px = Math.round(pt.x);
       const py = Math.round(pt.y);
-      // Big variant doubles the pixel unit so hearts/stars stay crisp
-      const k = pt.size >> 1;
+      const big = pt.size > 2;
       if (pt.kind === 'heart') {
-        ctx.fillRect(px - 3 * k, py - 2 * k, 2 * k, 2 * k);
-        ctx.fillRect(px + k, py - 2 * k, 2 * k, 2 * k);
-        ctx.fillRect(px - 3 * k, py, 6 * k, 2 * k);
-        ctx.fillRect(px - k, py + 2 * k, 2 * k, 2 * k);
+        if (big) {
+          ctx.fillRect(px - 4, py - 2, 3, 2);
+          ctx.fillRect(px + 1, py - 2, 3, 2);
+          ctx.fillRect(px - 4, py, 8, 2);
+          ctx.fillRect(px - 2, py + 2, 4, 2);
+          ctx.fillRect(px - 1, py + 4, 2, 1);
+        } else {
+          ctx.fillRect(px - 3, py - 2, 2, 2);
+          ctx.fillRect(px + 1, py - 2, 2, 2);
+          ctx.fillRect(px - 3, py, 6, 2);
+          ctx.fillRect(px - 1, py + 2, 2, 2);
+        }
       } else if (pt.kind === 'star') {
-        ctx.fillRect(px, py - 2 * k, 2 * k, 6 * k);
-        ctx.fillRect(px - 2 * k, py, 6 * k, 2 * k);
+        if (big) {
+          ctx.fillRect(px - 1, py - 4, 2, 8);
+          ctx.fillRect(px - 4, py - 1, 8, 2);
+          ctx.fillRect(px - 2, py - 2, 4, 4);
+          ctx.fillStyle = '#fffbeb';
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+        } else {
+          ctx.fillRect(px, py - 2, 2, 6);
+          ctx.fillRect(px - 2, py, 6, 2);
+        }
       } else if (pt.kind === 'sweat') {
         ctx.fillRect(px, py - 2, 2, 2);
         ctx.fillRect(px - 1, py, 4, 2);
@@ -2666,6 +2764,7 @@ export function createPetRenderer(
       }
     }
     ctx.globalAlpha = 1;
+    drawTaskChip(ctx, leadDrawX, leadTopY, nowMs);
   };
 
   const updatePhysics = (dt: number, nowMs: number) => {
@@ -3597,27 +3696,46 @@ export function createPetRenderer(
       if (disposed || !config.enabled || !visible) return;
       const poke = link?.poke;
       if (poke && poke.at !== prevPokeAt && dragActor === null && !skitActive && !isReducedMotion()) {
-        // The nearest pet startles toward a ridge click and hops
         const now = performance.now();
-        let nearest: ActorEntity | null = null;
-        let bestDist = 140;
-        for (let i = 0; i < activeActorCount(); i += 1) {
-          const d = Math.abs(actors[i].x - poke.x);
-          if (d < bestDist && actors[i].behavior !== 'tossed') {
-            bestDist = d;
-            nearest = actors[i];
+        const count = activeActorCount();
+        if (poke.big) {
+          // Double-click ridge gust: whole squad jumps and cheers!
+          for (let i = 0; i < count; i += 1) {
+            const a = actors[i];
+            if (a.behavior === 'tossed') continue;
+            if (Math.abs(poke.x - a.x) > 6) a.facing = poke.x >= a.x ? 1 : -1;
+            a.expr = 'happy';
+            a.exprUntil = now + 1_100;
+            triggerActorSquash(a, -0.24);
+            if (a.y <= 0.1) {
+              a.vy = 145 + i * 14;
+              a.y = 1;
+            }
           }
-        }
-        if (nearest) {
-          if (bestDist > 6) nearest.facing = poke.x >= nearest.x ? 1 : -1;
-          nearest.expr = 'shock';
-          nearest.exprUntil = now + 650;
-          triggerActorSquash(nearest, -0.2);
-          if (nearest.y <= 0.1) {
-            nearest.vy = 120;
-            nearest.y = 1;
+          spawnParticles('star', 4, Math.max(24, Math.min(trackW - 24, poke.x)), PET_CANVAS_H - 52, true);
+          wakeActive(1_800);
+        } else {
+          // The nearest pet startles toward a ridge click and hops
+          let nearest: ActorEntity | null = null;
+          let bestDist = 140;
+          for (let i = 0; i < count; i += 1) {
+            const d = Math.abs(actors[i].x - poke.x);
+            if (d < bestDist && actors[i].behavior !== 'tossed') {
+              bestDist = d;
+              nearest = actors[i];
+            }
           }
-          wakeActive(1_400);
+          if (nearest) {
+            if (bestDist > 6) nearest.facing = poke.x >= nearest.x ? 1 : -1;
+            nearest.expr = 'shock';
+            nearest.exprUntil = now + 650;
+            triggerActorSquash(nearest, -0.2);
+            if (nearest.y <= 0.1) {
+              nearest.vy = 120;
+              nearest.y = 1;
+            }
+            wakeActive(1_400);
+          }
         }
       }
       if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
@@ -3844,6 +3962,80 @@ export function createPetRenderer(
       }
       spawnParticles('heart', 1, a.x, PET_CANVAS_H - 52 - a.y);
       wakeActive(1_200);
+    },
+
+    setTaskChip(chip: PetTaskChip | null) {
+      const prevText = taskChip?.text ?? '';
+      if (
+        chip?.text === taskChip?.text &&
+        chip?.tone === taskChip?.tone &&
+        chip?.progress === taskChip?.progress
+      ) {
+        return;
+      }
+      taskChip = chip;
+      if (chip && chip.text !== prevText) chipBornAt = performance.now();
+      if (disposed || !visible) return;
+      drawScene(performance.now());
+      wakeActive(400);
+    },
+
+    setTaskChipHidden(hidden: boolean) {
+      if (hidden === taskChipHidden) return;
+      taskChipHidden = hidden;
+      if (!disposed && visible) drawScene(performance.now());
+    },
+
+    triggerStepBeat(beat: PetStepBeat) {
+      const a = actors[0];
+      if (disposed || !visible || a.behavior === 'dragged' || a.behavior === 'tossed') return;
+      const now = performance.now();
+      const count = activeActorCount();
+      const headY = PET_CANVAS_H - 52 - a.y;
+      if (beat === 'fail') {
+        for (let i = 0; i < count; i += 1) {
+          const act = actors[i];
+          if (act.behavior === 'dragged' || act.behavior === 'tossed') continue;
+          act.expr = 'shock';
+          act.exprUntil = now + 1_100;
+          triggerActorSquash(act, 0.26);
+        }
+        spawnParticles('sweat', 3, a.x + 10, headY + 10);
+        emitPulse(1, a.x, 'fail');
+      } else if (beat === 'ok') {
+        triggerActorSquash(a, -0.18);
+        spawnParticles('spark', 4, a.x, headY);
+        if (count >= 2) {
+          // Sidekick pitches a glowing code block over to the lead pet on step completion
+          const helper = actors[count >= 3 && Math.random() < 0.45 ? 2 : 1];
+          if (helper.behavior !== 'dragged' && helper.behavior !== 'tossed') {
+            helper.facing = a.x >= helper.x ? 1 : -1;
+            triggerActorSquash(helper, -0.16);
+            if (Math.abs(helper.x - a.x) > 18) {
+              launchFlyingProp('code_block', helper.x, PET_CANVAS_H - 30, a.x, PET_CANVAS_H - 30, {
+                dur: 0.36,
+                peakY: 28,
+                targetActor: 0,
+                onLand: 'spark',
+              });
+            }
+          }
+        }
+      } else {
+        triggerActorSquash(a, -0.14);
+        if (a.y <= 0.1 && !isReducedMotion()) {
+          a.vy = 85;
+          a.y = 1;
+        }
+        if (count >= 2) {
+          const helper = actors[1];
+          if (helper.behavior !== 'dragged' && helper.behavior !== 'tossed') {
+            helper.facing = a.x >= helper.x ? 1 : -1;
+            triggerActorSquash(helper, -0.12);
+          }
+        }
+      }
+      wakeActive(1_000);
     },
 
     triggerPat(actor: 0 | 1 | 2 = 0) {

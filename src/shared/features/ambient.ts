@@ -354,11 +354,12 @@ export type AmbientActivityState =
   | 'error'
   | 'sleep';
 
-/** One-shot pet highlight (combo, toy win, skit climax) mirrored by the ambient layer; `seq` increments per event. */
+/** One-shot pet highlight (combo, toy win, skit climax, step failure) mirrored by the ambient layer; `seq` increments per event. */
 export interface PetLivePulse {
   readonly level: 1 | 2;
   readonly x: number;
   readonly seq: number;
+  readonly kind?: 'burst' | 'fail';
 }
 
 export interface PetLiveSnapshot {
@@ -368,6 +369,7 @@ export interface PetLiveSnapshot {
   readonly actors: readonly PetLiveActorSnapshot[];
   readonly activity: AmbientActivityState;
   readonly pulse?: PetLivePulse | null;
+  readonly turnElapsedSec?: number;
 }
 
 export interface PetAmbientLinkState {
@@ -375,6 +377,6 @@ export interface PetAmbientLinkState {
   readonly headPetalUntil: readonly [number, number, number];
   readonly fireflyTarget: { readonly x: number; readonly y: number } | null;
   readonly bubbleTarget?: { readonly x: number; readonly y: number } | null;
-  /** Latest ridge click in pet-track coordinates; `at` changes once per click. */
-  readonly poke?: { readonly x: number; readonly at: number } | null;
+  /** Latest ridge click in pet-track CSS coordinates; `at` changes once per click. */
+  readonly poke?: { readonly x: number; readonly at: number; readonly big?: boolean } | null;
 }

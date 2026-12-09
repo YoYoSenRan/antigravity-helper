@@ -38,11 +38,47 @@ export const AMBIENT_MENU_ID = 'agt-amb-ctx-menu';
 const NATIVE_HOLIDAY_HIDE_ATTR = 'data-agt-hide-native-holiday';
 
 const TOP_BLEED_X = 24;
-const TOP_CANVAS_H = 152;
-const RIDGE_Y = 120;
+const TOP_CANVAS_H = 204;
+const RIDGE_Y = 172;
 const SNOW_MAX_DEPTH = 5.8;
-const MAX_PUFFS = 80;
+const MAX_PUFFS = 88;
 const DISCOVER_DEBOUNCE_MS = 180;
+
+interface WakePoint {
+  x: number;
+  y: number;
+  life: number;
+}
+
+interface LightningBolt {
+  x: number;
+  pts: Array<readonly [number, number]>;
+  forks: Array<readonly [number, number, number, number]>;
+  life: number;
+  maxLife: number;
+}
+
+interface SunbeamEvent {
+  x: number;
+  life: number;
+  maxLife: number;
+}
+
+const THEME_CANOPY_RGB: Readonly<Record<AmbientThemeId, readonly [string, string]>> = {
+  winter: ['147,197,253', '96,158,218'],
+  rain: ['125,186,232', '56,142,196'],
+  sakura: ['244,168,200', '214,112,158'],
+  ginkgo: ['242,192,92', '196,136,44'],
+  fireflies: ['190,224,116', '78,156,74'],
+  christmas: ['248,180,120', '196,92,84'],
+  lantern: ['251,182,92', '212,96,68'],
+  cyber: ['103,232,249', '14,148,176'],
+  stardust: ['178,162,246', '104,88,188'],
+  aurora: ['110,222,202', '64,146,162'],
+  coffee: ['234,186,138', '166,108,62'],
+  bubbles: ['156,214,248', '56,146,204'],
+  osmanthus: ['246,204,110', '196,144,52'],
+};
 
 export interface AmbientPetBridge {
   getLiveSnapshot: () => PetLiveSnapshot | null;
@@ -582,9 +618,22 @@ export function mountAmbient(
   let pointerActive = false;
   let pointerSpeed = 0;
   let lastPointerMs = 0;
-  let lastPoke: { x: number; at: number } | null = null;
+  let lastWakePuffMs = 0;
+  let lastRidgeClickMs = 0;
+  let lastRidgeClickX = -999;
+  let lastPoke: { x: number; at: number; big?: boolean } | null = null;
   let lastPulseSeq = -1;
   let errorShiverUntil = 0;
+  let workIntensity = 0;
+  let localWorkSec = 0;
+  let lastEmberMs = 0;
+  let secondBurstAt = 0;
+  let secondBurstX = 0;
+  let cachedHour = new Date().getHours();
+  let lastHourCheckMs = 0;
+  const wakeTrail: WakePoint[] = [];
+  let lightning: LightningBolt | null = null;
+  let sunbeam: SunbeamEvent | null = null;
 
   let rafId: number | null = null;
   let paceTimer: number | null = null;
@@ -1979,7 +2028,7 @@ export function mountAmbient(
         puffs.push({
           kind: resolvedTheme,
           x: cx,
-          y: 54,
+          y: RIDGE_Y - 76,
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
           r: 1.8 + Math.random() * 1.4,
@@ -1999,7 +2048,7 @@ export function mountAmbient(
         puffs.push({
           kind: 'winter',
           x: cx,
-          y: 58,
+          y: RIDGE_Y - 72,
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
           r: 1.5 + Math.random() * 1.0,
@@ -2060,45 +2109,99 @@ export function mountAmbient(
     }
   };
 
-  // Left-click on the ridge strip: a small theme-colored burst at the click point that nearby pets notice
+  // Procedural branching lightning arc on agent error or tool failure, plus radial gust on nearby motes
+  const triggerLightning = (anchorX: number, mini = false) => {
+    if (isReducedMotion()) return;
+    const x = Math.max(TOP_BLEED_X + 36, Math.min(pw - TOP_BLEED_X - 36, anchorX));
+    const topY = Math.max(6, RIDGE_Y - (mini ? 108 : 156));
+    const segs = mini ? 8 : 11;
+    const pts: Array<readonly [number, number]> = [[x + (Math.random() - 0.5) * 34, topY]];
+    const forks: Array<readonly [number, number, number, number]> = [];
+    for (let i = 1; i < segs; i += 1) {
+      const u = i / segs;
+      const jitter = (1 - Math.abs(u - 0.5) * 1.4) * (mini ? 22 : 34);
+      const px = pts[0][0] + (x - pts[0][0]) * u + (Math.random() - 0.5) * jitter;
+      const py = topY + (RIDGE_Y - 2 - topY) * u;
+      pts.push([px, py]);
+      if (i === 3 || (!mini && (i === 5 || i === 7))) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        forks.push([px, py, px + dir * (14 + Math.random() * 18), py + 12 + Math.random() * 14]);
+      }
+    }
+    pts.push([x, RIDGE_Y - 2]);
+    lightning = { x, pts, forks, life: 0, maxLife: mini ? 0.42 : 0.56 };
+    for (const m of motes) {
+      const dx = m.x - x;
+      const d = Math.abs(dx);
+      if (d < 170) {
+        const dir = dx >= 0 ? 1 : -1;
+        m.x += dir * (1 - d / 170) * (mini ? 14 : 24);
+      }
+    }
+  };
+
+  const triggerSunbeam = (anchorX: number) => {
+    if (isReducedMotion()) return;
+    const x = Math.max(TOP_BLEED_X + 48, Math.min(pw - TOP_BLEED_X - 48, anchorX));
+    sunbeam = { x, life: 0, maxLife: 1.9 };
+  };
+
+  // Left-click on the ridge strip: local theme burst; quick double-click unleashes a weather swirl & full-squad cheer
   const pokeRidge = (x: number) => {
     if (isReducedMotion()) return;
-    if (resolvedTheme === 'winter') shakeWinterSnow(8, 0.9, 0.9);
-    if (resolvedTheme === 'rain' || resolvedTheme === 'bubbles') {
-      ripples.push({
-        x,
-        y: RIDGE_Y - 1,
-        r: 2,
-        maxR: 15,
-        life: 0,
-        maxLife: 0.45,
-        color: lightMode ? '36,138,198' : '196,228,255',
-      });
-    }
-    const bubbles = resolvedTheme === 'bubbles';
-    for (let i = 0; i < 12; i += 1) {
-      const ang = -Math.PI * (0.15 + Math.random() * 0.7);
-      const spd = 36 + Math.random() * 54;
-      puffs.push({
-        kind: resolvedTheme,
-        x: x + (Math.random() - 0.5) * 16,
-        y: RIDGE_Y - 3,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        r: bubbles ? 3.5 + Math.random() * 3.5 : 1.8 + Math.random() * 1.4,
-        rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * 4,
-        life: 0,
-        maxLife: 0.8 + Math.random() * 0.5,
-        shade: i % 3,
-        fw: resolvedTheme !== 'rain',
-      });
-    }
-    if (puffs.length > MAX_PUFFS) {
-      puffs.splice(0, puffs.length - MAX_PUFFS);
+    const now = performance.now();
+    const isBig = now - lastRidgeClickMs < 380 && Math.abs(x - lastRidgeClickX) < 84;
+    lastRidgeClickMs = isBig ? 0 : now;
+    lastRidgeClickX = x;
+    if (isBig) {
+      triggerCelebration(x);
+      triggerSunbeam(x);
+      for (const m of motes) {
+        const dx = m.x - x;
+        const d = Math.abs(dx);
+        if (d < 220) {
+          m.x += (dx >= 0 ? 1 : -1) * (1 - d / 220) * 28;
+          m.y = Math.max(12, m.y - (1 - d / 220) * 22);
+        }
+      }
+    } else {
+      if (resolvedTheme === 'winter') shakeWinterSnow(8, 0.9, 0.9);
+      if (resolvedTheme === 'rain' || resolvedTheme === 'bubbles') {
+        ripples.push({
+          x,
+          y: RIDGE_Y - 1,
+          r: 2,
+          maxR: 15,
+          life: 0,
+          maxLife: 0.45,
+          color: lightMode ? '36,138,198' : '196,228,255',
+        });
+      }
+      const bubbles = resolvedTheme === 'bubbles';
+      for (let i = 0; i < 12; i += 1) {
+        const ang = -Math.PI * (0.15 + Math.random() * 0.7);
+        const spd = 36 + Math.random() * 54;
+        puffs.push({
+          kind: resolvedTheme,
+          x: x + (Math.random() - 0.5) * 16,
+          y: RIDGE_Y - 3,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          r: bubbles ? 3.5 + Math.random() * 3.5 : 1.8 + Math.random() * 1.4,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 4,
+          life: 0,
+          maxLife: 0.8 + Math.random() * 0.5,
+          shade: i % 3,
+          fw: resolvedTheme !== 'rain',
+        });
+      }
+      if (puffs.length > MAX_PUFFS) {
+        puffs.splice(0, puffs.length - MAX_PUFFS);
+      }
     }
     const trackInset = getPetBridge()?.getLiveSnapshot()?.trackInset ?? 18;
-    lastPoke = { x: x - trackInset - TOP_BLEED_X, at: performance.now() };
+    lastPoke = { x: x - trackInset - TOP_BLEED_X, at: now, big: isBig || undefined };
     syncPetLink();
   };
 
@@ -2110,6 +2213,10 @@ export function mountAmbient(
     motes = [];
     puffs = [];
     ripples = [];
+    wakeTrail.length = 0;
+    lightning = null;
+    sunbeam = null;
+    secondBurstAt = 0;
     headPetalUntil[0] = 0;
     headPetalUntil[1] = 0;
     headPetalUntil[2] = 0;
@@ -2177,33 +2284,158 @@ export function mountAmbient(
     if (activity === 'celebrate' && lastActivity !== 'celebrate') {
       const leadX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
       triggerCelebration(leadX);
+      triggerSunbeam(leadX);
+      secondBurstAt = nowPerf + 260;
+      secondBurstX = leadX + (leadX > pw * 0.5 ? -80 : 80);
     } else if (activity === 'error' && lastActivity !== 'error') {
-      // Startled shiver + a scatter at the lead pet
-      errorShiverUntil = nowPerf + 700;
-      triggerPuff(10, 0.9, linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5);
+      const leadX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
+      errorShiverUntil = nowPerf + 750;
+      triggerLightning(leadX, false);
+      triggerPuff(12, 1.0, leadX);
     }
     lastActivity = activity;
+    if (secondBurstAt > 0 && nowPerf >= secondBurstAt) {
+      secondBurstAt = 0;
+      triggerCelebration(secondBurstX);
+    }
 
-    // Mirror pet highlights (combo, toy win, skit climax) once per event
+    // Mirror pet highlights (combo, toy win, skit climax, step failure) once per event
     const pulse = linkedActors.length > 0 ? petSnap?.pulse : null;
     if (lastPulseSeq === -1) {
       if (linkedActors.length > 0) lastPulseSeq = pulse?.seq ?? 0;
     } else if (pulse && pulse.seq !== lastPulseSeq) {
       lastPulseSeq = pulse.seq;
-      if (pulse.level === 2) triggerCelebration(pulse.x + trackOffset);
-      else triggerPuff(10, 0.95, pulse.x + trackOffset);
+      const px = pulse.x + trackOffset;
+      if (pulse.kind === 'fail') {
+        errorShiverUntil = nowPerf + 520;
+        triggerLightning(px, true);
+        triggerPuff(8, 0.85, px);
+      } else if (pulse.level === 2) {
+        triggerCelebration(px);
+        triggerSunbeam(px);
+      } else {
+        triggerPuff(10, 0.95, px);
+      }
+    }
+
+    // Smooth turn-duration weather intensity ramp (rises over ~20s while agent works, eases back on idle)
+    const isWorking = activity === 'streaming' || activity === 'thinking';
+    if (isWorking) {
+      localWorkSec = petSnap?.turnElapsedSec ? Math.max(localWorkSec, petSnap.turnElapsedSec) : localWorkSec + dt;
+    } else {
+      localWorkSec = 0;
+    }
+    const targetIntensity = isWorking ? Math.min(1, 0.28 + localWorkSec / 20) : 0;
+    workIntensity += (targetIntensity - workIntensity) * Math.min(1, dt * (targetIntensity > workIntensity ? 0.9 : 1.8));
+    if (nowPerf - lastHourCheckMs > 60_000) {
+      lastHourCheckMs = nowPerf;
+      cachedHour = new Date().getHours();
     }
 
     const pace =
       activity === 'streaming'
-        ? 1.3
+        ? 1.3 + workIntensity * 0.45
         : activity === 'thinking'
-          ? 0.8
+          ? 0.8 + workIntensity * 0.25
           : activity === 'waiting'
-            ? 0.5
+            ? 0.25
             : activity === 'sleep'
-              ? 0.55
+              ? 0.5
               : 1;
+
+    // --- ATMOSPHERIC SKY CANOPY (clipped strictly above RIDGE_Y so light never bleeds inside the composer) ---
+    const canopyRgb = THEME_CANOPY_RGB[resolvedTheme][light ? 1 : 0];
+    const todRgb =
+      cachedHour >= 5 && cachedHour <= 7
+        ? light
+          ? '226,144,126'
+          : '244,182,158'
+        : cachedHour >= 17 && cachedHour <= 19
+          ? light
+            ? '206,128,112'
+            : '228,162,138'
+          : canopyRgb;
+    const veilAlpha = (light ? 0.04 : 0.06) + workIntensity * (light ? 0.05 : 0.09);
+    const hasSkyOverlay = veilAlpha > 0.01 || activity === 'waiting' || sunbeam !== null;
+    if (hasSkyOverlay && pw > 80) {
+      ctx.save();
+      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+        ctx.beginPath();
+        ctx.rect(0, 0, pw, RIDGE_Y);
+        ctx.clip();
+      }
+
+      if (veilAlpha > 0.01) {
+        const rx = pw * 0.46;
+        const ry = 88 + workIntensity * 34;
+        ctx.save();
+        ctx.translate(pw * 0.5, RIDGE_Y);
+        ctx.scale(1, ry / rx);
+        const vg = ctx.createRadialGradient(0, 0, rx * 0.06, 0, 0, rx);
+        vg.addColorStop(0, rgba(workIntensity > 0.25 ? canopyRgb : todRgb, veilAlpha));
+        vg.addColorStop(0.55, rgba(canopyRgb, veilAlpha * 0.4));
+        vg.addColorStop(1, rgba(canopyRgb, 0));
+        ctx.fillStyle = vg;
+        ctx.fillRect(-rx, -rx, rx * 2, rx);
+        ctx.restore();
+      }
+
+      // Waiting: soft feathered amber radial domes breathing along the ridge (zero hard edges)
+      if (activity === 'waiting') {
+        const waitPulse = 0.5 + 0.5 * Math.sin(t * 2.6);
+        const waitRgb = light ? '217,119,6' : '251,191,36';
+        const wAlpha = (light ? 0.09 : 0.13) + waitPulse * 0.08;
+        for (const f of [0.28, 0.72]) {
+          const bx = TOP_BLEED_X + (pw - TOP_BLEED_X * 2) * f;
+          const wrx = 86;
+          const wry = 74 + waitPulse * 14;
+          ctx.save();
+          ctx.translate(bx, RIDGE_Y);
+          ctx.scale(1, wry / wrx);
+          const bg = ctx.createRadialGradient(0, 0, 4, 0, 0, wrx);
+          bg.addColorStop(0, rgba(waitRgb, wAlpha));
+          bg.addColorStop(0.45, rgba(waitRgb, wAlpha * 0.36));
+          bg.addColorStop(1, rgba(waitRgb, 0));
+          ctx.fillStyle = bg;
+          ctx.fillRect(-wrx, -wrx, wrx * 2, wrx);
+          ctx.restore();
+        }
+      }
+
+      // Celebrate: soft feathered radial light rays fanning upward from behind the pets
+      if (sunbeam && !isAmbientMotionPaused()) {
+        sunbeam.life += dt;
+        if (sunbeam.life >= sunbeam.maxLife) {
+          sunbeam = null;
+        } else {
+          const u = sunbeam.life / sunbeam.maxLife;
+          const env = u < 0.22 ? u / 0.22 : Math.pow(1 - (u - 0.22) / 0.78, 1.35);
+          const sbAlpha = env * (light ? 0.12 : 0.16);
+          const sbRgb = light ? '217,158,52' : '253,230,138';
+          ctx.save();
+          ctx.translate(sunbeam.x, RIDGE_Y);
+          if (!light) ctx.globalCompositeOperation = 'lighter';
+          for (const [ang, rx, ry] of [
+            [-0.36 + u * 0.09, 26, 150],
+            [0.02 + u * 0.04, 34, 172],
+            [0.36 - u * 0.07, 26, 146],
+          ] as const) {
+            ctx.save();
+            ctx.rotate(ang);
+            ctx.scale(rx / ry, 1);
+            const sg = ctx.createRadialGradient(0, -ry * 0.12, 4, 0, -ry * 0.12, ry);
+            sg.addColorStop(0, rgba(sbRgb, sbAlpha));
+            sg.addColorStop(0.45, rgba(canopyRgb, sbAlpha * 0.42));
+            sg.addColorStop(1, rgba(sbRgb, 0));
+            ctx.fillStyle = sg;
+            ctx.fillRect(-ry, -ry * 1.12, ry * 2, ry * 2);
+            ctx.restore();
+          }
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    }
 
     // --- Pet ↔ Environment physics hooks ---
     if (linkedActors.length > 0 && dt > 0) {
@@ -2332,10 +2564,10 @@ export function mountAmbient(
         const edge = Math.sin(f * Math.PI);
         const wave1 = Math.sin(f * 5.2 + t * 0.45) * 14;
         const wave2 = Math.cos(f * 8.4 - t * 0.35) * 7;
-        const topY = 38 + wave1 + wave2;
-        const curtainH = (56 + Math.sin(f * 11 + t * 0.7) * 14) * edge;
+        const topY = RIDGE_Y - 122 + wave1 + wave2;
+        const curtainH = (74 + Math.sin(f * 11 + t * 0.7) * 18) * edge * (1 + workIntensity * 0.35);
         const shimmer = 0.55 + 0.45 * Math.sin(f * 17 + t * 0.9);
-        ctx.globalAlpha = (light ? 0.14 : 0.2) * edge * shimmer;
+        ctx.globalAlpha = (light ? 0.16 : 0.24) * edge * shimmer * (1 + workIntensity * 0.25);
         ctx.drawImage(sprites.auroraStrip, x - 8, topY, colW, curtainH);
       }
       ctx.globalAlpha = prevAlpha;
@@ -2771,6 +3003,13 @@ export function mountAmbient(
       }
     }
 
+    // Deep-work rising micro-embers along the ridge when agent intensity builds up
+    if (workIntensity > 0.38 && dt > 0 && puffs.length < 30 && nowPerf - lastEmberMs >= 420) {
+      lastEmberMs = nowPerf;
+      const ex = TOP_BLEED_X + 24 + Math.random() * Math.max(60, pw - TOP_BLEED_X * 2 - 48);
+      triggerPuff(1, 0.52 + workIntensity * 0.25, ex, RIDGE_Y - 2);
+    }
+
     const tryCatchHeadPetal = (m: LivingMote, idx: number): boolean => {
       for (const a of linkedActors) {
         const ax = a.x + trackOffset;
@@ -2785,13 +3024,11 @@ export function mountAmbient(
       return false;
     };
 
-    // Mote field: cursor wind (harder when it sweeps fast), thinking convergence, error shiver
+    // Mote field: cursor wind (harder when it sweeps fast) and brief error shiver (never pulls falling motes toward pets)
     pointerSpeed *= Math.exp(-dt * 4);
     const gust = pointerActive ? Math.min(1.2, 0.4 + pointerSpeed / 700) : 0;
-    const convergeX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
     const shiver = nowPerf < errorShiverUntil;
     const nudgeMote = (m: LivingMote, k: number): number => {
-      if (activity === 'thinking') m.x += (convergeX - m.x) * 0.22 * dt;
       if (shiver) m.x += Math.sin(t * 55 + m.ph * 7) * 0.9;
       if (gust === 0) return 0;
       const dx = m.x - pointerLocalX;
@@ -3066,7 +3303,7 @@ export function mountAmbient(
         nudgeMote(m, 90);
         const alpha = Math.sin(p * Math.PI);
         const rgb = light ? '146,78,34' : '254,240,218';
-        const topY = RIDGE_Y - 14 - p * 74;
+        const topY = RIDGE_Y - 18 - p * 105;
         const passes: ReadonlyArray<readonly [number, number]> = [
           [9, 0.045],
           [4, 0.085],
@@ -3295,6 +3532,82 @@ export function mountAmbient(
       }
       ctx.restore();
     }
+
+    // Tactile cursor wind wake ribbon across the canopy
+    if (wakeTrail.length > 0) {
+      for (let i = wakeTrail.length - 1; i >= 0; i -= 1) {
+        wakeTrail[i].life += dt;
+        if (wakeTrail[i].life >= 0.36) wakeTrail.splice(i, 1);
+      }
+      if (wakeTrail.length >= 2) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < wakeTrail.length; i += 1) {
+          const prev = wakeTrail[i - 1];
+          const curr = wakeTrail[i];
+          const fade = Math.max(0, 1 - curr.life / 0.36) * (i / wakeTrail.length);
+          ctx.strokeStyle = rgba(canopyRgb, fade * (light ? 0.34 : 0.44));
+          ctx.lineWidth = 0.8 + fade * 2.8;
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(curr.x, curr.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // Procedural branching lightning arc + additive impact flash on error/failure
+    if (lightning) {
+      lightning.life += dt;
+      if (lightning.life >= lightning.maxLife) {
+        lightning = null;
+      } else {
+        const u = lightning.life / lightning.maxLife;
+        const flick = u < 0.25 ? 1 : u < 0.38 ? 0.48 : Math.max(0, 1 - (u - 0.38) / 0.62);
+        const boltRgb = light ? '220,38,38' : '251,146,160';
+        ctx.save();
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          ctx.rect(0, 0, pw, RIDGE_Y);
+          ctx.clip();
+        }
+        if (!light) ctx.globalCompositeOperation = 'lighter';
+        const flashR = Math.min(125, Math.max(48, Math.min(lightning.x - 2, pw - lightning.x - 2)));
+        const fg = ctx.createRadialGradient(lightning.x, RIDGE_Y - 12, 3, lightning.x, RIDGE_Y - 12, flashR);
+        fg.addColorStop(0, rgba('254,226,226', 0.36 * flick));
+        fg.addColorStop(0.4, rgba(boltRgb, 0.22 * flick));
+        fg.addColorStop(1, rgba(boltRgb, 0));
+        ctx.fillStyle = fg;
+        ctx.fillRect(lightning.x - flashR, 0, flashR * 2, RIDGE_Y);
+        const traceBolt = () => {
+          ctx.beginPath();
+          const pts = lightning!.pts;
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
+          for (const [x1, y1, x2, y2] of lightning!.forks) {
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+          }
+        };
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        traceBolt();
+        ctx.strokeStyle = rgba(boltRgb, 0.52 * flick);
+        ctx.lineWidth = 6.5;
+        ctx.stroke();
+        traceBolt();
+        ctx.strokeStyle = rgba('254,240,138', 0.72 * flick);
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        traceBolt();
+        ctx.strokeStyle = rgba('255,255,255', 0.98 * flick);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   };
 
   const stopLoop = () => {
@@ -3352,7 +3665,12 @@ export function mountAmbient(
       return;
     }
 
-    const hasInteractiveBurst = ripples.length > 0 || resolvedTheme === 'rain';
+    const hasInteractiveBurst =
+      ripples.length > 0 ||
+      wakeTrail.length > 0 ||
+      lightning !== null ||
+      sunbeam !== null ||
+      resolvedTheme === 'rain';
     // Cap ambient cadence to ~24 FPS steady / ~31 FPS burst (never lock to 60 FPS on continuous rim sparkles).
     const minInterval = hasInteractiveBurst ? 32 : 42;
 
@@ -3742,6 +4060,17 @@ export function mountAmbient(
     pointerLocalX = lx;
     pointerLocalY = ly;
     pointerActive = lx >= 0 && lx <= pw && ly >= 0 && ly <= ph;
+    if (pointerActive && !isReducedMotion()) {
+      const last = wakeTrail[wakeTrail.length - 1];
+      if (!last || Math.hypot(lx - last.x, ly - last.y) >= 6) {
+        wakeTrail.push({ x: lx, y: ly, life: 0 });
+        if (wakeTrail.length > 14) wakeTrail.shift();
+      }
+      if (pointerSpeed > 280 && now - lastWakePuffMs > 85 && puffs.length < 44) {
+        lastWakePuffMs = now;
+        triggerPuff(1, 0.48, lx, ly);
+      }
+    }
   };
 
   const onVisibilityChange = () => {
@@ -4106,6 +4435,10 @@ export function mountAmbient(
     motes = [];
     puffs = [];
     ripples = [];
+    wakeTrail.length = 0;
+    lightning = null;
+    sunbeam = null;
+    secondBurstAt = 0;
     footprints = [];
 
     syncNativeHolidayAttr();

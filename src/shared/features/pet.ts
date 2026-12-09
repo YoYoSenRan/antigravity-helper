@@ -1,5 +1,10 @@
 import { formatCacheHitPct } from './context.ts';
-import type { TurnProgressPhase } from './progress.ts';
+import {
+  formatProgressTurnClock,
+  type ProgressStepItem,
+  type TurnProgressPhase,
+  type TurnProgressSnapshot,
+} from './progress.ts';
 import { METRIC_GAP } from '../ui/text.ts';
 
 export type PetPresetId = 'clay' | 'oat' | 'mist' | 'slate';
@@ -2046,3 +2051,78 @@ export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boole
   );
 }
 
+
+/** Live agent status shown on a chip above the lead pet. */
+export interface PetTaskChip {
+  readonly text: string;
+  readonly tone: 'work' | 'ok' | 'fail';
+  readonly progress: number | null;
+}
+
+// Verb shown before the step target (file, command, query) on the lead pet's task chip
+const PET_CHIP_VERBS: Readonly<Partial<Record<PetMood, readonly [string, string]>>> = {
+  tool_read: ['读取', 'Reading'],
+  tool_edit: ['编辑', 'Editing'],
+  tool_cmd: ['运行', 'Running'],
+  tool_web: ['查阅', 'Browsing'],
+  thinking: ['思考中', 'Thinking'],
+  streaming: ['回复中', 'Replying'],
+  compacting: ['整理上下文', 'Compacting'],
+  waiting: ['等待确认', 'Needs approval'],
+};
+
+/**
+ * Short target for a progress step: file basename, first command line, or the step label (`raw=false`).
+ */
+export function resolvePetChipStepTarget(step: ProgressStepItem): { target: string; raw: boolean } {
+  const file = step.popover.filePath.trim();
+  if (file) return { target: file.split(/[\\/]/).pop() || file, raw: true };
+  const cmd = step.popover.command.split('\n')[0].trim();
+  if (cmd) return { target: cmd, raw: true };
+  return { target: step.label, raw: false };
+}
+
+/**
+ * Chip naming what the agent is doing right now, with plan progress when the turn has a task list.
+ */
+export function resolvePetWorkChip(progress: TurnProgressSnapshot, mood: PetMood, isZh: boolean): PetTaskChip {
+  let current: ProgressStepItem | null = null;
+  for (let i = progress.steps.length - 1; i >= 0; i -= 1) {
+    const st = progress.steps[i];
+    if (st.state === 'running' || st.state === 'waiting') {
+      current = st;
+      break;
+    }
+  }
+  const verbs = PET_CHIP_VERBS[mood];
+  const verb = verbs ? verbs[isZh ? 0 : 1] : isZh ? '处理中' : 'Working';
+  let text = verb;
+  if (current) {
+    const { target, raw } = resolvePetChipStepTarget(current);
+    text = raw || mood === 'waiting' ? `${verb} ${target}` : target;
+  } else if (progress.roundCount > 1) {
+    text = isZh ? `${verb} · 第 ${progress.roundCount} 轮` : `${verb} · round ${progress.roundCount}`;
+  }
+  const plan = progress.plan && progress.plan.totalCount > 0 ? progress.plan : null;
+  if (plan) text += ` · ${plan.completedCount}/${plan.totalCount}`;
+  return { text, tone: 'work', progress: plan ? plan.completedCount / plan.totalCount : null };
+}
+
+/**
+ * End-of-turn chip: step count and wall time on success, the error subtitle on failure.
+ */
+export function resolvePetTurnSummaryChip(progress: TurnProgressSnapshot, isZh: boolean): PetTaskChip {
+  if (progress.phase === 'error') {
+    return {
+      text: `${isZh ? '出错' : 'Error'} · ${progress.subtitle || progress.statusTitle}`,
+      tone: 'fail',
+      progress: null,
+    };
+  }
+  const clock = formatProgressTurnClock(progress.elapsedMs);
+  const failed = progress.failedCount;
+  const text = isZh
+    ? `完成 · ${progress.toolCount} 步 · ${clock}${failed > 0 ? ` · ${failed} 失败` : ''}`
+    : `Done · ${progress.toolCount} steps · ${clock}${failed > 0 ? ` · ${failed} failed` : ''}`;
+  return { text, tone: 'ok', progress: null };
+}

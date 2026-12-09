@@ -47,7 +47,7 @@ html[data-agt-wp-peek-active='true'] #agt-ambient-stage {
 #agt-ambient-stage .agt-amb-top {
   position: absolute;
   left: -24px;
-  top: -120px;
+  top: -172px;
   pointer-events: none;
   transition: opacity 200ms ease;
 }
@@ -63,11 +63,12 @@ html[data-agt-wp-peek-active='true'] #agt-ambient-stage {
 
 #agt-ambient-stage .agt-amb-ridge-hit {
   position: absolute;
-  top: -8px;
+  top: -10px;
   left: 16px;
   right: 16px;
-  height: 8px;
+  height: 12px;
   pointer-events: auto;
+  cursor: pointer;
   background: transparent;
 }
 

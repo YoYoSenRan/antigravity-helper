@@ -35,7 +35,7 @@ import {
 } from '../shared/features/file-menu.ts';
 import type { I18nDict, TextTranslator } from '../shared/features/i18n.ts';
 import { APP_META, compareSemver, parseSemverTuple } from '../shared/core/meta.ts';
-import { extractTurnProgressSnapshot } from '../shared/features/progress.ts';
+import { extractTurnProgressSnapshot, formatProgressTurnClock } from '../shared/features/progress.ts';
 import {
   extractLiveConfigSnapshot,
   formatUpdateBytes,
@@ -278,6 +278,7 @@ const bridgedFileMenu = {
 
 const bridgedProgress = {
   extractTurnProgressSnapshot,
+  formatProgressTurnClock,
 };
 
 const bridgedRpc = {

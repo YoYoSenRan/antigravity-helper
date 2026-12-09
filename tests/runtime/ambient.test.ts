@@ -1267,6 +1267,20 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     cornerNow += 80;
     for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
     assert.ok(drawCalls - pokeBefore >= quietFrame + 10, 'ridge left-click must draw a visible particle burst');
+    // Second quick click on ridge triggers big double-click weather swirl & sunbeam
+    ridgeForPoke.dispatch('click', { button: 0, clientX: 304, clientY: 595 });
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({});
+    const dblBefore = drawCalls;
+    cornerNow += 80;
+    for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
+    assert.ok(drawCalls - dblBefore > quietFrame, 'ridge double-click must trigger celebratory burst and sunbeam');
+    // Sweeping pointer across the canopy builds a wake trail ribbon without throwing
+    const moveFns = docListeners.get('pointermove') ?? [];
+    for (let k = 0; k < 5; k += 1) {
+      for (const fn of moveFns) fn({ clientX: 260 + k * 24, clientY: 540 - k * 8 });
+    }
+    cornerNow += 40;
+    for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
     ridgeForPoke.dispatch('click', { button: 2, clientX: 300, clientY: 595 });
 
     // 3. No floating hover dismiss button should appear above the composer

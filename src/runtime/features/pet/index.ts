@@ -21,15 +21,23 @@ import {
   pickPetReactionLine,
   pickPetSlangLine,
   pickRandomPetSkit,
+  resolvePetChipStepTarget,
+  resolvePetTurnSummaryChip,
+  resolvePetWorkChip,
   type PetActorId,
   type PetConfig,
   type PetDerivedState,
   type PetMood,
   type PetSkitId,
   type PetSlangCategory,
+  type PetTaskChip,
   type PetUserReactionKind,
 } from '../../../shared/features/pet.ts';
-import { extractTurnProgressSnapshot } from '../../../shared/features/progress.ts';
+import {
+  extractTurnProgressSnapshot,
+  type ProgressStepState,
+  type TurnProgressSnapshot,
+} from '../../../shared/features/progress.ts';
 import { extractRunningFromStoreState } from '../../../shared/features/sidebar.ts';
 import {
   detectHostThemeMode,
@@ -73,7 +81,9 @@ export const PET_MENU_ID = 'agt-pet-ctx-menu';
 
 const DISCOVER_DEBOUNCE_MS = 180;
 const STATE_DEBOUNCE_MS = 200;
-const HOVER_CAPSULE_DELAY_MS = 220;
+const CHIP_SUMMARY_MS = 4_200;
+const CHIP_FAIL_FLASH_MS = 2_600;
+const HOVER_CAPSULE_DELAY_MS = 150;
 const HOVER_CAPSULE_LEAVE_MS = 240;
 const TOAST_DEFAULT_MS = 3_100;
 const STATUS_BUBBLE_COOLDOWN_MS = 6_500;
@@ -328,6 +338,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let lastOtherRunning = 0;
   let lastMood: PetMood = 'idle';
   let lastStateSig = '';
+  // Agent avatar: live task chip and per-step beats on the lead pet
+  let chipStepStates = new Map<string, ProgressStepState>();
+  let chipTurnActive = false;
+  let chipHoldUntil = 0;
+  let chipHoldTimer: number | null = null;
   let lastDerived: PetDerivedState | null = null;
   let lastSkitId: PetSkitId | null = null;
   let lastSlangLine = '';
@@ -417,6 +432,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       stageRefs.bubbles[1].getAttribute('data-visible') === 'true',
       stageRefs.bubbles[2].getAttribute('data-visible') === 'true',
     ];
+    renderer?.setTaskChipHidden(bubbleVisible[0] || capsuleVisible || compactVisible);
     if (
       !compactVisible &&
       !toastVisible &&
@@ -529,7 +545,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (
       source === 'status' &&
       actor === 0 &&
-      stageRefs.compactBtn.getAttribute('data-visible') === 'true'
+      (chipTurnActive || stageRefs.compactBtn.getAttribute('data-visible') === 'true')
     ) {
       return;
     }
@@ -1335,6 +1351,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       obstructed,
       locale,
     });
+    syncTaskChip(progress, derived.mood, turnNowActive);
 
     const tpsBucket = latestTps !== null ? Math.round(latestTps / 15) : -1;
     const sig = [
@@ -1492,6 +1509,52 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
 
     scheduleBoundaryCheck(nowMs, derived.mood);
+  };
+
+  const holdTaskChip = (chip: PetTaskChip, ms: number) => {
+    chipHoldUntil = Date.now() + ms;
+    renderer?.setTaskChip(chip);
+    chipHoldTimer = clearTimer(chipHoldTimer);
+    chipHoldTimer = window.setTimeout(() => {
+      chipHoldTimer = null;
+      chipHoldUntil = 0;
+      scheduleStateSync();
+    }, ms);
+  };
+
+  const syncTaskChip = (progress: TurnProgressSnapshot | null, mood: PetMood, turnActive: boolean) => {
+    if (!renderer) return;
+    if (!petConfig.toast || obstructed) {
+      chipTurnActive = turnActive;
+      renderer.setTaskChip(null);
+      return;
+    }
+    const now = Date.now();
+    if (turnActive && progress) {
+      if (!chipTurnActive) chipStepStates = new Map();
+      let beat: 'start' | 'ok' | 'fail' | null = null;
+      for (const st of progress.steps) {
+        const prev = chipStepStates.get(st.id);
+        if (prev === undefined && st.state === 'running') {
+          beat = beat ?? 'start';
+        } else if (prev === 'running' && st.state === 'done') {
+          beat = beat === 'fail' ? 'fail' : 'ok';
+        } else if (prev !== 'error' && st.state === 'error') {
+          beat = 'fail';
+          holdTaskChip(
+            { text: `${isZh ? '失败' : 'Failed'} · ${resolvePetChipStepTarget(st).target}`, tone: 'fail', progress: null },
+            CHIP_FAIL_FLASH_MS
+          );
+        }
+        chipStepStates.set(st.id, st.state);
+      }
+      if (beat && chipTurnActive) renderer.triggerStepBeat(beat);
+    } else if (chipTurnActive && progress && progress.toolCount + progress.roundCount > 0) {
+      holdTaskChip(resolvePetTurnSummaryChip(progress, isZh), CHIP_SUMMARY_MS);
+    }
+    chipTurnActive = turnActive;
+    if (now < chipHoldUntil) return;
+    renderer.setTaskChip(turnActive && progress ? resolvePetWorkChip(progress, mood, isZh) : null);
   };
 
   const scheduleStateSync = () => {
@@ -2211,6 +2274,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     idleSkitTimer = clearTimer(idleSkitTimer);
     workBanterTimer = clearTimer(workBanterTimer);
     fileDragResetTimer = clearTimer(fileDragResetTimer);
+    chipHoldTimer = clearTimer(chipHoldTimer);
+    chipHoldUntil = 0;
+    chipTurnActive = false;
     breakCareTimer = clearTimer(breakCareTimer);
     foodMissTimer = clearTimer(foodMissTimer);
     dramaFollowupTimer = clearTimer(dramaFollowupTimer);
@@ -2372,6 +2438,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
         actors,
         activity,
         pulse: renderer.getPulse(),
+        turnElapsedSec:
+          wasTurnActive && lastParsedProgress ? Math.max(0, lastParsedProgress.elapsedMs / 1000) : 0,
       };
     },
 
