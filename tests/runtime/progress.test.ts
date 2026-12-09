@@ -985,7 +985,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
 
     const iconEl = root.findByClass('agt-op-icon');
     assert.ok(iconEl);
-    assert.ok(iconEl.innerHTML.includes('agt-op-spin-arc'), 'uses circular ring spinner indicator while running');
+    assert.ok(iconEl.innerHTML.includes('agt-op-svg agt-op-spin'), 'uses circular ring spinner indicator while running');
     const writesAfterInit = iconEl.innerHtmlWrites;
 
     // Live 1s tick must NOT rewrite iconEl.innerHTML or re-render list children (zero-allocation fast path)

@@ -1252,6 +1252,23 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     editor.dispatch('input');
     handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'winter', corners: true }));
 
+    // 2d. Cursor wind binds for every theme (not just fireflies); left-clicking the ridge bursts particles
+    assert.ok((docListeners.get('pointermove') ?? []).length > 0, 'pointer field must bind for non-firefly themes');
+    const ridgeForPoke = stage.querySelector('[data-testid="agt-ambient-ridge-hit"]');
+    assert.ok(ridgeForPoke);
+    const quietBefore = drawCalls;
+    cornerNow += 80;
+    for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
+    const quietFrame = drawCalls - quietBefore;
+    assert.ok(quietFrame > 0);
+    ridgeForPoke.dispatch('click', { button: 0, clientX: 300, clientY: 595 });
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({});
+    const pokeBefore = drawCalls;
+    cornerNow += 80;
+    for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
+    assert.ok(drawCalls - pokeBefore >= quietFrame + 10, 'ridge left-click must draw a visible particle burst');
+    ridgeForPoke.dispatch('click', { button: 2, clientX: 300, clientY: 595 });
+
     // 3. No floating hover dismiss button should appear above the composer
     assert.equal(stage.querySelector('[data-testid="agt-ambient-dismiss-btn"]'), null);
 

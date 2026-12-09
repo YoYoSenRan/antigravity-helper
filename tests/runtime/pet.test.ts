@@ -1460,6 +1460,26 @@ test('createPetRenderer supports grumpy wake-up, drag dizzy shake, toss revenge 
     assert.equal(played, true);
     stepFrames(280, 40);
     assert.ok(spoken.length >= 4, `expected hat_steal dialogue lines, got ${spoken.length}`);
+
+    // 5. Skit climax publishes a level-2 pulse for the ambient layer
+    const skitPulse = renderer.getPulse();
+    assert.ok(skitPulse && skitPulse.level === 2, 'skit climax must publish a level-2 pulse');
+
+    // 6. Hover greet hops in place; a 5-hit pat combo publishes a newer level-2 pulse
+    const comboX = renderer.getActorX(0);
+    renderer.startDrag(0, comboX, 580);
+    renderer.endDrag();
+    stepFrames(25, 32);
+    renderer.triggerHoverGreet(0);
+    stepFrames(2, 32);
+    assert.ok(renderer.getLiveActors()[0].y > 0, 'hover greet must hop the hovered pet');
+    for (let i = 0; i < 5; i += 1) {
+      renderer.startDrag(0, renderer.getActorX(0), 580);
+      renderer.endDrag();
+    }
+    const comboPulse = renderer.getPulse();
+    assert.equal(comboPulse?.level, 2);
+    assert.ok(comboPulse!.seq > skitPulse!.seq, 'combo pulse must advance the sequence');
     renderer.triggerMicroDrama('error');
     renderer.triggerMicroDrama('error_recovered');
     renderer.triggerMicroDrama('long_thinking');

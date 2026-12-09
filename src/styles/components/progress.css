@@ -308,14 +308,14 @@
   stroke-dashoffset: 0;
 }
 
-.agt-op-spin-arc {
-  transform-box: view-box;
-  transform-origin: 12px 12px;
+/* Rotate the outer <svg> box (compositor-driven) instead of the inner <path>, which forces SVG layout + repaint every frame */
+.agt-op-spin {
+  transform-origin: 50% 50%;
   animation: none;
 }
 
-.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='running'] .agt-op-spin-arc,
-.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='compacting'] .agt-op-spin-arc {
+.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='running'] .agt-op-spin,
+.agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='compacting'] .agt-op-spin {
   animation: agt-op-spin 0.95s linear infinite;
 }
 
@@ -925,7 +925,7 @@ html[data-agt-theme='light'] .agt-op-sub-card {
   opacity: 1;
 }
 
-.agt-op:not([data-collapsed='true']) .agt-op-step[data-state='running'] .agt-op-spin-arc {
+.agt-op:not([data-collapsed='true']) .agt-op-step[data-state='running'] .agt-op-spin {
   animation: agt-op-spin 0.95s linear infinite;
 }
 
@@ -1544,12 +1544,12 @@ html[data-agt-theme='light'] .agt-op-back-bottom {
     transition: none;
   }
 
-  .agt-op-spin-arc,
+  .agt-op-spin,
   .agt-op-summary-dot,
   .agt-op[data-collapsed='true'] .agt-op-summary-dot:not([hidden]),
-  .agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='running'] .agt-op-spin-arc,
-  .agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='compacting'] .agt-op-spin-arc,
-  .agt-op:not([data-collapsed='true']) .agt-op-step[data-state='running'] .agt-op-spin-arc,
+  .agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='running'] .agt-op-spin,
+  .agt-op:not([data-collapsed='true']) .agt-op-icon[data-phase='compacting'] .agt-op-spin,
+  .agt-op:not([data-collapsed='true']) .agt-op-step[data-state='running'] .agt-op-spin,
   .agt-op-sub-step[data-state='running'] .agt-op-sub-step-dot,
   .agt-op-sub-step[data-state='waiting'] .agt-op-sub-step-dot {
     animation: none;

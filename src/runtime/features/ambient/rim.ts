@@ -582,6 +582,7 @@ export function mountComposerRim(
 
   let paceTimer: number | null = null;
   let lastActiveAttr = 'false';
+  let lastPaintMood: ComposerRimMood | null = null;
   let lastRailColorKey = '';
   let lastBeamColorKey = '';
   let lastInnerBaseColorKey = '';
@@ -655,14 +656,18 @@ export function mountComposerRim(
     }
 
     const env = activeEnv;
-    const sceneScale = lightMode ? 0.86 : 1;
+    const celebrating = curMood === 'celebrate';
+    if (celebrating && lastPaintMood !== 'celebrate') phase = 0;
+    lastPaintMood = curMood;
+    const sceneScale = (lightMode ? 0.86 : 1) * (celebrating ? 1.25 : 1);
     const w = Math.max(80, currentW);
 
     if (!staticReduced) {
       const flowSpeed =
         0.24 + (Math.min(240, Math.max(0, curTps ?? 90)) / 240) * 0.14;
-      const speed =
-        pal.mode === 'sway'
+      const speed = celebrating
+        ? 0.5
+        : pal.mode === 'sway'
           ? 0.24
           : pal.mode === 'sweep'
             ? 0.36
@@ -681,7 +686,7 @@ export function mountComposerRim(
     const pairColorKey = `${c1Key}|${c2Key}`;
 
     // 1. Curved base rail fading softly into left/right rounded corners (memoize stops; drive alpha via opacity).
-    const railAlpha = env * (lightMode ? 0.24 : 0.28) * RAIL_SCALE;
+    const railAlpha = env * (lightMode ? 0.27 : 0.32) * RAIL_SCALE;
     if (lastRailColorKey !== pairColorKey) {
       lastRailColorKey = pairColorKey;
       setStopColors(refs.railStops, curC1, curC2, 1, 0.65);
@@ -697,7 +702,13 @@ export function mountComposerRim(
     let beamFade2 = 0;
 
     if (!staticReduced) {
-      if (pal.mode === 'flow' || pal.mode === 'sweep') {
+      if (celebrating) {
+        // One bright full-width sweep from left to right on completion
+        const u = phase;
+        cx = w * (0.04 + u * 0.92);
+        halfSpan = w * 0.3;
+        beamFade = Math.pow(Math.sin(Math.PI * u), 0.8);
+      } else if (pal.mode === 'flow' || pal.mode === 'sweep') {
         const u = phase;
         const easedU = u - 0.04 * Math.sin(u * Math.PI * 2);
         cx = w * (0.04 + easedU * 0.92);
@@ -725,6 +736,15 @@ export function mountComposerRim(
         beamFade = Math.sin(Math.PI * u);
         beamFade2 = beamFade;
         showSecond = true;
+      } else if (pal.mode === 'alert') {
+        // Error: both shoulders pulse together instead of a single breathing crest
+        const pulse = Math.pow(0.5 + 0.5 * Math.sin(phase * Math.PI * 4), 2);
+        cx = w * 0.2;
+        cx2 = w * 0.8;
+        halfSpan = w * 0.18;
+        beamFade = 0.3 + 0.7 * pulse;
+        beamFade2 = beamFade;
+        showSecond = true;
       } else {
         const breath = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
         cx = w * 0.5;
@@ -739,20 +759,21 @@ export function mountComposerRim(
     refs.beamGradEl.setAttribute('x2', (cx + halfSpan).toFixed(1));
 
     const corePeak = Math.min(0.92, env * beamFade * 0.78 * LINE_SCALE * sceneScale);
-    const haloOpacity = Math.min(0.4, env * beamFade * 0.22 * HALO_SCALE * sceneScale);
 
     if (lastBeamColorKey !== pairColorKey) {
       lastBeamColorKey = pairColorKey;
       setStopColors(refs.beamStops, curC1, curC2, 1, 0.34);
       setStopColors(refs.beam2Stops, curC1, curC2, 1, 0.34);
     }
-    refs.haloPathEl.setAttribute('opacity', (corePeak * haloOpacity).toFixed(3));
+    // Alert keeps both shoulders balanced: no halo on the left beam, inner wash centered across the full edge
+    const alert = pal.mode === 'alert';
+    refs.haloPathEl.setAttribute('opacity', alert ? '0' : Math.min(0.3, corePeak * 0.36 * HALO_SCALE).toFixed(3));
     refs.corePathEl.setAttribute('opacity', corePeak.toFixed(3));
 
     if (showSecond) {
       refs.beam2GradEl.setAttribute('x1', (cx2 - halfSpan * 0.92).toFixed(1));
       refs.beam2GradEl.setAttribute('x2', (cx2 + halfSpan * 0.92).toFixed(1));
-      const core2Peak = Math.min(0.84, env * beamFade2 * 0.72 * LINE_SCALE * sceneScale);
+      const core2Peak = Math.min(0.84, env * beamFade2 * (alert ? 0.78 : 0.72) * LINE_SCALE * sceneScale);
       refs.core2PathEl.setAttribute('opacity', core2Peak.toFixed(3));
     } else {
       refs.core2PathEl.setAttribute('opacity', '0');
@@ -767,10 +788,11 @@ export function mountComposerRim(
     }
     refs.innerBaseEl.style.opacity = baseInnerOp.toFixed(3);
 
-    const innerPeak = env * beamFade * (lightMode ? 0.11 : 0.15) * INNER_SCALE;
-    const innerW = Math.max(80, Math.round(halfSpan * 2.15));
+    const innerPeak = env * beamFade * (lightMode ? 0.15 : 0.2) * INNER_SCALE;
+    const glowCx = alert ? w * 0.5 : cx;
+    const innerW = Math.max(80, Math.round((alert ? w * 0.46 : halfSpan) * 2.15));
     const scaleX = innerW / INNER_GLOW_BASE_PX;
-    refs.innerGlowEl.style.transform = `translate3d(${Math.round(cx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
+    refs.innerGlowEl.style.transform = `translate3d(${Math.round(glowCx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
     if (lastInnerGlowColorKey !== pairColorKey) {
       lastInnerGlowColorKey = pairColorKey;
       refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, 1)} 0%, ${rgba(curC1, 0.42)} 48%, transparent 74%)`;

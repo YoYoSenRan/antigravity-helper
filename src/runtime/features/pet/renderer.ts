@@ -1,4 +1,8 @@
-import type { PetAmbientLinkState, PetLiveActorSnapshot } from '../../../shared/features/ambient.ts';
+import type {
+  PetAmbientLinkState,
+  PetLiveActorSnapshot,
+  PetLivePulse,
+} from '../../../shared/features/ambient.ts';
 import {
   buildPetPresetThumbSvg,
   clampPetWorkAnchor,
@@ -197,6 +201,7 @@ export interface PetRenderer {
   getActorX: (actor: 0 | 1 | 2) => number;
   getTrackWidth: () => number;
   getLiveActors: () => readonly PetLiveActorSnapshot[];
+  getPulse: () => PetLivePulse | null;
   setAmbientLink: (link: PetAmbientLinkState | null) => void;
   startDrag: (actor: 0 | 1 | 2, clientX: number, clientY: number) => void;
   moveDrag: (clientX: number, clientY: number) => boolean;
@@ -208,6 +213,7 @@ export interface PetRenderer {
     actor: 0 | 1 | 2;
   };
   triggerPat: (actor?: 0 | 1 | 2) => void;
+  triggerHoverGreet: (actor: 0 | 1 | 2) => void;
   triggerTypingTap: (isBackspace?: boolean) => void;
   triggerPasteHop: () => void;
   triggerSendPlane: () => void;
@@ -1035,6 +1041,16 @@ export function createPetRenderer(
   let lastMouseDir = 0;
   let teaseReversals: number[] = [];
   let teaseTravel = 0;
+  // Curious approach toward a cursor resting just above the composer
+  let pointerDwellSince = 0;
+  let approachReadyAt = 0;
+  let lastApproachX = -9_999;
+  const greetReadyAt = [0, 0, 0];
+  // One-shot highlights mirrored by the ambient layer
+  let pulse: PetLivePulse | null = null;
+  const emitPulse = (level: 1 | 2, x: number) => {
+    pulse = { level, x, seq: (pulse?.seq ?? 0) + 1 };
+  };
 
   // Single-actor drag & inertia toss state
   let dragActor: (0 | 1 | 2) | null = null;
@@ -1308,21 +1324,22 @@ export function createPetRenderer(
     kind: ParticleKind,
     count: number,
     originX: number,
-    originY = PET_CANVAS_H - 38
+    originY = PET_CANVAS_H - 38,
+    big = false
   ) => {
     if (isReducedMotion()) return;
     const mutedSparkCols = ['#90a8d6', '#7ebaa0', '#c9a97e', '#b39cd0'];
     for (let i = 0; i < count; i += 1) {
-      if (particles.length >= 28) particles.shift();
+      if (particles.length >= 40) particles.shift();
       const angle = -Math.PI * 0.18 - Math.random() * Math.PI * 0.64;
       const spd =
         kind === 'burst'
-          ? 20 + Math.random() * 28
+          ? 30 + Math.random() * 36
           : kind === 'dust'
             ? 8 + Math.random() * 14
             : kind === 'crumb'
               ? 14 + Math.random() * 18
-              : 9 + Math.random() * 15;
+              : 14 + Math.random() * 20;
       particles.push({
         kind,
         x: originX + (Math.random() - 0.5) * (kind === 'dust' ? 8 : 16),
@@ -1346,9 +1363,9 @@ export function createPetRenderer(
               : kind === 'dust'
                 ? 0.42 + Math.random() * 0.16
                 : kind === 'burst'
-                  ? 0.9
-                  : 0.68 + Math.random() * 0.25,
-        size: 2,
+                  ? 1.05
+                  : 0.82 + Math.random() * 0.3,
+        size: big ? 4 : 2,
         color:
           kind === 'heart'
             ? '#e2849b'
@@ -2143,6 +2160,7 @@ export function createPetRenderer(
               PET_CANVAS_H - 28 - toy.y
             );
             if (toy.hits === 1 || (prevHitter !== null && prevHitter !== a.id && toy.hits % 3 === 0)) {
+              emitPulse(1, a.x);
               onEvent?.({ type: 'ball_hit', actor: a.id });
             }
           }
@@ -2183,6 +2201,7 @@ export function createPetRenderer(
           }
           a.behavior = 'stand';
           a.behaviorUntil = nowMs + 2_200;
+          emitPulse(2, a.x);
           onEvent?.({ type: 'food_win', winner: a.id, runnerUp });
           return;
         }
@@ -2469,8 +2488,8 @@ export function createPetRenderer(
         } else if (config.interact && (mouseNear || nowMs < teaseUntilMs)) {
           const dx = mouseLocalX - a.x;
           const dy = mouseLocalY - (baseFloorY - a.y - 16);
-          lookX = Math.abs(dx) > 14 ? Math.sign(dx) : 0;
-          lookY = Math.abs(dy) > 18 ? Math.sign(dy) : 0;
+          lookX = Math.abs(dx) > 8 ? Math.sign(dx) : 0;
+          lookY = Math.abs(dy) > 12 ? Math.sign(dy) : 0;
         } else if (ambientLink?.theme === 'fireflies' && ambientLink.fireflyTarget) {
           const dx = ambientLink.fireflyTarget.x - a.x;
           const dy = baseFloorY - ambientLink.fireflyTarget.y - (baseFloorY - a.y - 16);
@@ -2527,8 +2546,8 @@ export function createPetRenderer(
 
       const box = drawSprite(ctx, sp, lightMode, drawX, drawY, pixel, frameIdx, {
         flipX: flip,
-        scaleX: 1 + a.squash * 0.18,
-        scaleY: 1 - a.squash * 0.18,
+        scaleX: 1 + a.squash * 0.26,
+        scaleY: 1 - a.squash * 0.26,
         blink: isBlinking && resolvedExpr === 'normal',
         expr: resolvedExpr,
         sitPose,
@@ -2591,19 +2610,21 @@ export function createPetRenderer(
 
     // Crisp pure-pixel particles
     for (const pt of particles) {
-      const alpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.86);
+      const alpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.95);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = pt.color;
       const px = Math.round(pt.x);
       const py = Math.round(pt.y);
+      // Big variant doubles the pixel unit so hearts/stars stay crisp
+      const k = pt.size >> 1;
       if (pt.kind === 'heart') {
-        ctx.fillRect(px - 3, py - 2, 2, 2);
-        ctx.fillRect(px + 1, py - 2, 2, 2);
-        ctx.fillRect(px - 3, py, 6, 2);
-        ctx.fillRect(px - 1, py + 2, 2, 2);
+        ctx.fillRect(px - 3 * k, py - 2 * k, 2 * k, 2 * k);
+        ctx.fillRect(px + k, py - 2 * k, 2 * k, 2 * k);
+        ctx.fillRect(px - 3 * k, py, 6 * k, 2 * k);
+        ctx.fillRect(px - k, py + 2 * k, 2 * k, 2 * k);
       } else if (pt.kind === 'star') {
-        ctx.fillRect(px, py - 2, 2, 6);
-        ctx.fillRect(px - 2, py, 6, 2);
+        ctx.fillRect(px, py - 2 * k, 2 * k, 6 * k);
+        ctx.fillRect(px - 2 * k, py, 6 * k, 2 * k);
       } else if (pt.kind === 'sweat') {
         ctx.fillRect(px, py - 2, 2, 2);
         ctx.fillRect(px - 1, py, 4, 2);
@@ -2683,6 +2704,42 @@ export function createPetRenderer(
     ) {
       nextSocialAtMs = nowMs + 5_200 + Math.random() * 4_300;
       triggerMicroSocial(nowMs);
+    }
+
+    // 3a. Curious approach: an idle pet strolls over to a cursor resting just above the composer
+    if (
+      config.interact &&
+      derived.mood === 'idle' &&
+      !skitActive &&
+      !activeToy &&
+      dragActor === null &&
+      !obstructed &&
+      nowMs >= teaseUntilMs &&
+      pointerDwellSince > 0 &&
+      nowMs - pointerDwellSince > 650 &&
+      nowMs >= approachReadyAt &&
+      Math.abs(mouseLocalX - lastApproachX) > 36 &&
+      !isReducedMotion()
+    ) {
+      approachReadyAt = nowMs + 1_400;
+      lastApproachX = mouseLocalX;
+      let walker: ActorEntity | null = null;
+      let bestDist = 280;
+      for (let i = 0; i < count; i += 1) {
+        const a = actors[i];
+        if (a.behavior !== 'stand' && a.behavior !== 'sit' && a.behavior !== 'wander') continue;
+        const d = Math.abs(a.x - mouseLocalX);
+        if (d < bestDist) {
+          bestDist = d;
+          walker = a;
+        }
+      }
+      if (walker && bestDist > 26) {
+        walker.targetX = Math.max(minX, Math.min(maxX, mouseLocalX + (walker.x < mouseLocalX ? -22 : 22)));
+        walker.behavior = 'wander';
+        walker.behaviorUntil = nowMs + 3_000;
+        wakeActive(3_200);
+      }
     }
 
     // 3b. Active ambient interaction: idle tuxedo cat (or lead in solo) chases & pounces fireflies/bubbles!
@@ -2843,6 +2900,7 @@ export function createPetRenderer(
               a.vx = -pushDir * Math.max(45, Math.abs(a.vx) * 0.32);
               a.vy = Math.max(a.vy, 80);
               spawnParticles('star', 4, (a.x + other.x) * 0.5, PET_CANVAS_H - 34);
+              emitPulse(1, (a.x + other.x) * 0.5);
               onEvent?.({ type: 'toss_hit', victim: other.id });
               break;
             }
@@ -3394,11 +3452,12 @@ export function createPetRenderer(
           triggerActorSquash(actors[0], -0.2);
         } else if (derived.mood === 'celebrate') {
           for (let i = 0; i < count; i += 1) {
-            actors[i].vy = 110 + i * 16;
+            actors[i].vy = 165 + i * 16;
             actors[i].y = 1;
-            triggerActorSquash(actors[i], -0.22);
+            triggerActorSquash(actors[i], -0.26);
           }
-          spawnParticles('burst', 8, actors[0].x, PET_CANVAS_H - 42);
+          spawnParticles('burst', 14, actors[0].x, PET_CANVAS_H - 42);
+          spawnParticles('star', 2, actors[0].x, PET_CANVAS_H - 52, true);
         } else if (derived.mood === 'compacting') {
           triggerActorSquash(actors[0], 0.24);
           spawnParticles('star', 3, actors[0].x + propDir * 18, PET_CANVAS_H - 32);
@@ -3454,6 +3513,13 @@ export function createPetRenderer(
         mouseNear = inNearBand;
         wakeActive(750);
       }
+      const inApproachBand = localX >= 0 && localX <= r.width && localY >= 10 && localY <= PET_CANVAS_H + 36;
+      if (!inApproachBand) {
+        pointerDwellSince = 0;
+      } else if (pointerDwellSince === 0) {
+        pointerDwellSince = performance.now();
+        wakeActive(900);
+      }
 
       // Detect rapid side-to-side cursor wiggle right above the composer border (cat-wand tease!)
       if (
@@ -3474,8 +3540,8 @@ export function createPetRenderer(
           const dir = Math.sign(dx);
           if (lastMouseDir !== 0 && dir !== lastMouseDir) {
             teaseReversals.push(now);
-            teaseReversals = teaseReversals.filter((t) => now - t < 850);
-            if (teaseReversals.length >= 2 && teaseTravel > 85) {
+            teaseReversals = teaseReversals.filter((t) => now - t < 1_100);
+            if (teaseReversals.length >= 2 && teaseTravel > 60) {
               teaseUntilMs = now + 2_200;
               teaseTravel = 0;
               wakeActive(2_600);
@@ -3518,12 +3584,42 @@ export function createPetRenderer(
       return out;
     },
 
+    getPulse(): PetLivePulse | null {
+      return pulse;
+    },
+
     setAmbientLink(link: PetAmbientLinkState | null) {
       const prevTheme = ambientLink?.theme ?? null;
       const prevPetalSig = ambientLink ? ambientLink.headPetalUntil.join(',') : '';
       const nextPetalSig = link ? link.headPetalUntil.join(',') : '';
+      const prevPokeAt = ambientLink?.poke?.at ?? 0;
       ambientLink = link;
       if (disposed || !config.enabled || !visible) return;
+      const poke = link?.poke;
+      if (poke && poke.at !== prevPokeAt && dragActor === null && !skitActive && !isReducedMotion()) {
+        // The nearest pet startles toward a ridge click and hops
+        const now = performance.now();
+        let nearest: ActorEntity | null = null;
+        let bestDist = 140;
+        for (let i = 0; i < activeActorCount(); i += 1) {
+          const d = Math.abs(actors[i].x - poke.x);
+          if (d < bestDist && actors[i].behavior !== 'tossed') {
+            bestDist = d;
+            nearest = actors[i];
+          }
+        }
+        if (nearest) {
+          if (bestDist > 6) nearest.facing = poke.x >= nearest.x ? 1 : -1;
+          nearest.expr = 'shock';
+          nearest.exprUntil = now + 650;
+          triggerActorSquash(nearest, -0.2);
+          if (nearest.y <= 0.1) {
+            nearest.vy = 120;
+            nearest.y = 1;
+          }
+          wakeActive(1_400);
+        }
+      }
       if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
         if (prevPetalSig !== nextPetalSig && (link?.theme === 'sakura' || link?.theme === 'osmanthus')) {
           const now = performance.now();
@@ -3668,7 +3764,7 @@ export function createPetRenderer(
         a.prop = 'flame';
         a.propUntil = now + 1_550;
         triggerActorSquash(a, -0.24);
-        a.vy = Math.max(a.vy, 135);
+        a.vy = Math.max(a.vy, 165);
         a.y = Math.max(a.y, 2);
         spawnParticles('spark', 4, a.x, PET_CANVAS_H - 40);
         wakeActive(2_200);
@@ -3679,13 +3775,19 @@ export function createPetRenderer(
       lastClickMs = now;
       if (a.behavior === 'sit') a.behavior = 'stand';
       a.patUntil = now + 1_050;
-      triggerActorSquash(a, clickCombo >= 3 ? 0.3 : 0.24);
-      a.vy = Math.max(a.vy, clickCombo >= 3 ? 120 : 95);
+      triggerActorSquash(a, clickCombo >= 3 ? 0.32 : 0.26);
+      // Hop height escalates with the combo: ~15px, ~20px, then the 5-hit squad finale
+      a.vy = Math.max(a.vy, clickCombo >= 3 ? 175 : clickCombo === 2 ? 160 : 150);
       a.y = Math.max(a.y, 1);
-      spawnParticles('heart', clickCombo >= 3 ? 4 : 3, a.x, PET_CANVAS_H - 38);
+      // Spawn above the head so the hop never buries the sprite under its own hearts
+      spawnParticles('heart', 3 + Math.min(3, clickCombo), a.x, PET_CANVAS_H - 52 - a.y);
+      spawnParticles('heart', 1, a.x, PET_CANVAS_H - 62 - a.y, true);
       if (clickCombo === 3) {
         a.spinUntil = now + 620;
-        spawnParticles('note', 2, a.x, PET_CANVAS_H - 42);
+        spawnParticles('note', 3, a.x, PET_CANVAS_H - 42);
+        emitPulse(1, a.x);
+      } else if (clickCombo === 4) {
+        spawnParticles('star', 4, a.x, PET_CANVAS_H - 44);
       }
 
       if (clickCombo >= 5) {
@@ -3693,10 +3795,12 @@ export function createPetRenderer(
         const count = activeActorCount();
         for (let i = 0; i < count; i += 1) {
           actors[i].spinUntil = now + 1_200;
-          actors[i].vy = 150 + i * 12;
+          actors[i].vy = 190 + i * 10;
           actors[i].y = 2;
         }
-        spawnParticles('burst', 9, a.x, PET_CANVAS_H - 40);
+        spawnParticles('burst', 14, a.x, PET_CANVAS_H - 52);
+        spawnParticles('star', 2, a.x, PET_CANVAS_H - 64, true);
+        emitPulse(2, a.x);
         wakeActive(2_200);
         return { dragged: false, comboTriggered: true, wokeUp: false, patLevel: 3, actor: hit };
       }
@@ -3709,14 +3813,48 @@ export function createPetRenderer(
       };
     },
 
+    triggerHoverGreet(actor: 0 | 1 | 2) {
+      const a = actors[actor];
+      const now = performance.now();
+      if (
+        disposed ||
+        !visible ||
+        skitActive ||
+        now < greetReadyAt[actor] ||
+        a.behavior === 'dragged' ||
+        a.behavior === 'tossed'
+      ) {
+        return;
+      }
+      greetReadyAt[actor] = now + 1_600;
+      if (a.behavior === 'nap' || derived.mood === 'sleep') {
+        triggerActorSquash(a, 0.12);
+        spawnParticles('zzz', 1, a.x + 8, PET_CANVAS_H - 38);
+        return;
+      }
+      if (!isWorkMood() && Math.abs(mouseLocalX - a.x) > 6) {
+        a.facing = mouseLocalX >= a.x ? 1 : -1;
+      }
+      a.expr = 'happy';
+      a.exprUntil = now + 800;
+      triggerActorSquash(a, -0.18);
+      if (a.y <= 0.1 && !isReducedMotion()) {
+        a.vy = 80;
+        a.y = 1;
+      }
+      spawnParticles('heart', 1, a.x, PET_CANVAS_H - 52 - a.y);
+      wakeActive(1_200);
+    },
+
     triggerPat(actor: 0 | 1 | 2 = 0) {
       const a = actors[actor];
       a.patUntil = performance.now() + 950;
       if (a.behavior === 'nap') a.behavior = 'stand';
-      triggerActorSquash(a, 0.25);
-      a.vy = Math.max(a.vy, 95);
+      triggerActorSquash(a, 0.26);
+      a.vy = Math.max(a.vy, 150);
       a.y = Math.max(a.y, 1);
-      spawnParticles('heart', 3, a.x, PET_CANVAS_H - 38);
+      spawnParticles('heart', 4, a.x, PET_CANVAS_H - 52 - a.y);
+      spawnParticles('heart', 1, a.x, PET_CANVAS_H - 62 - a.y, true);
       wakeActive(1_300);
     },
 
@@ -4095,6 +4233,10 @@ export function createPetRenderer(
         actors[i].revengeTarget = null;
       }
 
+      let climaxAt = 0;
+      for (const cue of skit.cues) {
+        if (cue.actor < count) climaxAt = Math.max(climaxAt, cue.atMs);
+      }
       for (const cue of skit.cues) {
         if (cue.actor >= count) continue;
         const tid = window.setTimeout(() => {
@@ -4140,6 +4282,7 @@ export function createPetRenderer(
           } else if (cue.expr === 'dizzy') {
             spawnParticles('star', 4, a.x, PET_CANVAS_H - 40);
           }
+          if (cue.atMs === climaxAt) emitPulse(2, a.x);
           const line = locale === 'zh' ? cue.textZh : cue.textEn;
           if (line) {
             onSpeech(cue.actor, line, cue.holdMs ?? 2_600);

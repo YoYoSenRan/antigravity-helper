@@ -41,6 +41,7 @@ const TOP_BLEED_X = 24;
 const TOP_CANVAS_H = 152;
 const RIDGE_Y = 120;
 const SNOW_MAX_DEPTH = 5.8;
+const MAX_PUFFS = 80;
 const DISCOVER_DEBOUNCE_MS = 180;
 
 export interface AmbientPetBridge {
@@ -579,6 +580,11 @@ export function mountAmbient(
   let pointerLocalX = -999;
   let pointerLocalY = -999;
   let pointerActive = false;
+  let pointerSpeed = 0;
+  let lastPointerMs = 0;
+  let lastPoke: { x: number; at: number } | null = null;
+  let lastPulseSeq = -1;
+  let errorShiverUntil = 0;
 
   let rafId: number | null = null;
   let paceTimer: number | null = null;
@@ -670,6 +676,7 @@ export function mountAmbient(
       headPetalUntil: [headPetalUntil[0], headPetalUntil[1], headPetalUntil[2]],
       fireflyTarget: resolvedTheme === 'fireflies' ? lastFireflyTarget : null,
       bubbleTarget: resolvedTheme === 'bubbles' ? lastBubbleTarget : null,
+      poke: lastPoke,
     });
   };
 
@@ -1903,7 +1910,7 @@ export function mountAmbient(
         y: originY,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        r: 1.5 + Math.random() * 1.5,
+        r: 2 + Math.random() * 1.6,
         rot: Math.random() * Math.PI * 2,
         vrot: (Math.random() - 0.5) * 4.5,
         life: 0,
@@ -1912,8 +1919,8 @@ export function mountAmbient(
         fw: false,
       });
     }
-    if (puffs.length > 64) {
-      puffs.splice(0, puffs.length - 64);
+    if (puffs.length > MAX_PUFFS) {
+      puffs.splice(0, puffs.length - MAX_PUFFS);
     }
   };
 
@@ -1947,8 +1954,8 @@ export function mountAmbient(
         fw: false,
       });
     }
-    if (puffs.length > 64) {
-      puffs.splice(0, puffs.length - 64);
+    if (puffs.length > MAX_PUFFS) {
+      puffs.splice(0, puffs.length - MAX_PUFFS);
     }
   };
 
@@ -1964,31 +1971,31 @@ export function mountAmbient(
       resolvedTheme === 'fireflies' ||
       resolvedTheme === 'coffee'
     ) {
-      const count = resolvedTheme === 'christmas' ? 18 : 16;
+      const count = resolvedTheme === 'christmas' ? 26 : 24;
       const shadeMod = resolvedTheme === 'christmas' ? 3 : 2;
       for (let i = 0; i < count; i += 1) {
         const a = (i / count) * Math.PI * 2;
-        const spd = 24 + Math.random() * 34;
+        const spd = 32 + Math.random() * 46;
         puffs.push({
           kind: resolvedTheme,
           x: cx,
           y: 54,
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
-          r: 1.4 + Math.random() * 1.2,
+          r: 1.8 + Math.random() * 1.4,
           rot: 0,
           vrot: (Math.random() - 0.5) * 3,
           life: 0,
-          maxLife: 0.85 + Math.random() * 0.3,
+          maxLife: 1 + Math.random() * 0.4,
           shade: i % shadeMod,
           fw: true,
         });
       }
     } else if (resolvedTheme === 'winter') {
-      shakeWinterSnow(10, 0.82, 0.9);
-      for (let i = 0; i < 12; i += 1) {
-        const a = (i / 12) * Math.PI * 2;
-        const spd = 22 + Math.random() * 28;
+      shakeWinterSnow(14, 0.82, 1);
+      for (let i = 0; i < 18; i += 1) {
+        const a = (i / 18) * Math.PI * 2;
+        const spd = 30 + Math.random() * 38;
         puffs.push({
           kind: 'winter',
           x: cx,
@@ -2005,10 +2012,10 @@ export function mountAmbient(
         });
       }
     } else if (resolvedTheme === 'bubbles') {
-      for (let i = 0; i < 12; i += 1) {
+      for (let i = 0; i < 16; i += 1) {
         puffs.push({
           kind: 'bubbles',
-          x: cx + (Math.random() - 0.5) * 90,
+          x: cx + (Math.random() - 0.5) * 110,
           y: RIDGE_Y - 4,
           vx: (Math.random() - 0.5) * 24,
           vy: -(34 + Math.random() * 36),
@@ -2033,7 +2040,7 @@ export function mountAmbient(
         });
       }
     } else if (resolvedTheme === 'rain') {
-      triggerPuff(14, 1.0, cx);
+      triggerPuff(20, 1.15, cx);
       for (let k = -2; k <= 2; k += 1) {
         ripples.push({
           x: Math.max(TOP_BLEED_X + 20, Math.min(pw - TOP_BLEED_X - 20, cx + k * 28)),
@@ -2046,11 +2053,53 @@ export function mountAmbient(
         });
       }
     } else {
-      triggerPuff(16, 1.05, cx);
+      triggerPuff(24, 1.2, cx);
     }
-    if (puffs.length > 64) {
-      puffs.splice(0, puffs.length - 64);
+    if (puffs.length > MAX_PUFFS) {
+      puffs.splice(0, puffs.length - MAX_PUFFS);
     }
+  };
+
+  // Left-click on the ridge strip: a small theme-colored burst at the click point that nearby pets notice
+  const pokeRidge = (x: number) => {
+    if (isReducedMotion()) return;
+    if (resolvedTheme === 'winter') shakeWinterSnow(8, 0.9, 0.9);
+    if (resolvedTheme === 'rain' || resolvedTheme === 'bubbles') {
+      ripples.push({
+        x,
+        y: RIDGE_Y - 1,
+        r: 2,
+        maxR: 15,
+        life: 0,
+        maxLife: 0.45,
+        color: lightMode ? '36,138,198' : '196,228,255',
+      });
+    }
+    const bubbles = resolvedTheme === 'bubbles';
+    for (let i = 0; i < 12; i += 1) {
+      const ang = -Math.PI * (0.15 + Math.random() * 0.7);
+      const spd = 36 + Math.random() * 54;
+      puffs.push({
+        kind: resolvedTheme,
+        x: x + (Math.random() - 0.5) * 16,
+        y: RIDGE_Y - 3,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: bubbles ? 3.5 + Math.random() * 3.5 : 1.8 + Math.random() * 1.4,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 4,
+        life: 0,
+        maxLife: 0.8 + Math.random() * 0.5,
+        shade: i % 3,
+        fw: resolvedTheme !== 'rain',
+      });
+    }
+    if (puffs.length > MAX_PUFFS) {
+      puffs.splice(0, puffs.length - MAX_PUFFS);
+    }
+    const trackInset = getPetBridge()?.getLiveSnapshot()?.trackInset ?? 18;
+    lastPoke = { x: x - trackInset - TOP_BLEED_X, at: performance.now() };
+    syncPetLink();
   };
 
   const resetThemeVisuals = () => {
@@ -2071,19 +2120,19 @@ export function mountAmbient(
     lastBubbleTarget = null;
 
     const counts: Record<AmbientThemeId, number> = {
-      winter: 30,
-      rain: 20,
-      sakura: 12,
-      ginkgo: 9,
-      fireflies: 9,
-      christmas: 18,
-      lantern: 16,
-      cyber: 12,
-      stardust: 20,
-      aurora: 16,
-      coffee: 5,
-      bubbles: 9,
-      osmanthus: 14,
+      winter: 40,
+      rain: 26,
+      sakura: 16,
+      ginkgo: 12,
+      fireflies: 13,
+      christmas: 24,
+      lantern: 20,
+      cyber: 16,
+      stardust: 26,
+      aurora: 20,
+      coffee: 6,
+      bubbles: 12,
+      osmanthus: 18,
     };
     const n = counts[resolvedTheme];
     for (let i = 0; i < n; i += 1) {
@@ -2128,10 +2177,33 @@ export function mountAmbient(
     if (activity === 'celebrate' && lastActivity !== 'celebrate') {
       const leadX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
       triggerCelebration(leadX);
+    } else if (activity === 'error' && lastActivity !== 'error') {
+      // Startled shiver + a scatter at the lead pet
+      errorShiverUntil = nowPerf + 700;
+      triggerPuff(10, 0.9, linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5);
     }
     lastActivity = activity;
 
-    const pace = activity === 'streaming' ? 1.3 : activity === 'thinking' ? 0.8 : 1;
+    // Mirror pet highlights (combo, toy win, skit climax) once per event
+    const pulse = linkedActors.length > 0 ? petSnap?.pulse : null;
+    if (lastPulseSeq === -1) {
+      if (linkedActors.length > 0) lastPulseSeq = pulse?.seq ?? 0;
+    } else if (pulse && pulse.seq !== lastPulseSeq) {
+      lastPulseSeq = pulse.seq;
+      if (pulse.level === 2) triggerCelebration(pulse.x + trackOffset);
+      else triggerPuff(10, 0.95, pulse.x + trackOffset);
+    }
+
+    const pace =
+      activity === 'streaming'
+        ? 1.3
+        : activity === 'thinking'
+          ? 0.8
+          : activity === 'waiting'
+            ? 0.5
+            : activity === 'sleep'
+              ? 0.55
+              : 1;
 
     // --- Pet ↔ Environment physics hooks ---
     if (linkedActors.length > 0 && dt > 0) {
@@ -2713,16 +2785,38 @@ export function mountAmbient(
       return false;
     };
 
+    // Mote field: cursor wind (harder when it sweeps fast), thinking convergence, error shiver
+    pointerSpeed *= Math.exp(-dt * 4);
+    const gust = pointerActive ? Math.min(1.2, 0.4 + pointerSpeed / 700) : 0;
+    const convergeX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
+    const shiver = nowPerf < errorShiverUntil;
+    const nudgeMote = (m: LivingMote, k: number): number => {
+      if (activity === 'thinking') m.x += (convergeX - m.x) * 0.22 * dt;
+      if (shiver) m.x += Math.sin(t * 55 + m.ph * 7) * 0.9;
+      if (gust === 0) return 0;
+      const dx = m.x - pointerLocalX;
+      const dy = m.y - pointerLocalY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= 8_100 || d2 < 1) return 0;
+      const d = Math.sqrt(d2);
+      const f = 1 - d / 90;
+      const push = f * f * k * gust * dt;
+      m.x += (dx / d) * push;
+      m.y += (dy / d) * push * 0.7;
+      return d;
+    };
+
     // --- LIVING PARTICLES ---
     for (let i = 0; i < motes.length; i += 1) {
       const m = motes[i];
-      const da = m.depth === 0 ? 0.5 : 0.94;
+      const da = m.depth === 0 ? 0.62 : 0.96;
 
       if (resolvedTheme === 'winter') {
         const prevY = m.y;
         m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
+        nudgeMote(m, 220);
         if (m.x < TOP_BLEED_X - 8) m.x = pw - TOP_BLEED_X + 8;
         if (m.x > pw - TOP_BLEED_X + 8) m.x = TOP_BLEED_X - 8;
 
@@ -2766,6 +2860,7 @@ export function mountAmbient(
       } else if (resolvedTheme === 'rain') {
         m.x += m.vx * dt * pace;
         m.y += m.vy * dt * pace;
+        nudgeMote(m, 120);
         // Bounce off main pet's transparent dome umbrella!
         if (linkedActors.length > 0) {
           const lead = linkedActors[0];
@@ -2817,6 +2912,7 @@ export function mountAmbient(
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         m.flip += m.vflip * dt;
+        if (nudgeMote(m, 220) > 0) m.rot += 3 * gust * dt;
         if (tryCatchHeadPetal(m, i)) continue;
         if (m.y >= RIDGE_Y - 0.5) {
           motes[i] = spawnMote(false);
@@ -2837,6 +2933,7 @@ export function mountAmbient(
         m.x += (m.vx + sw * 17) * dt * pace;
         m.y += m.vy * dt * pace;
         m.flip += m.vflip * dt;
+        nudgeMote(m, 220);
         if (m.y >= RIDGE_Y - 0.5) {
           motes[i] = spawnMote(false);
           continue;
@@ -2858,9 +2955,9 @@ export function mountAmbient(
           const dx = pointerLocalX - m.x;
           const dy = pointerLocalY - m.y;
           const d = Math.hypot(dx, dy);
-          if (d > 14 && d < 105) {
-            m.vx += (dx / d) * 11 * dt;
-            m.vy += (dy / d) * 8 * dt;
+          if (d > 14 && d < 130) {
+            m.vx += (dx / d) * 38 * dt;
+            m.vy += (dy / d) * 28 * dt;
           }
         }
         // Playful dodge when a jumping pet pounces close to a firefly!
@@ -2937,6 +3034,7 @@ export function mountAmbient(
       } else if (resolvedTheme === 'stardust' || resolvedTheme === 'cyber') {
         m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 4.5) * dt * pace;
         m.y += m.vy * dt * pace;
+        nudgeMote(m, 160);
         if (m.y < 14 || m.x < TOP_BLEED_X || m.x > pw - TOP_BLEED_X) {
           motes[i] = spawnMote(false);
           continue;
@@ -2965,6 +3063,7 @@ export function mountAmbient(
           continue;
         }
         const p = m.age / m.maxAge;
+        nudgeMote(m, 90);
         const alpha = Math.sin(p * Math.PI);
         const rgb = light ? '146,78,34' : '254,240,218';
         const topY = RIDGE_Y - 14 - p * 74;
@@ -2990,6 +3089,7 @@ export function mountAmbient(
       } else if (resolvedTheme === 'bubbles') {
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
+        nudgeMote(m, 0);
         // Pop gently into an iridescent ripple when brushing past a linked desk pet
         let poppedByPet = false;
         for (const a of linkedActors) {
@@ -3012,6 +3112,21 @@ export function mountAmbient(
           }
         }
         if (poppedByPet) continue;
+        // A cursor brushing a bubble pops it
+        if (pointerActive && Math.hypot(m.x - pointerLocalX, m.y - pointerLocalY) < m.r + 7) {
+          ripples.push({
+            x: m.x,
+            y: m.y,
+            r: Math.max(2, m.r * 0.7),
+            maxR: m.r * 2.4,
+            life: 0,
+            maxLife: 0.34,
+            color: light ? '14,165,233' : '186,230,253',
+          });
+          triggerPuff(3, 0.42, m.x, m.y);
+          motes[i] = spawnMote(false);
+          continue;
+        }
         if (m.y < 18) {
           motes[i] = spawnMote(false);
           continue;
@@ -3027,6 +3142,7 @@ export function mountAmbient(
         m.x += (m.vx + Math.sin(t * 1.0 + m.ph) * 5) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
+        nudgeMote(m, 220);
         if (m.y >= RIDGE_Y - 1) {
           motes[i] = spawnMote(false);
           continue;
@@ -3054,6 +3170,7 @@ export function mountAmbient(
       } else if (resolvedTheme === 'lantern') {
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 5) * dt * pace;
         m.y += m.vy * dt * pace;
+        nudgeMote(m, 160);
         if (m.y < 12 || m.x < TOP_BLEED_X || m.x > pw - TOP_BLEED_X) {
           motes[i] = spawnMote(false);
           continue;
@@ -3064,6 +3181,7 @@ export function mountAmbient(
         m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 7) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
+        if (nudgeMote(m, 220) > 0) m.rot += 3 * gust * dt;
         if (tryCatchHeadPetal(m, i)) continue;
         if (m.y >= RIDGE_Y - 0.5) {
           motes[i] = spawnMote(false);
@@ -3596,7 +3714,7 @@ export function mountAmbient(
   };
 
   const syncPointerMoveBinding = () => {
-    const needPointer = activeRunning && resolvedTheme === 'fireflies';
+    const needPointer = activeRunning;
     if (needPointer && !pointerMoveBound) {
       document.addEventListener('pointermove', onPointerMove, { passive: true });
       pointerMoveBound = true;
@@ -3608,12 +3726,19 @@ export function mountAmbient(
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (!activeRunning || resolvedTheme !== 'fireflies' || !stageAnchored) {
+    if (!activeRunning || !stageAnchored) {
       pointerActive = false;
       return;
     }
     const lx = e.clientX - (lastLeft - TOP_BLEED_X);
     const ly = e.clientY - (lastTop - RIDGE_Y);
+    const now = performance.now();
+    const sinceMs = now - lastPointerMs;
+    pointerSpeed =
+      pointerActive && sinceMs > 0 && sinceMs < 200
+        ? pointerSpeed * 0.6 + (Math.hypot(lx - pointerLocalX, ly - pointerLocalY) / sinceMs) * 400
+        : 0;
+    lastPointerMs = now;
     pointerLocalX = lx;
     pointerLocalY = ly;
     pointerActive = lx >= 0 && lx <= pw && ly >= 0 && ly <= ph;
@@ -3789,6 +3914,11 @@ export function mountAmbient(
       e.preventDefault();
       e.stopPropagation();
       openMenu(e.clientX, e.clientY);
+    });
+    ridgeHitEl.addEventListener('click', (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      pokeRidge(e.clientX - (lastLeft - TOP_BLEED_X));
     });
 
     stageEl.append(cornersWrapEl, topWrap, ridgeHitEl);

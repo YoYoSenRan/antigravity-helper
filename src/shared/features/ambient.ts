@@ -345,7 +345,21 @@ export interface PetLiveActorSnapshot {
   readonly facing: 1 | -1;
 }
 
-export type AmbientActivityState = 'idle' | 'thinking' | 'streaming' | 'waiting' | 'celebrate';
+export type AmbientActivityState =
+  | 'idle'
+  | 'thinking'
+  | 'streaming'
+  | 'waiting'
+  | 'celebrate'
+  | 'error'
+  | 'sleep';
+
+/** One-shot pet highlight (combo, toy win, skit climax) mirrored by the ambient layer; `seq` increments per event. */
+export interface PetLivePulse {
+  readonly level: 1 | 2;
+  readonly x: number;
+  readonly seq: number;
+}
 
 export interface PetLiveSnapshot {
   readonly active: boolean;
@@ -353,6 +367,7 @@ export interface PetLiveSnapshot {
   readonly trackInset: number;
   readonly actors: readonly PetLiveActorSnapshot[];
   readonly activity: AmbientActivityState;
+  readonly pulse?: PetLivePulse | null;
 }
 
 export interface PetAmbientLinkState {
@@ -360,4 +375,6 @@ export interface PetAmbientLinkState {
   readonly headPetalUntil: readonly [number, number, number];
   readonly fireflyTarget: { readonly x: number; readonly y: number } | null;
   readonly bubbleTarget?: { readonly x: number; readonly y: number } | null;
+  /** Latest ridge click in pet-track coordinates; `at` changes once per click. */
+  readonly poke?: { readonly x: number; readonly at: number } | null;
 }

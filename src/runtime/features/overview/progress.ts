@@ -175,7 +175,7 @@ const mkIconSvg = (cls: string, body: string, attrs = SVG_STROKE) =>
   `<svg class="${cls}" ${attrs}>${body}</svg>`;
 const SPIN_BODY = (r: number, sw: string, d: string) =>
   `<circle cx="12" cy="12" r="${r}" stroke="currentColor" stroke-opacity="0.22" stroke-width="${sw}"/>` +
-  `<path class="agt-op-spin-arc" d="${d}" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round"/>`;
+  `<path d="${d}" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round"/>`;
 
 const ICON_LAYERS_HTML = (
   [
@@ -187,7 +187,7 @@ const ICON_LAYERS_HTML = (
 )
   .map(
     ([kind, body, attrs]) =>
-      `<span class="agt-op-layer" data-kind="${kind}" aria-hidden="true">${mkIconSvg('agt-op-svg', body, attrs)}</span>`
+      `<span class="agt-op-layer" data-kind="${kind}" aria-hidden="true">${mkIconSvg(kind === 'running' ? 'agt-op-svg agt-op-spin' : 'agt-op-svg', body, attrs)}</span>`
   )
   .join('');
 
@@ -203,7 +203,7 @@ const STEP_ICON_SVGS: Readonly<Record<string, string>> = /*#__PURE__*/ (() => {
     agent: '<circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5a6 6 0 0 1-6 6H8.5"/>',
   };
   const out: Record<string, string> = {
-    running: mkIconSvg('agt-op-step-svg', SPIN_BODY(8.5, '2.2', 'M12 3.5A8.5 8.5 0 0 1 20.5 12'), SVG_BASE),
+    running: mkIconSvg('agt-op-step-svg agt-op-spin', SPIN_BODY(8.5, '2.2', 'M12 3.5A8.5 8.5 0 0 1 20.5 12'), SVG_BASE),
     generic: mkIconSvg('agt-op-step-svg', '<circle cx="12" cy="12" r="3.2"/>', 'viewBox="0 0 24 24" fill="currentColor"'),
   };
   for (const [k, b] of Object.entries(bodies)) out[k] = mkIconSvg('agt-op-step-svg', b);

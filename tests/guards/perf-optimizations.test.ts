@@ -2830,7 +2830,14 @@ test('usage store concurrent ensureRefreshed shares single DatabaseSync handle a
   assert.match(wpCss, /\.agt-toolbar-card\[data-open='true'\]/);
   assert.match(wpCss, /\.agt-menu\[data-open='true'\]/);
   const progCss = fs.readFileSync(path.resolve('src/styles/components/progress.css'), 'utf8');
-  assert.match(progCss, /\.agt-op-icon\[data-phase='running'\]\s+\.agt-op-spin-arc/);
+  assert.match(progCss, /\.agt-op-icon\[data-phase='running'\]\s+\.agt-op-spin\s*,/);
+  // Spinner rotation must run on the outer <svg> box: animating an inner SVG <path> transform forces layout + repaint every frame
+  assert.match(progCss, /\.agt-op-step\[data-state='running'\]\s+\.agt-op-spin\s*\{\s*animation: agt-op-spin/);
+  assert.doesNotMatch(progCss, /agt-op-spin-arc|transform-box:\s*view-box/);
+  const progSrc = fs.readFileSync(path.resolve('src/runtime/features/overview/progress.ts'), 'utf8');
+  assert.match(progSrc, /'agt-op-svg agt-op-spin'/);
+  assert.match(progSrc, /'agt-op-step-svg agt-op-spin'/);
+  assert.doesNotMatch(progSrc, /<path class="agt-op-spin/);
   const bridgeSrc = fs.readFileSync(path.resolve('src/node/core/bridge.ts'), 'utf8');
   assert.ok(
     bridgeSrc.indexOf("send('Page.getFrameTree')") < bridgeSrc.indexOf('ensureTargetRpcBinding'),

@@ -328,6 +328,28 @@ test('mountComposerRim stays dormant when disabled, anchors rounded arch, smooth
     stepFrames(4, 45);
     assert.equal(stage.getAttribute('data-active'), 'true');
 
+    // 4b. Error pulses both shoulders (second beam lit) instead of a single breathing crest
+    setComposerRimPetSignal({ mood: 'error', tps: null });
+    const findByClass = (root: FakeEl, cls: string): FakeEl | null => {
+      for (const ch of root.children) {
+        if (ch.getAttribute('class') === cls) return ch;
+        const hit = findByClass(ch, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const core2 = findByClass(stage, 'agt-rim-core2');
+    assert.ok(core2);
+    let maxCore2 = 0;
+    for (let i = 0; i < 40; i += 1) {
+      stepFrames(1, 45);
+      maxCore2 = Math.max(maxCore2, Number(core2.getAttribute('opacity') ?? 0));
+    }
+    assert.equal(getComposerRimMotion()?.mode, 'alert');
+    assert.ok(maxCore2 > 0.2, `error alert must light both shoulders, got core2 opacity ${maxCore2}`);
+    setComposerRimPetSignal({ mood: 'streaming', tps: 120 });
+    stepFrames(4, 45);
+
     // 5. Returning to idle fades smoothly back to 0 and halts rAF completely
     setComposerRimPetSignal({ mood: 'idle', tps: null });
     stepFrames(60, 50);

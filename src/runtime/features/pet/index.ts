@@ -1546,7 +1546,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       } else if (res.comboTriggered) {
         lastEventSpeechAt = now;
         showSlang(res.actor, 'combo', 3_100, 'reaction', 'hype');
-      } else if (res.patLevel === 2 || now - lastEventSpeechAt >= 12_000) {
+      } else if (res.patLevel === 2 || now - lastEventSpeechAt >= 4_000) {
         lastEventSpeechAt = now;
         showSlang(res.actor, 'pat', 2_600, 'reaction');
       }
@@ -2027,6 +2027,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       hitboxEl.addEventListener('pointerenter', () => {
         hoveringActor = actorId;
         capsuleAnchorActor = actorId;
+        if (petConfig.interact && activeDrag === null && !obstructed) {
+          renderer?.triggerHoverGreet(actorId);
+        }
         hoverLeaveTimer = clearTimer(hoverLeaveTimer);
         hoverTimer = clearTimer(hoverTimer);
         hoverTimer = window.setTimeout(() => {
@@ -2357,13 +2360,18 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
               ? 'waiting'
               : lastMood === 'celebrate'
                 ? 'celebrate'
-                : 'idle';
+                : lastMood === 'error'
+                  ? 'error'
+                  : lastMood === 'sleep'
+                    ? 'sleep'
+                    : 'idle';
       return {
         active: true,
         count: actors.length,
         trackInset: lastTrackInset,
         actors,
         activity,
+        pulse: renderer.getPulse(),
       };
     },
 
