@@ -23,6 +23,7 @@ export interface RuntimeSliceHandleMap {
   ambient: AmbientHandle;
   'input-assist': DisposableSliceHandle;
   'folder-drop': DisposableSliceHandle;
+  activity: DisposableSliceHandle;
   home: DisposableSliceHandle;
   monitor: MonitorHandle;
   perf: AppPerfHandle;
@@ -35,6 +36,10 @@ export interface RuntimeSliceMountContext {
   i18nOverrides?: I18nDict;
   initialWallpaperMedia: WallpaperMeta | null;
   getHandle: <K extends RuntimeSliceName>(name: K) => RuntimeSliceHandleMap[K] | null;
+  getSidebarTiming: (cascadeId: string) => {
+    runningStartMs: number | null;
+    completedDurationMs: number | null;
+  };
   onSliceChange: (listener: (name: RuntimeSliceName, mounted: boolean) => void) => () => void;
   setI18nTranslator: (translator: TextTranslator | null) => void;
 }

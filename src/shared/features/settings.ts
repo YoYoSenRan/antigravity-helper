@@ -172,6 +172,8 @@ export interface SettingsStrings {
   sidebarHoverStatsDesc: string;
   sidebarFolderDropLabel: string;
   sidebarFolderDropDesc: string;
+  sidebarActivityViewLabel: string;
+  sidebarActivityViewDesc: string;
   sidebarMaskProjectNamesLabel: string;
   sidebarMaskProjectNamesDesc: string;
   sidebarMaskConversationTitlesLabel: string;
@@ -508,6 +510,8 @@ const EN_STRINGS: SettingsStrings = {
   sidebarHoverStatsDesc: 'Add status, session metrics, and latest message preview to sidebar hover cards.',
   sidebarFolderDropLabel: 'Drag folders to add projects',
   sidebarFolderDropDesc: 'Drop local folders or files onto the left sidebar to create or locate projects.',
+  sidebarActivityViewLabel: 'Active sessions & activity view',
+  sidebarActivityViewDesc: 'Add an Active Sessions status row below App Performance with hover menu and click-to-toggle list.',
   sidebarMaskProjectNamesLabel: 'Blur project names',
   sidebarMaskProjectNamesDesc:
     'Blur project names (sidebar, breadcrumb, pickers, Home, Settings) and account info.',
@@ -650,12 +654,12 @@ const ZH_STRINGS: SettingsStrings = {
     panels: {
       navLabel: '界面面板',
       title: '界面面板',
-      subtitle: '控制侧边栏计时、悬停详情卡片、右侧概览、首页工作强度与会话调用日志。',
+      subtitle: '控制侧边栏计时、悬停详情卡片、右侧概览、首页工作强度与请求日志。',
     },
     perf: {
       navLabel: '性能优化',
       title: '性能优化',
-      subtitle: '管理应用性能诊断入口与空闲自动内存回收。',
+      subtitle: '管理性能诊断入口与空闲自动内存回收。',
     },
     connection: {
       navLabel: '调试连接',
@@ -679,7 +683,7 @@ const ZH_STRINGS: SettingsStrings = {
     en: 'English',
   },
   currencyLabel: '费用币种',
-  currencyDesc: '设置会话统计、底栏配额与会话调用日志中估算费用的显示币种。',
+  currencyDesc: '设置会话统计、底栏配额与请求日志中估算费用的显示币种。',
   currencies: {
     usd: '美元 ($)',
     cny: '人民币 (¥)',
@@ -858,21 +862,23 @@ const ZH_STRINGS: SettingsStrings = {
   sidebarHoverStatsDesc: '在侧边栏悬停卡片底部追加状态、统计与最新消息预览。',
   sidebarFolderDropLabel: '拖拽文件夹添加项目',
   sidebarFolderDropDesc: '将本地文件夹或文件拖入左侧栏即可静默添加项目，已存在自动定位。',
+  sidebarActivityViewLabel: '活跃会话与活动视图',
+  sidebarActivityViewDesc: '在左侧栏性能诊断下方显示活跃状态，悬停弹出悬浮菜单，单击或按 ⌥⌘U 切换完整列表。',
   sidebarMaskProjectNamesLabel: '项目名打码',
   sidebarMaskProjectNamesDesc:
     '模糊侧边栏、顶部面包屑、选择器、首页与设置中的项目名及左下角账号信息。',
   sidebarMaskConversationTitlesLabel: '会话标题打码',
   sidebarMaskConversationTitlesDesc:
-    '模糊侧边栏、历史列表、顶部面包屑、悬停卡片与调用日志中的会话标题。',
+    '模糊侧边栏、历史列表、顶部面包屑、悬停卡片与请求日志中的会话标题。',
   overviewProgressLabel: '任务进度',
   overviewProgressDesc: '在右侧概览展示本轮工具调用步骤与耗时。',
   sidebarOverviewStatsLabel: '会话统计',
   sidebarOverviewStatsDesc: '在右侧概览展示累计 Token、缓存命中、速度与估算费用。',
   homeEnabledLabel: '首页工作强度',
   homeEnabledDesc: '在新建会话首页展示活跃热力图与模型趋势。',
-  monitorEnabledLabel: '会话调用日志',
+  monitorEnabledLabel: '请求日志',
   monitorEnabledDesc: '在左侧栏添加入口，查看跨会话请求明细与缓存骤降。',
-  perfEnabledLabel: '应用性能诊断',
+  perfEnabledLabel: '性能诊断',
   perfEnabledDesc: '在左侧栏添加入口，被动捕获卡顿长帧并按需查看进程内存、DOM 增长与归因。',
   perfIdleAutoGcLabel: '空闲自动内存回收',
   perfIdleAutoGcDesc: '仅在无运行中对话、用户空闲且 JS 堆超过 512 MB 时后台低频回收内存（至少间隔 15 分钟）。',

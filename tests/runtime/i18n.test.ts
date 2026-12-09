@@ -33,6 +33,7 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
 
   // Core overview, navigation & composer terminology alignment
   assert.equal(BASE_ZH_CN_DICT['Review'], '审查');
+  assert.equal(BASE_ZH_CN_DICT['Automations'], '自动任务');
   assert.equal(BASE_ZH_CN_DICT['Plugins'], '插件');
   assert.equal(BASE_ZH_CN_DICT['Artifacts'], '输出产物');
   assert.equal(BASE_ZH_CN_DICT['Modified Files'], '变更文件');

@@ -56,6 +56,12 @@ html[data-agt-mask-projects='true']
 html[data-agt-mask-projects='true']
   #agt-folder-drop-toast
   .agt-fd-t-name,
+html[data-agt-mask-projects='true']
+  #agt-activity-flyout
+  .agt-act-proj,
+html[data-agt-mask-projects='true']
+  #agt-activity-overlay
+  .agt-act-proj,
 html[data-agt-mask-conversations='true']
   [data-testid='conversation-row-sidebar']
   div
@@ -86,7 +92,19 @@ html[data-agt-mask-conversations='true']
   [data-mon-el='dd-label-session'][data-has-session='true'],
 html[data-agt-mask-conversations='true']
   #agt-monitor-pane
-  .agt-mon-drawer-session {
+  .agt-mon-drawer-session,
+html[data-agt-mask-conversations='true']
+  #agt-activity-flyout
+  .agt-act-title,
+html[data-agt-mask-conversations='true']
+  #agt-activity-flyout
+  .agt-act-preview,
+html[data-agt-mask-conversations='true']
+  #agt-activity-overlay
+  .agt-act-title,
+html[data-agt-mask-conversations='true']
+  #agt-activity-overlay
+  .agt-act-preview {
   filter: blur(5.5px);
   user-select: none;
   -webkit-user-select: none;

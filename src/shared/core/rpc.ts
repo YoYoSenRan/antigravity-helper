@@ -1,3 +1,7 @@
+import type {
+  ActivityPreviewsRequest,
+  ActivityPreviewsResponse,
+} from '../features/activity.ts';
 import { normalizeAmbientConfig, type AmbientConfig } from '../features/ambient.ts';
 import type { ChangelogRelease } from './changelog.ts';
 import { normalizeConfig, type ThemeConfig } from './config.ts';
@@ -376,6 +380,10 @@ export interface RpcContract {
       error?: string;
     };
   };
+  'activity.previews': {
+    req: ActivityPreviewsRequest;
+    res: ActivityPreviewsResponse;
+  };
   'analytics.getHome': {
     req: HomeAnalyticsRequest | undefined;
     res: HomeAnalyticsResponse;
@@ -463,6 +471,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'telemetry.get',
   'telemetry.quotaUsage',
   'progress.subagent',
+  'activity.previews',
   'analytics.getHome',
   'monitor.queryRequests',
   'monitor.getOverview',
@@ -497,6 +506,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'telemetry.get': 5_000,
   'telemetry.quotaUsage': 10_000,
   'progress.subagent': 4_000,
+  'activity.previews': 4_500,
   'analytics.getHome': 15_000,
   'monitor.queryRequests': 15_000,
   'monitor.getOverview': 15_000,

@@ -337,6 +337,7 @@ const SLICE_UNMOUNT_ORDER: readonly RuntimeSliceName[] = [
   'perf',
   'monitor',
   'home',
+  'activity',
   'folder-drop',
   'input-assist',
   'ambient',
@@ -409,6 +410,7 @@ function createRuntimeShell(): void {
 
   const cleanups: Array<() => void> = [];
   let composerRimHandle: ComposerRimHandle | null = null;
+  let sidebarHandle: SidebarHandle | null = null;
   const factories = new Map<RuntimeSliceName, RuntimeSliceFactory<RuntimeSliceName>>();
   const handles: Partial<RuntimeSliceHandleMap> = {};
   const sliceChangeListeners = new Set<(name: RuntimeSliceName, mounted: boolean) => void>();
@@ -441,6 +443,8 @@ function createRuntimeShell(): void {
     i18nOverrides: boot.i18nOverrides,
     initialWallpaperMedia: activeWallpaperMedia,
     getHandle: getSliceHandle,
+    getSidebarTiming: (cascadeId) =>
+      sidebarHandle?.getTiming(cascadeId) ?? { runningStartMs: null, completedDurationMs: null },
     onSliceChange: (listener) => {
       sliceChangeListeners.add(listener);
       return () => {
@@ -614,7 +618,6 @@ function createRuntimeShell(): void {
     );
     if (perfAcceleratorsDispose) cleanups.push(perfAcceleratorsDispose);
 
-    let sidebarHandle: SidebarHandle | null = null;
     if (config.sidebar.enabled) {
       sidebarHandle = safeMount(() => mountSidebar(config, { generation: gen }));
       if (sidebarHandle) cleanups.push(sidebarHandle.dispose);
@@ -664,11 +667,9 @@ function createRuntimeShell(): void {
       if (overviewMenuDispose) cleanups.push(overviewMenuDispose);
     }
 
-    if (config.inputAssist.enabled) mountSlice('input-assist');
-    if (config.sidebar.folderDrop) mountSlice('folder-drop');
-    if (config.home.enabled) mountSlice('home');
-    if (config.monitor.enabled) mountSlice('monitor');
-    if (config.perf.enabled) mountSlice('perf');
+    for (const name of getActiveRuntimeSlices(config)) {
+      if (!handles[name]) mountSlice(name);
+    }
   };
 
   const shell: RuntimeShellApi = {

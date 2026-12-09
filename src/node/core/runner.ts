@@ -55,6 +55,10 @@ import {
   type ConversationTelemetryReader,
 } from '../features/telemetry.ts';
 import {
+  createActivityPreviewReader,
+  type ActivityPreviewReader,
+} from '../features/activity.ts';
+import {
   createSubagentProgressReader,
   type SubagentProgressReader,
 } from '../features/progress.ts';
@@ -247,6 +251,7 @@ export interface DaemonRpcContext {
   currencyFetchImpl?: CurrencyFetchLike;
   telemetryReader?: ConversationTelemetryReader;
   subagentProgressReader?: SubagentProgressReader;
+  activityPreviewReader?: ActivityPreviewReader;
   usageStore?: UsageStore;
   homeAnalyticsReader?: HomeAnalyticsReader;
   monitorDataReader?: MonitorDataReader;
@@ -275,6 +280,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
   const telemetryReader =
     ctx.telemetryReader ?? createConversationTelemetryReader({ store: sharedUsageStore });
   const subagentProgressReader = ctx.subagentProgressReader ?? createSubagentProgressReader();
+  const activityPreviewReader = ctx.activityPreviewReader ?? createActivityPreviewReader();
   const homeAnalyticsReader =
     ctx.homeAnalyticsReader ?? createHomeAnalyticsReader({ store: sharedUsageStore });
   const monitorDataReader =
@@ -597,6 +603,15 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return subagentProgressReader.read(cascadeId, paths.conversationsDir, locale, activeHint);
     },
 
+    'activity.previews': async (params) => {
+      const cascadeIds =
+        params && typeof params === 'object' && Array.isArray(params.cascadeIds)
+          ? params.cascadeIds.filter((id): id is string => typeof id === 'string')
+          : [];
+      const paths = ctx.getPaths();
+      return activityPreviewReader.readBatch(cascadeIds, paths.conversationsDir);
+    },
+
     'analytics.getHome': async (params) => {
       const paths = ctx.getPaths();
       return homeAnalyticsReader.getHome(
@@ -913,6 +928,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
   });
   const telemetryReader = createConversationTelemetryReader({ store: usageStore });
   const subagentProgressReader = createSubagentProgressReader();
+  const activityPreviewReader = createActivityPreviewReader();
   const perfCollector = createAppPerfCollector({
     sampleTargetCdp: (targetId) => samplePerfTargetFn(targetId),
     disableTargetCdp: (targetId) => disablePerfTargetFn(targetId),
@@ -980,6 +996,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     wallpaperStore,
     telemetryReader,
     subagentProgressReader,
+    activityPreviewReader,
     usageStore,
     perfCollector,
     loadSliceTarget: (targetId, name) => loadSliceTargetFn(targetId, name),
@@ -1415,6 +1432,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     perfCollector.dispose();
     telemetryReader.clear();
     subagentProgressReader.clear();
+    activityPreviewReader.clear();
     usageStore.close();
     if (shuttingDown) return;
     writeDevStandby(currentPaths.devStandbyFile, {
@@ -1556,6 +1574,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     perfCollector.dispose();
     telemetryReader.clear();
     subagentProgressReader.clear();
+    activityPreviewReader.clear();
     usageStore.close();
     if (reloadTimer) clearTimeout(reloadTimer);
     if (refreshNewDocTimer) clearTimeout(refreshNewDocTimer);

@@ -300,6 +300,11 @@ function resolveContextualTranslation(
         candidate = raw.replace(trimmed, () => '新建');
       } else if (trimmed === 'of' && el.closest('[data-testid="context-usage-panel"]')) {
         candidate = raw.replace(trimmed, () => '/');
+      } else if (
+        trimmed === 'Plugins' &&
+        el.closest('[data-testid="plugins-button"], [data-testid="sidebar-navigation-items"]')
+      ) {
+        candidate = raw.replace(trimmed, () => '插件管理');
       } else {
         const overviewLabel = OVERVIEW_SECTION_LABELS[trimmed];
         if (

@@ -1119,8 +1119,8 @@ export interface MonitorStrings {
 }
 
 const ZH_STRINGS: MonitorStrings = {
-  navLabel: '会话调用日志',
-  pageTitle: '会话调用日志',
+  navLabel: '请求日志',
+  pageTitle: '请求日志',
   sessionsBadge: (n) => `本地 ${n} 会话`,
   tabOverview: '概览',
   tabRequests: '请求明细',

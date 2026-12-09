@@ -463,8 +463,8 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.equal(resolveUiLocale({ i18n: { enabled: false } }), 'en');
   assert.equal(resolveUiLocale({ i18n: { enabled: true } }), 'zh');
   const zhMonitor = getMonitorStrings('zh');
-  assert.equal(zhMonitor.navLabel, '会话调用日志');
-  assert.equal(zhMonitor.pageTitle, '会话调用日志');
+  assert.equal(zhMonitor.navLabel, '请求日志');
+  assert.equal(zhMonitor.pageTitle, '请求日志');
   const enMonitor = getMonitorStrings('en');
   assert.equal(enMonitor.navLabel, 'Session Call Logs');
   assert.equal(enMonitor.pageTitle, 'Session Call Logs');

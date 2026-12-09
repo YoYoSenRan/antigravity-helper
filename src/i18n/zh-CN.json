@@ -306,7 +306,7 @@
   "Automation credentials expired": "自动化凭证已过期",
   "Automation credentials expiring soon": "自动化凭证即将过期",
   "Automation saved": "自动化任务已保存",
-  "Automations": "自动化任务",
+  "Automations": "自动任务",
   "Available dictation languages": "可用听写语言",
   "Available directly inside your environment. Code running in the environment can read these values.": "直接在运行环境内生效，环境中的代码可读取这些变量值。",
   "Available for": "适用于",

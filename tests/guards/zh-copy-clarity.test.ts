@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getActivityStrings } from '../../src/shared/features/activity.ts';
 import { getHomeStrings } from '../../src/shared/features/home.ts';
 import { getMonitorStrings } from '../../src/shared/features/monitor.ts';
 import { getPerfStrings } from '../../src/shared/features/perf.ts';
@@ -63,6 +64,7 @@ test('zh-CN plugin UI copy avoids shorthand words and raw technical abbreviation
     { name: 'perf', dict: getPerfStrings('zh') },
     { name: 'home', dict: getHomeStrings('zh') },
     { name: 'progress', dict: getProgressStrings('zh') },
+    { name: 'activity', dict: getActivityStrings('zh') },
     { name: 'settings', dict: getSettingsStrings('zh') },
   ];
 

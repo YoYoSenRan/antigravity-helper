@@ -1272,8 +1272,8 @@ function buildEnPerfStrings(): PerfStrings {
 
 function buildZhPerfStrings(): PerfStrings {
   return {
-  navLabel: '应用性能诊断',
-  pageTitle: '应用性能诊断',
+  navLabel: '性能诊断',
+  pageTitle: '性能诊断',
   statusLabels: {
     smooth: '流畅',
     busy: '偏忙',

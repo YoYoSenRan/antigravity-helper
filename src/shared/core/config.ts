@@ -87,6 +87,7 @@ export interface ThemeConfig {
     overviewStats: boolean;
     hoverStats: boolean;
     folderDrop: boolean;
+    activityView: boolean;
     maskProjectNames: boolean;
     maskConversationTitles: boolean;
   };
@@ -136,6 +137,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
     overviewStats: true,
     hoverStats: true,
     folderDrop: true,
+    activityView: true,
     maskProjectNames: false,
     maskConversationTitles: false,
   },
@@ -165,6 +167,10 @@ export const DEFAULT_CONFIG: ThemeConfig = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function boolOr(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
 }
 
 /**
@@ -206,85 +212,47 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     typeof rawCdp.portFile === 'string' ? rawCdp.portFile.trim() : DEFAULT_CONFIG.cdp.portFile;
 
   return {
-    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_CONFIG.enabled,
+    enabled: boolOr(obj.enabled, DEFAULT_CONFIG.enabled),
     wallpaper: normalizeWallpaperConfig(obj.wallpaper),
     ambient: normalizeAmbientConfig(obj.ambient),
     pet: normalizePetConfig(obj.pet),
     i18n: {
-      enabled: typeof rawI18n.enabled === 'boolean' ? rawI18n.enabled : DEFAULT_CONFIG.i18n.enabled,
+      enabled: boolOr(rawI18n.enabled, DEFAULT_CONFIG.i18n.enabled),
     },
     currency: normalizeCurrencyConfig(obj.currency),
     toolbar: {
-      enabled:
-        typeof rawToolbar.enabled === 'boolean'
-          ? rawToolbar.enabled
-          : DEFAULT_CONFIG.toolbar.enabled,
-      context:
-        typeof rawToolbar.context === 'boolean'
-          ? rawToolbar.context
-          : DEFAULT_CONFIG.toolbar.context,
-      quota:
-        typeof rawToolbar.quota === 'boolean' ? rawToolbar.quota : DEFAULT_CONFIG.toolbar.quota,
-      showOtherPools:
-        typeof rawToolbar.showOtherPools === 'boolean'
-          ? rawToolbar.showOtherPools
-          : DEFAULT_CONFIG.toolbar.showOtherPools,
-      actions:
-        typeof rawToolbar.actions === 'boolean'
-          ? rawToolbar.actions
-          : DEFAULT_CONFIG.toolbar.actions,
+      enabled: boolOr(rawToolbar.enabled, DEFAULT_CONFIG.toolbar.enabled),
+      context: boolOr(rawToolbar.context, DEFAULT_CONFIG.toolbar.context),
+      quota: boolOr(rawToolbar.quota, DEFAULT_CONFIG.toolbar.quota),
+      showOtherPools: boolOr(rawToolbar.showOtherPools, DEFAULT_CONFIG.toolbar.showOtherPools),
+      actions: boolOr(rawToolbar.actions, DEFAULT_CONFIG.toolbar.actions),
     },
     menu: normalizeMenuConfig(obj.menu),
     inputAssist: normalizeInputAssistConfig(obj.inputAssist),
     sidebar: {
-      enabled:
-        typeof rawSidebar.enabled === 'boolean'
-          ? rawSidebar.enabled
-          : DEFAULT_CONFIG.sidebar.enabled,
-      overviewStats:
-        typeof rawSidebar.overviewStats === 'boolean'
-          ? rawSidebar.overviewStats
-          : DEFAULT_CONFIG.sidebar.overviewStats,
-      hoverStats:
-        typeof rawSidebar.hoverStats === 'boolean'
-          ? rawSidebar.hoverStats
-          : DEFAULT_CONFIG.sidebar.hoverStats,
-      folderDrop:
-        typeof rawSidebar.folderDrop === 'boolean'
-          ? rawSidebar.folderDrop
-          : DEFAULT_CONFIG.sidebar.folderDrop,
-      maskProjectNames:
-        typeof rawSidebar.maskProjectNames === 'boolean'
-          ? rawSidebar.maskProjectNames
-          : DEFAULT_CONFIG.sidebar.maskProjectNames,
-      maskConversationTitles:
-        typeof rawSidebar.maskConversationTitles === 'boolean'
-          ? rawSidebar.maskConversationTitles
-          : DEFAULT_CONFIG.sidebar.maskConversationTitles,
+      enabled: boolOr(rawSidebar.enabled, DEFAULT_CONFIG.sidebar.enabled),
+      overviewStats: boolOr(rawSidebar.overviewStats, DEFAULT_CONFIG.sidebar.overviewStats),
+      hoverStats: boolOr(rawSidebar.hoverStats, DEFAULT_CONFIG.sidebar.hoverStats),
+      folderDrop: boolOr(rawSidebar.folderDrop, DEFAULT_CONFIG.sidebar.folderDrop),
+      activityView: boolOr(rawSidebar.activityView, DEFAULT_CONFIG.sidebar.activityView),
+      maskProjectNames: boolOr(rawSidebar.maskProjectNames, DEFAULT_CONFIG.sidebar.maskProjectNames),
+      maskConversationTitles: boolOr(
+        rawSidebar.maskConversationTitles,
+        DEFAULT_CONFIG.sidebar.maskConversationTitles
+      ),
     },
     overview: {
-      progress:
-        typeof rawOverview.progress === 'boolean'
-          ? rawOverview.progress
-          : DEFAULT_CONFIG.overview.progress,
+      progress: boolOr(rawOverview.progress, DEFAULT_CONFIG.overview.progress),
     },
     home: {
-      enabled:
-        typeof rawHome.enabled === 'boolean' ? rawHome.enabled : DEFAULT_CONFIG.home.enabled,
+      enabled: boolOr(rawHome.enabled, DEFAULT_CONFIG.home.enabled),
     },
     monitor: {
-      enabled:
-        typeof rawMonitor.enabled === 'boolean'
-          ? rawMonitor.enabled
-          : DEFAULT_CONFIG.monitor.enabled,
+      enabled: boolOr(rawMonitor.enabled, DEFAULT_CONFIG.monitor.enabled),
     },
     perf: {
-      enabled:
-        typeof rawPerf.enabled === 'boolean' ? rawPerf.enabled : DEFAULT_CONFIG.perf.enabled,
-      idleAutoGc:
-        typeof rawPerf.idleAutoGc === 'boolean'
-          ? rawPerf.idleAutoGc
-          : DEFAULT_CONFIG.perf.idleAutoGc,
+      enabled: boolOr(rawPerf.enabled, DEFAULT_CONFIG.perf.enabled),
+      idleAutoGc: boolOr(rawPerf.idleAutoGc, DEFAULT_CONFIG.perf.idleAutoGc),
     },
     updates: {
       mode: updateMode,
@@ -292,10 +260,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     cdp: {
       portFile,
       fallbackPort,
-      autoRelaunch:
-        typeof rawCdp.autoRelaunch === 'boolean'
-          ? rawCdp.autoRelaunch
-          : DEFAULT_CONFIG.cdp.autoRelaunch,
+      autoRelaunch: boolOr(rawCdp.autoRelaunch, DEFAULT_CONFIG.cdp.autoRelaunch),
       goMemLimitGb: normalizeGoMemLimitGb(rawCdp.goMemLimitGb),
     },
   };

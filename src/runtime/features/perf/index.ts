@@ -2058,13 +2058,19 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (!isOpen || isStale()) return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
-    if (target.closest(`#${PERF_NAV_BTN_ID}`) || target.closest(`#${PERF_PANE_ID}`)) {
+    if (
+      target.closest(`#${PERF_NAV_BTN_ID}`) ||
+      target.closest(`#${PERF_PANE_ID}`) ||
+      target.closest('#agt-activity-nav-btn') ||
+      target.closest('[data-agt-act-read]')
+    ) {
       return;
     }
     if (
       target.closest(`${SIDEBAR_NAV_SELECTOR} a, ${SIDEBAR_NAV_SELECTOR} button`) ||
       target.closest(CONVERSATION_ROW_SELECTOR) ||
-      target.closest('[data-testid="conversation-list-sidebar"] a')
+      target.closest('[data-testid="conversation-list-sidebar"] a') ||
+      target.closest('[data-agt-act-open]')
     ) {
       closePerf();
     }
@@ -2135,6 +2141,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('popstate', onHistoryNavigate);
   window.addEventListener('hashchange', onHistoryNavigate);
+  window.addEventListener('agt:navigate-conversation', onHistoryNavigate);
 
   const dispose = (): void => {
     if (disposed) return;
@@ -2170,6 +2177,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('popstate', onHistoryNavigate);
     window.removeEventListener('hashchange', onHistoryNavigate);
+    window.removeEventListener('agt:navigate-conversation', onHistoryNavigate);
     navBtn?.remove();
     navBtn = null;
     paneEl?.remove();

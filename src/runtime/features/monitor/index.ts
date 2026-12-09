@@ -1731,13 +1731,19 @@ export function mountUsageMonitor(
     if (!isOpen || isStale()) return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
-    if (target.closest(`#${MONITOR_NAV_BTN_ID}`) || target.closest(`#${MONITOR_PANE_ID}`)) {
+    if (
+      target.closest(`#${MONITOR_NAV_BTN_ID}`) ||
+      target.closest(`#${MONITOR_PANE_ID}`) ||
+      target.closest('#agt-activity-nav-btn') ||
+      target.closest('[data-agt-act-read]')
+    ) {
       return;
     }
     if (
       target.closest(`${SIDEBAR_NAV_SELECTOR} a, ${SIDEBAR_NAV_SELECTOR} button`) ||
       target.closest(CONVERSATION_ROW_SELECTOR) ||
-      target.closest('[data-testid="conversation-list-sidebar"] a')
+      target.closest('[data-testid="conversation-list-sidebar"] a') ||
+      target.closest('[data-agt-act-open]')
     ) {
       closeMonitor();
     }
@@ -1790,6 +1796,7 @@ export function mountUsageMonitor(
   document.addEventListener('keydown', onDocumentKeyDown, true);
   window.addEventListener('popstate', onHistoryNavigate);
   window.addEventListener('hashchange', onHistoryNavigate);
+  window.addEventListener('agt:navigate-conversation', onHistoryNavigate);
 
   const unsubMonitorDrawerOverlay = registerOverlay('monitor-drawer', () => {
     if (selectedRow) closeDrawer();
@@ -1815,6 +1822,7 @@ export function mountUsageMonitor(
     document.removeEventListener('keydown', onDocumentKeyDown, true);
     window.removeEventListener('popstate', onHistoryNavigate);
     window.removeEventListener('hashchange', onHistoryNavigate);
+    window.removeEventListener('agt:navigate-conversation', onHistoryNavigate);
     navBtn?.remove();
     navBtn = null;
     paneEl?.remove();
