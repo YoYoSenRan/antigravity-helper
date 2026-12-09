@@ -1108,6 +1108,18 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
   const rafQueue: Array<(t: number) => void> = [];
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
+  const mqlChangeListeners: Listener[] = [];
+  const reducedMotionMql = {
+    matches: false,
+    addEventListener(type: string, fn: Listener) {
+      if (type === 'change') mqlChangeListeners.push(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      if (type !== 'change') return;
+      const idx = mqlChangeListeners.indexOf(fn);
+      if (idx >= 0) mqlChangeListeners.splice(idx, 1);
+    },
+  };
   const fakeWin = {
     devicePixelRatio: 2,
     innerWidth: 1440,
@@ -1153,7 +1165,7 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       };
     },
     matchMedia() {
-      return { matches: false };
+      return reducedMotionMql;
     },
   };
 
@@ -1298,15 +1310,25 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     menu.dispatch('click', { target: nextThemeBtn });
     assert.equal(menu.getAttribute('data-open'), 'false');
 
-    // 5. Right-clicking again and clicking hide-ambient disables ambient and cleans up stage + menu
+    // 5. Right-clicking again and clicking hide-ambient disables ambient and cleans up stage + menu + MediaQueryList listener
+    assert.equal(mqlChangeListeners.length, 1, 'active ambient must hold exactly one reduced-motion listener');
     ridgeHit.dispatch('contextmenu', { clientX: 300, clientY: 595 });
     const hideBtn = menu.children.find((el) => el.getAttribute('data-act') === 'hide-ambient');
     assert.ok(hideBtn);
     menu.dispatch('click', { target: hideBtn });
     assert.equal(findById(body, AMBIENT_STAGE_ID), null);
     assert.equal(findById(body, AMBIENT_MENU_ID), null);
+    assert.equal(
+      mqlChangeListeners.length,
+      0,
+      'disabling ambient must remove reduced-motion MediaQueryList listener to prevent hot-reload bundle retention'
+    );
 
+    // Re-enabling re-attaches cleanly, and dispose() detaches without leaking
+    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'winter', corners: true }));
+    assert.equal(mqlChangeListeners.length, 1);
     handle.dispose();
+    assert.equal(mqlChangeListeners.length, 0, 'dispose() must remove reduced-motion MediaQueryList listener');
   } finally {
     for (const id of timers) clearTimeout(id);
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;

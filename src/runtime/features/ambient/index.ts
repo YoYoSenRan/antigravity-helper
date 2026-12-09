@@ -247,45 +247,62 @@ function resolveThemeMode(): 'light' | 'dark' {
   return detectHostThemeMode();
 }
 
-let cachedReducedMotionQuery: MediaQueryList | null | undefined;
-let cachedReducedMotionMatches = false;
+let activeReducedMotionQuery: MediaQueryList | null = null;
 const reducedMotionSubscribers = new Set<() => void>();
 
-function ensureReducedMotionQuery(): MediaQueryList | null {
-  try {
-    if (cachedReducedMotionQuery === undefined) {
-      if (typeof window.matchMedia === 'function') {
-        cachedReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-        cachedReducedMotionMatches = Boolean(cachedReducedMotionQuery.matches);
-        cachedReducedMotionQuery.addEventListener?.('change', (ev) => {
-          cachedReducedMotionMatches = Boolean(ev.matches);
-          for (const cb of Array.from(reducedMotionSubscribers)) {
-            try {
-              cb();
-            } catch {}
-          }
-        });
-      } else {
-        cachedReducedMotionQuery = null;
-      }
-    }
-    return cachedReducedMotionQuery;
-  } catch {
-    return null;
+function onReducedMotionChange(): void {
+  for (const cb of Array.from(reducedMotionSubscribers)) {
+    try {
+      cb();
+    } catch {}
   }
 }
 
+function attachReducedMotionQuery(): void {
+  if (activeReducedMotionQuery) return;
+  try {
+    if (typeof window.matchMedia === 'function') {
+      const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      mql.addEventListener?.('change', onReducedMotionChange);
+      activeReducedMotionQuery = mql;
+    }
+  } catch {
+    activeReducedMotionQuery = null;
+  }
+}
+
+function detachReducedMotionQuery(): void {
+  const mql = activeReducedMotionQuery;
+  activeReducedMotionQuery = null;
+  if (!mql) return;
+  try {
+    mql.removeEventListener?.('change', onReducedMotionChange);
+  } catch {}
+}
+
 function subscribeReducedMotionChange(cb: () => void): () => void {
-  ensureReducedMotionQuery();
+  if (reducedMotionSubscribers.size === 0) {
+    attachReducedMotionQuery();
+  }
   reducedMotionSubscribers.add(cb);
   return () => {
-    reducedMotionSubscribers.delete(cb);
+    if (!reducedMotionSubscribers.delete(cb)) return;
+    if (reducedMotionSubscribers.size === 0) {
+      detachReducedMotionQuery();
+    }
   };
 }
 
 function isReducedMotion(): boolean {
-  const mql = ensureReducedMotionQuery();
-  return mql ? Boolean(mql.matches) : cachedReducedMotionMatches;
+  if (activeReducedMotionQuery) {
+    return Boolean(activeReducedMotionQuery.matches);
+  }
+  try {
+    if (typeof window.matchMedia === 'function') {
+      return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+  } catch {}
+  return false;
 }
 
 function isAmbientMotionPaused(): boolean {
@@ -4281,16 +4298,16 @@ export function mountAmbient(
 
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onDocKeydown);
-    syncPointerMoveBinding();
-    document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('resize', onWindowResize);
-    window.addEventListener('blur', onWindowBlur);
     unsubReducedMotion = subscribeReducedMotionChange(() => {
       if (!isStale() && activeRunning) {
         ensureLoopRunning();
       }
     });
+    syncPointerMoveBinding();
+    document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('blur', onWindowBlur);
 
     if (typeof MutationObserver === 'function') {
       if (document.body) {
