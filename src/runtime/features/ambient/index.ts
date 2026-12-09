@@ -3190,7 +3190,6 @@ export function mountAmbient(
     }
   };
 
-  let windowFocused = true;
   let lastCornerDrawMs = 0;
   let pointerMoveBound = false;
   let unsubReducedMotion: (() => void) | null = null;
@@ -3201,7 +3200,6 @@ export function mountAmbient(
     stageAnchored &&
     surfaceInViewport &&
     !document.hidden &&
-    windowFocused &&
     !hasActiveBrowserHole();
 
   const scheduleNextFrame = (waitMs: number) => {
@@ -3593,16 +3591,8 @@ export function mountAmbient(
   };
 
   const onWindowBlur = () => {
-    windowFocused = false;
     pointerActive = false;
     closeMenu();
-    stopLoop();
-  };
-
-  const onWindowFocus = () => {
-    windowFocused = true;
-    if (!activeRunning || document.hidden) return;
-    ensureLoopRunning();
   };
 
   const syncPointerMoveBinding = () => {
@@ -3828,7 +3818,6 @@ export function mountAmbient(
     });
 
     lightMode = resolveThemeMode() === 'light';
-    windowFocused = true;
     resetThemeVisuals();
 
     document.addEventListener('click', onDocClick);
@@ -3838,7 +3827,6 @@ export function mountAmbient(
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('focus', onWindowFocus);
     unsubReducedMotion = subscribeReducedMotionChange(() => {
       if (!isStale() && activeRunning) {
         ensureLoopRunning();
@@ -3963,7 +3951,6 @@ export function mountAmbient(
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('blur', onWindowBlur);
-    window.removeEventListener('focus', onWindowFocus);
 
     closeMenu();
     menuEl?.remove();

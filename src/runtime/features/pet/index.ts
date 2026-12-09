@@ -1091,26 +1091,20 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
-  let windowFocused = true;
-
   const syncRendererVisibility = () => {
     renderer?.setVisible(
-      surfaceInViewport && stageAnchored && !document.hidden && windowFocused && !hasActiveBrowserHole()
+      surfaceInViewport && stageAnchored && !document.hidden && !hasActiveBrowserHole()
     );
   };
 
   const onWindowBlur = () => {
     if (!activeRunning) return;
-    windowFocused = false;
     if (activeDrag) endActiveDrag(false);
     if (awaySinceMs === 0) awaySinceMs = Date.now();
-    syncRendererVisibility();
   };
 
   const onWindowFocus = () => {
-    windowFocused = true;
     if (!activeRunning || document.hidden) return;
-    syncRendererVisibility();
     handleReturnFromAway();
   };
 

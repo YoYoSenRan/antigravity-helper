@@ -581,7 +581,6 @@ export function mountComposerRim(
     ambientConfig.enabled ? resolveAmbientTheme(ambientConfig.theme) : null;
 
   let paceTimer: number | null = null;
-  let windowFocused = true;
   let lastActiveAttr = 'false';
   let lastRailColorKey = '';
   let lastBeamColorKey = '';
@@ -785,7 +784,6 @@ export function mountComposerRim(
     glowEnabled &&
     stageAnchored &&
     surfaceInViewport &&
-    windowFocused &&
     !document.hidden &&
     !hasActiveBrowserHole() &&
     (isComposerRimWorkMood(curMood) || activeEnv > 0.002);
@@ -1097,16 +1095,6 @@ export function mountComposerRim(
   };
 
   const onWindowResize = () => scheduleRectSync();
-  const onWindowBlur = () => {
-    windowFocused = false;
-    stopLoop();
-  };
-  const onWindowFocus = () => {
-    windowFocused = true;
-    if (!document.hidden) {
-      ensureLoop();
-    }
-  };
   const onDocTransitionEnd = (e: TransitionEvent) => {
     if (!activeRunning || !isRelevantLayoutTransition(e)) return;
     scheduleRectSync();
@@ -1201,15 +1189,12 @@ export function mountComposerRim(
       scheduleDiscover();
     });
 
-    windowFocused = true;
     lastActiveAttr = 'false';
     lastRailColorKey = '';
     lastBeamColorKey = '';
     lastInnerBaseColorKey = '';
     lastInnerGlowColorKey = '';
     window.addEventListener('resize', onWindowResize);
-    window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('click', onDocClick);
@@ -1258,8 +1243,6 @@ export function mountComposerRim(
     intersectionObserver = null;
 
     window.removeEventListener('resize', onWindowResize);
-    window.removeEventListener('blur', onWindowBlur);
-    window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('transitionend', onDocTransitionEnd);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     document.removeEventListener('click', onDocClick);
