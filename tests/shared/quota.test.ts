@@ -155,11 +155,15 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
   const baseDay = new Date(2026, 11, 2, 13, 10, 0).getTime();
   const sameDayReset = new Date(2026, 11, 2, 15, 5, 0).getTime();
   const nextDayReset = new Date(2026, 11, 5, 17, 0, 0).getTime(); // Saturday
+  const nextWeekSameWeekday = new Date(2026, 11, 9, 12, 30, 0).getTime(); // Next Wednesday (6d 23h)
+  const overWeekReset = new Date(2026, 11, 12, 17, 0, 0).getTime(); // +10d
   assert.equal(formatQuotaResetClock(null, 0.5, baseDay), '');
   assert.equal(formatQuotaResetClock(sameDayReset, 1, baseDay), '');
   assert.equal(formatQuotaResetClock(sameDayReset, 0.5, baseDay), '15:05');
   assert.equal(formatQuotaResetClock(nextDayReset, 0.5, baseDay), 'Sat 17:00');
   assert.equal(formatQuotaResetClock(nextDayReset, 0.5, baseDay, 'zh'), '周六 17:00');
+  assert.equal(formatQuotaResetClock(nextWeekSameWeekday, 0.5, baseDay, 'zh'), '12/9 12:30');
+  assert.equal(formatQuotaResetClock(overWeekReset, 0.5, baseDay), '12/12 17:00');
 });
 
 test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and boundary states', () => {
@@ -176,7 +180,8 @@ test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and bound
   assert.equal(steady.status, 'ok');
   assert.ok(Math.abs(steady.timeLeftPct - (110 / 300) * 100) < 0.01);
   assert.equal(steady.projectedEndPct, 83);
-  assert.equal(steady.exhaustInMs, null);
+  assert.ok(steady.exhaustInMs !== null);
+  assert.equal(formatQuotaDuration(steady.exhaustInMs), '1d 1h');
 
   // Fast-burn weekly window: 43% left, 6d2h remaining (22h elapsed) -> exhaust in ~16h36m
   const fast = computeQuotaPacing(
@@ -197,9 +202,10 @@ test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and bound
   assert.ok(tight);
   assert.equal(tight.status, 'tight');
   assert.equal(tight.projectedEndPct, 8);
-  assert.equal(tight.exhaustInMs, null);
+  assert.ok(tight.exhaustInMs !== null && tight.exhaustInMs > tight.leftMs);
+  assert.equal(formatQuotaDuration(tight.exhaustInMs), '2h 56m');
 
-  // Mid-cycle razor-edge burn (1.00 <= paceRatio < 1.053): must be tight (not ok with 0%)
+  // Mid-cycle razor-edge burn (1.00 <= paceRatio < 1.053): must be tight (not ok with 0%) and expose ETA before reset
   const razorEdge = computeQuotaPacing(
     { window: '5h', remainingFraction: 0.49, pct: 49, resetMs: now + 150 * 60_000 },
     now
@@ -207,7 +213,8 @@ test('computeQuotaPacing handles steady, fast-burn, tight, cold-start, and bound
   assert.ok(razorEdge);
   assert.equal(razorEdge.status, 'tight');
   assert.equal(razorEdge.projectedEndPct, 0);
-  assert.equal(razorEdge.exhaustInMs, null);
+  assert.ok(razorEdge.exhaustInMs !== null && razorEdge.exhaustInMs <= razorEdge.leftMs);
+  assert.equal(formatQuotaDuration(razorEdge.exhaustInMs), '2h 24m');
 
   // Post-reset cold-start on 7d window (3h34m elapsed, 2.15% used): returns idle instead of ok/0%
   const earlyReset7d = computeQuotaPacing(
@@ -359,8 +366,12 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
   assert.match(html, /--agt-pace-x:36\.7%/);
   assert.doesNotMatch(html, /agt-quota-pace-badge|节奏充裕|消耗偏快|消耗略快|刚起步/);
   assert.match(html, /Time left 37%\u2003Quota left 89\.0%/);
-  assert.match(html, /est\. 83% left/);
-  assert.match(html, /At current pace, runs out in ~16h 35m \(before reset\)/);
+  assert.match(html, /Lasts at current pace<\/span><span class="agt-pop-pill" data-tone="ok">Est\. 83% at reset<\/span>/);
+  assert.match(html, /in ~1d 1h<\/span>/);
+  assert.match(html, /Est\. runout at pace<\/span><span class="agt-pop-pill" data-tone="err">5d 9h early<\/span>/);
+  assert.match(html, /in ~16h 35m<\/span>/);
+  assert.match(html, /runs out before reset/);
+  assert.match(html, /Avg burn<\/div><div class="agt-pop-cv">62\.2%\/d<\/div>/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
   // Without quotaUsage loaded, no budget sub-rows are rendered
   assert.doesNotMatch(html, /agt-quota-budget/);
@@ -379,11 +390,14 @@ test('renderCardHtml renders pacing tick and tooltip only for eligible quota buc
     new Map()
   );
   assert.match(zhHtml, /剩余时间 37%\u2003剩余额度 89\.0%/);
-  assert.match(zhHtml, /预计剩余 83%/);
-  assert.match(zhHtml, /按当前平均速度约 16h 35m 后耗尽（早于重置）/);
+  assert.match(zhHtml, /按当前速度可用至<\/span><span class="agt-pop-pill" data-tone="ok">重置预计剩余 83%<\/span>/);
+  assert.match(zhHtml, /约 1d 1h 后<\/span>/);
+  assert.match(zhHtml, /按当前速度预计用完<\/span><span class="agt-pop-pill" data-tone="err">早用完 5d 9h<\/span>/);
+  assert.match(zhHtml, /约 16h 35m 后<\/span>/);
+  assert.match(zhHtml, /平均消耗<\/div><div class="agt-pop-cv">62\.2%\/天<\/div>/);
 });
 
-test('renderCardHtml renders cold-start idle and razor-edge tight pacing without 0% contradictions', () => {
+test('renderCardHtml renders cold-start idle, tight depletion clock, ultra-slow cap, and razor-edge ETA', () => {
   const HOUR = 3600_000;
   const DAY = 24 * HOUR;
   const now = 1_700_000_000_000;
@@ -401,6 +415,21 @@ test('renderCardHtml renders cold-start idle and razor-edge tight pacing without
             window: 'weekly',
             remaining: { case: 'remainingFraction', value: 0.9785 },
             resetTime: { seconds: Math.floor((now + (7 * DAY - 60 * 60_000)) / 1000) },
+          },
+        ],
+      },
+      {
+        displayName: 'Claude Models',
+        buckets: [
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.5541 },
+            resetTime: { seconds: Math.floor((now + (3 * DAY + 19 * HOUR)) / 1000) },
+          },
+          {
+            window: '5h',
+            remaining: { case: 'remainingFraction', value: 0.9785 },
+            resetTime: { seconds: Math.floor((now + (5 * HOUR - 30 * 60_000)) / 1000) },
           },
         ],
       },
@@ -422,8 +451,13 @@ test('renderCardHtml renders cold-start idle and razor-edge tight pacing without
   );
   assert.match(zhHtml, /--agt-pace-x:98\.0%/);
   assert.match(zhHtml, /剩余时间 99%\u2003剩余额度 97\.85%/);
-  assert.match(zhHtml, /周期刚开始，暂不预估剩余额度/);
-  assert.match(zhHtml, /按当前平均速度重置前接近用尽/);
+  assert.match(zhHtml, /耗尽时间预估<\/span><span class="agt-pop-pill" data-tone="muted">周期刚开始<\/span>/);
+  assert.match(zhHtml, /暂不预估<\/b>/);
+  assert.match(zhHtml, /按当前速度预计用完<\/span><span class="agt-pop-pill" data-tone="warn">早用完 5m<\/span>/);
+  assert.match(zhHtml, /约 2h 24m 后<\/span>/);
+  assert.match(zhHtml, /按当前速度可用至<\/span><span class="agt-pop-pill" data-tone="warn">余量约 4h 41m<\/span>/);
+  assert.match(zhHtml, /约 3d 23h 后<\/span>/);
+  assert.match(zhHtml, /重置（3d 19h 后），届时预计仅剩 3%/);
   assert.doesNotMatch(zhHtml, /预计剩余 0%|预计仅剩 0%/);
 
   const enHtml = renderCardHtml(
@@ -439,9 +473,57 @@ test('renderCardHtml renders cold-start idle and razor-edge tight pacing without
     [],
     new Map()
   );
-  assert.match(enHtml, /Window just started; too early to project/);
-  assert.match(enHtml, /At current pace, nearly exhausted by reset/);
+  assert.match(enHtml, /Runout estimate<\/span><span class="agt-pop-pill" data-tone="muted">Window started<\/span>/);
+  assert.match(enHtml, /Too early to project<\/b>/);
+  assert.match(enHtml, /Est\. runout at pace<\/span><span class="agt-pop-pill" data-tone="warn">5m early<\/span>/);
+  assert.match(enHtml, /in ~2h 24m<\/span>/);
+  assert.match(enHtml, /Lasts at current pace<\/span><span class="agt-pop-pill" data-tone="warn">\+4h 41m margin<\/span>/);
+  assert.match(enHtml, /in ~3d 23h<\/span>/);
   assert.doesNotMatch(enHtml, /est\. 0% left|~0% left/);
+
+  // Ultra-slow burn (>14d on weekly) caps gracefully without nonsensical far-future dates
+  const slowGroups = parseQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          {
+            window: 'weekly',
+            remaining: { case: 'remainingFraction', value: 0.9785 },
+            resetTime: { seconds: Math.floor((now + (7 * DAY - 14 * HOUR)) / 1000) },
+          },
+        ],
+      },
+    ],
+  });
+  const slowZh = renderCardHtml(
+    slowGroups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(slowZh, /超过 14 天<\/b><span class="agt-pop-hero-meta">远超本周期<\/span>/);
+  const slowEn = renderCardHtml(
+    slowGroups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map()
+  );
+  assert.match(slowEn, /&gt;14d<\/b><span class="agt-pop-hero-meta">well past reset<\/span>/);
 });
 
 test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {
@@ -583,11 +665,11 @@ test('quota pool classification, window derivation, and budget projection enforc
   assert.match(html, /Full <b class="agt-quota-budget-val"[^>]*>≈\$946\.0<\/b>/);
   assert.match(html, /Used &lt;5%, full not projected/);
   assert.match(html, /No usage in window/);
-  assert.match(html, /Est\. full \/ left/);
-  assert.match(html, /≈\$946\.0 \(left ≈\$851\.4\)/);
+  assert.match(html, /Est\. left \/ full<\/div><div class="agt-pop-cv">≈\$851\.4<span class="agt-pop-cv-muted"> \/ ≈\$946\.0<\/span><\/div><div class="agt-pop-cs">~1\.53B left<\/div>/);
+  assert.match(html, /Avg burn<\/div><div class="agt-pop-cv">≈\$23\.65\/h<\/div><div class="agt-pop-cs">2\.5%\/h\u2003781 reqs<\/div>/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
 
-  // Overflow model chip (+N) renders a vertical popover listing all models in the pool
+  // Overflow model chip (+N) renders unified popover listing all models and highlighting active model
   const manyModelGroups = parseQuotaSummary({
     groups: [
       {
@@ -613,11 +695,12 @@ test('quota pool classification, window derivation, and budget projection enforc
   );
   assert.match(modelsHtml, /agt-quota-model-more-wrap/);
   assert.match(modelsHtml, /\+3<\/span>/);
-  assert.match(modelsHtml, /Shared models \(6\)/);
+  assert.match(modelsHtml, /Shared quota pool<\/span><span class="agt-pop-pill" data-tone="muted">6 models<\/span>/);
+  assert.match(modelsHtml, /agt-quota-models-pop-item" data-active="true">.*Gemini 4 Neon.*Active<\/span>/);
   assert.doesNotMatch(modelsHtml, /[\u4e00-\u9fff]/);
   const popItems = modelsHtml.match(/agt-quota-models-pop-item/g) ?? [];
   assert.equal(popItems.length, 6);
-  assert.match(modelsHtml, /Gemini 2\.5 Pro<\/div>/);
+  assert.match(modelsHtml, /Gemini 2\.5 Pro<\/span>/);
 
   const modelsHtmlZh = renderCardHtml(
     manyModelGroups,
@@ -632,7 +715,8 @@ test('quota pool classification, window derivation, and budget projection enforc
     [],
     new Map()
   );
-  assert.match(modelsHtmlZh, /共享模型（6）/);
+  assert.match(modelsHtmlZh, /共享同一额度池<\/span><span class="agt-pop-pill" data-tone="muted">6 个模型<\/span>/);
+  assert.match(modelsHtmlZh, /agt-quota-models-pop-item" data-active="true">.*Gemini 4 Neon.*当前<\/span>/);
 });
 
 test('createQuotaPoller backs off on errors, deduplicates wake bursts, and caps expired-bucket retries', async () => {

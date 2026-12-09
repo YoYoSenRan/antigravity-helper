@@ -395,8 +395,9 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   assert.match(cardHtml, /Latest 152\.9 tok\/s, Recent avg 128\.4 tok\/s, TTFT 5\.4s, Last 12 outputs/);
   assert.match(cardHtml, /Cache hit 42\.00%, Hit 42K \/ Input 100K, New 58K, Last 15 reqs/);
   assert.match(cardHtml, /agt-ctx-perf-item" data-perf-kind="cache" data-warn="true"/);
-  assert.match(cardHtml, /Recent Cache Hit.*Last 15 reqs.*42K \/ 100K.*Low hit rate/);
-  assert.match(cardHtml, /Output Throughput.*Last 12 outputs.*152\.9 tok\/s.*128\.4 tok\/s.*5\.4s/);
+  assert.match(cardHtml, /Recent Cache Hit.*Low hit.*42\.00%.*Last 15 reqs.*Reused 42K \/ 100K input.*Low hit \(&lt;50%\)/);
+  assert.match(cardHtml, /Output Throughput.*\+19% vs avg.*152\.9<\/b>.*Last 12 outputs.*128\.4 tok\/s.*5\.4s/);
+  assert.match(cardHtml, /agt-ctx-cat-pop agt-pop.*35\.2% of window.*180K<\/b>.*Chat Messages.*100%/);
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
@@ -430,8 +431,9 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   );
   assert.match(zhCardHtml, /最近 152\.9 tok\/s，近期平均速度 128\.4 tok\/s，首字延迟 5\.4s，近 12 次有效输出/);
   assert.match(zhCardHtml, /缓存命中 42\.00%，命中 42K \/ 总输入 100K，新增 58K，近 15 次请求/);
-  assert.match(zhCardHtml, /近期缓存命中率.*近 15 次请求.*命中偏低/);
-  assert.match(zhCardHtml, /模型输出速率.*近 12 次有效输出.*平均首字延迟/);
+  assert.match(zhCardHtml, /近期缓存命中率.*命中偏低.*42\.00%.*近 15 次请求.*已复用 42K \/ 总输入 100K.*命中偏低/);
+  assert.match(zhCardHtml, /模型输出速率.*快于平均 \+19%.*152\.9<\/b>.*近 12 次有效输出.*平均首字延迟/);
+  assert.match(zhCardHtml, /agt-ctx-cat-pop agt-pop.*占窗口 35\.2%.*180K<\/b>/);
 
   // Without perf, neither trigger nor card renders perf elements
   const noPerfCtx = parseContextSnapshot({ estimatedTokensUsed: 10_000, maxContextTokens: 512_000 });
@@ -542,8 +544,9 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
   assert.match(cardHtml, /29\.17%/);
   assert.match(cardHtml, /agt-ctx-leg-pct"[^>]*>21\.7%/);
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
-  assert.match(cardHtml, /Session Cache Hit.*12 reqs/);
-  assert.match(cardHtml, /Latest request.*92\.85%\u2003\+20\.5K/);
+  assert.match(cardHtml, /Session Cache Hit.*High hit.*95\.42%.*12 reqs/);
+  assert.match(cardHtml, /Latest request<\/div><div class="agt-pop-cv">92\.85%<\/div><div class="agt-pop-cs">\+20\.5K new<\/div>/);
+  assert.doesNotMatch(cardHtml, /agt-pop-note" data-tone="warn"/);
   assert.match(cardHtml, /data-agt-toolbar-cmd="open-account"/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
@@ -571,8 +574,8 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
   );
   assert.match(zhCardHtml, /已压缩 3 次/);
   assert.doesNotMatch(zhCardHtml, /本步缓存/);
-  assert.match(zhCardHtml, /全会话缓存命中率.*共 12 次请求/);
-  assert.match(zhCardHtml, /最近 1 次请求.*92\.85%\u2003新增 20\.5K/);
+  assert.match(zhCardHtml, /全会话缓存命中率.*高命中.*95\.42%.*共 12 次请求/);
+  assert.match(zhCardHtml, /最近 1 次请求<\/div><div class="agt-pop-cv">92\.85%<\/div><div class="agt-pop-cs">新增 20\.5K<\/div>/);
 
   // Immediately after compaction, stale pre-compaction modelUsage must not leak into latestInputCache
   const compactedSnap = parseContextSnapshot(

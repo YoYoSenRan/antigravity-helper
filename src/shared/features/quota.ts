@@ -540,7 +540,7 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
     paceRatio: Math.round(paceRatio * 100) / 100,
     status,
     projectedEndPct,
-    exhaustInMs: willExhaust ? Math.max(0, Math.round(toZeroMs)) : null,
+    exhaustInMs: Number.isFinite(toZeroMs) ? Math.max(0, Math.round(toZeroMs)) : null,
   };
 }
 
@@ -570,6 +570,10 @@ export function formatQuotaResetClock(
     target.getMonth() === now.getMonth() &&
     target.getDate() === now.getDate();
   if (sameDay) return hhmm;
+  const diffMs = target.getTime() - nowMs;
+  if (diffMs >= 7 * 86_400_000 || (diffMs >= 6 * 86_400_000 && target.getDay() === now.getDay())) {
+    return `${target.getMonth() + 1}/${target.getDate()} ${hhmm}`;
+  }
   const labels = locale === 'zh' ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN;
   const weekday = labels[target.getDay()] ?? '';
   return weekday ? `${weekday} ${hhmm}` : hhmm;
