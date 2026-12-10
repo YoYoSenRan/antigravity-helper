@@ -72,6 +72,12 @@ export const INTRA_SLOWDOWN_ALERT_PCT = 12;
 export const MIN_CACHE_COMPARE_SAMPLES = 6;
 export const CACHE_HIT_DEADBAND_PP = 2;
 
+export interface SpeedTrendPoint {
+  tsMs: number;
+  tps: number;
+  n: number;
+}
+
 export interface ResolvedModelSpeedCompare {
   curTps: number | null;
   baseTps: number | null;
@@ -83,6 +89,7 @@ export interface ResolvedModelSpeedCompare {
   baseCacheHitRate: number | null;
   cacheDeltaPp: number | null;
   intraSlowPct: number | null;
+  trend?: readonly SpeedTrendPoint[];
 }
 
 export function normalizeSpeedCompareDim(raw: unknown): SpeedCompareDim {
@@ -155,6 +162,7 @@ export function resolveModelSpeedCompare(
     baseCacheHitRate,
     cacheDeltaPp,
     intraSlowPct,
+    trend: basePoint?.trend,
   };
 }
 
@@ -165,6 +173,7 @@ export interface SpeedBaselinePoint {
   ttftSamples: number;
   cacheHitRate?: number | null;
   cacheSamples?: number;
+  trend?: SpeedTrendPoint[];
 }
 
 export interface ModelSpeedBaselines {

@@ -297,6 +297,80 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('cron (*/5 * * * *)'), '定时任务 (*/5 * * * *)');
   assert.equal(tr.translate('timer (60s)'), '计时器 (60s)');
   assert.equal(tr.translate('Waiting for 2 timers'), '正在等待 2 个计时器');
+  assert.equal(tr.translate('Waiting for 8m timer, 28s left'), '正在等待 8 分钟计时器，剩余 28 秒');
+  assert.equal(
+    tr.translate('Waiting for 8m timer, 1m 28s left'),
+    '正在等待 8 分钟计时器，剩余 1 分钟 28 秒'
+  );
+  assert.equal(tr.translate('Waiting for 2 timers, <1m left'), '正在等待 2 个计时器，剩余不到 1 分钟');
+  assert.equal(tr.translate('28s left'), '剩余 28 秒');
+  assert.equal(tr.translate('<1m left'), '剩余不到 1 分钟');
+  assert.equal(tr.translate('2m timer: Timer has expired'), '2 分钟计时器：计时器已到期');
+  assert.equal(tr.translate('30s timer: Timer cancelled'), '30 秒计时器：计时器已取消');
+  assert.equal(tr.translate('2m timer'), '2 分钟计时器');
+  assert.equal(tr.translate('Timer has expired'), '计时器已到期');
+  assert.equal(tr.translate('Waiting for your input: confirm action'), '正在等待您的输入：confirm action');
+  assert.equal(tr.translate('Waiting on subagent'), '正在等待子 Agent');
+  assert.equal(tr.translate('Thought for'), '已思考');
+  assert.equal(tr.translate('Thinking for'), '正在思考');
+  assert.equal(tr.translate('Running for'), '已运行');
+  assert.equal(
+    tr.translate('Model unavailable, retrying (attempt 2/5)'),
+    '模型暂不可用，正在重试（第 2/5 次尝试）'
+  );
+  assert.equal(
+    tr.translate('Model unavailable, retrying in 5s (attempt 2/5)'),
+    '模型暂不可用，5 秒后重试（第 2/5 次尝试）'
+  );
+  assert.equal(
+    tr.translate('Retrying transcription (attempt 2/3)'),
+    '正在重试转写（第 2/3 次尝试）'
+  );
+  assert.equal(tr.translate('Running “Daily digest” now'), '正在立即运行“Daily digest”');
+  assert.equal(tr.translate('Error while running: command failed'), '运行时出错：command failed');
+  assert.equal(tr.translate('Turn: 2/5'), '轮次：2/5');
+  assert.equal(tr.translate('Commit abc1234'), '提交 abc1234');
+  assert.equal(
+    tr.translate('Your 5-hour usage limit has been reached. It will refresh on Dec 10, 8:00 PM.'),
+    '您的 5 小时使用限额已用尽，将于 Dec 10, 8:00 PM 重置。'
+  );
+  assert.equal(
+    tr.translate(
+      'Your quota for Gemini 3 Pro will reset on Dec 10, 8:00 PM. Switch to another available model to continue.'
+    ),
+    'Gemini 3 Pro 的配额将于 Dec 10, 8:00 PM 重置。请切换其他可用模型继续使用。'
+  );
+  assert.equal(
+    tr.translate(
+      'Your quota for this model will reset on Dec 10, 8:00 PM. Switch to another available model to continue.'
+    ),
+    '当前模型的配额将于 Dec 10, 8:00 PM 重置。请切换其他可用模型继续使用。'
+  );
+  assert.equal(
+    tr.translate(
+      'You need at least 10 AI Credits to send messages. To continue using Gemini 3 Pro now, purchase more AI Credits.'
+    ),
+    '需要至少 10 个 AI Credits 才能发送消息。如需立即继续使用 Gemini 3 Pro，请购买更多 AI Credits。'
+  );
+  assert.equal(
+    tr.translate(
+      'You need more AI Credits to send messages. To continue using this model now, purchase more AI Credits.'
+    ),
+    '需要更多 AI Credits 才能发送消息。如需立即继续使用当前模型，请购买更多 AI Credits。'
+  );
+  assert.equal(tr.translate('Show more (5)'), '显示更多 (5)');
+  assert.equal(tr.translate('Show submitted (3)'), '显示已提交 (3)');
+  assert.equal(tr.translate('See 3 more conversations'), '查看另外 3 个对话');
+  assert.equal(tr.translate('Hide demo from this list'), '从此列表中隐藏 demo');
+  assert.equal(tr.translate('Show demo in the list again'), '在列表中重新显示 demo');
+  assert.equal(
+    tr.translate('Started during “Build”. Show in main conversation'),
+    '启动于“Build”。在主对话中查看'
+  );
+  assert.equal(
+    tr.translate("This deletes demo (12 MB) from your machine. You can't undo this."),
+    '此操作将从本机删除 demo（12 MB），且无法撤销。'
+  );
   assert.equal(
     tr.translate('Waiting for timer, 2 subagents running, 1 blocked'),
     '正在等待计时器，2 个子 Agent 运行中，1 项已阻塞'

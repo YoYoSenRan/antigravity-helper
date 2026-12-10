@@ -33,6 +33,7 @@ export interface SpeedSparklineOptions {
   summaryMetaTone?: 'warn' | '';
   defaultValText?: string;
   referenceTps?: number | null;
+  formatPointVal?: (sample: SpeedSample) => string;
   formatPointMeta?: (sample: SpeedSample) => string;
   className?: string;
   rollKeyPrefix?: string;
@@ -117,11 +118,12 @@ export function buildSpeedSparklineHtml(
       const rx = idx === 0 ? 0 : (pts[idx - 1].x + p.x) / 2;
       const right = idx === pts.length - 1 ? W : (p.x + pts[idx + 1].x) / 2;
       const rw = Math.max(0.5, right - rx);
+      const ptVal = opts.formatPointVal ? opts.formatPointVal(p.sample) : formatSparkVal(p.sample);
       const ptMeta = opts.formatPointMeta ? opts.formatPointMeta(p.sample) : formatSparkMeta(p.sample);
       return (
         `<rect class="agt-stats-spark-hit" x="${rx.toFixed(2)}" y="0" width="${rw.toFixed(2)}" height="${H}" ` +
         `data-agt-spark-idx="${idx}" data-x="${p.xPct}" data-y="${p.yPct}" ` +
-        `data-val="${escHtml(formatSparkVal(p.sample))}" data-meta="${escHtml(ptMeta)}" />`
+        `data-val="${escHtml(ptVal)}" data-meta="${escHtml(ptMeta)}" />`
       );
     })
     .join('');

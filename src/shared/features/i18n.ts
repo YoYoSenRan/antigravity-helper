@@ -55,13 +55,15 @@ const ENTITY_MAP = /*#__PURE__*/ expandMap(
     'host,hosts=主机;item,items=条目;model,models=模型;plugin,plugins=插件;rule,rules=规则;skill,skills=技能;' +
     'tool,tools=工具;agent,agents=Agent;branch,branches=分支;command,commands=命令;folder,folders=文件夹;' +
     'mcp server,mcp servers=MCP 服务器;session,sessions=会话;shortcut,shortcuts=快捷键;tab,tabs=标签页;' +
-    'theme,themes=主题;trigger,triggers=触发器;workflow,workflows=工作流'
+    'theme,themes=主题;trigger,triggers=触发器;workflow,workflows=工作流;subagent,subagents=子 Agent'
 );
 const COUNT_ENTITY_MAP = /*#__PURE__*/ expandMap(
   'question,questions=个问题;comment,comments=条评论;conversation,conversations=个对话;' +
     'agent,agents=个 Agent;permission,permissions=项权限;subagent,subagents=个子 Agent;' +
     'timer,timers=个计时器;project,projects=个项目;draft,drafts=份草稿;tool,tools=个工具;' +
-    'update,updates=条进展;day,days=天;second,seconds=秒'
+    'update,updates=条进展;day,days=天;second,seconds=秒;item,items=项;file,files=个文件;' +
+    'plugin,plugins=个插件;skill,skills=个技能;task,tasks=个任务;message,messages=条消息;' +
+    'result,results=条结果;match,matches=处匹配;change,changes=处变更'
 );
 const APPROVAL_ACTION_MAP = /*#__PURE__*/ expandMap(
   'run=运行;run (unsandboxed)=在沙箱外运行;read=读取;write=写入;use=使用;access=访问;' +
@@ -175,6 +177,9 @@ const PACKED_UI_PHRASES_ZH: Readonly<Record<string, string>> = /*#__PURE__*/ (()
         '(excluded by current filter)=（已被当前筛选排除）;(incompatible with current filter)=（与当前筛选不兼容）;' +
         '(intent only)=（仅意图）;(not set)=（未设置）;(still loading…)=（仍在加载…）;' +
         '(tell the agent what to do instead)=（告知 Agent 改为执行什么）;' +
+        'timer has expired=计时器已到期;timer expired=计时器已到期;' +
+        'timer cancelled=计时器已取消;timer canceled=计时器已取消;' +
+        'thought for=已思考;thinking for=正在思考;running for=已运行;' +
         '· this computer=· 本机;· this computer · same conversation=· 本机 · 同一对话'
     )
   );
@@ -187,6 +192,7 @@ const RE_EPHEMERAL_CLAUSE =
   /^(explored|edited|ran)\s+(?:(\d+)\s+)?(files?|artifacts?|commands?)(?:\s+and\s+(?:(\d+)\s+)?(files?|artifacts?|commands?))?$/i;
 
 const RE_WAITING_FOR_TIMER = /^Waiting for\s+(?:(\d+)\s+timers?|((?:[^\s,]{1,24}\s+){0,2}timer))$/i;
+const RE_COMPACT_DUR_LEFT = /^(<\s*1m|\d+\s*[smhd](?:\s+\d+\s*[smhd]){0,3})\s+left$/i;
 const RE_SUBAGENT_STATUS_PART = /^(\d+)\s+(subagents\/tasks|subagents?|tasks?)\s+(running|blocked)$/i;
 const RE_COUNT_BLOCKED = /^(\d+)\s+blocked$/i;
 const RE_SCHEDULE_AT =
@@ -338,7 +344,16 @@ function translateStatusBarClause(part: string): string | null {
   const mWT = p.match(RE_WAITING_FOR_TIMER);
   if (mWT) {
     if (mWT[1]) return `正在等待 ${mWT[1]} 个计时器`;
-    return joinZh('正在等待', mWT[2]!.trim().replace(/\btimer\b/i, '计时器'));
+    const prefix = mWT[2]!.replace(/\s*\btimer\b$/i, '').trim();
+    const dur =
+      prefix && /^(?:<\s*1m|\d+\s*[smhd](?:\s+\d+\s*[smhd]){0,2})$/i.test(prefix)
+        ? formatCompactDurationZh(prefix)
+        : prefix;
+    return dur ? joinZh('正在等待', joinZh(dur, '计时器')) : '正在等待计时器';
+  }
+  const mLeft = p.match(RE_COMPACT_DUR_LEFT);
+  if (mLeft) {
+    return joinZh('剩余', formatCompactDurationZh(mLeft[1]));
   }
   const mSub = p.match(RE_SUBAGENT_STATUS_PART);
   if (mSub) {
@@ -360,6 +375,14 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^(\d+(?:\.\d+)?)%\s*left$/i, '$1% 剩余'],
     [/^(\d+(?:\.\d+)?)%\s+of\s+the\s+context\s+window\s+used$/i, '上下文窗口已用 $1%'],
     [/^(\d+)\s+left$/i, '剩余 $1'],
+    [
+      /^(\d+\s*[smhd](?:\s+\d+\s*[smhd]){0,2})\s+timer(?::\s*(Timer has expired|Timer expired|Timer cancelled|Timer canceled))?$/i,
+      (m) => {
+        const d = `${formatCompactDurationZh(m[1])}计时器`;
+        if (!m[2]) return d;
+        return `${d}：${m[2].toLowerCase().includes('cancel') ? '计时器已取消' : '计时器已到期'}`;
+      },
+    ],
     [/^(\d+)\s+available$/i, '可用 $1'],
     [
       /^(\d+)\s*([smhd])\s+limit,\s*resets in\s+(.+)$/i,
@@ -495,6 +518,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Changes take effect after restarting\s+(.+?)\.?$/i, '重启 $1 后更改生效。'],
     [/^Copy link to\s+(.+)$/i, '复制 $1 的链接'],
     [/^Copied link to\s+(.+)$/i, '已复制 $1 的链接'],
+    [/^Commit\s+([0-9a-f]{7,40})$/i, '提交 $1'],
     [/^Configure\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `配置 ${m[1].trim()}` : null)],
     [/^Connect\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `连接 ${m[1].trim()}` : null)],
     [/^Close\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `关闭 ${m[1].trim()}` : null)],
@@ -533,12 +557,14 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
       /^Exceeded the customization token budget\s*\(([^)]+)\)\s*and was excluded from context\.?$/i,
       '已超出自定义扩展 Token 预算（$1），已从上下文中排除。',
     ],
+    [/^Error while running:\s*(.+)$/i, '运行时出错：$1'],
     [
       /^Error while\s+(.+)$/i,
       (m, lk) => {
-        if (!isSafeActionTarget(m[1])) return null;
-        const zh = lk(m[1].trim());
-        return zh ? `${zh}时出错` : null;
+        if (!isSafeStatusTarget(m[1])) return null;
+        const t = m[1].trim();
+        const zh = lk(t);
+        return zh ? `${zh}时出错` : `执行出错：${t}`;
       },
     ],
     [/^Editing\s+(.+)$/, (m) => (isSafeStatusTarget(m[1]) ? `正在编辑 ${m[1].trim()}` : null)],
@@ -587,6 +613,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
   H: [
     [/^Handler\s+#(\d+)$/i, '处理器 #$1'],
     [/^Hide\s+(\S(?:.*\S)?)\s+from\s+sidebar$/i, '从侧边栏隐藏 $1'],
+    [/^Hide\s+(.+?)\s+from this list$/i, (m) => (isSafeActionTarget(m[1]) ? `从此列表中隐藏 ${m[1].trim()}` : null)],
     [/^Help us improve\s+(.+?)\.?$/i, '帮助我们改进 $1。'],
   ],
   I: [[/^Install\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `安装 ${m[1].trim()}` : null)]],
@@ -621,6 +648,13 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     ],
     [/^Maximum\s+(\d+)\s+attachments?\s+reached$/i, '已达到最多 $1 个附件上限'],
     [/^Marked\s+(\d+)\s+conversations?\s+as\s+read$/i, '已将 $1 个对话标记为已读'],
+    [
+      /^Model unavailable,\s*retrying(?:\s+in\s+([<0-9smhd]+(?:\s+\d+[smhd])*))?\s*\(attempt\s+(\d+)\/(\d+)\)$/i,
+      (m) =>
+        m[1]
+          ? `模型暂不可用，${formatCompactDurationZh(m[1])}后重试（第 ${m[2]}/${m[3]} 次尝试）`
+          : `模型暂不可用，正在重试（第 ${m[2]}/${m[3]} 次尝试）`,
+    ],
     [/^(Monthly)\s+limit,\s*resets in\s+(.+)$/i, (m) => `每月限额，${formatCompactDurationZh(m[2])}后重置`],
   ],
   N: [
@@ -704,7 +738,11 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Running\s+for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i, (m) => `已运行 ${formatCompactDurationZh(m[1])}`],
     [/^Resets in\s+(.+)$/i, (m) => `${formatCompactDurationZh(m[1])}后重置`],
     [/^Reset\s+(\d+)\s+overrides?$/i, '重置 $1 项覆盖'],
-    [/^Retrying transcription\s*\(attempt\s+(\d+)\)(?:\.\.\.|…)?$/i, '正在重试转写（第 $1 次尝试）…'],
+    [
+      /^Retrying transcription\s*\(attempt\s+(\d+(?:\/\d+)?)\)(\.\.\.|…)?$/i,
+      (m) => `正在重试转写（第 ${m[1]} 次尝试）${m[2] || !m[1].includes('/') ? '…' : ''}`,
+    ],
+    [/^Running\s+[“"](.+?)[”"]\s+now$/i, '正在立即运行“$1”'],
     [/^Recording exceeds 15MB limit\s*\(([^)]+)\)$/i, '录音超出 15MB 上限（$1）'],
     [/^Relaunch\s+(.+?)\s+for\s+(.+)$/i, '为 $2 重启 $1'],
     [/^Restarted\s+"(.+)"\.?$/i, '已重启“$1”。'],
@@ -731,7 +769,13 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
   ],
   S: [
     [/^See all\s*\((\d+)\)$/i, '查看全部 ($1)'],
+    [
+      /^See\s+(\d+)\s+more\s+(conversations?|projects?|items?|files?|plugins?|skills?|agents?|subagents?|tasks?|messages?|results?|matches?|changes?)$/i,
+      (m) => `查看另外 ${m[1]} ${COUNT_ENTITY_MAP[m[2].toLowerCase()] || m[2]}`,
+    ],
     [/^See\s+(\d+)\s+more$/i, '查看更多 ($1)'],
+    [/^Show more\s*\((\d+)\)$/i, '显示更多 ($1)'],
+    [/^Show submitted\s*\((\d+)\)$/i, '显示已提交 ($1)'],
     [/^Show\s+(\d+)\s+more\s*\((\d+)\s+remaining\)$/i, '显示更多 $1 项（剩余 $2 项）'],
     [/^Show\s+(\d+)\s+more\s+linked\s+artifacts?$/i, '显示更多 $1 个关联产物'],
     [/^Show\s+(\d+)\s+more\s+subagents?$/i, '显示另外 $1 个子 Agent'],
@@ -739,6 +783,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Send all\s*\((\d+)\)$/i, '全部发送 ($1)'],
     [/^Show in Sidebar\s*\((\d+)\/(\d+)\)$/i, '在侧边栏显示 ($1/$2)'],
     [/^Show\s+(\S(?:.*\S)?)\s+in\s+sidebar$/i, '在侧边栏显示 $1'],
+    [/^Show\s+(.+?)\s+in the list again$/i, (m) => (isSafeActionTarget(m[1]) ? `在列表中重新显示 ${m[1].trim()}` : null)],
     [/^Show\s+(.+?)\s+in\s+folder$/i, '在文件夹中显示 $1'],
     [/^Showing first\s+(\d+)\s+references?$/i, '仅显示前 $1 条引用'],
     [/^Showing latest\s+(\d+)\s+(browser|computer)\s+steps?$/i, (m) => `当前显示最近 ${m[1]} 个${m[2].toLowerCase() === 'browser' ? '浏览器' : '电脑操控'}步骤`],
@@ -759,6 +804,11 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
       },
     ],
     [/^Started\s+"(.+)"\.?$/i, '已启动“$1”。'],
+    [
+      /^Started (during|from)\s+[“"](.+?)[”"]\.\s*Show in (main|subagent) conversation$/i,
+      (m) =>
+        `${m[1].toLowerCase() === 'during' ? '启动于' : '发起自'}“${m[2]}”。在${m[3].toLowerCase() === 'main' ? '主对话' : '子 Agent 对话'}中查看`,
+    ],
     [/^Search Google for "(.+)"$/, '使用 Google 搜索“$1”'],
     [/^Search match on page\s+(\d+)$/i, '第 $1 页上的搜索匹配'],
     [/^Searching\s+(.+)$/, (m) => (isSafeStatusTarget(m[1]) ? `正在搜索 ${m[1].trim()}` : null)],
@@ -786,11 +836,13 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^The\s+(.+?)\s+MCP server requires configuration parameters before it can be started\.?$/i, '$1 MCP 服务器需要先配置参数才能启动。'],
     [/^The browser blocked the download of\s+(.+)$/i, '浏览器已阻止下载 $1'],
     [/^This deletes\s+(\d+)\s+call recordings?\s*\(([^)]+)\)\s+from your machine\.\s*You can't undo this\.?$/i, '此操作将从本机删除 $1 条通话录音（$2），且无法撤销。'],
+    [/^This deletes\s+(.+?)\s*\(([^)]+)\)\s+from your machine\.\s*You can't undo this\.?$/i, '此操作将从本机删除 $1（$2），且无法撤销。'],
     [/^This (project|workspace) isn't available here right now\.?$/i, (m) => `此${m[1].toLowerCase() === 'project' ? '项目' : '工作区'}当前不可用。`],
     [/^This window's agents, files, and terminals are on\s+(.+?)\.?$/i, '当前窗口的 Agent、文件与终端均运行于 $1。'],
     [/^Typed\s+'(.+?)'\s+in Browser$/i, '已在浏览器中输入“$1”'],
     [/^Typing\s+'(.+?)'\s+in Browser$/i, '正在浏览器中输入“$1”'],
     [/^Trust folders in\s+(.+?)\?$/i, '信任 $1 中的文件夹？'],
+    [/^Turn:\s*(\d+)\/(\d+)$/i, '轮次：$1/$2'],
     [/^Turn\s+(\d+)\s+of\s+(\d+)$/i, '第 $1/$2 轮'],
     [/^Turn\s+(\d+)$/i, '第 $1 轮'],
   ],
@@ -833,6 +885,16 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Worked for\s+([<0-9smhd]+(?:\s+\d+[smhd])*)$/i, (m) => `已执行 ${formatCompactDurationZh(m[1])}`],
     [/^Welcome to\s+(.+?)!$/i, '欢迎使用 $1！'],
     [/^Where the agent runs,\s*current:\s*(.+)$/i, (m, lk) => `Agent 运行位置，当前：${lk(m[1].trim()) ?? m[1].trim()}`],
+    [/^Waiting for your input:\s*(.+)$/i, '正在等待您的输入：$1'],
+    [
+      /^Waiting on\s+(.+)$/i,
+      (m, lk) => {
+        if (!isSafeStatusTarget(m[1])) return null;
+        const t = m[1].trim();
+        const z = ENTITY_MAP[t.toLowerCase()] ?? lk(t) ?? lk(t[0]!.toUpperCase() + t.slice(1)) ?? t;
+        return joinZh('正在等待', z);
+      },
+    ],
     [/^Waiting for command completion\s*\(up to\s+(\d+)\s+seconds?\)$/i, '正在等待命令完成（最多 $1 秒）'],
     [
       /^Waiting for approval to\s+(run \(unsandboxed\)|grant administrator access|download from|run|read|write|use|access)(?::\s*(.+))?$/i,
@@ -863,6 +925,26 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [
       /^You have not used any of your (weekly|5-hour|five-hour|daily) limit\.?$/i,
       (m) => `您尚未消耗任何${LIMIT_TYPE_MAP[m[1].toLowerCase()] || m[1]}额度。`,
+    ],
+    [
+      /^Your\s+(5-hour|five-hour|weekly|daily)\s+usage limit has been reached\.\s*It will refresh on\s+(.+?)\.?$/i,
+      (m) =>
+        `${joinZh('您的', `${LIMIT_TYPE_MAP[m[1].toLowerCase()] || m[1]}使用限额已用尽`)}，将于 ${m[2].trim()} 重置。`,
+    ],
+    [
+      /^Your quota for\s+(.+?)\s+will reset on\s+(.+?)(?:\.\s*(Switch to another available model to continue))?\.?$/i,
+      (m) => {
+        const tgt = m[1].trim().toLowerCase() === 'this model' ? '当前模型' : m[1].trim();
+        return `${joinZh(tgt, '的配额')}将于 ${m[2].trim()} 重置。${m[3] ? '请切换其他可用模型继续使用。' : ''}`;
+      },
+    ],
+    [
+      /^You need(?:\s+at least\s+(\d+(?:,\d+)*)|\s+more)\s+AI Credits to send messages\.\s*To continue using\s+(.+?)\s+now,\s*purchase more AI Credits\.?$/i,
+      (m) => {
+        const need = m[1] ? `至少 ${m[1]} 个` : '更多';
+        const tgt = m[2].trim().toLowerCase() === 'this model' ? '当前模型' : m[2].trim();
+        return `需要${need} AI Credits 才能发送消息。${joinZh('如需立即继续使用', tgt)}，请购买更多 AI Credits。`;
+      },
     ],
   ],
   Z: [
@@ -987,8 +1069,8 @@ export function createTextTranslator(
       if (mLat) return `⚠️ LaTeX 渲染失败：${mLat[1].trim()}`;
     }
 
-    // Status bar clauses & comma-joined combinations ("Waiting for timer, 2 subagents running, 1 blocked")
-    if ((c0 >= 48 && c0 <= 57) || c0 === 87 || c0 === 119) {
+    // Status bar clauses & comma-joined combinations ("Waiting for 8m timer, 28s left")
+    if ((c0 >= 48 && c0 <= 57) || c0 === 60 || c0 === 87 || c0 === 119) {
       if (trimmed.includes(', ')) {
         const parts = trimmed.split(', ');
         if (parts.length <= 4) {

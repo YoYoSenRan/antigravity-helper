@@ -925,7 +925,9 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
   const cacheDbFile = path.join(dir, 'usage-cache.db');
   const store = createUsageStore({ idleEvictMs: 0 });
   const reader = createConversationTelemetryReader({ store, idleEvictMs: 0 });
-  const nowSec = Math.floor(Date.now() / 1000);
+  const prevDateNow = Date.now;
+  const fixedNowMs = new Date(2026, 5, 15, 14, 12, 0).getTime();
+  const nowSec = Math.floor(fixedNowMs / 1000);
   const DAY_SEC = 86_400;
 
   const writeConvDb = (
@@ -969,6 +971,7 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
   };
 
   try {
+    Date.now = () => fixedNowMs;
     const oldestCid = '00000000-0000-4000-8000-000000000001';
     const d12Cid = '11111111-1111-4111-8111-111111111111';
     const recentCid = '22222222-2222-4222-8222-222222222222';
@@ -1077,6 +1080,24 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
     assert.equal(neon.cacheSamples, 6);
     assert.ok(Math.abs((neon.cacheHitRate ?? 0) - 0.87) < 0.0001);
 
+    // Per-dimension speed trends reflect each window's time-bucketed weighted TPS:
+    // h24: recentCid (4h ago, 160 tok/s, 5 reqs) + activeCid (today, 125 tok/s, 6 reqs)
+    assert.ok(neon.baselines?.h24?.trend && neon.baselines.h24.trend.length === 2);
+    assert.equal(neon.baselines.h24.trend[0]?.tps, 160);
+    assert.equal(neon.baselines.h24.trend[0]?.n, 5);
+    assert.equal(neon.baselines.h24.trend[1]?.tps, 125);
+    assert.equal(neon.baselines.h24.trend[1]?.n, 6);
+    // d30: d12Cid (12d ago, 100 tok/s, 5 reqs) + today's combined Neon bucket
+    assert.ok(neon.baselines?.d30?.trend && neon.baselines.d30.trend.length === 2);
+    assert.equal(neon.baselines.d30.trend[0]?.tps, 100);
+    assert.equal(neon.baselines.d30.trend[0]?.n, 5);
+    assert.equal(neon.baselines.d30.trend[1]?.n, 11);
+    // all: oldestCid (45d ago, 80 tok/s) + d12Cid (12d ago, 100 tok/s) + today
+    assert.ok(neon.baselines?.all?.trend && neon.baselines.all.trend.length === 3);
+    assert.equal(neon.baselines.all.trend[0]?.tps, 80);
+    assert.equal(neon.baselines.all.trend[1]?.tps, 100);
+    assert.equal(neon.baselines.all.trend[2]?.n, 11);
+
     // Hydrogen has no other sessions in history -> baselines undefined
     assert.equal(hydro.baselines, undefined);
     assert.equal(hydro.intraFirstHalfTps, null);
@@ -1099,6 +1120,7 @@ test('SQLite telemetry reader computes per-model intra-session trends and same-m
     assert.equal(cmpAll.tpsDeltaPct, 10);
     assert.equal(cmpAll.ttftDeltaPct, -4);
   } finally {
+    Date.now = prevDateNow;
     reader.clear();
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

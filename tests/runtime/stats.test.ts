@@ -1331,7 +1331,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.match(bodyEl.innerHTML, /近7天 94\.90%（低于基准 8\.0 个百分点），缓存 437\.51M/);
     assert.match(bodyEl.innerHTML, />对比</);
     assert.match(bodyEl.innerHTML, /data-agt-speed-dim="7d" aria-pressed="true"/);
-    assert.match(bodyEl.innerHTML, /近期变慢 23%/);
+    assert.match(bodyEl.innerHTML, /近7天 135 近期变慢 23%/);
     assert.match(bodyEl.innerHTML, /agt-stats-spark-ref/);
     assert.match(bodyEl.innerHTML, /\+1 模型/);
     // Multi-model sparkline filters to active Neon samples (no 290.0 Hydrogen spike)
@@ -1351,6 +1351,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.match(bodyEl.innerHTML, /data-tone="muted">持平</);
     assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
     assert.match(bodyEl.innerHTML, /基准 88\.0% 缓存 438M/);
+    assert.match(bodyEl.innerHTML, /近24小时 136 近期变慢 23%/);
     assert.match(bodyEl.innerHTML, /data-agt-speed-dim="24h" aria-pressed="true"/);
 
     // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%), TTFT 慢26%, cache 86.9% vs 84.0% (高 2.9%, green ok value)
@@ -1373,6 +1374,234 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     });
     assert.match(bodyEl.innerHTML, /收起分拆/);
     assert.match(bodyEl.innerHTML, /Gemini 4 Hydrogen \(40\)/);
+
+    handle.dispose();
+  } finally {
+    (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = prevGetEntry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).request = prevRequest;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = prevNeedsRetry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = prevSubscribe;
+    Object.assign(globalThis, {
+      document: prevDoc,
+      window: prevWin,
+      HTMLElement: prevHtmlEl,
+      Element: prevEl,
+      MutationObserver: prevObs,
+    });
+  }
+});
+
+test('mountSessionStats redraws sparkline curve and header to match selected time dimension trend', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevEl = globalThis.Element;
+  const prevObs = globalThis.MutationObserver;
+  const prevGetEntry = sharedTelemetryStore.getEntry;
+  const prevRequest = sharedTelemetryStore.request;
+  const prevNeedsRetry = sharedTelemetryStore.needsRetry;
+  const prevSubscribe = sharedTelemetryStore.subscribe;
+
+  class TrendEl extends MockDomNode {
+    hidden = false;
+    title = '';
+    private _innerHtml = '';
+    style: Record<string, string> = {};
+    get innerHTML() {
+      return this._innerHtml;
+    }
+    set innerHTML(val: string) {
+      this._innerHtml = String(val);
+    }
+    get classList() {
+      return { contains: (token: string) => this.className.split(/\s+/).includes(token) };
+    }
+    override append(...nodes: Array<MockDomNode | string>) {
+      for (const n of nodes) if (typeof n !== 'string') this.appendChild(n);
+    }
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+    }
+    dispatchClick(target: unknown) {
+      for (const fn of this.listeners.get('click') ?? []) fn({ target });
+    }
+  }
+
+  const cid = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const body = new TrendEl('body');
+  const panel = new TrendEl('div');
+  panel.setAttribute('data-overview-panel', 'true');
+  panel.setAttribute('data-layout', 'cards');
+  panel.setAttribute('data-cascade-id', cid);
+  const scrollWrap = new TrendEl('div');
+  scrollWrap.className = 'overflow-y-auto';
+  panel.appendChild(scrollWrap);
+  body.appendChild(panel);
+
+  const storage = new Map<string, string>();
+  const baseMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const snap = makeSnap({
+    cascadeId: cid,
+    activeModel: 'Gemini 4 Neon',
+    modelLabel: 'Gemini 4 Neon',
+    avgTps: 144,
+    modelSpeeds: [
+      {
+        model: 'Gemini 4 Neon',
+        calls: 80,
+        avgTps: 144,
+        peakTps: 263,
+        latestTps: 165.4,
+        avgTtftSec: 8.4,
+        rateSamples: 80,
+        ttftSamples: 80,
+        cacheHitRate: 0.968,
+        cacheSamples: 80,
+        intraRecentTps: 145,
+        intraFirstHalfTps: 144,
+        intraRecentTtftSec: 8.4,
+        intraFirstHalfTtftSec: 8.4,
+        baselines: {
+          h24: {
+            avgTps: 161,
+            avgTtftSec: 7.5,
+            rateSamples: 90,
+            ttftSamples: 90,
+            cacheHitRate: 0.97,
+            cacheSamples: 90,
+            trend: [
+              { tsMs: baseMs - 6 * 3_600_000, tps: 171.2, n: 12 },
+              { tsMs: baseMs - 3 * 3_600_000, tps: 158.4, n: 18 },
+              { tsMs: baseMs, tps: 163.5, n: 9 },
+            ],
+          },
+          d7: {
+            avgTps: 152,
+            avgTtftSec: 7.9,
+            rateSamples: 500,
+            ttftSamples: 500,
+            cacheHitRate: 0.96,
+            cacheSamples: 500,
+            trend: [
+              { tsMs: baseMs - 5 * 86_400_000, tps: 141.3, n: 45 },
+              { tsMs: baseMs - 2 * 86_400_000, tps: 156.7, n: 62 },
+              { tsMs: baseMs, tps: 149.8, n: 33 },
+            ],
+          },
+          d30: {
+            avgTps: 138,
+            avgTtftSec: 8.8,
+            rateSamples: 1200,
+            ttftSamples: 1200,
+            cacheHitRate: 0.95,
+            cacheSamples: 1200,
+            trend: [
+              { tsMs: baseMs - 20 * 86_400_000, tps: 122.6, n: 110 },
+              { tsMs: baseMs - 10 * 86_400_000, tps: 139.4, n: 140 },
+            ],
+          },
+        },
+      },
+    ],
+  });
+
+  const fakeDoc = {
+    hidden: false,
+    body,
+    documentElement: body,
+    createElement: (tag: string) => new TrendEl(tag),
+    createElementNS: (_ns: string, tag: string) => new TrendEl(tag),
+    createTextNode: (t: string) => ({ nodeType: 3, nodeValue: t }),
+    querySelector: (sel: string) => body.querySelectorAll(sel)[0] ?? null,
+    querySelectorAll: (sel: string) =>
+      sel.includes('overview-panel') || sel.includes('data-overview-panel')
+        ? [panel]
+        : body.querySelectorAll(sel),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const fakeWin = {
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ position: 'static' }),
+  };
+  class FakeObs {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  Object.assign(globalThis, {
+    document: fakeDoc,
+    window: fakeWin,
+    HTMLElement: TrendEl,
+    Element: TrendEl,
+    MutationObserver: FakeObs,
+  });
+  (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = () => ({
+    snapshot: snap,
+    fetchedAtMs: Date.now(),
+    stepCount: 20,
+    lastModifiedMs: null,
+    lastFetchOk: true,
+    viaRpc: true,
+    consecutiveMisses: 0,
+    inFlight: null,
+  });
+  (sharedTelemetryStore as unknown as Record<string, unknown>).request = () => {};
+  (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = () => false;
+  (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = () => () => {};
+
+  try {
+    const handle = mountSessionStats({
+      ...DEFAULT_CONFIG,
+      i18n: { ...DEFAULT_CONFIG.i18n, enabled: true },
+      sidebar: { ...DEFAULT_CONFIG.sidebar, overviewStats: true, hoverStats: false },
+    });
+    const sectionEl = scrollWrap.children.find(
+      (c) => c.getAttribute('data-agt-overview-stats') === 'true'
+    ) as TrendEl;
+    const bodyEl = sectionEl.children.find((c) => c.className === 'agt-ov-stats-body') as TrendEl;
+
+    // Default 7d trend renders 7d series + 本场 144 reference label
+    assert.match(bodyEl.innerHTML, /近7天 152 tok\/s/);
+    assert.match(bodyEl.innerHTML, /本场 144/);
+    assert.match(bodyEl.innerHTML, /data-val="141\.3 tok\/s"/);
+    assert.match(bodyEl.innerHTML, /45次/);
+    assert.doesNotMatch(bodyEl.innerHTML, /171\.2 tok\/s/);
+
+    // Switch to 24h -> sparkline redraws to 24h trend series
+    bodyEl.dispatchClick({
+      closest: (sel: string) =>
+        sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null,
+    });
+    assert.match(bodyEl.innerHTML, /近24小时 161 tok\/s/);
+    assert.match(bodyEl.innerHTML, /data-val="171\.2 tok\/s"/);
+    assert.match(bodyEl.innerHTML, /12次/);
+    assert.doesNotMatch(bodyEl.innerHTML, /141\.3 tok\/s/);
+
+    // Switch to 30d -> sparkline redraws to 30d daily trend series
+    bodyEl.dispatchClick({
+      closest: (sel: string) =>
+        sel === '[data-agt-speed-dim]' ? { getAttribute: () => '30d' } : null,
+    });
+    assert.match(bodyEl.innerHTML, /近30天 138 tok\/s/);
+    assert.match(bodyEl.innerHTML, /data-val="122\.6 tok\/s"/);
+    assert.match(bodyEl.innerHTML, /110次/);
+    assert.doesNotMatch(bodyEl.innerHTML, /171\.2 tok\/s/);
 
     handle.dispose();
   } finally {

@@ -214,7 +214,6 @@ interface UiLabels {
   baseShort: string;
   speedCompareLabel: string;
   dimLabels: Record<SpeedCompareDim, string>;
-  dimDescs: Record<SpeedCompareDim, string>;
   speedFlat: string;
   hideModelSplit: string;
   modelTime: string;
@@ -264,12 +263,6 @@ const ZH_LABELS: UiLabels = {
     '30d': '近30天',
     all: '全部',
   },
-  dimDescs: {
-    '24h': '对比同模型近 24 小时历史均值（不含本场）',
-    '7d': '对比同模型近 7 天历史均值（不含本场）',
-    '30d': '对比同模型近 30 天历史均值（不含本场）',
-    all: '对比同模型全部历史均值（不含本场）',
-  },
   speedFlat: '持平',
   hideModelSplit: '收起分拆',
   modelTime: '模型用时',
@@ -318,12 +311,6 @@ const EN_LABELS: UiLabels = {
     '7d': '7d',
     '30d': '30d',
     all: 'All',
-  },
-  dimDescs: {
-    '24h': 'Same-model trailing 24h avg (excl. current)',
-    '7d': 'Same-model trailing 7d avg (excl. current)',
-    '30d': 'Same-model trailing 30d avg (excl. current)',
-    all: 'Same-model all-time avg (excl. current)',
   },
   speedFlat: 'Flat',
   hideModelSplit: 'Hide split',
@@ -625,15 +612,121 @@ function shortSpeedModelName(name: string): string {
   return s.replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '').trim() || s;
 }
 
-function formatClockHm(epochMs: number): string {
-  const hms = formatClockHms(epochMs);
-  return hms ? hms.slice(0, 5) : '';
+const r10 = (v: number | null | undefined): number => (v != null ? Math.round(v * 10) : -1);
+
+function dimDesc(key: SpeedCompareDim, labels: UiLabels, isZh: boolean): string {
+  const lbl = labels.dimLabels[key];
+  return isZh
+    ? `对比同模型${lbl}历史均值与趋势（基线不含本场）`
+    : `Same-model ${key === 'all' ? 'all-time' : `trailing ${lbl}`} avg & trend (baseline excl. current)`;
+}
+
+function buildCompareSparklineHtml(
+  snap: ConversationTelemetrySnapshot,
+  activeModel: ModelSpeedComparison | null,
+  resolvedSpeed: ResolvedModelSpeedCompare | null,
+  dim: SpeedCompareDim,
+  labels: UiLabels,
+  isZh: boolean,
+  compact: boolean,
+  underDimBar: boolean
+): string {
+  const dimLabel = labels.dimLabels[dim];
+  const baseTps = resolvedSpeed?.baseTps ?? null;
+  const multiPrefix =
+    !compact && snap.modelSpeeds && snap.modelSpeeds.length > 1 && activeModel
+      ? `${shortSpeedModelName(activeModel.model)} `
+      : '';
+  const slowPct = !compact ? resolvedSpeed?.intraSlowPct : null;
+  const slowText = slowPct ? (isZh ? `近期变慢 ${slowPct}%` : `Slowing -${slowPct}%`) : '';
+  const dimTrend = resolvedSpeed?.trend;
+  if (dimTrend && dimTrend.length >= 2) {
+    const curTps = resolvedSpeed?.curTps ?? null;
+    const valNum = baseTps !== null ? Math.round(baseTps) : dimTrend[dimTrend.length - 1]!.tps.toFixed(1);
+    return buildSpeedSparklineHtml(
+      dimTrend.map((p) => ({ seq: p.n, tps: p.tps, modelId: '', timestampMs: p.tsMs })),
+      {
+        compact,
+        rollKeyPrefix: 'stats:spark',
+        className: underDimBar ? 'agt-stats-spark-under-dim' : undefined,
+        referenceTps: curTps,
+        defaultValText: `${dimLabel} ${valNum} tok/s`,
+        summaryMeta:
+          slowText ||
+          (curTps !== null ? `${multiPrefix}${isZh ? '本场' : 'Curr'} ${Math.round(curTps)}` : undefined),
+        summaryMetaTone: slowPct ? 'warn' : '',
+        formatPointVal: (s) => `${s.tps.toFixed(1)} tok/s`,
+        formatPointMeta: (s) => {
+          let t = '';
+          if (s.timestampMs) {
+            const hm = formatClockHms(s.timestampMs).slice(0, 5);
+            if (dim === '24h') t = hm;
+            else {
+              const d = new Date(s.timestampMs);
+              const md = `${d.getMonth() + 1}/${d.getDate()}`;
+              t = dim === '7d' ? `${md} ${hm}` : md;
+            }
+          }
+          return [t, `${s.seq}${isZh ? '次' : ' reqs'}`].filter(Boolean).join(METRIC_GAP);
+        },
+      }
+    );
+  }
+
+  const sessionSamples =
+    snap.activeSpeedHistory && snap.activeSpeedHistory.length >= 2
+      ? snap.activeSpeedHistory
+      : snap.speedHistory;
+  const lastPt = sessionSamples?.[sessionSamples.length - 1];
+  const summaryMeta = slowText
+    ? baseTps !== null
+      ? `${dimLabel} ${Math.round(baseTps)}${METRIC_GAP}${slowText}`
+      : slowText
+    : baseTps !== null
+      ? `${multiPrefix}${dimLabel} ${Math.round(baseTps)}`
+      : !compact && activeModel
+        ? isZh
+          ? `暂无${dimLabel}基线`
+          : `No ${dimLabel} baseline`
+        : undefined;
+  return buildSpeedSparklineHtml(sessionSamples, {
+    compact,
+    rollKeyPrefix: 'stats:spark',
+    className: underDimBar ? 'agt-stats-spark-under-dim' : undefined,
+    referenceTps: baseTps,
+    defaultValText: !compact && lastPt ? `${labels.latestShort} ${lastPt.tps.toFixed(1)} tok/s` : undefined,
+    summaryMeta,
+    summaryMetaTone: slowPct ? 'warn' : '',
+    formatPointMeta:
+      !compact && baseTps !== null
+        ? (sample) => {
+            const pct = computeSpeedDeltaPct(sample.tps, baseTps);
+            const cmp =
+              pct === null
+                ? ''
+                : pct >= SPEED_DELTA_DEADBAND_PCT
+                  ? isZh
+                    ? `比${dimLabel}快 ${pct}%`
+                    : `vs ${dimLabel} +${pct}%`
+                  : pct <= -SPEED_DELTA_DEADBAND_PCT
+                    ? isZh
+                      ? `比${dimLabel}慢 ${Math.abs(pct)}%`
+                      : `vs ${dimLabel} -${Math.abs(pct)}%`
+                    : isZh
+                      ? `与${dimLabel}持平`
+                      : `on par with ${dimLabel}`;
+            const hm = sample.timestampMs ? formatClockHms(sample.timestampMs).slice(0, 5) : '';
+            return [cmp, hm].filter(Boolean).join(METRIC_GAP);
+          }
+        : undefined,
+  });
 }
 
 function buildSpeedDimBarHtml(
   activeModel: ModelSpeedComparison | null,
   dim: SpeedCompareDim,
-  labels: UiLabels
+  labels: UiLabels,
+  isZh: boolean
 ): string {
   if (
     !activeModel ||
@@ -653,7 +746,7 @@ function buildSpeedDimBarHtml(
       `<button type="button" class="agt-stats-dim-tab" data-agt-speed-dim="${key}" ` +
       `aria-pressed="${key === dim ? 'true' : 'false'}" ` +
       `data-empty="${isEmpty ? 'true' : 'false'}" ` +
-      `title="${escHtml(labels.dimDescs[key])}">${escHtml(labels.dimLabels[key])}</button>`
+      `title="${escHtml(dimDesc(key, labels, isZh))}">${escHtml(labels.dimLabels[key])}</button>`
     );
   }).join('');
   return (
@@ -798,7 +891,7 @@ function buildGridHtml(
     if (resolvedSpeed.baseTps !== null) {
       speedTipParts.push(`${dimLabel} ${resolvedSpeed.baseTps.toFixed(1)} tok/s`);
     } else {
-      speedTipParts.push(labels.dimDescs[dim]);
+      speedTipParts.push(dimDesc(dim, labels, isZh));
     }
     if (activeModel.latestTps !== null) {
       speedTipParts.push(`${labels.latestSpeed} ${activeModel.latestTps.toFixed(1)} tok/s`);
@@ -1222,17 +1315,15 @@ export function mountSessionStats(
           return;
         }
         const nowMs = Date.now();
-        for (const binding of overviewPanels.values()) {
-          if (!binding.sectionEl.isConnected) continue;
-          for (const item of binding.liveElapsed) {
+        const tickItems = (items: LiveElapsedBinding[], cid: string | null) => {
+          for (const item of items) {
             const nextText = `${item.prefix}${formatLiveText(item.mode, nowMs - item.startMs, isZh)}`;
-            if (item.textNode.nodeValue !== nextText) {
-              item.textNode.nodeValue = nextText;
-            }
+            if (item.textNode.nodeValue !== nextText) item.textNode.nodeValue = nextText;
           }
-          if (binding.cascadeId && needsTelemetryRetry(binding.cascadeId)) {
-            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
-          }
+          if (cid && needsTelemetryRetry(cid)) requestTelemetry(cid, getLiveStatus(cid));
+        };
+        for (const binding of overviewPanels.values()) {
+          if (binding.sectionEl.isConnected) tickItems(binding.liveElapsed, binding.cascadeId);
         }
         for (const binding of hoverPopups.values()) {
           if (!binding.popupEl.isConnected) {
@@ -1240,15 +1331,7 @@ export function mountSessionStats(
             hoverPopups.delete(binding.popupEl);
             continue;
           }
-          for (const item of binding.liveElapsed) {
-            const nextText = `${item.prefix}${formatLiveText(item.mode, nowMs - item.startMs, isZh)}`;
-            if (item.textNode.nodeValue !== nextText) {
-              item.textNode.nodeValue = nextText;
-            }
-          }
-          if (needsTelemetryRetry(binding.cascadeId)) {
-            requestTelemetry(binding.cascadeId, getLiveStatus(binding.cascadeId));
-          }
+          tickItems(binding.liveElapsed, binding.cascadeId);
         }
       }, TICK_INTERVAL_MS);
     }
@@ -1290,7 +1373,9 @@ export function mountSessionStats(
       ? snap.modelSpeeds
           .map((m) => {
             const c = resolveModelSpeedCompare(m, selectedSpeedDim);
-            return `${m.model}:${m.calls}:${c.curTps !== null ? Math.round(c.curTps * 10) : -1}:${c.baseTps !== null ? Math.round(c.baseTps * 10) : -1}:${c.curTtftSec !== null ? Math.round(c.curTtftSec * 10) : -1}:${c.baseTtftSec !== null ? Math.round(c.baseTtftSec * 10) : -1}:${c.curCacheHitRate !== null ? Math.round(c.curCacheHitRate * 1000) : -1}:${c.baseCacheHitRate !== null ? Math.round(c.baseCacheHitRate * 1000) : -1}:${c.cacheDeltaPp ?? 'n'}:${c.intraSlowPct ?? 0}`;
+            const t = c.trend;
+            const ts = t && t.length > 1 ? `${t.length}:${t[0]!.tsMs}:${t[t.length - 1]!.tps}` : '';
+            return `${m.model}:${m.calls}:${r10(c.curTps)}:${r10(c.baseTps)}:${r10(c.curTtftSec)}:${r10(c.baseTtftSec)}:${c.curCacheHitRate != null ? Math.round(c.curCacheHitRate * 1000) : -1}:${c.baseCacheHitRate != null ? Math.round(c.baseCacheHitRate * 1000) : -1}:${c.cacheDeltaPp ?? 'n'}:${c.intraSlowPct ?? 0}:${ts}`;
           })
           .join(',')
       : '';
@@ -1312,15 +1397,13 @@ export function mountSessionStats(
           snap?.turnCount ?? 0,
           snap?.stepCount ?? 0,
           snap?.longContextRequests ?? 0,
-          snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
-          snap?.avgTps !== null && snap?.avgTps !== undefined ? Math.round(snap.avgTps * 10) : -1,
-          snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
-          snap?.avgTtftSec !== null && snap?.avgTtftSec !== undefined ? Math.round(snap.avgTtftSec * 10) : -1,
+          r10(snap?.latestTps),
+          r10(snap?.avgTps),
+          r10(snap?.peakTps),
+          r10(snap?.avgTtftSec),
           snap?.modelTimeSec ?? 0,
           snap?.toolTimeSec ?? 0,
-          snap?.estimatedCostUsd !== null && snap?.estimatedCostUsd !== undefined
-            ? Math.round(snap.estimatedCostUsd * 10000)
-            : -1,
+          snap?.estimatedCostUsd != null ? Math.round(snap.estimatedCostUsd * 10000) : -1,
           snap?.activeModel ?? snap?.modelLabel ?? snap?.modelId ?? '',
           modelSpeedKey,
           sparkSamples?.length ?? 0,
@@ -1378,57 +1461,17 @@ export function mountSessionStats(
         if (bodyEl.title !== nextTitle) {
           bodyEl.title = nextTitle;
         }
-        const dimBarHtml = buildSpeedDimBarHtml(activeModel, selectedSpeedDim, labels);
-        const dimLabel = labels.dimLabels[selectedSpeedDim];
-        const multiPrefix =
-          snap.modelSpeeds && snap.modelSpeeds.length > 1 && activeModel
-            ? `${shortSpeedModelName(activeModel.model)} `
-            : '';
-        const baseTps = resolvedSpeed?.baseTps ?? null;
-        const sparkSummaryMeta = resolvedSpeed?.intraSlowPct
-          ? isZh
-            ? `近期变慢 ${resolvedSpeed.intraSlowPct}%`
-            : `Slowing -${resolvedSpeed.intraSlowPct}%`
-          : baseTps !== null
-            ? `${multiPrefix}${dimLabel} ${Math.round(baseTps)}`
-            : activeModel
-              ? isZh
-                ? `暂无${dimLabel}基线`
-                : `No ${dimLabel} baseline`
-              : undefined;
-        const sparkDefaultVal = lastSpeedPoint
-          ? `${labels.latestShort} ${lastSpeedPoint.tps.toFixed(1)} tok/s`
-          : undefined;
-        const sparkHtml = buildSpeedSparklineHtml(sparkSamples, {
-          rollKeyPrefix: 'stats:spark',
-          className: dimBarHtml ? 'agt-stats-spark-under-dim' : undefined,
-          referenceTps: baseTps,
-          defaultValText: sparkDefaultVal,
-          summaryMeta: sparkSummaryMeta,
-          summaryMetaTone: resolvedSpeed?.intraSlowPct ? 'warn' : '',
-          formatPointMeta:
-            baseTps !== null
-              ? (sample) => {
-                  const pct = computeSpeedDeltaPct(sample.tps, baseTps);
-                  const cmp =
-                    pct === null
-                      ? ''
-                      : pct >= SPEED_DELTA_DEADBAND_PCT
-                        ? isZh
-                          ? `比${dimLabel}快 ${pct}%`
-                          : `vs ${dimLabel} +${pct}%`
-                        : pct <= -SPEED_DELTA_DEADBAND_PCT
-                          ? isZh
-                            ? `比${dimLabel}慢 ${Math.abs(pct)}%`
-                            : `vs ${dimLabel} -${Math.abs(pct)}%`
-                          : isZh
-                            ? `与${dimLabel}持平`
-                            : `on par with ${dimLabel}`;
-                  const hm = sample.timestampMs ? formatClockHm(sample.timestampMs) : '';
-                  return [cmp, hm].filter(Boolean).join(METRIC_GAP);
-                }
-              : undefined,
-        });
+        const dimBarHtml = buildSpeedDimBarHtml(activeModel, selectedSpeedDim, labels, isZh);
+        const sparkHtml = buildCompareSparklineHtml(
+          snap,
+          activeModel,
+          resolvedSpeed,
+          selectedSpeedDim,
+          labels,
+          isZh,
+          false,
+          Boolean(dimBarHtml)
+        );
         const durationHtml = buildDurationStripHtml(snap, isZh, selectedSpeedDim);
         const metaHtml = buildStatsMetaHtml({
           snap,
@@ -1500,6 +1543,7 @@ export function mountSessionStats(
         ? snap.activeSpeedHistory
         : snap?.speedHistory;
 
+    const hTrend = hoverResolved?.trend;
     const renderKey = [
       cascadeId,
       selectedSpeedDim,
@@ -1508,18 +1552,13 @@ export function mountSessionStats(
       snap?.requestCount ?? -1,
       snap?.turnCount ?? 0,
       snap?.stepCount ?? 0,
-      snap?.latestTps !== null && snap?.latestTps !== undefined ? Math.round(snap.latestTps * 10) : -1,
-      snap?.peakTps !== null && snap?.peakTps !== undefined ? Math.round(snap.peakTps * 10) : -1,
-      hoverResolved?.curTps !== null && hoverResolved?.curTps !== undefined
-        ? Math.round(hoverResolved.curTps * 10)
-        : -1,
-      hoverResolved?.baseTps !== null && hoverResolved?.baseTps !== undefined
-        ? Math.round(hoverResolved.baseTps * 10)
-        : -1,
-      hoverResolved?.baseCacheHitRate !== null && hoverResolved?.baseCacheHitRate !== undefined
-        ? Math.round(hoverResolved.baseCacheHitRate * 1000)
-        : -1,
+      r10(snap?.latestTps),
+      r10(snap?.peakTps),
+      r10(hoverResolved?.curTps),
+      r10(hoverResolved?.baseTps),
+      hoverResolved?.baseCacheHitRate != null ? Math.round(hoverResolved.baseCacheHitRate * 1000) : -1,
       hoverResolved?.cacheDeltaPp ?? 'n',
+      hTrend && hTrend.length > 1 ? `${hTrend.length}:${hTrend[0]!.tsMs}:${hTrend[hTrend.length - 1]!.tps}` : '',
       snap?.longContextRequests ?? 0,
       hoverSamples?.length ?? 0,
       hoverSamples?.[hoverSamples.length - 1]?.seq ?? 0,
@@ -1593,20 +1632,28 @@ export function mountSessionStats(
         )
       );
 
-      const hoverBaseTps = hoverResolved?.baseTps ?? null;
-      const hoverDimLabel = labels.dimLabels[selectedSpeedDim];
-      const sparkHtml = buildSpeedSparklineHtml(hoverSamples, {
-        compact: true,
-        rollKeyPrefix: 'stats:spark',
-        referenceTps: hoverBaseTps,
-        summaryMeta:
-          hoverBaseTps !== null ? `${hoverDimLabel} ${Math.round(hoverBaseTps)}` : undefined,
-      });
+      const sparkHtml = buildCompareSparklineHtml(
+        snap,
+        hoverActiveModel,
+        hoverResolved,
+        selectedSpeedDim,
+        labels,
+        isZh,
+        true,
+        false
+      );
       if (sparkHtml) {
         parts.push(sparkHtml);
       }
 
-      const metaHtml = buildStatsMetaHtml({ snap, live, nowMs, isZh, mode: 'hover' });
+      const metaHtml = buildStatsMetaHtml({
+        snap,
+        live,
+        nowMs,
+        isZh,
+        mode: 'hover',
+        dim: selectedSpeedDim,
+      });
       if (metaHtml) {
         parts.push(metaHtml);
       }
@@ -1788,6 +1835,9 @@ export function mountSessionStats(
                 saveStoredSpeedDim(nextDim);
                 for (const b of overviewPanels.values()) {
                   if (b.sectionEl.isConnected) renderOverviewSection(b);
+                }
+                for (const h of hoverPopups.values()) {
+                  if (h.popupEl.isConnected) renderHoverSection(h);
                 }
               }
               return;
