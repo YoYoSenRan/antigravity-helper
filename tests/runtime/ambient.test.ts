@@ -897,11 +897,12 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
 
   let drawCalls = 0;
   let cornerDrawCalls = 0;
+  let topRadialGradients = 0;
   const grad = { addColorStop() {} };
-  const makeCtx = (onCorner = false) => {
+  const makeCtx = (kind: 'other' | 'corner' | 'top' = 'other') => {
     const bump = () => {
       drawCalls += 1;
-      if (onCorner) cornerDrawCalls += 1;
+      if (kind === 'corner') cornerDrawCalls += 1;
     };
     return {
       globalAlpha: 1,
@@ -945,7 +946,10 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
         bump();
       },
       createLinearGradient: () => grad,
-      createRadialGradient: () => grad,
+      createRadialGradient: () => {
+        if (kind === 'top') topRadialGradients += 1;
+        return grad;
+      },
     };
   };
 
@@ -1053,8 +1057,13 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     }
     getContext() {
-      const isCornerCanvas = this.parentElement?.className === 'agt-amb-corners';
-      return makeCtx(isCornerCanvas);
+      const kind =
+        this.parentElement?.className === 'agt-amb-corners'
+          ? 'corner'
+          : this.className === 'agt-amb-top'
+            ? 'top'
+            : 'other';
+      return makeCtx(kind);
     }
     addEventListener(type: string, fn: Listener) {
       const list = this.listeners.get(type) ?? [];
@@ -1254,11 +1263,17 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     assert.notEqual(cornerCanvasEl?.style.opacity, '0.060');
     const cornerWhileTyping = cornerDrawCalls;
     handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'ginkgo', corners: true }));
+    const topHaloBefore = topRadialGradients;
     cornerNow += 80;
     for (const fn of rafQueue.splice(0, rafQueue.length)) fn(cornerNow);
     assert.ok(
       cornerDrawCalls > cornerWhileTyping,
       'corners remain consistently animated at full strength even with 24+ typed characters'
+    );
+    assert.equal(
+      topRadialGradients,
+      topHaloBefore,
+      'ambient top stage must not paint a background sky halo behind particles'
     );
     editor.textContent = '';
     editor.dispatch('input');

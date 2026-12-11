@@ -4,6 +4,21 @@ import type {
   PetLivePulse,
 } from '../../../shared/features/ambient.ts';
 import {
+  PET_ATLAS_CHAR_CELL,
+  PET_ATLAS_CHAR_FOOT_RATIO,
+  PET_ATLAS_H,
+  PET_ATLAS_HEAD_TOP,
+  PET_ATLAS_PROP_CELL,
+  PET_ATLAS_PROP_Y,
+} from '../../../shared/features/pet-atlas-meta.ts';
+import type { PetAtlasDrawable } from './atlas.ts';
+import {
+  createPetRigState,
+  drawRiggedOatCat,
+  updatePetRigState,
+  type PetRigFrameInput,
+} from './rig.ts';
+import {
   buildPetPresetThumbSvg,
   clampPetWorkAnchor,
   getPetPresetMeta,
@@ -24,6 +39,9 @@ import {
   type PixelSpriteDef,
 } from '../../../shared/features/pet.ts';
 
+const rn = Math.round;
+const cl = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const nowT = (): number => performance.now();
 export const PET_CANVAS_H = 104;
 export const PET_FLOOR_OFFSET = 14;
 export const PET_HITBOX_W = 42;
@@ -196,6 +214,7 @@ export interface PetStageBounds {
 export interface PetRenderer {
   setConfig: (config: PetConfig) => void;
   setThemeMode: (mode: 'light' | 'dark') => void;
+  setAtlasImage: (img: PetAtlasDrawable | null) => void;
   setDerivedState: (derived: PetDerivedState, latestTps: number | null) => void;
   setObstructed: (obstructed: boolean) => void;
   setVisible: (visible: boolean) => void;
@@ -251,6 +270,154 @@ interface DrawSpriteOpts {
   lookY?: number;
   shadowY?: number;
   liftAmount?: number;
+  isDragged?: boolean;
+  isMoving?: boolean;
+  isWorking?: boolean;
+}
+
+const ATLAS_ROW: Readonly<Record<PetSpriteKey, number>> = {
+  clay_base: 0,
+  oat_cat: 1,
+  mist_wisp: 2,
+  slate_bot: 3,
+  mini_cat: 4,
+  mini_wisp: 5,
+};
+
+const ATLAS_PROP = {
+  umbrella: 0,
+  lantern: 1,
+  coffee: 2,
+  yarn: 3,
+  fish: 4,
+  keyboard: 5,
+  terminal: 6,
+  magnifier: 7,
+  santa_hat: 8,
+  hat: 9,
+  pot: 10,
+  bug: 11,
+  shades: 12,
+  box: 13,
+  backpack: 14,
+  megaphone: 15,
+} as const;
+
+function drawAtlasProp(
+  c: CanvasRenderingContext2D,
+  img: PetAtlasDrawable,
+  idx: number,
+  cx: number,
+  cy: number,
+  size: number,
+  opts?: { flipX?: boolean; rot?: number; sx?: number; sy?: number }
+): void {
+  if (typeof c.drawImage !== 'function') return;
+  c.save();
+  c.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in c) c.imageSmoothingQuality = 'high';
+  c.translate(cx, cy);
+  if (opts?.rot) c.rotate(opts.rot);
+  const sx = (opts?.flipX ? -1 : 1) * (opts?.sx ?? 1);
+  const sy = opts?.sy ?? 1;
+  if (sx !== 1 || sy !== 1) c.scale(sx, sy);
+  c.drawImage(
+    img,
+    idx * PET_ATLAS_PROP_CELL,
+    PET_ATLAS_PROP_Y,
+    PET_ATLAS_PROP_CELL,
+    PET_ATLAS_PROP_CELL,
+    -size / 2,
+    -size / 2,
+    size,
+    size
+  );
+  c.restore();
+}
+
+function drawAtlasSprite(
+  ctx: CanvasRenderingContext2D,
+  img: PetAtlasDrawable,
+  spriteKey: PetSpriteKey,
+  id: 0 | 1 | 2,
+  lightMode: boolean,
+  cx: number,
+  bottomY: number,
+  frameIdx: number,
+  opts: DrawSpriteOpts
+): { topY: number } {
+  const row = ATLAS_ROW[spriteKey] ?? 0;
+  const size = id === 0 ? 54 : 44;
+  const expr = opts.expr ?? 'normal';
+  const col =
+    opts.hatless && row === 5
+      ? 7
+      : opts.dizzy || expr === 'shock' || expr === 'dizzy'
+        ? 7
+        : expr === 'angry'
+          ? 5
+          : expr === 'sleep' || opts.sitPose
+            ? 3
+            : (opts.liftAmount ?? 0) > 3.5 || opts.isDragged
+              ? 4
+              : expr === 'happy'
+                ? 6
+                : opts.isWorking
+                  ? 5
+                  : opts.isMoving
+                    ? frameIdx % 2 === 0
+                      ? 1
+                      : 2
+                    : 0;
+
+  if (opts.shadowY !== undefined) {
+    const lift = Math.max(0, opts.liftAmount ?? 0);
+    const shrink = Math.max(0.32, 1 - lift / 52);
+    const widthScale = opts.scaleX ? cl(opts.scaleX, 0.85, 1.2) : 1;
+    const rx = Math.max(5, size * 0.28 * shrink * widthScale);
+    const ry = Math.max(1.2, 2.5 * shrink);
+    ctx.save();
+    ctx.fillStyle = lightMode
+      ? `rgba(28, 36, 52, ${(0.14 * shrink).toFixed(3)})`
+      : `rgba(0, 0, 0, ${(0.34 * shrink).toFixed(3)})`;
+    if (typeof ctx.ellipse === 'function') {
+      ctx.beginPath();
+      ctx.ellipse(cx, opts.shadowY + 0.5, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(rn(cx - rx), rn(opts.shadowY), rn(rx * 2), 2);
+    }
+    ctx.restore();
+  }
+
+  const drawLeft = cx - size / 2;
+  const drawTop = bottomY - size * PET_ATLAS_CHAR_FOOT_RATIO;
+  const blinkSquish = col === 0 && opts.blink ? 0.03 : 0;
+  const sx = (opts.scaleX ?? 1) + blinkSquish * 0.7;
+  const sy = (opts.scaleY ?? 1) - blinkSquish;
+  const tilt = col === 1 ? -0.035 : col === 2 ? 0.035 : 0;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+  ctx.translate(cx, bottomY);
+  if (opts.flipX) ctx.scale(-1, 1);
+  if (tilt) ctx.rotate(tilt);
+  if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01) ctx.scale(sx, sy);
+  ctx.drawImage(
+    img,
+    col * PET_ATLAS_CHAR_CELL,
+    row * PET_ATLAS_CHAR_CELL,
+    PET_ATLAS_CHAR_CELL,
+    PET_ATLAS_CHAR_CELL,
+    drawLeft - cx,
+    drawTop - bottomY,
+    size,
+    size
+  );
+  ctx.restore();
+
+  return { topY: drawTop + size * (PET_ATLAS_HEAD_TOP[row] ?? 0.13) };
 }
 
 const SPRITE_FRAME_CACHE = new WeakMap<PixelSpriteDef, Map<string, HTMLCanvasElement | null>>();
@@ -440,41 +607,41 @@ function drawSprite(
   const palette = lightMode ? sprite.lightPalette : sprite.darkPalette;
   const wPx = sprite.w * pixel;
   const hPx = sprite.h * pixel;
-  const ox = Math.round(cx - wPx / 2);
-  const oy = Math.round(bottomY - hPx + sprite.seatDrop * pixel);
+  const ox = rn(cx - wPx / 2);
+  const oy = rn(bottomY - hPx + sprite.seatDrop * pixel);
 
   // Two-tier crisp pixel contact shadow along the composer top edge
   if (opts.shadowY !== undefined) {
     const lift = Math.max(0, opts.liftAmount ?? 0);
     const shrink = Math.max(0.32, 1 - lift / 48);
-    const widthScale = opts.scaleX ? Math.max(0.85, Math.min(1.2, opts.scaleX)) : 1;
-    const outerW = Math.max(6, Math.round(wPx * 0.58 * shrink * widthScale));
+    const widthScale = opts.scaleX ? cl(opts.scaleX, 0.85, 1.2) : 1;
+    const outerW = Math.max(6, rn(wPx * 0.58 * shrink * widthScale));
     const innerW = Math.max(4, outerW - 4);
-    const shadowY = Math.round(opts.shadowY);
+    const shadowY = rn(opts.shadowY);
     ctx.fillStyle = lightMode
       ? `rgba(28, 36, 52, ${(0.09 * shrink).toFixed(3)})`
       : `rgba(0, 0, 0, ${(0.2 * shrink).toFixed(3)})`;
-    ctx.fillRect(Math.round(cx - outerW / 2), shadowY, outerW, 2);
+    ctx.fillRect(rn(cx - outerW / 2), shadowY, outerW, 2);
     ctx.fillStyle = lightMode
       ? `rgba(28, 36, 52, ${(0.18 * shrink).toFixed(3)})`
       : `rgba(0, 0, 0, ${(0.38 * shrink).toFixed(3)})`;
-    ctx.fillRect(Math.round(cx - innerW / 2), shadowY, innerW, 2);
+    ctx.fillRect(rn(cx - innerW / 2), shadowY, innerW, 2);
   }
 
   ctx.save();
   if (opts.flipX) {
-    ctx.translate(Math.round(cx), 0);
+    ctx.translate(rn(cx), 0);
     ctx.scale(-1, 1);
-    ctx.translate(-Math.round(cx), 0);
+    ctx.translate(-rn(cx), 0);
   }
   const hasSquash =
     opts.scaleX !== undefined &&
     opts.scaleY !== undefined &&
     (Math.abs(opts.scaleX - 1) > 0.015 || Math.abs(opts.scaleY - 1) > 0.015);
   if (hasSquash && opts.scaleX !== undefined && opts.scaleY !== undefined) {
-    ctx.translate(Math.round(cx), Math.round(bottomY));
+    ctx.translate(rn(cx), rn(bottomY));
     ctx.scale(opts.scaleX, opts.scaleY);
-    ctx.translate(-Math.round(cx), -Math.round(bottomY));
+    ctx.translate(-rn(cx), -rn(bottomY));
   }
 
   const frameKey = useSleepPose
@@ -515,54 +682,31 @@ function drawSprite(
       ctx.fillStyle = eyeColor;
 
       if (expr === 'sleep' || opts.blink) {
-        const lineW = ewCols >= 2 ? eyeW : pixel + 1;
-        const lineX = ewCols >= 2 ? px : px - 0.5;
-        ctx.fillRect(lineX, py + pixel, lineW, Math.max(1.5, Math.round(pixel * 0.65)));
+        ctx.fillRect(ewCols >= 2 ? px : px - 0.5, py + pixel, ewCols >= 2 ? eyeW : pixel + 1, Math.max(1.5, rn(pixel * 0.65)));
       } else if (expr === 'happy') {
-        if (ewCols >= 2) {
-          ctx.fillRect(px, py + pixel, 1.5, 1.5);
-          ctx.fillRect(px + 1, py + 1, eyeW - 2, 1.5);
-          ctx.fillRect(px + eyeW - 1.5, py + pixel, 1.5, 1.5);
-        } else {
-          ctx.fillRect(px, py + 1, pixel, 1.5);
-          ctx.fillRect(px - 1, py + pixel, 1.5, 1.5);
-          ctx.fillRect(px + pixel - 0.5, py + pixel, 1.5, 1.5);
-        }
+        fillBoxes(
+          ctx,
+          px,
+          py,
+          ewCols >= 2
+            ? [[0, pixel, 1.5, 1.5], [1, 1, eyeW - 2, 1.5], [eyeW - 1.5, pixel, 1.5, 1.5]]
+            : [[0, 1, pixel, 1.5], [-1, pixel, 1.5, 1.5], [pixel - 0.5, pixel, 1.5, 1.5]]
+        );
       } else if (opts.dizzy || expr === 'dizzy') {
-        ctx.fillStyle = '#e06666';
         const d = Math.max(2, pixel);
-        ctx.fillRect(px, py, d, d);
-        ctx.fillRect(px + eyeW - d, py + eyeH - d, d, d);
-        ctx.fillRect(px + eyeW - d, py, d, d);
-        ctx.fillRect(px, py + eyeH - d, d, d);
+        fillBoxes(ctx, px, py, [[0, 0, d, d, '#e06666'], [eyeW - d, eyeH - d, d, d], [eyeW - d, 0, d, d], [0, eyeH - d, d, d]]);
       } else if (expr === 'angry') {
-        ctx.fillRect(px, py + 1, eyeW, eyeH - 1);
-        ctx.fillStyle = '#e06060';
-        const browW = eyeW + 1;
-        const slant = ei === 0 ? 0 : 1;
-        ctx.fillRect(px - (ei === 0 ? 1 : 0), py - 1 + slant, browW, 1.8);
+        fillBoxes(ctx, px, py, [[0, 1, eyeW, eyeH - 1], [ei === 0 ? -1 : 0, ei === 0 ? -1 : 0, eyeW + 1, 1.8, '#e06060']]);
       } else if (expr === 'smug') {
-        // Half-lidded confident squint with sly corner glint
-        ctx.fillStyle = eyeColor;
-        ctx.fillRect(px - 0.5, py + 1, eyeW + 1, 1.5);
-        ctx.fillRect(px + (ewCols >= 2 ? 1 : 0), py + 2.5, Math.max(2, eyeW - 1), 1.5);
-        ctx.fillStyle = shineColor;
-        ctx.fillRect(px + (ewCols >= 2 ? 1 : 0), py + 2.5, 1, 1);
+        const off = ewCols >= 2 ? 1 : 0;
+        fillBoxes(ctx, px, py, [[-0.5, 1, eyeW + 1, 1.5, eyeColor], [off, 2.5, Math.max(2, eyeW - 1), 1.5], [off, 2.5, 1, 1, shineColor]]);
       } else if (expr === 'shock') {
-        ctx.fillStyle = lightMode ? '#f8fafc' : '#eef2f7';
-        ctx.fillRect(px - 1, py - 1, eyeW + 2, eyeH + 2);
-        ctx.fillStyle = eyeColor;
-        ctx.fillRect(px + (ewCols >= 2 ? 1 : 0), py + 1, Math.max(2, eyeW - 2), 2);
+        fillBoxes(ctx, px, py, [[-1, -1, eyeW + 2, eyeH + 2, lightMode ? '#f8fafc' : '#eef2f7'], [ewCols >= 2 ? 1 : 0, 1, Math.max(2, eyeW - 2), 2, eyeColor]]);
       } else {
         const gx = opts.flipX ? -lookX : lookX;
-        const exDraw = px + gx;
-        const eyDraw = py + lookY;
-        ctx.fillRect(exDraw, eyDraw, eyeW, eyeH);
-        ctx.fillStyle = shineColor;
-        ctx.fillRect(exDraw, eyDraw, 1, 1);
-        if (opts.overclock || opts.alert) {
-          ctx.fillRect(exDraw + eyeW - 1, eyDraw + eyeH - 1, 1, 1);
-        }
+        const boxes: PixBox[] = [[gx, lookY, eyeW, eyeH], [gx, lookY, 1, 1, shineColor]];
+        if (opts.overclock || opts.alert) boxes.push([gx + eyeW - 1, lookY + eyeH - 1, 1, 1]);
+        fillBoxes(ctx, px, py, boxes);
       }
     }
   }
@@ -588,9 +732,26 @@ function drawActorProp(
   floorY: number,
   dir: 1 | -1,
   tSec: number,
-  lightMode: boolean
+  lightMode: boolean,
+  atlas?: PetAtlasDrawable | null
 ) {
   if (!prop) return;
+  if (atlas) {
+    const spec: Partial<Record<NonNullable<PetActorProp>, [number, number, number, number, boolean?]>> = {
+      coffee: [ATLAS_PROP.coffee, cx + dir * 21, floorY - 11, 20],
+      hat: [ATLAS_PROP.hat, cx, topY - 4 + Math.sin(tSec * 10) * 0.8, 22],
+      shades: [ATLAS_PROP.shades, cx + dir * 2, topY + 13, 24],
+      pot: [ATLAS_PROP.pot, cx, topY - 7 + Math.sin(tSec * 6) * 0.8, 24],
+      bug: [ATLAS_PROP.bug, cx + Math.sin(tSec * 11) * 5, topY - 8 + Math.cos(tSec * 14) * 1.5, 18],
+      keyboard: [ATLAS_PROP.keyboard, cx + dir * 22, floorY - 7, 22],
+      megaphone: [ATLAS_PROP.megaphone, cx + dir * 21, topY + 12, 20, dir < 0],
+    };
+    const hit = spec[prop];
+    if (hit) {
+      drawAtlasProp(c, atlas, hit[0], hit[1], hit[2], hit[3], hit[4] ? { flipX: true } : undefined);
+      return;
+    }
+  }
   const r = Math.round;
   if (prop === 'anger') {
     fillBoxes(c, r(cx + 11), r(topY - 10 + Math.sin(tSec * 16) * 1.4), [
@@ -670,17 +831,30 @@ function drawToy(
   toy: ToyEntity,
   floorY: number,
   nowMs: number,
-  lightMode: boolean
+  lightMode: boolean,
+  atlas?: PetAtlasDrawable | null
 ) {
   const fade = Math.min(1, Math.max(0, (toy.expiresAt - nowMs) / 900));
-  const cx = Math.round(toy.x);
-  const cy = Math.round(floorY - toy.y - 5);
+  const cx = rn(toy.x);
+  const cy = rn(floorY - toy.y - (atlas ? 8 : 5));
   const shrink = Math.max(0.35, 1 - toy.y / 50);
 
   c.save();
   c.globalAlpha = fade;
   c.fillStyle = lightMode ? 'rgba(28,36,52,0.16)' : 'rgba(0,0,0,0.34)';
-  c.fillRect(Math.round(cx - 5 * shrink), Math.round(floorY + 2), Math.round(10 * shrink), 2);
+  c.fillRect(rn(cx - 5 * shrink), rn(floorY + 2), rn(10 * shrink), 2);
+
+  if (atlas) {
+    if (toy.kind === 'yarn') {
+      drawAtlasProp(c, atlas, ATLAS_PROP.yarn, cx, cy, 19, { rot: toy.spin * 0.65 });
+    } else if (toy.kind === 'fish') {
+      drawAtlasProp(c, atlas, ATLAS_PROP.fish, cx, cy, 21, { flipX: toy.vx < 0 });
+    } else {
+      drawAtlasProp(c, atlas, ATLAS_PROP.coffee, cx, cy - 1, 20);
+    }
+    c.restore();
+    return;
+  }
 
   if (toy.kind === 'yarn') {
     const ph = Math.floor(Math.abs(toy.spin) * 2) % 2;
@@ -711,11 +885,11 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
       const tr = pl.trail[i];
       c.globalAlpha = fade * ((i + 1) / pl.trail.length) * 0.45;
       c.fillStyle = lightMode ? '#6b85b8' : '#8ea8db';
-      c.fillRect(Math.round(tr.x), Math.round(tr.y), 2, 2);
+      c.fillRect(rn(tr.x), rn(tr.y), 2, 2);
     }
     c.globalAlpha = fade;
-    const px = Math.round(pl.x);
-    const py = Math.round(pl.y);
+    const px = rn(pl.x);
+    const py = rn(pl.y);
     if (pl.vx > 0) {
       c.translate(px, 0);
       c.scale(-1, 1);
@@ -729,10 +903,29 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
   }
 }
 
-function drawFlyingProps(c: CanvasRenderingContext2D, props: readonly FlyingProp[], lightMode: boolean) {
+function drawFlyingProps(
+  c: CanvasRenderingContext2D,
+  props: readonly FlyingProp[],
+  lightMode: boolean,
+  atlas?: PetAtlasDrawable | null
+) {
   for (const fp of props) {
-    const px = Math.round(fp.x);
-    const py = Math.round(fp.y);
+    const px = rn(fp.x);
+    const py = rn(fp.y);
+    if (atlas) {
+      if (fp.kind === 'pot') {
+        drawAtlasProp(c, atlas, ATLAS_PROP.pot, px, py, 20, { rot: fp.t * 14 });
+        continue;
+      }
+      if (fp.kind === 'hat') {
+        drawAtlasProp(c, atlas, ATLAS_PROP.hat, px, py, 20, { rot: fp.t * 8 });
+        continue;
+      }
+      if (fp.kind === 'fish') {
+        drawAtlasProp(c, atlas, ATLAS_PROP.fish, px, py, 19, { rot: fp.t * 10 });
+        continue;
+      }
+    }
     const map: Record<PetFlyingPropKind, readonly PixBox[]> = {
       pot: [[-6, -3, 12, 6, '#111827'], [-8, 1, 16, 2], [6, 0, 4, 2, '#4b5563'], [-4, -2, 3, 2, '#9ca3af']],
       hat: [[-5, -3, 10, 6, '#253242'], [-4, -2, 8, 3, '#d16b6b'], [-1, -5, 3, 2, '#f1f5f9']],
@@ -758,22 +951,27 @@ function drawAmbientActorProps(
   link: PetAmbientLinkState,
   hasNightCoffee: boolean,
   isIdle: boolean,
-  handheldDir: 1 | -1 = dir
+  handheldDir: 1 | -1 = dir,
+  atlas?: PetAtlasDrawable | null
 ): void {
   const theme = link.theme;
   if (!theme) return;
   const r = Math.round;
+  const lm = <T>(a: T, b: T): T => (lightMode ? a : b);
 
   if (theme === 'rain') {
     if (id === 0) {
-      const ux = r(cx + dir * 2);
+      if (atlas) {
+        drawAtlasProp(c, atlas, ATLAS_PROP.umbrella, cx + dir * 2, topY - 5, 34, { flipX: dir < 0, rot: dir * 0.08 });
+        return;
+      }
       const dy = r(topY - 6);
-      fillBoxes(c, ux, dy, [
-        [0, -4, 2, Math.max(10, r(floorY - dy - 2)), lightMode ? '#475569' : '#94a3b8'],
+      fillBoxes(c, r(cx + dir * 2), dy, [
+        [0, -4, 2, Math.max(10, r(floorY - dy - 2)), lm('#475569', '#94a3b8')],
         [dir > 0 ? -2 : 2, r(floorY - dy - 6), 2, 2],
-        [-14, -2, 30, 4, lightMode ? 'rgba(56,158,218,0.28)' : 'rgba(186,230,253,0.24)'],
+        [-14, -2, 30, 4, lm('rgba(56,158,218,0.28)', 'rgba(186,230,253,0.24)')],
         [-12, -6, 26, 4], [-8, -10, 18, 4], [-4, -12, 10, 2],
-        [-14, 0, 30, 2, lightMode ? 'rgba(36,138,198,0.82)' : 'rgba(214,238,255,0.85)'],
+        [-14, 0, 30, 2, lm('rgba(36,138,198,0.82)', 'rgba(214,238,255,0.85)')],
         [-14, -4, 2, 4], [14, -4, 2, 4], [-10, -8, 4, 2], [8, -8, 4, 2], [-6, -12, 14, 2],
         [-8, -6, 4, 2, 'rgba(255,255,255,0.85)'], [-4, -8, 2, 2],
       ]);
@@ -787,18 +985,22 @@ function drawAmbientActorProps(
     if (id === 0) {
       const lDir = handheldDir;
       const sway = r(Math.sin(tSec * 2.5));
-      const hx = r(cx + lDir * 10);
+      const hx = r(cx + lDir * (atlas ? 14 : 10));
       const hy = r(floorY - 12);
-      const tx = r(cx + lDir * 18);
-      const ty = r(floorY - 20);
+      const tx = r(cx + lDir * (atlas ? 22 : 18));
+      const ty = r(floorY - 22);
       fillBoxes(c, hx, hy, [
-        [0, 0, 2, 2, lightMode ? '#b45309' : '#f59e0b'],
+        [0, 0, 2, 2, lm('#b45309', '#f59e0b')],
         [lDir * 2, -2, 2, 2], [lDir * 4, -4, 2, 2], [lDir * 6, -6, 2, 2], [tx - hx, ty - hy, 2, 2],
       ]);
       const lanternGlow = typeof c.drawImage === 'function' ? getPetLanternGlowSprite() : null;
       const lx = tx + sway;
-      const ly = ty + 6;
-      if (lanternGlow) c.drawImage(lanternGlow, lx - 11, ly - 12, 24, 24);
+      const ly = ty + (atlas ? 10 : 6);
+      if (lanternGlow) c.drawImage(lanternGlow, lx - 12, ly - 12, 24, 24);
+      if (atlas) {
+        drawAtlasProp(c, atlas, ATLAS_PROP.lantern, lx, ly, 20, { rot: Math.sin(tSec * 2.5) * 0.12 });
+        return;
+      }
       fillBoxes(c, lx, ly, [
         [0, -4, 2, 2, '#fcd34d'], [-2, -3, 6, 2], [-2, 5, 6, 2],
         [-4, -1, 10, 6, '#dc2626'], [-2, -1, 6, 6, '#f97316'], [0, 1, 2, 2, '#fef08a'], [0, 7, 2, 2, '#ef4444'],
@@ -811,16 +1013,20 @@ function drawAmbientActorProps(
 
   if (theme === 'coffee') {
     if (id === 0 && isIdle && !hasNightCoffee) {
+      if (atlas) {
+        drawAtlasProp(c, atlas, ATLAS_PROP.coffee, cx + handheldDir * 21, floorY - 10, 19);
+        return;
+      }
       const step = Math.floor(tSec * 3.5) % 3;
       fillBoxes(c, r(cx + handheldDir * 14 - (handheldDir < 0 ? 8 : 0)), r(floorY - 9), [
         [-1, -1, 10, 9, '#3b2c22'], [0, 0, 8, 7, '#f5f0e6'], [handheldDir > 0 ? 8 : -2, 2, 2, 4, '#d4cbc0'],
         [1, 0, 6, 2, '#784421'],
-        [2 + (step === 1 ? 2 : 0), -4 - step * 2, 2, 2, lightMode ? 'rgba(146,72,22,0.48)' : 'rgba(254,243,199,0.62)'],
+        [2 + (step === 1 ? 2 : 0), -4 - step * 2, 2, 2, lm('rgba(146,72,22,0.48)', 'rgba(254,243,199,0.62)')],
         [4 - (step === 2 ? 2 : 0), -7 - ((step + 1) % 3) * 2, 2, 2],
       ]);
     } else if (id === 1 && isIdle) {
       fillBoxes(c, r(cx + dir * 13 - (dir < 0 ? 6 : 0)), r(floorY - 6), [
-        [0, 0, 6, 6, '#c88d55'], [1, 0, 4, 2, '#f472b6'], [2, 2, 2, 2, lightMode ? '#f8fafc' : '#1e293b'],
+        [0, 0, 6, 6, '#c88d55'], [1, 0, 4, 2, '#f472b6'], [2, 2, 2, 2, lm('#f8fafc', '#1e293b')],
       ]);
     }
     return;
@@ -831,8 +1037,8 @@ function drawAmbientActorProps(
       const flut = Math.floor(tSec * 3) % 2;
       const tx = -dir * 7;
       fillBoxes(c, r(cx), r(floorY - 9), [
-        [-6, 0, 12, 3, lightMode ? '#dc2626' : '#ef4444'], [-2, 0, 4, 3, '#f8fafc'],
-        [tx - (dir > 0 ? 3 : 0), 1 + flut, 4, 2, lightMode ? '#dc2626' : '#f87171'],
+        [-6, 0, 12, 3, lm('#dc2626', '#ef4444')], [-2, 0, 4, 3, '#f8fafc'],
+        [tx - (dir > 0 ? 3 : 0), 1 + flut, 4, 2, lm('#dc2626', '#f87171')],
         [tx - (dir > 0 ? 5 : -2), 2 + flut, 2, 2, '#f8fafc'],
       ]);
     } else if (id === 1) {
@@ -845,7 +1051,7 @@ function drawAmbientActorProps(
 
   if (theme === 'ginkgo') {
     fillBoxes(c, r(cx + (id === 0 ? -dir * 4 : dir * 4)), r(topY - 2), [
-      [-2, -2, 6, 2, lightMode ? '#d97706' : '#facc15'], [-1, 0, 4, 2], [0, 2, 2, 2, lightMode ? '#92400e' : '#eab308'],
+      [-2, -2, 6, 2, lm('#d97706', '#facc15')], [-1, 0, 4, 2], [0, 2, 2, 2, lm('#92400e', '#eab308')],
     ]);
     return;
   }
@@ -856,7 +1062,7 @@ function drawAmbientActorProps(
       const fy = r(topY - 6 + Math.sin(tSec * 2.7) * 4);
       c.save();
       c.globalAlpha = (0.55 + 0.45 * Math.sin(tSec * 4.2)) * 0.45;
-      fillBoxes(c, fx, fy, [[-2, -2, 6, 6, lightMode ? '#d97706' : '#fde047']]);
+      fillBoxes(c, fx, fy, [[-2, -2, 6, 6, lm('#d97706', '#fde047')]]);
       c.globalAlpha = 0.95;
       fillBoxes(c, fx, fy, [[0, 0, 2, 2, '#fef9c3']]);
       c.restore();
@@ -865,11 +1071,18 @@ function drawAmbientActorProps(
   }
 
   if (theme === 'christmas') {
+    if (atlas) {
+      drawAtlasProp(c, atlas, ATLAS_PROP.santa_hat, cx, topY - 1, id === 0 ? 24 : 20, {
+        flipX: dir < 0,
+        rot: Math.sin(tSec * 2.4 + id * 1.1) * 0.06,
+      });
+      return;
+    }
     const sway = r(Math.sin(tSec * 2.4 + id * 1.1));
     fillBoxes(c, r(cx), r(topY + 1), [
-      [-6, -4, 12, 3, lightMode ? '#dc2626' : '#ef4444'], [-4 - (dir > 0 ? 1 : 0), -7, 9, 3], [-2 - dir * 2, -9, 6, 2],
-      [-dir * 5, -8, 3, 2, lightMode ? '#b91c1c' : '#dc2626'],
-      [-7, -1, 14, 3, '#f8fafc'], [-7, 1, 14, 1, lightMode ? '#cbd5e1' : '#e2e8f0'],
+      [-6, -4, 12, 3, lm('#dc2626', '#ef4444')], [-4 - (dir > 0 ? 1 : 0), -7, 9, 3], [-2 - dir * 2, -9, 6, 2],
+      [-dir * 5, -8, 3, 2, lm('#b91c1c', '#dc2626')],
+      [-7, -1, 14, 3, '#f8fafc'], [-7, 1, 14, 1, lm('#cbd5e1', '#e2e8f0')],
       [-dir * 7 + sway - 1, -7, 3, 3, '#ffffff'],
     ]);
     return;
@@ -879,13 +1092,12 @@ function drawAmbientActorProps(
     if (id === 0) {
       const scanPos = r((0.5 + 0.5 * Math.sin(tSec * 3.0)) * 8);
       fillBoxes(c, r(cx + dir), r(topY + (floorY - topY) * 0.36), [
-        [-7, -1, 14, 5, lightMode ? 'rgba(15,23,42,0.82)' : 'rgba(15,23,42,0.9)'],
-        [-6, 0, 12, 3, lightMode ? '#0891b2' : '#22d3ee'],
-        [-5 + scanPos, 0, 2, 2, lightMode ? '#cffafe' : '#ecfeff'],
+        [-7, -1, 14, 5, lm('rgba(15,23,42,0.82)', 'rgba(15,23,42,0.9)')],
+        [-6, 0, 12, 3, lm('#0891b2', '#22d3ee')],
+        [-5 + scanPos, 0, 2, 2, lm('#cffafe', '#ecfeff')],
       ]);
     } else {
-      const blink = Math.floor(tSec * 3 + id) % 2 === 0;
-      fillBoxes(c, r(cx + dir * 7), r(topY + 2), [[-1, -1, 4, 4, '#0f172a'], [0, 0, 2, 2, blink ? '#22d3ee' : '#a855f7']]);
+      fillBoxes(c, r(cx + dir * 7), r(topY + 2), [[-1, -1, 4, 4, '#0f172a'], [0, 0, 2, 2, Math.floor(tSec * 3 + id) % 2 === 0 ? '#22d3ee' : '#a855f7']]);
     }
     return;
   }
@@ -896,9 +1108,9 @@ function drawAmbientActorProps(
     c.save();
     c.globalAlpha = 0.65 + 0.35 * Math.sin(tSec * 3.2 + id);
     if (id === 0) {
-      fillBoxes(c, sx, sy, [[0, -3, 2, 8, lightMode ? '#6d28d9' : '#ddd6fe'], [-3, 0, 8, 2], [0, 0, 2, 2, '#ffffff']]);
+      fillBoxes(c, sx, sy, [[0, -3, 2, 8, lm('#6d28d9', '#ddd6fe')], [-3, 0, 8, 2], [0, 0, 2, 2, '#ffffff']]);
       c.globalAlpha = 0.72;
-      fillBoxes(c, r(cx + Math.cos(tSec * 2.2) * 9), r(topY - 5 + Math.sin(tSec * 2.2) * 2), [[0, 0, 2, 2, lightMode ? '#8b5cf6' : '#c4b5fd']]);
+      fillBoxes(c, r(cx + Math.cos(tSec * 2.2) * 9), r(topY - 5 + Math.sin(tSec * 2.2) * 2), [[0, 0, 2, 2, lm('#8b5cf6', '#c4b5fd')]]);
     } else {
       fillBoxes(c, sx, sy, [[0, -1, 2, 4, id === 1 ? '#c4b5fd' : '#93c5fd'], [-1, 0, 4, 2]]);
     }
@@ -911,9 +1123,9 @@ function drawAmbientActorProps(
     if (id === 0) {
       const tx = -dir * 7;
       fillBoxes(c, r(cx), r(floorY - 9), [
-        [-6, 0, 12, 3, lightMode ? '#0d9488' : '#2dd4bf'], [-4, 1, 8, 1, lightMode ? '#6366f1' : '#a78bfa'],
-        [tx - (dir > 0 ? 3 : 0), 1 + fl, 4, 2, lightMode ? '#0d9488' : '#5eead4'],
-        [tx - (dir > 0 ? 5 : -2), 2 + fl, 3, 2, lightMode ? '#6366f1' : '#c4b5fd'],
+        [-6, 0, 12, 3, lm('#0d9488', '#2dd4bf')], [-4, 1, 8, 1, lm('#6366f1', '#a78bfa')],
+        [tx - (dir > 0 ? 3 : 0), 1 + fl, 4, 2, lm('#0d9488', '#5eead4')],
+        [tx - (dir > 0 ? 5 : -2), 2 + fl, 3, 2, lm('#6366f1', '#c4b5fd')],
       ]);
     } else {
       fillBoxes(c, r(cx), r(floorY - 8), [[-4, 0, 8, 2, id === 1 ? '#2dd4bf' : '#a78bfa'], [-1, 0, 2, 2, '#e0f2fe']]);
@@ -924,8 +1136,8 @@ function drawAmbientActorProps(
   if (theme === 'bubbles') {
     if (id === 0) {
       fillBoxes(c, r(cx + dir), r(topY + 1), [
-        [-6, 0, 12, 4, lightMode ? '#0284c7' : '#38bdf8'],
-        [-5, 1, 4, 2, lightMode ? '#bae6fd' : '#e0f2fe'], [1, 1, 4, 2],
+        [-6, 0, 12, 4, lm('#0284c7', '#38bdf8')],
+        [-5, 1, 4, 2, lm('#bae6fd', '#e0f2fe')], [1, 1, 4, 2],
         [-4, 1, 1, 1, '#ffffff'], [2, 1, 1, 1],
       ]);
     }
@@ -935,7 +1147,7 @@ function drawAmbientActorProps(
       c.save();
       c.globalAlpha = bubAlpha;
       fillBoxes(c, r(cx + dir * 10 + Math.sin(tSec * 3.0 + id) * 2), r(topY - 2 - cycle * 14), [
-        [-2, -2, 4, 1, lightMode ? '#0284c7' : '#bae6fd'], [-2, 2, 4, 1], [-2, -1, 1, 3], [1, -1, 1, 3],
+        [-2, -2, 4, 1, lm('#0284c7', '#bae6fd')], [-2, 2, 4, 1], [-2, -1, 1, 3], [1, -1, 1, 3],
         [-1, -1, 1, 1, '#ffffff'],
       ]);
       c.restore();
@@ -952,14 +1164,8 @@ function drawAmbientActorProps(
       r(cx),
       r(topY - 3),
       theme === 'sakura'
-        ? [
-            [-2, -2, 2, 2, lightMode ? '#f472b6' : '#fbcfe8'], [2, -2, 2, 2], [-2, 0, 6, 2], [0, 2, 2, 2],
-            [0, 0, 2, 2, lightMode ? '#db2777' : '#f9a8d4'],
-          ]
-        : [
-            [0, -2, 2, 6, lightMode ? '#d98a14' : '#fcd34d'], [-2, 0, 6, 2],
-            [0, 0, 2, 2, lightMode ? '#f59e0b' : '#fef9c3'],
-          ]
+        ? [[-2, -2, 2, 2, lm('#f472b6', '#fbcfe8')], [2, -2, 2, 2], [-2, 0, 6, 2], [0, 2, 2, 2], [0, 0, 2, 2, lm('#db2777', '#f9a8d4')]]
+        : [[0, -2, 2, 6, lm('#d98a14', '#fcd34d')], [-2, 0, 6, 2], [0, 0, 2, 2, lm('#f59e0b', '#fef9c3')]]
     );
     c.restore();
   }
@@ -977,7 +1183,7 @@ export function createPetRenderer(
 ): PetRenderer {
   const { stageEl, hitboxes, canvas, onActorPositions, onEvent } = refs;
   const ctx = canvas.getContext('2d');
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
 
   const reducedMotionQuery =
     typeof window.matchMedia === 'function'
@@ -987,15 +1193,18 @@ export function createPetRenderer(
   let disposed = false;
   let config: PetConfig = { ...initialConfig };
   let lightMode = initialTheme === 'light';
+  let atlasImg: PetAtlasDrawable | null = null;
   let derived: PetDerivedState = { ...initialDerived };
   let latestTps: number | null = null;
   let obstructed = false;
   let visible = true;
 
-  let trackW = Math.max(240, Math.min(1200, Math.round(stageEl.clientWidth || 680)));
+  let trackW = cl(rn(stageEl.clientWidth || 680), 240, 1200);
   let trackInitialized = stageEl.clientWidth > 0;
 
-  const nowInit = performance.now();
+  const nowInit = nowT();
+  const leadRig = createPetRigState(nowInit, 0);
+  let lastRigUpdateMs = nowInit;
   const makeActor = (id: 0 | 1 | 2, initX: number): ActorEntity => ({
     id,
     x: initX,
@@ -1149,7 +1358,7 @@ export function createPetRenderer(
     if (config.motion === 'dock') {
       if (expanded || skitActive || activeToy !== null || fileDragActive) {
         return {
-          minX: Math.max(28, Math.min(trackW - 214, Math.round(trackW * 0.18))),
+          minX: cl(rn(trackW * 0.18), 28, trackW - 214),
           maxX,
         };
       }
@@ -1172,12 +1381,12 @@ export function createPetRenderer(
   };
 
   const resizeCanvas = (force = false, widthHint?: number) => {
-    const measured = Math.round(
+    const measured = rn(
       widthHint && Number.isFinite(widthHint) && widthHint > 0
         ? widthHint
         : stageEl.clientWidth || 0
     );
-    const nextW = Math.max(160, Math.min(1200, measured || trackW));
+    const nextW = cl(measured || trackW, 160, 1200);
     const changed = nextW !== trackW;
     trackW = nextW;
     const targetPixW = trackW * dpr;
@@ -1202,8 +1411,8 @@ export function createPetRenderer(
       workFormation = null;
     } else {
       for (const a of actors) {
-        a.x = Math.max(28, Math.min(trackW - 28, a.x));
-        a.targetX = Math.max(28, Math.min(trackW - 28, a.targetX));
+        a.x = cl(a.x, 28, trackW - 28);
+        a.targetX = cl(a.targetX, 28, trackW - 28);
       }
       if (workFormation) {
         workFormation = {
@@ -1243,8 +1452,8 @@ export function createPetRenderer(
         hb.style.display = 'block';
       }
       const a = actors[i];
-      const tx = Math.round(a.x - PET_HITBOX_W / 2);
-      const ty = Math.round(-a.y);
+      const tx = rn(a.x - PET_HITBOX_W / 2);
+      const ty = rn(-a.y);
       const nextTransform = `translate3d(${tx}px, ${ty}px, 0)`;
       if (lastHitboxTransform[i] !== nextTransform) {
         lastHitboxTransform[i] = nextTransform;
@@ -1321,7 +1530,7 @@ export function createPetRenderer(
     clearSkitTimers();
     if (!skitActive) return;
     skitActive = false;
-    const now = performance.now();
+    const now = nowT();
     for (const a of actors) {
       clearTransientExpressions(a);
       if (a.behavior === 'skit') {
@@ -1341,70 +1550,27 @@ export function createPetRenderer(
     big = false
   ) => {
     if (isReducedMotion()) return;
-    const mutedSparkCols = ['#90a8d6', '#7ebaa0', '#c9a97e', '#b39cd0'];
+    const cols: Partial<Record<ParticleKind, string>> = {
+      heart: '#e2849b', star: '#e2cb7f', sweat: '#7ea8c7', zzz: '#959ec9',
+      steam: '#9ca6b8', dust: lightMode ? '#94a3b8' : '#cbd5e1', snow: '#e0f2fe',
+      note: '#f5b95b', crumb: '#e5b878',
+    };
+    const sparks = ['#90a8d6', '#7ebaa0', '#c9a97e', '#b39cd0'];
+    const drift = kind === 'zzz' || kind === 'steam' || kind === 'note';
     for (let i = 0; i < count; i += 1) {
       if (particles.length >= 40) particles.shift();
       const angle = -Math.PI * 0.18 - Math.random() * Math.PI * 0.64;
-      const spd =
-        kind === 'burst'
-          ? 30 + Math.random() * 36
-          : kind === 'dust'
-            ? 8 + Math.random() * 14
-            : kind === 'crumb'
-              ? 14 + Math.random() * 18
-              : 14 + Math.random() * 20;
+      const spd = kind === 'burst' ? 30 + Math.random() * 36 : kind === 'dust' ? 8 + Math.random() * 14 : 14 + Math.random() * (kind === 'crumb' ? 18 : 20);
       particles.push({
         kind,
         x: originX + (Math.random() - 0.5) * (kind === 'dust' ? 8 : 16),
         y: originY + (Math.random() - 0.5) * (kind === 'dust' ? 3 : 10),
-        vx:
-          kind === 'zzz' || kind === 'steam' || kind === 'note'
-            ? (Math.random() - 0.35) * 6
-            : Math.cos(angle) * spd,
-        vy:
-          kind === 'zzz' || kind === 'steam' || kind === 'note'
-            ? -(9 + Math.random() * 6)
-            : kind === 'dust'
-              ? -(5 + Math.random() * 7)
-              : Math.sin(angle) * spd,
+        vx: drift ? (Math.random() - 0.35) * 6 : Math.cos(angle) * spd,
+        vy: drift ? -(9 + Math.random() * 6) : kind === 'dust' ? -(5 + Math.random() * 7) : Math.sin(angle) * spd,
         life: 0,
-        maxLife:
-          kind === 'zzz'
-            ? 1.45
-            : kind === 'note'
-              ? 1.15
-              : kind === 'dust'
-                ? 0.42 + Math.random() * 0.16
-                : kind === 'burst'
-                  ? 1.05
-                  : 0.82 + Math.random() * 0.3,
+        maxLife: kind === 'zzz' ? 1.45 : kind === 'note' ? 1.15 : kind === 'dust' ? 0.42 + Math.random() * 0.16 : kind === 'burst' ? 1.05 : 0.82 + Math.random() * 0.3,
         size: big ? 4 : 2,
-        color:
-          kind === 'heart'
-            ? '#e2849b'
-            : kind === 'star'
-              ? '#e2cb7f'
-              : kind === 'sweat'
-                ? '#7ea8c7'
-                : kind === 'zzz'
-                  ? '#959ec9'
-                  : kind === 'steam'
-                    ? '#9ca6b8'
-                    : kind === 'dust'
-                      ? lightMode
-                        ? '#94a3b8'
-                        : '#cbd5e1'
-                      : kind === 'snow'
-                        ? '#e0f2fe'
-                        : kind === 'note'
-                          ? '#f5b95b'
-                          : kind === 'crumb'
-                            ? '#e5b878'
-                            : kind === 'code'
-                              ? Math.random() > 0.5
-                                ? '#75b59a'
-                                : '#85a2d6'
-                              : mutedSparkCols[Math.floor(Math.random() * mutedSparkCols.length)],
+        color: cols[kind] ?? (kind === 'code' ? (Math.random() > 0.5 ? '#75b59a' : '#85a2d6') : sparks[Math.floor(Math.random() * 4)]),
       });
     }
   };
@@ -1429,8 +1595,8 @@ export function createPetRenderer(
       x: fromX,
       y: fromY,
       t: 0,
-      dur: opts?.dur ?? Math.max(0.32, Math.min(0.62, 0.28 + dist / 460)),
-      peakY: opts?.peakY ?? Math.max(24, Math.min(48, 22 + dist * 0.14)),
+      dur: opts?.dur ?? cl(0.28 + dist / 460, 0.32, 0.62),
+      peakY: opts?.peakY ?? cl(22 + dist * 0.14, 24, 48),
       targetActor: opts?.targetActor,
       onLand: opts?.onLand,
     });
@@ -1439,7 +1605,7 @@ export function createPetRenderer(
 
   const triggerActorSquash = (a: ActorEntity, impulse = 0.22) => {
     if (isReducedMotion()) {
-      drawScene(performance.now());
+      drawScene(nowT());
       return;
     }
     a.squashV += impulse * 16;
@@ -1507,6 +1673,7 @@ export function createPetRenderer(
     if (dragActor !== null || nowMs < teaseUntilMs) return true;
     if (hasActivePhysics(nowMs)) return true;
     if (derived.mood !== 'idle' && derived.mood !== 'sleep') return true;
+    if (atlasImg && !obstructed && derived.mood !== 'sleep') return true;
     if (nowMs < activeUntilMs || nowMs < bgDoneFlagUntil || nowMs < lightbulbUntil || nowMs < slashAlertUntil) {
       return true;
     }
@@ -1524,7 +1691,7 @@ export function createPetRenderer(
     ) {
       return;
     }
-    const now = performance.now();
+    const now = nowT();
     let delay = 2_400;
     if (derived.mood === 'sleep') {
       delay = 2_600 + Math.random() * 1_600;
@@ -1537,7 +1704,7 @@ export function createPetRenderer(
       if (count >= 2 && derived.mood === 'idle') {
         soonest = Math.min(soonest, nextSocialAtMs);
       }
-      delay = Math.max(350, Math.min(2_800, soonest - now));
+      delay = cl(soonest - now, 350, 2_800);
     }
 
     wakeTimer = window.setTimeout(() => {
@@ -1583,7 +1750,7 @@ export function createPetRenderer(
         buddy.socialKind = 'rain_huddle';
         buddy.socialPartner = 0;
         buddy.socialPhase = 0;
-        buddy.targetX = Math.max(minX, Math.min(maxX, lead.x + offset));
+        buddy.targetX = cl(lead.x + offset, minX, maxX);
         buddy.behaviorUntil = nowMs + 4_600;
         sideSlot += 1;
       }
@@ -1604,7 +1771,7 @@ export function createPetRenderer(
         a.socialKind = 'follow_train';
         a.socialPartner = i === 0 ? 1 : ((i - 1) as 0 | 1);
         a.socialPhase = i;
-        a.targetX = Math.max(minX, Math.min(maxX, destX - dir * i * 32));
+        a.targetX = cl(destX - dir * i * 32, minX, maxX);
         a.behaviorUntil = nowMs + 5_200;
       }
       wakeActive(5_400);
@@ -1628,7 +1795,7 @@ export function createPetRenderer(
     if (theme === 'winter') kinds.push('snowball_play', 'snowball_play');
     const kind = kinds[Math.floor(Math.random() * kinds.length)];
 
-    const mid = Math.max(minX + 24, Math.min(maxX - 24, (a.x + b.x) * 0.5));
+    const mid = cl((a.x + b.x) * 0.5, minX + 24, maxX - 24);
     const aLeft = a.x <= b.x;
     const gap =
       kind === 'cuddle_nap'
@@ -1636,7 +1803,7 @@ export function createPetRenderer(
         : kind === 'nuzzle'
           ? 14
           : kind === 'snowball_play'
-            ? Math.min(54, Math.max(36, Math.round((maxX - minX) * 0.25)))
+            ? Math.min(54, Math.max(36, rn((maxX - minX) * 0.25)))
             : 16;
 
     a.behavior = 'social';
@@ -1647,8 +1814,8 @@ export function createPetRenderer(
     b.socialPartner = a.id;
     a.socialPhase = 0;
     b.socialPhase = 0;
-    a.targetX = Math.max(minX, Math.min(maxX, aLeft ? mid - gap : mid + gap));
-    b.targetX = Math.max(minX, Math.min(maxX, aLeft ? mid + gap : mid - gap));
+    a.targetX = cl(aLeft ? mid - gap : mid + gap, minX, maxX);
+    b.targetX = cl(aLeft ? mid + gap : mid - gap, minX, maxX);
     const dur =
       kind === 'cuddle_nap'
         ? 5_400
@@ -1662,6 +1829,31 @@ export function createPetRenderer(
     wakeActive(dur + 200);
   };
 
+  const stepX = (a: ActorEntity, target: number, spd: number, dt: number, eps: number, face = true): boolean => {
+    const dx = target - a.x;
+    if (Math.abs(dx) > eps) {
+      const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
+      a.x += step;
+      a.vx = step / Math.max(0.001, dt);
+      if (face) a.facing = dx >= 0 ? 1 : -1;
+      return true;
+    }
+    a.vx = 0;
+    return false;
+  };
+  const hopA = (a: ActorEntity, vy: number, minY = 1) => {
+    a.vy = vy;
+    a.y = Math.max(a.y, minY);
+  };
+  const moodA = (a: ActorEntity, expr: PetActorExpr, until: number, prop?: PetActorProp, propUntil?: number) => {
+    a.expr = expr;
+    a.exprUntil = until;
+    if (prop !== undefined) {
+      a.prop = prop;
+      a.propUntil = propUntil ?? until;
+    }
+  };
+
   const updateSocialBehavior = (a: ActorEntity, dt: number, nowMs: number) => {
     const partner = a.socialPartner !== null ? actors[a.socialPartner] : null;
     if (!partner || partner.behavior !== 'social' || nowMs >= a.behaviorUntil) {
@@ -1672,30 +1864,15 @@ export function createPetRenderer(
     }
 
     const kind = a.socialKind;
-
-    // Follow-the-leader train: lead walks to targetX, followers march behind in sync
     if (kind === 'follow_train') {
-      const dx = a.targetX - a.x;
-      if (Math.abs(dx) > 2.5) {
-        const spd = 62;
-        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-        a.x += step;
-        a.vx = step / Math.max(0.001, dt);
-        a.facing = dx >= 0 ? 1 : -1;
-        return;
-      }
-      a.vx = 0;
+      if (stepX(a, a.targetX, 62, dt, 2.5)) return;
       if (a.socialPhase === 0) {
-        // Parade reached destination: joyful sync hop + note!
         a.socialPhase = 9;
-        const count = activeActorCount();
-        for (let i = 0; i < count; i += 1) {
+        for (let i = 0; i < activeActorCount(); i += 1) {
           const m = actors[i];
           if (m.behavior !== 'social' || m.socialKind !== 'follow_train') continue;
-          m.expr = 'happy';
-          m.exprUntil = nowMs + 1_400;
-          m.vy = 95 + i * 10;
-          m.y = Math.max(m.y, 1);
+          moodA(m, 'happy', nowMs + 1_400);
+          hopA(m, 95 + i * 10);
           m.behaviorUntil = nowMs + 1_400;
         }
         spawnParticles('note', 2, a.x, PET_CANVAS_H - 44);
@@ -1703,168 +1880,95 @@ export function createPetRenderer(
       return;
     }
 
-    // Playful tag chase after phase 1: runner flees with dust, chaser pursues!
     if (kind === 'tag_chase' && a.socialPhase >= 1) {
-      const dx = a.targetX - a.x;
-      if (Math.abs(dx) > 3) {
-        const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * (a.socialPhase === 1 ? 1.05 : 1.0);
-        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-        a.x += step;
-        a.vx = step / Math.max(0.001, dt);
-        a.facing = dx >= 0 ? 1 : -1;
-        return;
-      }
-      a.vx = 0;
+      if (stepX(a, a.targetX, PET_ACTOR_PROFILES[a.id].chaseSpeed * (a.socialPhase === 1 ? 1.05 : 1), dt, 3)) return;
       a.facing = partner.x >= a.x ? 1 : -1;
       if (a.socialPhase === 1 && Math.abs(partner.x - a.x) <= 28) {
-        a.socialPhase = 2;
-        partner.socialPhase = 2;
-        a.expr = 'happy';
-        a.exprUntil = nowMs + 1_300;
-        partner.expr = 'happy';
-        partner.exprUntil = nowMs + 1_300;
+        a.socialPhase = partner.socialPhase = 2;
+        moodA(a, 'happy', nowMs + 1_300);
+        moodA(partner, 'happy', nowMs + 1_300);
         triggerActorSquash(a, 0.2);
         triggerActorSquash(partner, 0.2);
         spawnParticles('heart', 2, (a.x + partner.x) * 0.5, PET_CANVAS_H - 40);
-        a.behaviorUntil = nowMs + 1_250;
-        partner.behaviorUntil = nowMs + 1_250;
+        a.behaviorUntil = partner.behaviorUntil = nowMs + 1_250;
       }
       return;
     }
 
-    const dx = a.targetX - a.x;
-    if (Math.abs(dx) > 2.5) {
-      const spd = PET_ACTOR_PROFILES[a.id].walkSpeed * 1.15;
-      const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-      a.x += step;
-      a.vx = step / Math.max(0.001, dt);
-      a.facing = dx >= 0 ? 1 : -1;
-      return;
-    }
-
-    a.vx = 0;
+    if (stepX(a, a.targetX, PET_ACTOR_PROFILES[a.id].walkSpeed * 1.15, dt, 2.5)) return;
     a.facing = partner.x >= a.x ? 1 : -1;
 
-    // Rain huddle: sidekicks stay cozy beneath lead's umbrella and hum notes
     if (kind === 'rain_huddle') {
       if (a.socialPhase === 0) {
         a.socialPhase = 1;
-        a.expr = 'happy';
-        a.exprUntil = nowMs + 2_600;
+        moodA(a, 'happy', nowMs + 2_600);
         triggerActorSquash(a, 0.14);
-        if (a.id !== 0) {
-          spawnParticles('note', 1, a.x, PET_CANVAS_H - 42);
-        }
+        if (a.id !== 0) spawnParticles('note', 1, a.x, PET_CANVAS_H - 42);
       }
       return;
     }
 
-    // Only execute the choreography punch once both partners arrive
-    const partnerArrived = Math.abs(partner.targetX - partner.x) <= 3;
-    if (!partnerArrived || a.socialPhase > 0) return;
+    if (Math.abs(partner.targetX - partner.x) > 3 || a.socialPhase > 0) return;
+    a.socialPhase = partner.socialPhase = 1;
+    const midX = (a.x + partner.x) * 0.5;
 
-    a.socialPhase = 1;
-    partner.socialPhase = 1;
-
-    if (kind === 'nuzzle') {
-      a.expr = 'happy';
-      bExpr(partner, 'happy', nowMs + 1_900);
-      a.exprUntil = nowMs + 1_900;
-      a.vy = 75;
-      a.y = Math.max(a.y, 1);
-      partner.vy = 75;
-      partner.y = Math.max(partner.y, 1);
-      spawnParticles('heart', 2, (a.x + partner.x) * 0.5, PET_CANVAS_H - 42);
-      a.behaviorUntil = nowMs + 2_100;
-      partner.behaviorUntil = nowMs + 2_100;
-    } else if (kind === 'highfive') {
-      a.expr = 'happy';
-      a.exprUntil = nowMs + 1_700;
-      bExpr(partner, 'happy', nowMs + 1_700);
-      a.vy = 135;
-      a.y = Math.max(a.y, 1);
-      partner.vy = 135;
-      partner.y = Math.max(partner.y, 1);
-      triggerActorSquash(a, -0.2);
-      triggerActorSquash(partner, -0.2);
-      spawnParticles('star', 4, (a.x + partner.x) * 0.5, PET_CANVAS_H - 46);
-      a.behaviorUntil = nowMs + 1_850;
-      partner.behaviorUntil = nowMs + 1_850;
+    if (kind === 'nuzzle' || kind === 'highfive') {
+      const hi = kind === 'highfive';
+      const dur = hi ? 1_700 : 1_900;
+      moodA(a, 'happy', nowMs + dur);
+      moodA(partner, 'happy', nowMs + dur);
+      hopA(a, hi ? 135 : 75);
+      hopA(partner, hi ? 135 : 75);
+      if (hi) {
+        triggerActorSquash(a, -0.2);
+        triggerActorSquash(partner, -0.2);
+      }
+      spawnParticles(hi ? 'star' : 'heart', hi ? 4 : 2, midX, PET_CANVAS_H - (hi ? 46 : 42));
+      a.behaviorUntil = partner.behaviorUntil = nowMs + (hi ? 1_850 : 2_100);
     } else if (kind === 'poke_nap') {
-      a.expr = 'sleep';
-      a.exprUntil = nowMs + 2_600;
+      moodA(a, 'sleep', nowMs + 2_600);
       spawnParticles('zzz', 1, a.x + 8, PET_CANVAS_H - 36);
-      partner.expr = 'shock';
-      partner.exprUntil = nowMs + 1_600;
-      partner.prop = 'sweat';
-      partner.propUntil = nowMs + 1_500;
-      partner.vy = 135;
-      partner.y = Math.max(partner.y, 1);
-      partner.targetX = Math.max(28, Math.min(trackW - 28, partner.x + (partner.x >= a.x ? 16 : -16)));
+      moodA(partner, 'shock', nowMs + 1_600, 'sweat', nowMs + 1_500);
+      hopA(partner, 135);
+      partner.targetX = cl(partner.x + (partner.x >= a.x ? 16 : -16), 28, trackW - 28);
       a.behaviorUntil = nowMs + 2_600;
       partner.behaviorUntil = nowMs + 2_100;
     } else if (kind === 'cuddle_nap') {
-      // Shoulder-to-shoulder cozy loaf nap with synced gentle Zzz + heart
-      a.expr = 'sleep';
-      a.exprUntil = nowMs + 3_600;
-      partner.expr = 'sleep';
-      partner.exprUntil = nowMs + 3_600;
+      moodA(a, 'sleep', nowMs + 3_600);
+      moodA(partner, 'sleep', nowMs + 3_600);
       triggerActorSquash(a, 0.12);
       triggerActorSquash(partner, 0.12);
-      spawnParticles('heart', 1, (a.x + partner.x) * 0.5, PET_CANVAS_H - 38);
+      spawnParticles('heart', 1, midX, PET_CANVAS_H - 38);
       spawnParticles('zzz', 1, a.x + 6, PET_CANVAS_H - 36);
-      a.behaviorUntil = nowMs + 3_600;
-      partner.behaviorUntil = nowMs + 3_600;
+      a.behaviorUntil = partner.behaviorUntil = nowMs + 3_600;
     } else if (kind === 'tag_chase') {
       const { minX, maxX } = getPlayBounds();
       const fleeDir = a.x < (minX + maxX) * 0.5 ? 1 : -1;
-      const runSpot = Math.max(minX + 16, Math.min(maxX - 16, a.x + fleeDir * 96));
-      a.expr = 'smug';
-      a.exprUntil = nowMs + 2_200;
-      a.vy = 95;
-      a.y = Math.max(a.y, 1);
+      const runSpot = cl(a.x + fleeDir * 96, minX + 16, maxX - 16);
+      moodA(a, 'smug', nowMs + 2_200);
+      hopA(a, 95);
       a.targetX = runSpot;
-      partner.expr = 'angry';
-      partner.exprUntil = nowMs + 2_200;
-      partner.prop = 'anger';
-      partner.propUntil = nowMs + 1_500;
-      partner.targetX = Math.max(minX + 16, Math.min(maxX - 16, runSpot - fleeDir * 22));
+      moodA(partner, 'angry', nowMs + 2_200, 'anger', nowMs + 1_500);
+      partner.targetX = cl(runSpot - fleeDir * 22, minX + 16, maxX - 16);
       partner.socialPhase = 2;
       spawnParticles('dust', 3, a.x, PET_CANVAS_H - 16);
-      a.behaviorUntil = nowMs + 3_100;
-      partner.behaviorUntil = nowMs + 3_100;
+      a.behaviorUntil = partner.behaviorUntil = nowMs + 3_100;
     } else if (kind === 'snowball_play') {
       const isSnow = ambientLink?.theme === 'winter';
-      a.expr = 'smug';
-      a.exprUntil = nowMs + 1_600;
-      a.vy = 80;
-      a.y = Math.max(a.y, 1);
-      launchFlyingProp(
-        isSnow ? 'snowball' : 'paper',
-        a.x,
-        PET_CANVAS_H - 28,
-        partner.x,
-        PET_CANVAS_H - 28,
-        {
-          targetActor: partner.id,
-          onLand: isSnow ? 'snow' : 'bonk',
-        }
-      );
-      a.behaviorUntil = nowMs + 2_000;
-      partner.behaviorUntil = nowMs + 2_000;
+      moodA(a, 'smug', nowMs + 1_600);
+      hopA(a, 80);
+      launchFlyingProp(isSnow ? 'snowball' : 'paper', a.x, PET_CANVAS_H - 28, partner.x, PET_CANVAS_H - 28, {
+        targetActor: partner.id,
+        onLand: isSnow ? 'snow' : 'bonk',
+      });
+      a.behaviorUntil = partner.behaviorUntil = nowMs + 2_000;
     } else {
       triggerActorSquash(a, 0.16);
       triggerActorSquash(partner, 0.16);
-      spawnParticles('note', 1, (a.x + partner.x) * 0.5, PET_CANVAS_H - 42);
-      a.behaviorUntil = nowMs + 1_750;
-      partner.behaviorUntil = nowMs + 1_750;
+      spawnParticles('note', 1, midX, PET_CANVAS_H - 42);
+      a.behaviorUntil = partner.behaviorUntil = nowMs + 1_750;
     }
   };
-
-  function bExpr(a: ActorEntity, expr: PetActorExpr, until: number) {
-    a.expr = expr;
-    a.exprUntil = until;
-  }
 
   const updateWorkChoreography = (dt: number, nowMs: number) => {
     const count = activeActorCount();
@@ -1949,16 +2053,8 @@ export function createPetRenderer(
         desiredFace = i === 0 ? workDir : faceLead;
       }
 
-      desiredX = Math.max(28, Math.min(trackW - 28, desiredX));
-      const dx = desiredX - a.x;
-      if (Math.abs(dx) > 2) {
-        const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * 0.92;
-        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-        a.x += step;
-        a.vx = step / Math.max(0.001, dt);
-        a.facing = dx >= 0 ? 1 : -1;
-      } else {
-        a.vx = 0;
+      desiredX = cl(desiredX, 28, trackW - 28);
+      if (!stepX(a, desiredX, PET_ACTOR_PROFILES[a.id].chaseSpeed * 0.92, dt, 2)) {
         a.facing = desiredFace;
       }
     }
@@ -2121,17 +2217,8 @@ export function createPetRenderer(
       if (a.behavior === 'dragged' || a.behavior === 'tossed' || skitActive) continue;
       a.behavior = toy.kind === 'yarn' ? 'chase_ball' : 'chase_food';
 
-      const dx = toy.x - a.x;
       const profile = PET_ACTOR_PROFILES[a.id];
-      const spd = toy.kind === 'yarn' ? profile.chaseSpeed : profile.foodSpeed;
-      if (Math.abs(dx) > 6) {
-        const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-        a.x += step;
-        a.vx = step / Math.max(0.001, dt);
-        a.facing = dx >= 0 ? 1 : -1;
-      } else {
-        a.vx = 0;
-      }
+      stepX(a, toy.x, toy.kind === 'yarn' ? profile.chaseSpeed : profile.foodSpeed, dt, 6);
 
       // Check contact with toy
       if (Math.abs(toy.x - a.x) < 17 && Math.abs(toy.y - a.y) < 22) {
@@ -2141,7 +2228,6 @@ export function createPetRenderer(
             const prevHitter = toy.lastHitter;
             toy.lastHitter = a.id;
             toy.hits += 1;
-            // Smart rally pass: intentionally arc the yarn ball toward the furthest waiting teammate!
             let passVx = (a.x > trackW * 0.5 ? -1 : 1) * (145 + Math.random() * 75);
             if (count >= 2) {
               let targetBuddy: ActorEntity | null = null;
@@ -2156,38 +2242,26 @@ export function createPetRenderer(
               }
               if (targetBuddy) {
                 const delta = targetBuddy.x - a.x;
-                passVx = Math.sign(delta) * Math.max(120, Math.min(240, Math.abs(delta) * 1.45));
+                passVx = Math.sign(delta) * cl(Math.abs(delta) * 1.45, 120, 240);
               }
             }
             toy.vx = passVx;
             toy.vy = 180 + Math.random() * 55;
-            a.vy = 120;
-            a.y = Math.max(a.y, 1);
-            a.expr = 'happy';
-            a.exprUntil = nowMs + 1_100;
+            hopA(a, 120);
+            moodA(a, 'happy', nowMs + 1_100);
             triggerActorSquash(a, -0.22);
-            spawnParticles(
-              prevHitter !== null && prevHitter !== a.id ? 'note' : 'star',
-              3,
-              toy.x,
-              PET_CANVAS_H - 28 - toy.y
-            );
+            spawnParticles(prevHitter !== null && prevHitter !== a.id ? 'note' : 'star', 3, toy.x, PET_CANVAS_H - 28 - toy.y);
             if (toy.hits === 1 || (prevHitter !== null && prevHitter !== a.id && toy.hits % 3 === 0)) {
               emitPulse(1, a.x);
               onEvent?.({ type: 'ball_hit', actor: a.id });
             }
           }
         } else {
-          // Winner claims the snack and enters a joyful 1.1s chomp phase!
           toy.eatenBy = a.id;
           toy.eatUntil = nowMs + 1_100;
           toy.expiresAt = toy.eatUntil + 100;
-          a.expr = 'happy';
-          a.exprUntil = nowMs + 2_200;
-          a.prop = 'heart';
-          a.propUntil = nowMs + 1_900;
-          a.vy = 110;
-          a.y = Math.max(a.y, 1);
+          moodA(a, 'happy', nowMs + 2_200, 'heart', nowMs + 1_900);
+          hopA(a, 110);
           a.vx = 0;
           triggerActorSquash(a, 0.28);
           spawnParticles('crumb', 4, toy.x, PET_CANVAS_H - 24);
@@ -2201,10 +2275,7 @@ export function createPetRenderer(
             other.behavior = 'stand';
             other.behaviorUntil = nowMs + 1_800;
             other.facing = a.x >= other.x ? 1 : -1;
-            other.expr = 'shock';
-            other.exprUntil = nowMs + 1_400;
-            other.prop = 'sweat';
-            other.propUntil = nowMs + 1_400;
+            moodA(other, 'shock', nowMs + 1_400, 'sweat');
             other.vx = 0;
             const d = Math.abs(other.x - a.x);
             if (d < closestDist) {
@@ -2231,164 +2302,127 @@ export function createPetRenderer(
     nowMs: number,
     dir: 1 | -1
   ) => {
-    const p = 2;
+    const r = Math.round;
     const mood = derived.mood;
 
     if (nowMs < lightbulbUntil) {
-      const lx = Math.round(dir < 0 ? cx + 18 : cx - 22);
-      const ly = Math.round(topY - 9 + Math.sin(tSec * 12) * 1.5);
-      c.fillStyle = '#d9c37a';
-      c.fillRect(lx, ly, p * 2, p * 2);
-      c.fillStyle = '#efe5bd';
-      c.fillRect(lx + 1, ly - p, p * 2 - 2, p);
-      c.fillStyle = '#8b95a8';
-      c.fillRect(lx + 1, ly + p * 2, p * 2 - 2, p);
+      fillBoxes(c, r(dir < 0 ? cx + 18 : cx - 22), r(topY - 9 + Math.sin(tSec * 12) * 1.5), [
+        [0, 0, 4, 4, '#d9c37a'], [1, -2, 2, 2, '#efe5bd'], [1, 4, 2, 2, '#8b95a8'],
+      ]);
     }
-
     if (nowMs < slashAlertUntil) {
-      const ax = Math.round(dir < 0 ? cx - 22 : cx + 18);
-      const ay = Math.round(topY - 4);
-      c.fillStyle = '#7c96d6';
-      c.fillRect(ax, ay, p, p * 2.5);
-      c.fillRect(ax + p, ay - p, p, p);
+      fillBoxes(c, r(dir < 0 ? cx - 22 : cx + 18), r(topY - 4), [
+        [0, 0, 2, 5, '#7c96d6'], [2, -2, 2, 2],
+      ]);
     }
-
     if (derived.ctxHeavy) {
-      // Unmistakable bulging overload backpack with strap & buckle
-      const bx = Math.round(dir < 0 ? cx + 16 : cx - 28);
-      const by = Math.round(floorY - 17);
-      const pulse = derived.ctxNeedsCompact ? Math.sin(tSec * 7) > 0 : false;
-      c.fillStyle = '#241e1a';
-      c.fillRect(bx - 1, by - 1, 14, 15);
-      c.fillStyle = derived.ctxNeedsCompact ? (pulse ? '#ef4444' : '#d96b6b') : '#d49a4c';
-      c.fillRect(bx, by, 12, 13);
-      c.fillStyle = derived.ctxNeedsCompact ? '#fca5a5' : '#f3d092';
-      c.fillRect(bx + 1, by + 1, 10, 4);
-      c.fillStyle = '#fef3c7';
-      c.fillRect(bx + 5, by + 5, 2, 3);
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.backpack, cx - dir * 13, floorY - 10, 16, { flipX: dir < 0 });
+      } else {
+        const pulse = derived.ctxNeedsCompact && Math.sin(tSec * 7) > 0;
+        fillBoxes(c, r(dir < 0 ? cx + 16 : cx - 28), r(floorY - 17), [
+          [-1, -1, 14, 15, '#241e1a'],
+          [0, 0, 12, 13, derived.ctxNeedsCompact ? (pulse ? '#ef4444' : '#d96b6b') : '#d49a4c'],
+          [1, 1, 10, 4, derived.ctxNeedsCompact ? '#fca5a5' : '#f3d092'],
+          [5, 5, 2, 3, '#fef3c7'],
+        ]);
+      }
       if (Math.sin(tSec * 6) > 0) {
-        c.fillStyle = '#60a5fa';
-        c.fillRect(
-          Math.round(dir < 0 ? cx + 14 : cx - 18),
-          Math.round(topY + 1 + ((tSec * 8) % 5)),
-          3,
-          4
-        );
+        fillBoxes(c, r(dir < 0 ? cx + 14 : cx - 18), r(topY + 1 + ((tSec * 8) % 5)), [[0, 0, 3, 4, '#60a5fa']]);
       }
     }
-
     if (derived.highCache) {
-      const sx = Math.round(dir < 0 ? cx + 22 : cx - 24);
-      const sy = Math.round(topY - 2 + Math.sin(tSec * 5) * 2);
-      c.fillStyle = '#c9b87a';
-      c.fillRect(sx, sy - p, p, p * 3);
-      c.fillRect(sx - p, sy, p * 3, p);
+      fillBoxes(c, r(dir < 0 ? cx + 22 : cx - 24), r(topY - 2 + Math.sin(tSec * 5) * 2), [
+        [0, -2, 2, 6, '#c9b87a'], [-2, 0, 6, 2],
+      ]);
     }
-
     if (derived.nightCoffee) {
-      const hx = Math.round(dir < 0 ? cx - 24 : cx + 19);
-      const hy = Math.round(floorY - 10);
-      c.fillStyle = lightMode ? '#c7cedb' : '#bcc5d6';
-      c.fillRect(hx, hy, p * 2.5, p * 2.5);
-      c.fillStyle = '#7d5a42';
-      c.fillRect(hx + 1, hy, p * 2, p * 0.8);
-      c.fillStyle = '#8b95a8';
-      c.fillRect(dir < 0 ? hx + p * 2.5 : hx - p * 0.8, hy + p * 0.5, p * 0.8, p);
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.coffee, cx + dir * 20, floorY - 9, 16);
+      } else {
+        fillBoxes(c, r(dir < 0 ? cx - 24 : cx + 19), r(floorY - 10), [
+          [0, 0, 5, 5, lightMode ? '#c7cedb' : '#bcc5d6'], [1, 0, 4, 1.6, '#7d5a42'],
+          [dir < 0 ? 5 : -1.6, 1, 1.6, 2, '#8b95a8'],
+        ]);
+      }
     }
-
     if (mood === 'thinking') {
       for (let i = 0; i < 3; i += 1) {
-        const bounce = Math.sin(tSec * 5 - i * 1.1) > 0.25 ? -2 : 0;
-        c.fillStyle = i === 1 ? '#7c96d6' : '#9a8fd1';
-        c.fillRect(Math.round(cx - 8 + i * 6), Math.round(topY - 8 + bounce), p, p);
+        fillBoxes(c, r(cx - 8 + i * 6), r(topY - 8 + (Math.sin(tSec * 5 - i * 1.1) > 0.25 ? -2 : 0)), [
+          [0, 0, 2, 2, i === 1 ? '#7c96d6' : '#9a8fd1'],
+        ]);
       }
     }
-
     if (mood === 'tool_read') {
-      const mx = Math.round((dir < 0 ? cx - 24 : cx + 19) + Math.sin(tSec * 4.5) * 3);
-      const my = Math.round(floorY - 16 + Math.cos(tSec * 4.5) * 1.5);
-      c.fillStyle = '#73a6c7';
-      c.fillRect(mx, my, p * 2.5, p * 2.5);
-      c.fillStyle = lightMode ? '#eef5fb' : '#cadbe8';
-      c.fillRect(mx + p * 0.75, my + p * 0.75, p, p);
-      c.fillStyle = '#808b9e';
-      if (dir < 0) {
-        c.fillRect(mx + p * 2.5, my + p * 2.5, p, p);
-        c.fillRect(mx + p * 3.3, my + p * 3.3, p, p);
+      const ox = Math.sin(tSec * 4.5) * 3;
+      const oy = Math.cos(tSec * 4.5) * 1.5;
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.magnifier, cx + dir * 21 + ox, floorY - 14 + oy, 19, { flipX: dir < 0 });
       } else {
-        c.fillRect(mx - p, my + p * 2.5, p, p);
-        c.fillRect(mx - p * 1.8, my + p * 3.3, p, p);
+        fillBoxes(c, r((dir < 0 ? cx - 24 : cx + 19) + ox), r(floorY - 16 + oy), [
+          [0, 0, 5, 5, '#73a6c7'], [1.5, 1.5, 2, 2, lightMode ? '#eef5fb' : '#cadbe8'],
+          [dir < 0 ? 5 : -2, 5, 2, 2, '#808b9e'], [dir < 0 ? 6.6 : -3.6, 6.6, 2, 2],
+        ]);
       }
     }
-
     if (mood === 'tool_edit') {
-      const kx = Math.round(dir < 0 ? cx - 26 : cx + 15);
-      const ky = Math.round(floorY - 8);
-      c.fillStyle = lightMode ? '#5d687d' : '#3a4354';
-      c.fillRect(kx, ky, p * 5.5, p * 1.8);
-      c.fillStyle = Math.floor(tSec * 9) % 2 === 0 ? '#6bb596' : '#7c96d6';
-      c.fillRect(kx + p, ky + 1, p, 1.5);
-      c.fillRect(kx + p * 2.6, ky + 1, p, 1.5);
-      c.fillRect(kx + p * 4, ky + 1, p, 1.5);
-    }
-
-    if (mood === 'tool_cmd') {
-      const tx = Math.round(dir < 0 ? cx - 34 : cx + 22);
-      const ty = Math.round(floorY - 18);
-      c.fillStyle = '#181e29';
-      c.fillRect(tx, ty, p * 6, p * 4.2);
-      c.strokeStyle = '#5fb896';
-      c.lineWidth = 1;
-      c.strokeRect(tx + 0.5, ty + 0.5, p * 6 - 1, p * 4.2 - 1);
-      c.fillStyle = '#6db588';
-      c.fillRect(tx + p, ty + p, p * 2.6, 1.5);
-      if (Math.floor(tSec * 5) % 2 === 0) {
-        c.fillRect(tx + p, ty + p * 2.2, p * 1.8, 1.5);
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.keyboard, cx + dir * 21, floorY - 6 + (Math.floor(tSec * 12) % 2 ? -1 : 0), 20);
+      } else {
+        const keyCol = Math.floor(tSec * 9) % 2 === 0 ? '#6bb596' : '#7c96d6';
+        fillBoxes(c, r(dir < 0 ? cx - 26 : cx + 15), r(floorY - 8), [
+          [0, 0, 11, 3.6, lightMode ? '#5d687d' : '#3a4354'], [2, 1, 2, 1.5, keyCol], [5.2, 1, 2, 1.5], [8, 1, 2, 1.5],
+        ]);
       }
     }
-
+    if (mood === 'tool_cmd') {
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.terminal, cx + dir * 24, floorY - 12, 20);
+      } else {
+        const tx = r(dir < 0 ? cx - 34 : cx + 22);
+        const ty = r(floorY - 18);
+        fillBoxes(c, tx, ty, [
+          [0, 0, 12, 8.4, '#181e29'], [2, 2, 5.2, 1.5, '#6db588'],
+          ...(Math.floor(tSec * 5) % 2 === 0 ? ([[2, 4.4, 3.6, 1.5]] as PixBox[]) : []),
+        ]);
+        c.strokeStyle = '#5fb896';
+        c.lineWidth = 1;
+        c.strokeRect(tx + 0.5, ty + 0.5, 11, 7.4);
+      }
+    }
     if (mood === 'tool_web') {
       const phase = Math.floor(tSec * 5) % 3;
-      const rx = Math.round(dir < 0 ? cx - 22 : cx + 20);
-      const ry = Math.round(topY - 2);
-      c.fillStyle = '#7c96d6';
-      c.fillRect(rx, ry + p, p, p * 2.5);
+      const rx = r(dir < 0 ? cx - 22 : cx + 20);
+      const ry = r(topY - 2);
+      fillBoxes(c, rx, ry, [[0, 2, 2, 5, '#7c96d6']]);
       for (let w = 0; w <= phase; w += 1) {
-        c.fillStyle = w === 2 ? '#73a6c7' : '#8a94c9';
-        c.fillRect(rx - (w + 1) * p, ry - w * p, p, p);
-        c.fillRect(rx + (w + 1) * p, ry - w * p, p, p);
+        fillBoxes(c, rx, ry, [[-(w + 1) * 2, -w * 2, 2, 2, w === 2 ? '#73a6c7' : '#8a94c9'], [(w + 1) * 2, -w * 2, 2, 2]]);
       }
     }
-
     if (mood === 'waiting') {
-      const by = Math.round(topY - 11 + Math.abs(Math.sin(tSec * 5)) * -3);
-      const bx = Math.round(dir < 0 ? cx - 20 : cx + 15);
-      c.fillStyle = '#d4a65a';
-      c.fillRect(bx, by, p * 2.5, p * 3.5);
-      c.fillStyle = '#1b1d24';
-      c.fillRect(bx + p * 0.75, by + 1.5, p, p * 1.5);
-      c.fillRect(bx + p * 0.75, by + p * 2.4, p, p * 0.7);
+      fillBoxes(c, r(dir < 0 ? cx - 20 : cx + 15), r(topY - 11 + Math.abs(Math.sin(tSec * 5)) * -3), [
+        [0, 0, 5, 7, '#d4a65a'], [1.5, 1.5, 2, 3, '#1b1d24'], [1.5, 4.8, 2, 1.4],
+      ]);
     }
-
     if (mood === 'compacting') {
       const sq = 0.6 + Math.abs(Math.sin(tSec * 6)) * 0.4;
-      const bw = Math.round(p * 5 * sq);
-      const bh = Math.round(p * 4 * (1.3 - sq * 0.45));
-      const bx = Math.round(cx + dir * 24 - bw / 2);
-      const by = Math.round(floorY - bh - 3);
-      c.fillStyle = '#9a86ba';
-      c.fillRect(bx, by, bw, bh);
-      c.fillStyle = '#d9c48c';
-      c.fillRect(bx + Math.floor(bw / 2) - 1, by, 2, bh);
+      if (atlasImg) {
+        drawAtlasProp(c, atlasImg, ATLAS_PROP.box, cx + dir * 21, floorY - 10, 19, {
+          sx: 0.72 + sq * 0.32,
+          sy: 1.18 - sq * 0.25,
+        });
+      } else {
+        const bw = r(10 * sq);
+        const bh = r(8 * (1.3 - sq * 0.45));
+        fillBoxes(c, r(cx + dir * 24 - bw / 2), r(floorY - bh - 3), [
+          [0, 0, bw, bh, '#9a86ba'], [Math.floor(bw / 2) - 1, 0, 2, bh, '#d9c48c'],
+        ]);
+      }
     }
-
     if (nowMs < bgDoneFlagUntil) {
-      const fx = Math.round(dir < 0 ? cx + 20 : cx - 22);
-      const fy = Math.round(floorY - 20 + Math.sin(tSec * 9) * 1.5);
-      c.fillStyle = '#9aa4b8';
-      c.fillRect(fx, fy, 1.5, p * 4.5);
-      c.fillStyle = '#5fb896';
-      c.fillRect(dir < 0 ? fx + 1.5 : fx - p * 2.5, fy, p * 2.5, p * 1.8);
+      fillBoxes(c, r(dir < 0 ? cx + 20 : cx - 22), r(floorY - 20 + Math.sin(tSec * 9) * 1.5), [
+        [0, 0, 1.5, 9, '#9aa4b8'], [dir < 0 ? 1.5 : -5, 0, 5, 3.6, '#5fb896'],
+      ]);
     }
   };
 
@@ -2412,8 +2446,8 @@ export function createPetRenderer(
     const h = 20;
     const appear = isReducedMotion() ? 1 : Math.min(1, (nowMs - chipBornAt) / 200);
     const ease = 1 - Math.pow(1 - appear, 3);
-    const x = Math.round(Math.max(4, Math.min(trackW - w - 4, cx - w / 2)));
-    const y = Math.round(Math.max(3, headTop - h - 13) + (1 - ease) * 5);
+    const x = rn(cl(cx - w / 2, 4, trackW - w - 4));
+    const y = rn(Math.max(3, headTop - h - 13) + (1 - ease) * 5);
     const tone =
       taskChip.tone === 'ok'
         ? lightMode
@@ -2451,7 +2485,7 @@ export function createPetRenderer(
       c.fillStyle = tone;
       c.fillRect(x + 10, y + h - 3, barW, 1.5);
       c.globalAlpha = ease;
-      c.fillRect(x + 10, y + h - 3, barW * Math.max(0, Math.min(1, taskChip.progress)), 1.5);
+      c.fillRect(x + 10, y + h - 3, barW * cl(taskChip.progress, 0, 1), 1.5);
     }
     c.restore();
   };
@@ -2462,10 +2496,15 @@ export function createPetRenderer(
     ctx.clearRect(0, 0, trackW, PET_CANVAS_H);
 
     const preset = getPetPresetMeta(config.preset);
+    const spriteKeys: readonly [PetSpriteKey, PetSpriteKey, PetSpriteKey] = [
+      preset.sprite,
+      'mini_cat',
+      'mini_wisp',
+    ];
     const sprites: readonly [PixelSpriteDef, PixelSpriteDef, PixelSpriteDef] = [
-      PET_SPRITES[preset.sprite],
-      PET_SPRITES.mini_cat,
-      PET_SPRITES.mini_wisp,
+      PET_SPRITES[spriteKeys[0]],
+      PET_SPRITES[spriteKeys[1]],
+      PET_SPRITES[spriteKeys[2]],
     ];
     const baseFloorY = PET_CANVAS_H - PET_FLOOR_OFFSET;
     const contactShadowY = baseFloorY + 3;
@@ -2547,38 +2586,35 @@ export function createPetRenderer(
                 ? 'sleep'
                 : 'normal';
 
-      // Per-actor gaze: look at dragged buddy, active toy, cursor, or composer below
+      // Per-actor gaze: smooth continuous -1..1 for Live2D rig + discrete sign for pixel fallback
       let lookX = 0;
       let lookY = 0;
+      let rigLookX = 0;
+      let rigLookY = 0;
+      const setGaze = (dx: number, dy: number, tx: number, ty: number, rx = 100, ry = 50, defY = 0) => {
+        lookX = Math.abs(dx) > tx ? Math.sign(dx) : 0;
+        lookY = Math.abs(dy) > ty ? Math.sign(dy) : defY;
+        rigLookX = cl(dx / rx, -1, 1);
+        rigLookY = cl(dy / ry, -1, 1);
+      };
       if (resolvedExpr === 'normal' && !isReducedMotion()) {
         if (dragActor !== null && dragActor !== id) {
-          const target = actors[dragActor];
-          lookX = Math.abs(target.x - a.x) > 10 ? Math.sign(target.x - a.x) : 0;
-          lookY = target.y > 10 ? -1 : 0;
+          const t = actors[dragActor];
+          setGaze(t.x - a.x, -t.y, 10, 10, 90, 45);
         } else if (fileDragActive) {
-          lookX = Math.abs(fileDragX - a.x) > 10 ? Math.sign(fileDragX - a.x) : 0;
-          lookY = -1;
+          setGaze(fileDragX - a.x, -42, 10, 1, 110, 50, -1);
         } else if (activeToy) {
-          lookX = Math.abs(activeToy.x - a.x) > 8 ? Math.sign(activeToy.x - a.x) : 0;
+          setGaze(activeToy.x - a.x, 10 - activeToy.y, 8, 14, 85, 40);
           lookY = activeToy.y > 14 ? -1 : 0;
         } else if (derived.mood === 'typing') {
-          lookX = 0;
           lookY = 1;
+          rigLookY = 0.72;
         } else if (config.interact && (mouseNear || nowMs < teaseUntilMs)) {
-          const dx = mouseLocalX - a.x;
-          const dy = mouseLocalY - (baseFloorY - a.y - 16);
-          lookX = Math.abs(dx) > 8 ? Math.sign(dx) : 0;
-          lookY = Math.abs(dy) > 12 ? Math.sign(dy) : 0;
+          setGaze(mouseLocalX - a.x, mouseLocalY - (baseFloorY - a.y - 26), 8, 12, 110, 55);
         } else if (ambientLink?.theme === 'fireflies' && ambientLink.fireflyTarget) {
-          const dx = ambientLink.fireflyTarget.x - a.x;
-          const dy = baseFloorY - ambientLink.fireflyTarget.y - (baseFloorY - a.y - 16);
-          lookX = Math.abs(dx) > 12 ? Math.sign(dx) : 0;
-          lookY = Math.abs(dy) > 14 ? Math.sign(dy) : 0;
+          setGaze(ambientLink.fireflyTarget.x - a.x, -ambientLink.fireflyTarget.y + a.y + 22, 12, 14);
         } else if (ambientLink?.theme === 'bubbles' && ambientLink.bubbleTarget) {
-          const dx = ambientLink.bubbleTarget.x - a.x;
-          const dy = baseFloorY - ambientLink.bubbleTarget.y - (baseFloorY - a.y - 16);
-          lookX = Math.abs(dx) > 10 ? Math.sign(dx) : 0;
-          lookY = Math.abs(dy) > 12 ? Math.sign(dy) : -1;
+          setGaze(ambientLink.bubbleTarget.x - a.x, -ambientLink.bubbleTarget.y + a.y + 22, 10, 12, 100, 50, -1);
         }
       }
 
@@ -2618,12 +2654,27 @@ export function createPetRenderer(
         isReducedMotion() || resolvedExpr === 'sleep' || isDragged || a.y > 0.5 || strideHop !== 0
           ? 0
           : derived.mood === 'streaming' || derived.mood === 'celebrate'
-            ? Math.round(Math.abs(Math.sin((tSec + a.animPhase) * (derived.overclock ? 8.5 : 5.5))) * -2)
-            : Math.round(Math.sin((tSec + a.animPhase) * 2.3) * 0.55);
+            ? atlasImg
+              ? Math.abs(Math.sin((tSec + a.animPhase) * (derived.overclock ? 8.5 : 5.5))) * -2.2
+              : rn(Math.abs(Math.sin((tSec + a.animPhase) * (derived.overclock ? 8.5 : 5.5))) * -2)
+            : atlasImg
+              ? Math.sin((tSec + a.animPhase) * 2.35) * 0.95
+              : rn(Math.sin((tSec + a.animPhase) * 2.3) * 0.55);
 
       const drawY = baseFloorY - a.y + breathe + strideHop;
 
-      const box = drawSprite(ctx, sp, lightMode, drawX, drawY, pixel, frameIdx, {
+      const isActorWorking =
+        a.behavior === 'work' ||
+        (id === 0 &&
+          !skitActive &&
+          (derived.mood === 'typing' ||
+            derived.mood === 'thinking' ||
+            derived.mood === 'tool_read' ||
+            derived.mood === 'tool_edit' ||
+            derived.mood === 'tool_cmd' ||
+            derived.mood === 'tool_web' ||
+            derived.mood === 'compacting'));
+      const drawOpts: DrawSpriteOpts = {
         flipX: flip,
         scaleX: 1 + a.squash * 0.26,
         scaleY: 1 - a.squash * 0.26,
@@ -2642,7 +2693,51 @@ export function createPetRenderer(
         lookY,
         shadowY: contactShadowY,
         liftAmount: a.y,
-      });
+        isDragged,
+        isMoving: Math.abs(a.vx) > 2,
+        isWorking: isActorWorking,
+      };
+      let box: { topY: number };
+      const atlasH = atlasImg ? ('naturalHeight' in atlasImg ? atlasImg.naturalHeight : atlasImg.height) : 0;
+      if (atlasImg && id === 0 && spriteKeys[0] === 'oat_cat' && atlasH >= PET_ATLAS_H && typeof ctx.drawImage === 'function') {
+        const rigDt = Math.min(0.05, Math.max(0.001, (nowMs - lastRigUpdateMs) / 1000));
+        lastRigUpdateMs = nowMs;
+        const rigInput: PetRigFrameInput = {
+          dt: rigDt,
+          tSec,
+          nowMs,
+          vx: a.vx,
+          vy: a.vy,
+          y: a.y,
+          squash: a.squash,
+          flipX: flip,
+          expr: resolvedExpr,
+          sitPose,
+          isDragged,
+          isWorking: isActorWorking,
+          dizzy: Boolean(drawOpts.dizzy),
+          alert: Boolean(drawOpts.alert),
+          overclock: Boolean(drawOpts.overclock),
+          lookX: rigLookX,
+          lookY: rigLookY,
+          reducedMotion: isReducedMotion(),
+        };
+        updatePetRigState(leadRig, rigInput);
+        box = drawRiggedOatCat(
+          ctx,
+          atlasImg,
+          leadRig,
+          rigInput,
+          drawX,
+          baseFloorY - a.y,
+          lightMode,
+          contactShadowY
+        );
+      } else if (atlasImg && typeof ctx.drawImage === 'function') {
+        box = drawAtlasSprite(ctx, atlasImg, spriteKeys[id], id, lightMode, drawX, drawY, frameIdx, drawOpts);
+      } else {
+        box = drawSprite(ctx, sp, lightMode, drawX, drawY, pixel, frameIdx, drawOpts);
+      }
       if (id === 0) {
         leadDrawX = drawX;
         leadTopY = box.topY;
@@ -2650,11 +2745,11 @@ export function createPetRenderer(
 
       const activeProp = nowMs < a.propUntil ? a.prop : a.behavior === 'skit' ? a.prop : null;
       if (activeProp) {
-        drawActorProp(ctx, activeProp, drawX, box.topY, drawY, flip ? -1 : 1, tSec, lightMode);
+        drawActorProp(ctx, activeProp, drawX, box.topY, drawY, flip ? -1 : 1, tSec, lightMode, atlasImg);
       } else if (id > 0 && derived.parallelTaskCount >= id && derived.mood !== 'sleep') {
         ctx.fillStyle = id === 1 ? '#7c96d6' : '#5fb896';
         ctx.globalAlpha = 0.55 + (isReducedMotion() ? 0.15 : Math.sin(tSec * 4 + id) * 0.25);
-        ctx.fillRect(Math.round(drawX - 1), Math.round(box.topY - 6), 2, 2);
+        ctx.fillRect(rn(drawX - 1), rn(box.topY - 6), 2, 2);
         ctx.globalAlpha = 1;
       }
 
@@ -2676,89 +2771,66 @@ export function createPetRenderer(
           ambientLink,
           derived.nightCoffee,
           derived.mood === 'idle',
-          id === 0 ? resolveLeadHandheldDir(flip) : flip ? -1 : 1
+          id === 0 ? resolveLeadHandheldDir(flip) : flip ? -1 : 1,
+          atlasImg
         );
       }
     }
 
     // Active toy (yarn ball / dried fish / iced coffee)
     if (activeToy) {
-      drawToy(ctx, activeToy, baseFloorY, nowMs, lightMode);
+      drawToy(ctx, activeToy, baseFloorY, nowMs, lightMode, atlasImg);
     }
 
-    // Parabolic flying pixel props (tossed pots, hats, snowballs, code blocks)
+    // Parabolic flying props (tossed pots, hats, fish, snowballs, code blocks)
     if (flyingProps.length > 0) {
-      drawFlyingProps(ctx, flyingProps, lightMode);
+      drawFlyingProps(ctx, flyingProps, lightMode, atlasImg);
     }
 
-    // Crisp pure-pixel particles
     for (const pt of particles) {
-      const alpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.95);
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = Math.max(0, (1 - pt.life / pt.maxLife) * 0.95);
       ctx.fillStyle = pt.color;
-      const px = Math.round(pt.x);
-      const py = Math.round(pt.y);
+      const px = rn(pt.x);
+      const py = rn(pt.y);
       const big = pt.size > 2;
       if (pt.kind === 'heart') {
-        if (big) {
-          ctx.fillRect(px - 4, py - 2, 3, 2);
-          ctx.fillRect(px + 1, py - 2, 3, 2);
-          ctx.fillRect(px - 4, py, 8, 2);
-          ctx.fillRect(px - 2, py + 2, 4, 2);
-          ctx.fillRect(px - 1, py + 4, 2, 1);
-        } else {
-          ctx.fillRect(px - 3, py - 2, 2, 2);
-          ctx.fillRect(px + 1, py - 2, 2, 2);
-          ctx.fillRect(px - 3, py, 6, 2);
-          ctx.fillRect(px - 1, py + 2, 2, 2);
-        }
+        fillBoxes(
+          ctx,
+          px,
+          py,
+          big
+            ? [[-4, -2, 3, 2], [1, -2, 3, 2], [-4, 0, 8, 2], [-2, 2, 4, 2], [-1, 4, 2, 1]]
+            : [[-3, -2, 2, 2], [1, -2, 2, 2], [-3, 0, 6, 2], [-1, 2, 2, 2]]
+        );
       } else if (pt.kind === 'star') {
-        if (big) {
-          ctx.fillRect(px - 1, py - 4, 2, 8);
-          ctx.fillRect(px - 4, py - 1, 8, 2);
-          ctx.fillRect(px - 2, py - 2, 4, 4);
-          ctx.fillStyle = '#fffbeb';
-          ctx.fillRect(px - 1, py - 1, 2, 2);
-        } else {
-          ctx.fillRect(px, py - 2, 2, 6);
-          ctx.fillRect(px - 2, py, 6, 2);
-        }
+        fillBoxes(
+          ctx,
+          px,
+          py,
+          big
+            ? [[-1, -4, 2, 8], [-4, -1, 8, 2], [-2, -2, 4, 4], [-1, -1, 2, 2, '#fffbeb']]
+            : [[0, -2, 2, 6], [-2, 0, 6, 2]]
+        );
       } else if (pt.kind === 'sweat') {
-        ctx.fillRect(px, py - 2, 2, 2);
-        ctx.fillRect(px - 1, py, 4, 2);
-        ctx.fillRect(px, py + 2, 2, 2);
+        fillBoxes(ctx, px, py, [[0, -2, 2, 2], [-1, 0, 4, 2], [0, 2, 2, 2]]);
       } else if (pt.kind === 'zzz') {
-        // Pure-pixel Z glyph (no blurry fillText)
-        const big = pt.life > 0.65;
-        if (big) {
-          ctx.fillRect(px, py, 6, 2);
-          ctx.fillRect(px + 2, py + 2, 2, 2);
-          ctx.fillRect(px, py + 4, 6, 2);
-        } else {
-          ctx.fillRect(px, py, 4, 1);
-          ctx.fillRect(px + 2, py + 1, 1, 1);
-          ctx.fillRect(px + 1, py + 2, 1, 1);
-          ctx.fillRect(px, py + 3, 4, 1);
-        }
+        fillBoxes(
+          ctx,
+          px,
+          py,
+          pt.life > 0.65
+            ? [[0, 0, 6, 2], [2, 2, 2, 2], [0, 4, 6, 2]]
+            : [[0, 0, 4, 1], [2, 1, 1, 1], [1, 2, 1, 1], [0, 3, 4, 1]]
+        );
       } else if (pt.kind === 'code') {
-        // Crisp pixel <> chevron
-        ctx.fillRect(px - 2, py, 2, 2);
-        ctx.fillRect(px, py - 2, 2, 2);
-        ctx.fillRect(px, py + 2, 2, 2);
-        ctx.fillRect(px + 4, py - 2, 2, 2);
-        ctx.fillRect(px + 6, py, 2, 2);
-        ctx.fillRect(px + 4, py + 2, 2, 2);
+        fillBoxes(ctx, px, py, [[-2, 0, 2, 2], [0, -2, 2, 2], [0, 2, 2, 2], [4, -2, 2, 2], [6, 0, 2, 2], [4, 2, 2, 2]]);
       } else if (pt.kind === 'note') {
-        // Crisp pixel eighth-note
-        ctx.fillRect(px, py + 2, 3, 2);
-        ctx.fillRect(px + 2, py - 3, 2, 6);
-        ctx.fillRect(px + 4, py - 3, 2, 2);
+        fillBoxes(ctx, px, py, [[0, 2, 3, 2], [2, -3, 2, 6], [4, -3, 2, 2]]);
       } else if (pt.kind === 'snow') {
-        ctx.fillRect(px, py - 2, 2, 6);
-        ctx.fillRect(px - 2, py, 6, 2);
+        fillBoxes(ctx, px, py, [[0, -2, 2, 6], [-2, 0, 6, 2]]);
       } else if (pt.kind === 'dust') {
-        const shrink = pt.life > pt.maxLife * 0.55 ? 2 : 3;
-        ctx.fillRect(px - 1, py - 1, shrink, shrink);
+        const s = pt.life > pt.maxLife * 0.55 ? 2 : 3;
+        ctx.fillRect(px - 1, py - 1, s, s);
       } else {
         ctx.fillRect(px, py, pt.size, pt.size);
       }
@@ -2834,7 +2906,7 @@ export function createPetRenderer(
         }
       }
       if (walker && bestDist > 26) {
-        walker.targetX = Math.max(minX, Math.min(maxX, mouseLocalX + (walker.x < mouseLocalX ? -22 : 22)));
+        walker.targetX = cl(mouseLocalX + (walker.x < mouseLocalX ? -22 : 22), minX, maxX);
         walker.behavior = 'wander';
         walker.behaviorUntil = nowMs + 3_000;
         wakeActive(3_200);
@@ -2861,7 +2933,7 @@ export function createPetRenderer(
       if (target && target.y <= 54) {
         const hunter = actors[count >= 2 ? 1 : 0];
         if (hunter.behavior === 'stand' || hunter.behavior === 'sit' || hunter.behavior === 'wander') {
-          const clampedX = Math.max(minX, Math.min(maxX, target.x));
+          const clampedX = cl(target.x, minX, maxX);
           if (Math.abs(clampedX - target.x) < 42) {
             hunter.behavior = 'chase_ambient';
             hunter.targetX = clampedX;
@@ -3020,17 +3092,8 @@ export function createPetRenderer(
         continue;
       }
 
-      // Skit target steering
       if (a.behavior === 'skit') {
-        const dx = a.targetX - a.x;
-        if (Math.abs(dx) > 1.5) {
-          const spd = 92;
-          const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-          a.x += step;
-          a.vx = step / Math.max(0.001, dt);
-        } else {
-          a.vx = 0;
-        }
+        stepX(a, a.targetX, 92, dt, 1.5, false);
         continue;
       }
 
@@ -3043,25 +3106,14 @@ export function createPetRenderer(
         continue;
       }
 
-      // File drag-over anticipation: squad runs under the dragged file and looks up excitedly!
       if (fileDragActive && !skitActive) {
-        const offset = i === 0 ? 0 : i === 1 ? -32 : 32;
-        const target = Math.max(28, Math.min(trackW - 28, fileDragX + offset));
-        const dx = target - a.x;
-        if (Math.abs(dx) > 4) {
-          const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed;
-          const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-          a.x += step;
-          a.vx = step / Math.max(0.001, dt);
-          a.facing = dx >= 0 ? 1 : -1;
-        } else {
-          a.vx = 0;
+        const target = cl(fileDragX + (i === 0 ? 0 : i === 1 ? -32 : 32), 28, trackW - 28);
+        if (!stepX(a, target, PET_ACTOR_PROFILES[a.id].chaseSpeed, dt, 4)) {
           a.facing = fileDragX >= a.x ? 1 : -1;
         }
         continue;
       }
 
-      // Cursor cat-wand teasing (mainly cat + nearby penguin/lead)
       if (
         config.interact &&
         derived.mood === 'idle' &&
@@ -3071,26 +3123,14 @@ export function createPetRenderer(
         (a.id === 1 || Math.abs(mouseLocalX - a.x) < 150)
       ) {
         a.behavior = 'chase_mouse';
-        const target = Math.max(28, Math.min(trackW - 28, mouseLocalX));
-        const dx = target - a.x;
-        if (Math.abs(dx) > 12) {
-          const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed;
-          const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-          a.x += step;
-          a.vx = step / Math.max(0.001, dt);
-          a.facing = dx >= 0 ? 1 : -1;
-        } else {
-          a.vx = 0;
+        const target = cl(mouseLocalX, 28, trackW - 28);
+        if (!stepX(a, target, PET_ACTOR_PROFILES[a.id].chaseSpeed, dt, 12)) {
           if (a.y <= 0.1 && nowMs >= teasePounceCooldown) {
             teasePounceCooldown = nowMs + 750;
-            a.vy = 135;
-            a.y = 1;
-            a.expr = 'happy';
-            a.exprUntil = nowMs + 800;
+            hopA(a, 135);
+            moodA(a, 'happy', nowMs + 800);
             spawnParticles('star', 2, a.x, PET_CANVAS_H - 42);
-            if (Math.random() < 0.4) {
-              onEvent?.({ type: 'tease_pounce', actor: a.id });
-            }
+            if (Math.random() < 0.4) onEvent?.({ type: 'tease_pounce', actor: a.id });
           }
         }
         continue;
@@ -3105,7 +3145,6 @@ export function createPetRenderer(
         continue;
       }
 
-      // Playful revenge charge after being hit by a tossed teammate
       if (a.revengeTarget !== null && !skitActive && !activeToy && dragActor === null && !working) {
         const target = actors[a.revengeTarget];
         if (!target || target.id >= count || target.behavior === 'dragged' || nowMs > a.revengeAtMs + 4_500) {
@@ -3116,39 +3155,17 @@ export function createPetRenderer(
           }
         } else if (nowMs >= a.revengeAtMs) {
           a.behavior = 'revenge';
-          a.expr = 'angry';
-          a.exprUntil = nowMs + 600;
-          a.prop = 'anger';
-          a.propUntil = nowMs + 600;
-          const dx = target.x - a.x;
-          if (Math.abs(dx) > 22) {
-            const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * 1.15;
-            const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-            a.x += step;
-            a.vx = step / Math.max(0.001, dt);
-            a.facing = dx >= 0 ? 1 : -1;
-            continue;
-          }
-          // Contact! Give a comedic payback boink!
-          const hitDir: 1 | -1 = dx >= 0 ? 1 : -1;
-          a.vx = 0;
+          moodA(a, 'angry', nowMs + 600, 'anger');
+          if (stepX(a, target.x, PET_ACTOR_PROFILES[a.id].chaseSpeed * 1.15, dt, 22)) continue;
+          const hitDir: 1 | -1 = target.x >= a.x ? 1 : -1;
           a.revengeTarget = null;
           a.behavior = 'stand';
           a.behaviorUntil = nowMs + 1_800;
-          a.expr = 'smug';
-          a.exprUntil = nowMs + 1_600;
-          a.prop = 'anger';
-          a.propUntil = nowMs + 1_100;
-          a.vy = 85;
-          a.y = Math.max(a.y, 1);
-
-          target.vy = 120;
-          target.y = Math.max(target.y, 2);
-          target.x = Math.max(28, Math.min(trackW - 28, target.x + hitDir * 14));
-          target.expr = 'shock';
-          target.exprUntil = nowMs + 1_600;
-          target.prop = 'sweat';
-          target.propUntil = nowMs + 1_600;
+          moodA(a, 'smug', nowMs + 1_600, 'anger', nowMs + 1_100);
+          hopA(a, 85);
+          hopA(target, 120, 2);
+          target.x = cl(target.x + hitDir * 14, 28, trackW - 28);
+          moodA(target, 'shock', nowMs + 1_600, 'sweat');
           triggerActorSquash(target, 0.24);
           spawnParticles('star', 4, (a.x + target.x) * 0.5, PET_CANVAS_H - 36);
           onEvent?.({ type: 'toss_revenge', victim: a.id, attacker: target.id });
@@ -3156,7 +3173,6 @@ export function createPetRenderer(
         }
       }
 
-      // Global sleep or typing overrides idle wandering
       if (derived.mood === 'sleep' || derived.mood === 'typing') {
         a.vx = 0;
         a.behavior = derived.mood === 'sleep' ? 'nap' : 'stand';
@@ -3170,32 +3186,18 @@ export function createPetRenderer(
             : ambientLink?.theme === 'bubbles'
               ? ambientLink.bubbleTarget ?? null
               : null;
-        if (liveTarget) {
-          a.targetX = Math.max(minX, Math.min(maxX, liveTarget.x));
-        }
-        const dx = a.targetX - a.x;
+        if (liveTarget) a.targetX = cl(liveTarget.x, minX, maxX);
         if (nowMs >= a.behaviorUntil || !liveTarget) {
           a.vx = 0;
           a.behavior = 'stand';
           a.behaviorUntil = nowMs + 1_400 + Math.random() * 1_800;
-        } else if (Math.abs(dx) > 10) {
-          const spd = PET_ACTOR_PROFILES[a.id].chaseSpeed * 0.92;
-          const step = Math.sign(dx) * Math.min(Math.abs(dx), spd * dt);
-          a.x += step;
-          a.vx = step / Math.max(0.001, dt);
-          a.facing = dx >= 0 ? 1 : -1;
-        } else {
-          a.vx = 0;
-          if (a.y <= 0.1) {
-            a.vy = 155;
-            a.y = 1;
-            a.expr = 'happy';
-            a.exprUntil = nowMs + 900;
-            triggerActorSquash(a, -0.22);
-            spawnParticles(ambientLink?.theme === 'bubbles' ? 'spark' : 'star', 3, a.x, PET_CANVAS_H - 42);
-            a.behavior = 'stand';
-            a.behaviorUntil = nowMs + 1_600;
-          }
+        } else if (!stepX(a, a.targetX, PET_ACTOR_PROFILES[a.id].chaseSpeed * 0.92, dt, 10) && a.y <= 0.1) {
+          hopA(a, 155);
+          moodA(a, 'happy', nowMs + 900);
+          triggerActorSquash(a, -0.22);
+          spawnParticles(ambientLink?.theme === 'bubbles' ? 'spark' : 'star', 3, a.x, PET_CANVAS_H - 42);
+          a.behavior = 'stand';
+          a.behaviorUntil = nowMs + 1_600;
         }
         continue;
       }
@@ -3354,6 +3356,9 @@ export function createPetRenderer(
   };
 
   const resolveFrameInterval = (): { highPhysics: boolean; frameInterval: number } => {
+    if (atlasImg && !obstructed && derived.mood !== 'sleep') {
+      return { highPhysics: true, frameInterval: 16 };
+    }
     const highPhysics =
       dragActor !== null ||
       activeToy !== null ||
@@ -3426,10 +3431,10 @@ export function createPetRenderer(
     if (isReducedMotion()) {
       resizeCanvas();
       syncHitboxes();
-      drawScene(performance.now());
+      drawScene(nowT());
       return;
     }
-    const now = performance.now();
+    const now = nowT();
     activeUntilMs = Math.max(activeUntilMs, now + durationMs);
     if (wakeTimer !== null) {
       window.clearTimeout(wakeTimer);
@@ -3457,7 +3462,7 @@ export function createPetRenderer(
 
   resizeCanvas(true);
   applyVisualVars();
-  drawScene(performance.now());
+  drawScene(nowT());
   wakeActive(1_600);
 
   return {
@@ -3471,7 +3476,7 @@ export function createPetRenderer(
           if (a.x < minX) {
             a.targetX = minX + Math.random() * Math.max(20, maxX - minX);
             a.behavior = 'wander';
-            a.behaviorUntil = performance.now() + 5_000;
+            a.behaviorUntil = nowT() + 5_000;
           }
         }
         if (workFormation && workFormation.anchorX < minX) {
@@ -3501,7 +3506,7 @@ export function createPetRenderer(
       if (!config.interact || (dragActor !== null && dragActor >= activeActorCount())) {
         releaseDraggedActor();
       }
-      drawScene(performance.now());
+      drawScene(nowT());
       wakeActive(1_600);
     },
 
@@ -3509,7 +3514,17 @@ export function createPetRenderer(
       const nextLight = mode === 'light';
       if (nextLight === lightMode) return;
       lightMode = nextLight;
-      drawScene(performance.now());
+      drawScene(nowT());
+    },
+
+    setAtlasImage(img: PetAtlasDrawable | null) {
+      if (atlasImg === img) return;
+      atlasImg = img;
+      if (img) stageEl.setAttribute('data-agt-pet-hq', '1');
+      else stageEl.removeAttribute('data-agt-pet-hq');
+      lastRigUpdateMs = nowT();
+      drawScene(lastRigUpdateMs);
+      wakeActive(1_200);
     },
 
     setDerivedState(next: PetDerivedState, tps: number | null) {
@@ -3546,7 +3561,7 @@ export function createPetRenderer(
         const count = activeActorCount();
         const propDir = getLeadPropDir();
         if (prevMood === 'thinking' && derived.mood === 'streaming') {
-          lightbulbUntil = performance.now() + 1_300;
+          lightbulbUntil = nowT() + 1_300;
           spawnParticles('star', 4, actors[0].x, PET_CANVAS_H - 44);
           triggerActorSquash(actors[0], -0.2);
         } else if (derived.mood === 'celebrate') {
@@ -3565,7 +3580,7 @@ export function createPetRenderer(
           spawnParticles('sweat', 2, actors[0].x - propDir * 12, PET_CANVAS_H - 36);
         }
       }
-      drawScene(performance.now());
+      drawScene(nowT());
       wakeActive(2_000);
     },
 
@@ -3578,7 +3593,7 @@ export function createPetRenderer(
         activeToy = null;
       }
       applyVisualVars();
-      drawScene(performance.now());
+      drawScene(nowT());
     },
 
     setVisible(next: boolean) {
@@ -3589,7 +3604,7 @@ export function createPetRenderer(
         stopSkit();
         stopLoops();
       } else {
-        drawScene(performance.now());
+        drawScene(nowT());
         wakeActive(1_000);
       }
     },
@@ -3616,7 +3631,7 @@ export function createPetRenderer(
       if (!inApproachBand) {
         pointerDwellSince = 0;
       } else if (pointerDwellSince === 0) {
-        pointerDwellSince = performance.now();
+        pointerDwellSince = nowT();
         wakeActive(900);
       }
 
@@ -3631,7 +3646,7 @@ export function createPetRenderer(
         localY >= -40 &&
         localY <= PET_CANVAS_H + 20
       ) {
-        const now = performance.now();
+        const now = nowT();
         const dx = localX - lastMouseTrackX;
         lastMouseTrackX = localX;
         if (Math.abs(dx) > 4 && Math.abs(dx) < 160) {
@@ -3656,7 +3671,7 @@ export function createPetRenderer(
     syncTrackWidth(widthHint?: number) {
       resizeCanvas(false, widthHint);
       syncHitboxes();
-      drawScene(performance.now());
+      drawScene(nowT());
     },
 
     getActorX(actor: 0 | 1 | 2): number {
@@ -3696,7 +3711,7 @@ export function createPetRenderer(
       if (disposed || !config.enabled || !visible) return;
       const poke = link?.poke;
       if (poke && poke.at !== prevPokeAt && dragActor === null && !skitActive && !isReducedMotion()) {
-        const now = performance.now();
+        const now = nowT();
         const count = activeActorCount();
         if (poke.big) {
           // Double-click ridge gust: whole squad jumps and cheers!
@@ -3712,7 +3727,7 @@ export function createPetRenderer(
               a.y = 1;
             }
           }
-          spawnParticles('star', 4, Math.max(24, Math.min(trackW - 24, poke.x)), PET_CANVAS_H - 52, true);
+          spawnParticles('star', 4, cl(poke.x, 24, trackW - 24), PET_CANVAS_H - 52, true);
           wakeActive(1_800);
         } else {
           // The nearest pet startles toward a ridge click and hops
@@ -3740,7 +3755,7 @@ export function createPetRenderer(
       }
       if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
         if (prevPetalSig !== nextPetalSig && (link?.theme === 'sakura' || link?.theme === 'osmanthus')) {
-          const now = performance.now();
+          const now = nowT();
           for (let i = 0; i < activeActorCount(); i += 1) {
             if ((link.headPetalUntil[i] ?? 0) > now + 4_500 && actors[i].y <= 0.1) {
               actors[i].expr = 'happy';
@@ -3749,10 +3764,10 @@ export function createPetRenderer(
             }
           }
         }
-        drawScene(performance.now());
+        drawScene(nowT());
         wakeActive(700);
       } else if (link?.theme === 'fireflies' || link?.theme === 'bubbles') {
-        drawScene(performance.now());
+        drawScene(nowT());
       }
     },
 
@@ -3770,7 +3785,7 @@ export function createPetRenderer(
       dragStartActorX = actors[actor].x;
       dragLastSampleX = clientX;
       dragLastSampleY = clientY;
-      dragLastSampleMs = performance.now();
+      dragLastSampleMs = nowT();
       dragVelX = 0;
       dragVelY = 0;
       dragShakeDir = 0;
@@ -3792,13 +3807,13 @@ export function createPetRenderer(
         onEvent?.({ type: 'drag_start', actor: dragActor });
       }
       if (dragMoved) {
-        const now = performance.now();
+        const now = nowT();
         const dtMs = Math.max(8, now - dragLastSampleMs);
         const stepDx = clientX - dragLastSampleX;
         const instVx = (stepDx / dtMs) * 1000;
         const instVy = ((dragLastSampleY - clientY) / dtMs) * 1000;
-        dragVelX = dragVelX * 0.55 + Math.max(-520, Math.min(520, instVx)) * 0.45;
-        dragVelY = dragVelY * 0.55 + Math.max(-180, Math.min(280, instVy)) * 0.45;
+        dragVelX = dragVelX * 0.55 + cl(instVx, -520, 520) * 0.45;
+        dragVelY = dragVelY * 0.55 + cl(instVy, -180, 280) * 0.45;
 
         // Detect playful mid-air shaking -> dizzy eyes + stars!
         if (Math.abs(stepDx) > 6) {
@@ -3822,8 +3837,8 @@ export function createPetRenderer(
         dragLastSampleY = clientY;
         dragLastSampleMs = now;
 
-        a.x = Math.max(24, Math.min(trackW - 24, dragStartActorX + dxTotal));
-        a.y = Math.max(0, Math.min(52, dyTotal + 12));
+        a.x = cl(dragStartActorX + dxTotal, 24, trackW - 24);
+        a.y = cl(dyTotal + 12, 0, 52);
         if (Math.abs(instVx) > 25) a.facing = instVx >= 0 ? 1 : -1;
         syncHitboxes();
         wakeActive(2_000);
@@ -3855,11 +3870,11 @@ export function createPetRenderer(
           a.vx = 0;
           a.vy = 0;
           syncHitboxes();
-          drawScene(performance.now());
+          drawScene(nowT());
           return { dragged: true, comboTriggered: false, wokeUp: false, actor: hit };
         }
         a.behavior = 'tossed';
-        const recent = !cancel && performance.now() - dragLastSampleMs < 90;
+        const recent = !cancel && nowT() - dragLastSampleMs < 90;
         a.vx = recent ? dragVelX : 0;
         a.vy = recent ? Math.max(30, dragVelY * 0.7) : cancel ? 0 : 20;
         wakeActive(2_600);
@@ -3870,20 +3885,15 @@ export function createPetRenderer(
         return { dragged: false, comboTriggered: false, wokeUp: false, actor: hit };
       }
 
-      const now = performance.now();
-      const wasSleeping = a.behavior === 'nap' || derived.mood === 'sleep';
-      if (wasSleeping) {
+      const now = nowT();
+      if (a.behavior === 'nap' || derived.mood === 'sleep') {
         clickCombo = 0;
         lastClickMs = now;
         a.behavior = 'stand';
         a.behaviorUntil = now + 2_400;
-        a.expr = 'angry';
-        a.exprUntil = now + 1_750;
-        a.prop = 'flame';
-        a.propUntil = now + 1_550;
+        moodA(a, 'angry', now + 1_750, 'flame', now + 1_550);
         triggerActorSquash(a, -0.24);
-        a.vy = Math.max(a.vy, 165);
-        a.y = Math.max(a.y, 2);
+        hopA(a, Math.max(a.vy, 165), 2);
         spawnParticles('spark', 4, a.x, PET_CANVAS_H - 40);
         wakeActive(2_200);
         return { dragged: false, comboTriggered: false, wokeUp: true, actor: hit };
@@ -3894,10 +3904,7 @@ export function createPetRenderer(
       if (a.behavior === 'sit') a.behavior = 'stand';
       a.patUntil = now + 1_050;
       triggerActorSquash(a, clickCombo >= 3 ? 0.32 : 0.26);
-      // Hop height escalates with the combo: ~15px, ~20px, then the 5-hit squad finale
-      a.vy = Math.max(a.vy, clickCombo >= 3 ? 175 : clickCombo === 2 ? 160 : 150);
-      a.y = Math.max(a.y, 1);
-      // Spawn above the head so the hop never buries the sprite under its own hearts
+      hopA(a, Math.max(a.vy, clickCombo >= 3 ? 175 : clickCombo === 2 ? 160 : 150));
       spawnParticles('heart', 3 + Math.min(3, clickCombo), a.x, PET_CANVAS_H - 52 - a.y);
       spawnParticles('heart', 1, a.x, PET_CANVAS_H - 62 - a.y, true);
       if (clickCombo === 3) {
@@ -3910,11 +3917,9 @@ export function createPetRenderer(
 
       if (clickCombo >= 5) {
         clickCombo = 0;
-        const count = activeActorCount();
-        for (let i = 0; i < count; i += 1) {
+        for (let i = 0; i < activeActorCount(); i += 1) {
           actors[i].spinUntil = now + 1_200;
-          actors[i].vy = 190 + i * 10;
-          actors[i].y = 2;
+          hopA(actors[i], 190 + i * 10, 2);
         }
         spawnParticles('burst', 14, a.x, PET_CANVAS_H - 52);
         spawnParticles('star', 2, a.x, PET_CANVAS_H - 64, true);
@@ -3922,44 +3927,23 @@ export function createPetRenderer(
         wakeActive(2_200);
         return { dragged: false, comboTriggered: true, wokeUp: false, patLevel: 3, actor: hit };
       }
-      return {
-        dragged: false,
-        comboTriggered: false,
-        wokeUp: false,
-        patLevel: clickCombo >= 3 ? 2 : 1,
-        actor: hit,
-      };
+      return { dragged: false, comboTriggered: false, wokeUp: false, patLevel: clickCombo >= 3 ? 2 : 1, actor: hit };
     },
 
     triggerHoverGreet(actor: 0 | 1 | 2) {
       const a = actors[actor];
-      const now = performance.now();
-      if (
-        disposed ||
-        !visible ||
-        skitActive ||
-        now < greetReadyAt[actor] ||
-        a.behavior === 'dragged' ||
-        a.behavior === 'tossed'
-      ) {
-        return;
-      }
+      const now = nowT();
+      if (disposed || !visible || skitActive || now < greetReadyAt[actor] || a.behavior === 'dragged' || a.behavior === 'tossed') return;
       greetReadyAt[actor] = now + 1_600;
       if (a.behavior === 'nap' || derived.mood === 'sleep') {
         triggerActorSquash(a, 0.12);
         spawnParticles('zzz', 1, a.x + 8, PET_CANVAS_H - 38);
         return;
       }
-      if (!isWorkMood() && Math.abs(mouseLocalX - a.x) > 6) {
-        a.facing = mouseLocalX >= a.x ? 1 : -1;
-      }
-      a.expr = 'happy';
-      a.exprUntil = now + 800;
+      if (!isWorkMood() && Math.abs(mouseLocalX - a.x) > 6) a.facing = mouseLocalX >= a.x ? 1 : -1;
+      moodA(a, 'happy', now + 800);
       triggerActorSquash(a, -0.18);
-      if (a.y <= 0.1 && !isReducedMotion()) {
-        a.vy = 80;
-        a.y = 1;
-      }
+      if (a.y <= 0.1 && !isReducedMotion()) hopA(a, 80);
       spawnParticles('heart', 1, a.x, PET_CANVAS_H - 52 - a.y);
       wakeActive(1_200);
     },
@@ -3974,22 +3958,22 @@ export function createPetRenderer(
         return;
       }
       taskChip = chip;
-      if (chip && chip.text !== prevText) chipBornAt = performance.now();
+      if (chip && chip.text !== prevText) chipBornAt = nowT();
       if (disposed || !visible) return;
-      drawScene(performance.now());
+      drawScene(nowT());
       wakeActive(400);
     },
 
     setTaskChipHidden(hidden: boolean) {
       if (hidden === taskChipHidden) return;
       taskChipHidden = hidden;
-      if (!disposed && visible) drawScene(performance.now());
+      if (!disposed && visible) drawScene(nowT());
     },
 
     triggerStepBeat(beat: PetStepBeat) {
       const a = actors[0];
       if (disposed || !visible || a.behavior === 'dragged' || a.behavior === 'tossed') return;
-      const now = performance.now();
+      const now = nowT();
       const count = activeActorCount();
       const headY = PET_CANVAS_H - 52 - a.y;
       if (beat === 'fail') {
@@ -4040,7 +4024,7 @@ export function createPetRenderer(
 
     triggerPat(actor: 0 | 1 | 2 = 0) {
       const a = actors[actor];
-      a.patUntil = performance.now() + 950;
+      a.patUntil = nowT() + 950;
       if (a.behavior === 'nap') a.behavior = 'stand';
       triggerActorSquash(a, 0.26);
       a.vy = Math.max(a.vy, 150);
@@ -4107,12 +4091,12 @@ export function createPetRenderer(
     },
 
     triggerSlashAlert() {
-      slashAlertUntil = performance.now() + 1_600;
+      slashAlertUntil = nowT() + 1_600;
       wakeActive(1_600);
     },
 
     triggerBgDoneFlag() {
-      bgDoneFlagUntil = performance.now() + 2_400;
+      bgDoneFlagUntil = nowT() + 2_400;
       triggerActorSquash(actors[0], -0.2);
       spawnParticles('star', 4, actors[0].x + 16, PET_CANVAS_H - 38);
       wakeActive(2_400);
@@ -4131,7 +4115,7 @@ export function createPetRenderer(
               ? stageBounds
               : stageEl.getBoundingClientRect();
           if (r.width > 0) {
-            fileDragX = Math.max(28, Math.min(trackW - 28, clientX - r.left));
+            fileDragX = cl(clientX - r.left, 28, trackW - 28);
           }
         }
         stopSkit();
@@ -4143,7 +4127,7 @@ export function createPetRenderer(
 
     triggerReaction(kind: PetUserReactionKind, opts?: { dir?: 1 | -1 }) {
       if (disposed || !config.enabled || obstructed) return;
-      const now = performance.now();
+      const now = nowT();
       const count = activeActorCount();
       const reduced = isReducedMotion();
       const each = (fn: (a: ActorEntity, i: number) => void) => {
@@ -4152,18 +4136,10 @@ export function createPetRenderer(
         }
       };
       const hop = (a: ActorEntity, vy: number, y = 1) => {
-        if (!reduced) {
-          a.vy = vy;
-          a.y = Math.max(a.y, y);
-        }
+        if (!reduced) hopA(a, vy, y);
       };
       const setMood = (a: ActorEntity, expr: PetActorExpr, ms: number, prop?: PetActorProp, pMs = ms) => {
-        a.expr = expr;
-        a.exprUntil = now + ms;
-        if (prop !== undefined) {
-          a.prop = prop;
-          a.propUntil = prop ? now + pMs : 0;
-        }
+        moodA(a, expr, now + ms, prop, prop ? now + pMs : 0);
       };
 
       if (kind === 'typing_fever') {
@@ -4208,7 +4184,7 @@ export function createPetRenderer(
           setMood(a, 'happy', 2_000, 'heart', 1_800);
           if (i > 0) {
             a.behavior = 'wander';
-            a.targetX = Math.max(28, Math.min(trackW - 28, leadX + summonDir * i * 32));
+            a.targetX = cl(leadX + summonDir * i * 32, 28, trackW - 28);
             a.behaviorUntil = now + 2_400;
           }
           hop(a, 130 + i * 12, 2);
@@ -4272,10 +4248,10 @@ export function createPetRenderer(
           spawnParticles('dust', 2, a.x, PET_CANVAS_H - 22);
         });
       } else if (kind === 'welcome_back') {
-        const mid = Math.max(84, Math.min(trackW - 84, trackW * 0.65));
+        const mid = cl(trackW * 0.65, 84, trackW - 84);
         each((a, i) => {
           a.behavior = 'wander';
-          a.targetX = Math.max(28, Math.min(trackW - 28, mid + (i - 1) * 36));
+          a.targetX = cl(mid + (i - 1) * 36, 28, trackW - 28);
           a.behaviorUntil = now + 3_000;
           setMood(a, 'happy', 2_400, i === 2 ? 'flag' : 'heart', 2_200);
           hop(a, 135 + i * 14, 2);
@@ -4297,7 +4273,7 @@ export function createPetRenderer(
         setMood(carrier, 'happy', 2_600, 'coffee', 3_200);
         if (carrier.id !== 0) {
           carrier.behavior = 'wander';
-          carrier.targetX = Math.max(28, Math.min(trackW - 28, actors[0].x - 30));
+          carrier.targetX = cl(actors[0].x - 30, 28, trackW - 28);
           carrier.behaviorUntil = now + 3_200;
         }
         hop(carrier, 85);
@@ -4310,7 +4286,7 @@ export function createPetRenderer(
 
     triggerMicroDrama(kind: PetMicroDramaKind) {
       if (disposed || !config.enabled || obstructed) return;
-      const now = performance.now();
+      const now = nowT();
       const count = activeActorCount();
       const reduced = isReducedMotion();
       const setA = (
@@ -4369,11 +4345,11 @@ export function createPetRenderer(
       stopSkit();
       workFormation = null;
       reanchorWorkOnLeadLand = false;
-      const now = performance.now();
+      const now = nowT();
       const { minX, maxX } = getPlayBounds(true);
       const spawnX =
         dropX !== undefined
-          ? Math.max(30, Math.min(trackW - 30, dropX))
+          ? cl(dropX, 30, trackW - 30)
           : minX + 24 + Math.random() * Math.max(20, maxX - minX - 48);
 
       activeToy = {
@@ -4416,7 +4392,7 @@ export function createPetRenderer(
       const low = Math.min(maxX - 40, minX + 74);
       const high = Math.max(low, maxX - 116);
       const rawAnchor = sumX / count;
-      const skitAnchor = Math.max(low, Math.min(high, rawAnchor));
+      const skitAnchor = cl(rawAnchor, low, high);
 
       for (let i = 0; i < count; i += 1) {
         actors[i].behavior = 'skit';
@@ -4436,17 +4412,17 @@ export function createPetRenderer(
           const a = actors[cue.actor];
           a.behavior = 'skit';
           if (cue.dx !== undefined) {
-            a.targetX = Math.max(28, Math.min(trackW - 28, skitAnchor + cue.dx));
+            a.targetX = cl(skitAnchor + cue.dx, 28, trackW - 28);
           }
           if (cue.face !== undefined) a.faceOverride = cue.face;
           if (cue.hatless !== undefined) a.hatless = cue.hatless;
           if (cue.expr !== undefined) {
             a.expr = cue.expr;
-            a.exprUntil = performance.now() + (cue.holdMs ?? 2_400) + 400;
+            a.exprUntil = nowT() + (cue.holdMs ?? 2_400) + 400;
           }
           if (cue.prop !== undefined) {
             a.prop = cue.prop;
-            a.propUntil = cue.prop ? performance.now() + (cue.holdMs ?? 2_400) + 350 : 0;
+            a.propUntil = cue.prop ? nowT() + (cue.holdMs ?? 2_400) + 350 : 0;
           }
           if (cue.hop && !isReducedMotion()) {
             a.vy = cue.hop;

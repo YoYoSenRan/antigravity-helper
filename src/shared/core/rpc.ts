@@ -296,6 +296,19 @@ export type RpcWallpaperGetMediaResult =
       error: string;
     };
 
+export type RpcPetGetAtlasResult =
+  | {
+      ok: true;
+      unchanged?: boolean;
+      mimeType?: string;
+      hash?: string;
+      base64?: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
 export interface RpcCurrencyRefreshResult {
   ok: boolean;
   currency: CurrencyConfig;
@@ -341,6 +354,10 @@ export interface RpcContract {
   'wallpaper.getMedia': {
     req: { expectedHash?: string } | undefined;
     res: RpcWallpaperGetMediaResult;
+  };
+  'pet.getAtlas': {
+    req: { expectedHash?: string } | undefined;
+    res: RpcPetGetAtlasResult;
   };
   'update.check': {
     req: { tag?: string; silent?: boolean } | undefined;
@@ -468,6 +485,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'wallpaper.upload',
   'wallpaper.clear',
   'wallpaper.getMedia',
+  'pet.getAtlas',
   'update.check',
   'update.apply',
   'update.rollback',
@@ -503,6 +521,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'wallpaper.upload': 15_000,
   'wallpaper.clear': 5_000,
   'wallpaper.getMedia': 15_000,
+  'pet.getAtlas': 10_000,
   'update.check': 20_000,
   'update.apply': 90_000,
   'update.rollback': 10_000,

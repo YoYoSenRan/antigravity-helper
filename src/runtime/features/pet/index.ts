@@ -69,6 +69,7 @@ import {
 } from '../../host/dom-bus.ts';
 import { executeQuickAction } from '../../host/executor.ts';
 import { callDaemon, isDaemonRpcAvailable, subscribeLiveConfig } from '../../host/rpc.ts';
+import { ensurePetAtlasLoaded, getCachedPetAtlas, subscribePetAtlas } from './atlas.ts';
 import { setComposerRimPetSignal } from '../ambient/rim.ts';
 import {
   createPetRenderer,
@@ -255,6 +256,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let stageRefs: ReturnType<typeof buildStageDom> | null = null;
   let menuEl: HTMLDivElement | null = null;
   let renderer: PetRenderer | null = null;
+  let unsubscribePetAtlas: (() => void) | null = null;
 
   let currentComposerBox: HTMLElement | null = null;
   let currentSurfaceEl: HTMLElement | null = null;
@@ -299,6 +301,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let dramaFollowupTimer: number | null = null;
   let longThinkingTimer: number | null = null;
   let revengeApologyTimer: number | null = null;
+  let atlasRetryTimer: number | null = null;
+  let atlasRetryCount = 0;
   const bubbleTimers: [number | null, number | null, number | null] = [null, null, null];
   type BubbleSource = 'skit' | 'reaction' | 'status';
   type BubbleTone = 'normal' | 'hype' | 'warn' | 'skit';
@@ -1961,6 +1965,38 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     if (pendingAmbientLink) {
       renderer.setAmbientLink(pendingAmbientLink);
     }
+    const cachedAtlas = getCachedPetAtlas();
+    if (cachedAtlas?.img) {
+      renderer.setAtlasImage(cachedAtlas.img);
+    }
+    unsubscribePetAtlas?.();
+    unsubscribePetAtlas = subscribePetAtlas((asset) => {
+      if (asset.img) {
+        atlasRetryCount = 0;
+        atlasRetryTimer = clearTimer(atlasRetryTimer);
+        renderer?.setAtlasImage(asset.img);
+      }
+    });
+    const requestAtlas = () => {
+      void ensurePetAtlasLoaded().then((asset) => {
+        if (isStale() || !activeRunning) return;
+        if (asset?.img) {
+          atlasRetryCount = 0;
+          renderer?.setAtlasImage(asset.img);
+          return;
+        }
+        if (atlasRetryCount < 4) {
+          const delay = 1_500 * (1 << atlasRetryCount);
+          atlasRetryCount += 1;
+          atlasRetryTimer = clearTimer(atlasRetryTimer);
+          atlasRetryTimer = window.setTimeout(() => {
+            atlasRetryTimer = null;
+            if (!isStale() && activeRunning) requestAtlas();
+          }, delay);
+        }
+      });
+    };
+    requestAtlas();
 
     menuEl = document.createElement('div');
     menuEl.id = PET_MENU_ID;
@@ -2282,6 +2318,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     dramaFollowupTimer = clearTimer(dramaFollowupTimer);
     longThinkingTimer = clearTimer(longThinkingTimer);
     revengeApologyTimer = clearTimer(revengeApologyTimer);
+    atlasRetryTimer = clearTimer(atlasRetryTimer);
+    atlasRetryCount = 0;
     if (rectSyncRafId !== null) {
       window.cancelAnimationFrame(rectSyncRafId);
       rectSyncRafId = null;
@@ -2338,6 +2376,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('focus', onWindowFocus);
 
+    unsubscribePetAtlas?.();
+    unsubscribePetAtlas = null;
     renderer?.dispose();
     renderer = null;
     setComposerRimPetSignal(null);

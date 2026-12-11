@@ -1703,6 +1703,13 @@ html[data-agt-theme='light'] .agt-s-amb-tile[aria-checked='true'] {
   display: block;
 }
 
+.agt-s-pet-preset-thumb-atlas {
+  box-sizing: content-box;
+  image-rendering: auto;
+  background-repeat: no-repeat;
+  background-size: 272px 357px;
+}
+
 .agt-s-pet-preset-meta {
   display: flex;
   flex-direction: column;

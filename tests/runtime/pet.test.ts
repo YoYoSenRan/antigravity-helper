@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { DEFAULT_CONFIG, normalizeConfig } from '../../src/shared/core/config.ts';
 import {
@@ -28,8 +31,28 @@ import {
   type PetSignalInput,
   type PetUserReactionKind,
 } from '../../src/shared/features/pet.ts';
-import { mergeConfigPatch } from '../../src/shared/core/rpc.ts';
+import {
+  mergeConfigPatch,
+  RPC_RECV_CALLBACK,
+  RPC_SEND_BINDING,
+} from '../../src/shared/core/rpc.ts';
+import {
+  PET_ATLAS_CHAR_CELL,
+  PET_ATLAS_HASH,
+  PET_ATLAS_PROP_CELL,
+  PET_ATLAS_PROP_Y,
+  PET_ATLAS_RIG_CELL,
+  PET_ATLAS_RIG_Y,
+} from '../../src/shared/features/pet-atlas-meta.ts';
+import { readPetAtlasBase64, resolvePetAtlasDiskPath } from '../../src/node/features/pet-atlas.ts';
+import {
+  ensurePetAtlasLoaded,
+  getCachedPetAtlas,
+  subscribePetAtlas,
+} from '../../src/runtime/features/pet/atlas.ts';
+import { mountRpc } from '../../src/runtime/host/rpc.ts';
 import { mountPet, PET_MENU_ID, PET_STAGE_ID } from '../../src/runtime/features/pet/index.ts';
+import { createPetRigState, updatePetRigState } from '../../src/runtime/features/pet/rig.ts';
 import { buildPetPresetThumbSvg, createPetRenderer } from '../../src/runtime/features/pet/renderer.ts';
 
 function baseSignalInput(overrides: Partial<PetSignalInput> = {}): PetSignalInput {
@@ -2501,6 +2524,407 @@ test('createPetRenderer never strands a dragged actor mid-air on overlapping sta
     const rmRes = renderer.endDrag();
     assert.equal(rmRes.dragged, true);
     assert.equal(renderer.getLiveActors()[0].y, 0, 'reduced-motion release must ground actor immediately');
+
+    renderer.dispose();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).performance = prevPerf;
+  }
+});
+
+test('readPetAtlasBase64 serves verified WebP atlas with unchanged hash short-circuit', () => {
+  const first = readPetAtlasBase64();
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.mimeType, 'image/webp');
+  assert.equal(first.hash, PET_ATLAS_HASH);
+  assert.ok(typeof first.base64 === 'string' && first.base64.length > 1_000);
+  const raw = Buffer.from(first.base64, 'base64');
+  assert.equal(raw.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(raw.subarray(8, 12).toString('ascii'), 'WEBP');
+
+  const second = readPetAtlasBase64(first.hash);
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.unchanged, true);
+  assert.equal(second.hash, first.hash);
+  assert.equal(second.base64, undefined);
+
+  // Disk resolution works both from dist/daemon.mjs and src/node/features/pet-atlas.ts
+  const rootDir = process.cwd();
+  const fromDist = resolvePetAtlasDiskPath(path.join(rootDir, 'dist'));
+  const fromSrc = resolvePetAtlasDiskPath(path.join(rootDir, 'src', 'node', 'features'));
+  assert.equal(fromDist, path.join(rootDir, 'assets', 'pet', 'pet-atlas.webp'));
+  assert.equal(fromSrc, path.join(rootDir, 'assets', 'pet', 'pet-atlas.webp'));
+
+  // Dev disk override reflects live file updates without stale hash reuse
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-pet-atlas-'));
+  try {
+    const tmpAtlas = path.join(tmpDir, 'pet-atlas.webp');
+    fs.writeFileSync(tmpAtlas, Buffer.from('RIFF0000WEBPv1'));
+    const v1 = readPetAtlasBase64(undefined, { devMode: true, diskPath: tmpAtlas });
+    assert.equal(v1.ok, true);
+    if (!v1.ok) return;
+    fs.writeFileSync(tmpAtlas, Buffer.from('RIFF0000WEBPv2_updated'));
+    const v2 = readPetAtlasBase64(v1.hash, { devMode: true, diskPath: tmpAtlas });
+    assert.equal(v2.ok, true);
+    if (!v2.ok) return;
+    assert.notEqual(v2.unchanged, true);
+    assert.notEqual(v2.hash, v1.hash);
+    assert.equal(Buffer.from(v2.base64 || '', 'base64').toString('ascii'), 'RIFF0000WEBPv2_updated');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensurePetAtlasLoaded invalidates stale hot-reload caches, retries after decode failure, and falls back to createImageBitmap', async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevStore = g.__AGT_PET_ATLAS_STORE__;
+  const prevSend = g[RPC_SEND_BINDING];
+  const prevImage = g.Image;
+  const prevBitmap = g.createImageBitmap;
+  let disposeRpc: (() => void) | null = null;
+
+  try {
+    // 1. Seed stale pre-rig cache (missing bundle hash `e`) -> must NOT be exposed or reused
+    const staleImg = { naturalWidth: 1024, naturalHeight: 832 } as unknown as HTMLImageElement;
+    g.__AGT_PET_ATLAS_STORE__ = {
+      a: { hash: 'old-v1-hash', url: 'data:image/webp;base64,AA==', img: staleImg },
+      p: null,
+      ls: new Set(),
+    };
+    assert.equal(getCachedPetAtlas(), null, 'stale bundle cache must not be returned');
+
+    let subNotified = 0;
+    const unsub = subscribePetAtlas(() => {
+      subNotified += 1;
+    });
+    assert.equal(subNotified, 0, 'subscribePetAtlas must not immediately emit stale bundle cache');
+
+    const sentExpectedHashes: Array<string | undefined> = [];
+    const payload = readPetAtlasBase64();
+    assert.equal(payload.ok, true);
+    if (!payload.ok) return;
+
+    g[RPC_SEND_BINDING] = (raw: string) => {
+      const req = JSON.parse(raw) as { id: number; method: string; params?: { expectedHash?: string } };
+      if (req.method === 'pet.getAtlas') {
+        sentExpectedHashes.push(req.params?.expectedHash);
+        const recv = g[RPC_RECV_CALLBACK] as ((env: unknown) => void) | undefined;
+        queueMicrotask(() => recv?.({ id: req.id, ok: true, data: payload }));
+      }
+    };
+    disposeRpc = mountRpc(null, null, true);
+
+    // 2. Simulate CSP blocking both blob: and data: <img> while createImageBitmap is unavailable ->
+    //    must return null WITHOUT poisoning cache so a later retry can succeed.
+    class FailingImage {
+      decoding = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    g.Image = FailingImage;
+    g.createImageBitmap = undefined;
+
+    const failed = await ensurePetAtlasLoaded();
+    assert.equal(failed, null, 'decode failure must return null');
+    assert.equal(getCachedPetAtlas(), null, 'decode failure must not poison cache');
+    assert.equal(sentExpectedHashes[0], undefined, 'stale cache must not send stale expectedHash');
+
+    // 3. With createImageBitmap available, retry succeeds via ImageBitmap fallback and notifies subscribers
+    let closedCount = 0;
+    const fakeBitmap = {
+      width: 1024,
+      height: 1344,
+      close() {
+        closedCount += 1;
+      },
+    };
+    g.createImageBitmap = async () => fakeBitmap;
+
+    const recovered = await ensurePetAtlasLoaded();
+    assert.ok(recovered && recovered.img === fakeBitmap, 'retry should recover via createImageBitmap fallback');
+    assert.equal(recovered.hash, PET_ATLAS_HASH);
+    assert.equal(getCachedPetAtlas(), recovered);
+    assert.equal(subNotified, 1);
+    assert.equal(closedCount, 0);
+
+    // 4. Subsequent call short-circuits cleanly without another RPC roundtrip
+    const callCountBefore = sentExpectedHashes.length;
+    const cachedAgain = await ensurePetAtlasLoaded();
+    assert.equal(cachedAgain, recovered);
+    assert.equal(sentExpectedHashes.length, callCountBefore);
+
+    unsub();
+  } finally {
+    disposeRpc?.();
+    g.__AGT_PET_ATLAS_STORE__ = prevStore;
+    g[RPC_SEND_BINDING] = prevSend;
+    g.Image = prevImage;
+    g.createImageBitmap = prevBitmap;
+  }
+});
+
+test('createPetRenderer draws storybook atlas characters and props when loaded, with clean pixel fallback', () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevPerf = globalThis.performance;
+
+  let simNow = 10_000;
+  const rafQueue: Array<(t: number) => void> = [];
+  const drawCalls: Array<{
+    img: unknown;
+    sx: number;
+    sy: number;
+    sw: number;
+    sh: number;
+    dw: number;
+    dh: number;
+  }> = [];
+  let fillRectCalls = 0;
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).performance = { now: () => simNow };
+    (globalThis as unknown as Record<string, unknown>).window = {
+      devicePixelRatio: 2,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (cb: (t: number) => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    };
+    (globalThis as unknown as Record<string, unknown>).document = {
+      documentElement: { getAttribute: () => null },
+      createElement: () => null,
+    };
+
+    const mockCtx = {
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textBaseline: 'alphabetic',
+      imageSmoothingEnabled: false,
+      imageSmoothingQuality: 'low',
+      setTransform() {},
+      clearRect() {},
+      save() {},
+      restore() {},
+      translate() {},
+      scale() {},
+      rotate() {},
+      beginPath() {},
+      closePath() {},
+      arc() {},
+      ellipse() {},
+      clip() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      fill() {},
+      stroke() {},
+      strokeRect() {},
+      roundRect() {},
+      measureText: () => ({ width: 20 }),
+      fillText() {},
+      fillRect() {
+        fillRectCalls += 1;
+      },
+      drawImage(
+        img: unknown,
+        sx: number,
+        sy: number,
+        sw: number,
+        sh: number,
+        _dx?: number,
+        _dy?: number,
+        dw?: number,
+        dh?: number
+      ) {
+        if (dw !== undefined && dh !== undefined) {
+          drawCalls.push({ img, sx, sy, sw, sh, dw, dh });
+        }
+      },
+    };
+    const mkHb = () =>
+      ({
+        style: {} as Record<string, string>,
+        dataset: {} as Record<string, string>,
+      }) as unknown as HTMLElement;
+    const stageAttrs = new Map<string, string>();
+    const stageEl = {
+      clientWidth: 680,
+      style: { setProperty() {} },
+      setAttribute(k: string, v: string) {
+        stageAttrs.set(k, v);
+      },
+      removeAttribute(k: string) {
+        stageAttrs.delete(k);
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 500, width: 680, height: 104 }),
+    } as unknown as HTMLElement;
+    const trackEl = { style: {} } as unknown as HTMLElement;
+    const canvas = {
+      width: 0,
+      height: 0,
+      style: {} as Record<string, string>,
+      getContext: () => mockCtx,
+    } as unknown as HTMLCanvasElement;
+
+    const cfg = { ...DEFAULT_PET_CONFIG, enabled: true, preset: 'oat' as const, companions: 'trio' as const };
+    const renderer = createPetRenderer(
+      { stageEl, trackEl, canvas, hitboxes: [mkHb(), mkHb(), mkHb()] },
+      cfg,
+      'dark',
+      derivePetState(baseSignalInput({ config: cfg }))
+    );
+
+    // Before atlas loads: falls back to pixel sprites via fillRect
+    assert.ok(fillRectCalls > 0, 'pixel fallback should render before atlas image is attached');
+    assert.equal(drawCalls.length, 0);
+
+    // Attach mock storybook atlas image -> oat_cat uses 256px Live2D-Lite modular rig (9 part draws),
+    // sidekicks use 128px atlas at 44px, and stage enables HQ image-rendering mode.
+    const mockAtlas = { naturalWidth: 1024, naturalHeight: 1344 } as unknown as HTMLImageElement;
+    drawCalls.length = 0;
+    renderer.setAtlasImage(mockAtlas);
+    assert.equal(stageAttrs.get('data-agt-pet-hq'), '1', 'atlas mode should enable HQ canvas rendering');
+
+    const rigDraws = drawCalls.filter(
+      (d) => d.img === mockAtlas && d.sw === PET_ATLAS_RIG_CELL && d.sy >= PET_ATLAS_RIG_Y
+    );
+    assert.equal(rigDraws.length, 9, 'oat_cat Live2D rig should draw 9 layered 256px parts (tail+4 legs+torso+2 ears+head)');
+
+    const sidekickDraws = drawCalls.filter((d) => d.img === mockAtlas && d.sw === PET_ATLAS_CHAR_CELL);
+    assert.equal(sidekickDraws.length, 2, 'sidekicks should draw from 128px atlas rows');
+    assert.ok(
+      sidekickDraws.some((d) => d.sy === 4 * PET_ATLAS_CHAR_CELL && d.dw === 44),
+      'mini_cat sidekick should draw row 4 at 44px'
+    );
+    assert.ok(
+      sidekickDraws.some((d) => d.sy === 5 * PET_ATLAS_CHAR_CELL && d.dw === 44),
+      'mini_wisp sidekick should draw row 5 at 44px'
+    );
+
+    // Switching preset to clay renders lead via 128px atlas row 0 at 54px, and work pose uses col 5
+    drawCalls.length = 0;
+    renderer.setConfig({ ...cfg, preset: 'clay' });
+    renderer.setAmbientLink({ theme: 'rain', headPetalUntil: [0, 0, 0], fireflyTarget: null });
+    renderer.setDerivedState(
+      derivePetState(
+        baseSignalInput({
+          config: { ...cfg, preset: 'clay' },
+          isComposerRunning: true,
+          agentSignals: {
+            activeToolMood: 'tool_edit',
+            activeToolName: 'edit_file',
+            plannerStreamingText: false,
+            hasWaitingStep: false,
+            hasActiveStep: true,
+            backgroundTasks: 0,
+          },
+        })
+      ),
+      null
+    );
+    renderer.spawnToy('yarn', 300);
+    simNow += 20;
+    const nextRaf = rafQueue.pop();
+    nextRaf?.(simNow);
+    const propDraws = drawCalls.filter(
+      (d) => d.img === mockAtlas && d.sy === PET_ATLAS_PROP_Y && d.sw === PET_ATLAS_PROP_CELL
+    );
+    assert.ok(
+      propDraws.some((d) => d.sx === 0 * PET_ATLAS_PROP_CELL),
+      'rain theme should render umbrella prop from atlas'
+    );
+    assert.ok(
+      propDraws.some((d) => d.sx === 5 * PET_ATLAS_PROP_CELL),
+      'tool_edit mood should render keyboard prop from atlas'
+    );
+    assert.ok(
+      propDraws.some((d) => d.sx === 3 * PET_ATLAS_PROP_CELL),
+      'yarn toy should render yarn prop from atlas'
+    );
+    assert.ok(
+      drawCalls.some((d) => d.img === mockAtlas && d.sy === 0 * PET_ATLAS_CHAR_CELL && d.sx === 5 * PET_ATLAS_CHAR_CELL && d.dw === 54),
+      'clay lead pet during tool_edit should draw row 0 work pose col 5 at 54px'
+    );
+
+    // Older 1024x832 atlas lacking rig region gracefully falls back to 128px oat_cat row 1
+    drawCalls.length = 0;
+    const shortAtlas = { naturalWidth: 1024, naturalHeight: 832 } as unknown as HTMLImageElement;
+    renderer.setConfig({ ...cfg, preset: 'oat' });
+    renderer.setAtlasImage(shortAtlas);
+    assert.equal(
+      drawCalls.filter((d) => d.img === shortAtlas && d.sy >= PET_ATLAS_RIG_Y).length,
+      0,
+      'oat_cat must never draw out-of-bounds rig cells from an older 832px atlas'
+    );
+    assert.ok(
+      drawCalls.some((d) => d.img === shortAtlas && d.sy === 1 * PET_ATLAS_CHAR_CELL && d.sw === PET_ATLAS_CHAR_CELL),
+      'oat_cat should fall back to 128px row 1 when atlas height is below PET_ATLAS_H'
+    );
+
+    // ImageBitmap-shaped drawable (width/height without naturalHeight) triggers 9-part Live2D rig cleanly
+    drawCalls.length = 0;
+    const bitmapAtlas = { width: 1024, height: 1344, close() {} } as unknown as ImageBitmap;
+    renderer.setAtlasImage(bitmapAtlas);
+    assert.equal(
+      drawCalls.filter((d) => d.img === bitmapAtlas && d.sw === PET_ATLAS_RIG_CELL && d.sy >= PET_ATLAS_RIG_Y).length,
+      9,
+      'ImageBitmap atlas drawable should render oat_cat Live2D rig'
+    );
+
+    // Clearing atlas cleanly removes HQ attribute and reverts back to pixel fallback
+    drawCalls.length = 0;
+    fillRectCalls = 0;
+    renderer.setAtlasImage(null);
+    assert.equal(stageAttrs.has('data-agt-pet-hq'), false);
+    assert.equal(drawCalls.filter((d) => d.img === mockAtlas || d.img === bitmapAtlas).length, 0);
+    assert.ok(fillRectCalls > 0);
+
+    // Verify 60fps Live2D rig spring integration tracks gaze, advances gait while walking, and blends moods
+    const rig = createPetRigState(1_000, 0);
+    for (let step = 0; step < 30; step += 1) {
+      updatePetRigState(rig, {
+        dt: 1 / 60,
+        tSec: 1 + step / 60,
+        nowMs: 1_000 + step * 16.67,
+        vx: 48,
+        vy: 0,
+        y: 0,
+        squash: 0,
+        flipX: false,
+        expr: 'normal',
+        sitPose: false,
+        isDragged: false,
+        isWorking: false,
+        dizzy: false,
+        alert: false,
+        overclock: false,
+        lookX: 0.9,
+        lookY: -0.6,
+        reducedMotion: false,
+      });
+    }
+    assert.ok(rig.v[12] > 0.5, 'rig eyeX spring should smoothly track positive lookX');
+    assert.ok(rig.v[14] < -0.3, 'rig eyeY spring should smoothly track negative lookY');
+    assert.ok(rig.v[16] > 2.0, 'rig procedural gaitPhase should advance continuously while walking');
+    assert.ok(rig.v[17] > 0.8, 'rig walkBlend should approach 1 during active walking');
 
     renderer.dispose();
   } finally {

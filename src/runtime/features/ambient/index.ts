@@ -646,8 +646,6 @@ export function mountAmbient(
   let lastEmberMs = 0;
   let secondBurstAt = 0;
   let secondBurstX = 0;
-  let cachedHour = new Date().getHours();
-  let lastHourCheckMs = 0;
   const wakeTrail: WakePoint[] = [];
   let lightning: LightningBolt | null = null;
   let sunbeam: SunbeamEvent | null = null;
@@ -2344,10 +2342,6 @@ export function mountAmbient(
     }
     const targetIntensity = isWorking ? Math.min(1, 0.28 + localWorkSec / 20) : 0;
     workIntensity += (targetIntensity - workIntensity) * Math.min(1, dt * (targetIntensity > workIntensity ? 0.9 : 1.8));
-    if (nowPerf - lastHourCheckMs > 60_000) {
-      lastHourCheckMs = nowPerf;
-      cachedHour = new Date().getHours();
-    }
 
     const pace =
       activity === 'streaming'
@@ -2360,98 +2354,45 @@ export function mountAmbient(
               ? 0.5
               : 1;
 
-    // --- ATMOSPHERIC SKY CANOPY (clipped strictly above RIDGE_Y so light never bleeds inside the composer) ---
     const canopyRgb = THEME_CANOPY_RGB[resolvedTheme][light ? 1 : 0];
-    const todRgb =
-      cachedHour >= 5 && cachedHour <= 7
-        ? light
-          ? '226,144,126'
-          : '244,182,158'
-        : cachedHour >= 17 && cachedHour <= 19
-          ? light
-            ? '206,128,112'
-            : '228,162,138'
-          : canopyRgb;
-    const veilAlpha = (light ? 0.04 : 0.06) + workIntensity * (light ? 0.05 : 0.09);
-    const hasSkyOverlay = veilAlpha > 0.01 || activity === 'waiting' || sunbeam !== null;
-    if (hasSkyOverlay && pw > 80) {
-      ctx.save();
-      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-        ctx.beginPath();
-        ctx.rect(0, 0, pw, RIDGE_Y);
-        ctx.clip();
-      }
-
-      if (veilAlpha > 0.01) {
-        const rx = pw * 0.46;
-        const ry = 88 + workIntensity * 34;
+    // Celebrate: soft feathered radial light rays fanning upward from behind the pets (clipped above RIDGE_Y)
+    if (sunbeam && !isAmbientMotionPaused() && pw > 80) {
+      sunbeam.life += dt;
+      if (sunbeam.life >= sunbeam.maxLife) {
+        sunbeam = null;
+      } else {
         ctx.save();
-        ctx.translate(pw * 0.5, RIDGE_Y);
-        ctx.scale(1, ry / rx);
-        const vg = ctx.createRadialGradient(0, 0, rx * 0.06, 0, 0, rx);
-        vg.addColorStop(0, rgba(workIntensity > 0.25 ? canopyRgb : todRgb, veilAlpha));
-        vg.addColorStop(0.55, rgba(canopyRgb, veilAlpha * 0.4));
-        vg.addColorStop(1, rgba(canopyRgb, 0));
-        ctx.fillStyle = vg;
-        ctx.fillRect(-rx, -rx, rx * 2, rx);
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          ctx.rect(0, 0, pw, RIDGE_Y);
+          ctx.clip();
+        }
+        const u = sunbeam.life / sunbeam.maxLife;
+        const env = u < 0.22 ? u / 0.22 : Math.pow(1 - (u - 0.22) / 0.78, 1.35);
+        const sbAlpha = env * (light ? 0.12 : 0.16);
+        const sbRgb = light ? '217,158,52' : '253,230,138';
+        ctx.save();
+        ctx.translate(sunbeam.x, RIDGE_Y);
+        if (!light) ctx.globalCompositeOperation = 'lighter';
+        for (const [ang, rx, ry] of [
+          [-0.36 + u * 0.09, 26, 150],
+          [0.02 + u * 0.04, 34, 172],
+          [0.36 - u * 0.07, 26, 146],
+        ] as const) {
+          ctx.save();
+          ctx.rotate(ang);
+          ctx.scale(rx / ry, 1);
+          const sg = ctx.createRadialGradient(0, -ry * 0.12, 4, 0, -ry * 0.12, ry);
+          sg.addColorStop(0, rgba(sbRgb, sbAlpha));
+          sg.addColorStop(0.45, rgba(canopyRgb, sbAlpha * 0.42));
+          sg.addColorStop(1, rgba(sbRgb, 0));
+          ctx.fillStyle = sg;
+          ctx.fillRect(-ry, -ry * 1.12, ry * 2, ry * 2);
+          ctx.restore();
+        }
+        ctx.restore();
         ctx.restore();
       }
-
-      // Waiting: soft feathered amber radial domes breathing along the ridge (zero hard edges)
-      if (activity === 'waiting') {
-        const waitPulse = 0.5 + 0.5 * Math.sin(t * 2.6);
-        const waitRgb = light ? '217,119,6' : '251,191,36';
-        const wAlpha = (light ? 0.09 : 0.13) + waitPulse * 0.08;
-        for (const f of [0.28, 0.72]) {
-          const bx = TOP_BLEED_X + (pw - TOP_BLEED_X * 2) * f;
-          const wrx = 86;
-          const wry = 74 + waitPulse * 14;
-          ctx.save();
-          ctx.translate(bx, RIDGE_Y);
-          ctx.scale(1, wry / wrx);
-          const bg = ctx.createRadialGradient(0, 0, 4, 0, 0, wrx);
-          bg.addColorStop(0, rgba(waitRgb, wAlpha));
-          bg.addColorStop(0.45, rgba(waitRgb, wAlpha * 0.36));
-          bg.addColorStop(1, rgba(waitRgb, 0));
-          ctx.fillStyle = bg;
-          ctx.fillRect(-wrx, -wrx, wrx * 2, wrx);
-          ctx.restore();
-        }
-      }
-
-      // Celebrate: soft feathered radial light rays fanning upward from behind the pets
-      if (sunbeam && !isAmbientMotionPaused()) {
-        sunbeam.life += dt;
-        if (sunbeam.life >= sunbeam.maxLife) {
-          sunbeam = null;
-        } else {
-          const u = sunbeam.life / sunbeam.maxLife;
-          const env = u < 0.22 ? u / 0.22 : Math.pow(1 - (u - 0.22) / 0.78, 1.35);
-          const sbAlpha = env * (light ? 0.12 : 0.16);
-          const sbRgb = light ? '217,158,52' : '253,230,138';
-          ctx.save();
-          ctx.translate(sunbeam.x, RIDGE_Y);
-          if (!light) ctx.globalCompositeOperation = 'lighter';
-          for (const [ang, rx, ry] of [
-            [-0.36 + u * 0.09, 26, 150],
-            [0.02 + u * 0.04, 34, 172],
-            [0.36 - u * 0.07, 26, 146],
-          ] as const) {
-            ctx.save();
-            ctx.rotate(ang);
-            ctx.scale(rx / ry, 1);
-            const sg = ctx.createRadialGradient(0, -ry * 0.12, 4, 0, -ry * 0.12, ry);
-            sg.addColorStop(0, rgba(sbRgb, sbAlpha));
-            sg.addColorStop(0.45, rgba(canopyRgb, sbAlpha * 0.42));
-            sg.addColorStop(1, rgba(sbRgb, 0));
-            ctx.fillStyle = sg;
-            ctx.fillRect(-ry, -ry * 1.12, ry * 2, ry * 2);
-            ctx.restore();
-          }
-          ctx.restore();
-        }
-      }
-      ctx.restore();
     }
 
     // --- Pet ↔ Environment physics hooks ---

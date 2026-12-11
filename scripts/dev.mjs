@@ -222,6 +222,11 @@ await esbuild.build({
   banner: { js: '#!/usr/bin/env node' },
 });
 
+const petAtlasPath = path.join(rootDir, 'assets', 'pet', 'pet-atlas.webp');
+const petAtlasBase64 = fs.existsSync(petAtlasPath)
+  ? fs.readFileSync(petAtlasPath).toString('base64')
+  : '';
+
 daemonCtx = await esbuild.context({
   entryPoints: [path.join(rootDir, 'src', 'node', 'index.ts')],
   outfile: daemonEntry,
@@ -230,6 +235,9 @@ daemonCtx = await esbuild.context({
   platform: 'node',
   target: 'node22',
   packages: 'external',
+  define: {
+    __AGT_PET_ATLAS_B64__: JSON.stringify(petAtlasBase64),
+  },
   logLevel: 'info',
   plugins: [
     {

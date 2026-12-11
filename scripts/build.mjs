@@ -14,6 +14,10 @@ const distDir = path.join(rootDir, 'dist');
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 const bundleFiles = ['cli.mjs', 'daemon.mjs', 'runtime.bundle.js', 'styles.bundle.css'];
+const petAtlasPath = path.join(rootDir, 'assets', 'pet', 'pet-atlas.webp');
+const petAtlasBase64 = fs.existsSync(petAtlasPath)
+  ? fs.readFileSync(petAtlasPath).toString('base64')
+  : '';
 
 fs.mkdirSync(distDir, { recursive: true });
 
@@ -39,6 +43,9 @@ const [runtimeReport] = await Promise.all([
     platform: 'node',
     target: 'node22',
     packages: 'external',
+    define: {
+      __AGT_PET_ATLAS_B64__: JSON.stringify(petAtlasBase64),
+    },
     logLevel: 'info',
   }),
   esbuild.build({

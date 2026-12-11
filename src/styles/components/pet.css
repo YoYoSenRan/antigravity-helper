@@ -74,6 +74,10 @@ html[data-agt-wp-peek-active='true'] #agt-pet-stage {
   transform: translateZ(0);
 }
 
+#agt-pet-stage[data-agt-pet-hq='1'] .agt-pet-canvas {
+  image-rendering: auto;
+}
+
 /* Tight per-actor hit-box following each companion independently; blank track remains click-through */
 #agt-pet-stage .agt-pet-hitbox {
   position: absolute;
