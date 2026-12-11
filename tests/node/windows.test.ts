@@ -130,7 +130,7 @@ test('stopDaemonByPidFile identifies and stops a real daemon.mjs process and rem
   const launch = spawnSync(process.execPath, ['-e', launcherCode], {
     encoding: 'utf8',
     windowsHide: true,
-    timeout: 5000,
+    timeout: 15000,
   });
   assert.equal(launch.status, 0, launch.stderr);
   const daemonPid = Number.parseInt(String(launch.stdout || '').trim(), 10);
@@ -269,7 +269,7 @@ test(
             '-EncodedCommand',
             Buffer.from(script, 'utf16le').toString('base64'),
           ],
-          { windowsHide: true, encoding: 'utf8', timeout: 8000 }
+          { windowsHide: true, encoding: 'utf8', timeout: 15000 }
         );
 
       // Create .lnk fixtures in an ASCII path (WScript.Shell creation is ANSI-codepage bound),

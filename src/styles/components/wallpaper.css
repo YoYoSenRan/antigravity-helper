@@ -240,6 +240,7 @@ html[data-agt-wallpaper='on'][data-agt-wallpaper-scope='window']:not([data-agt-w
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu-toast,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-tm-popover,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-sub-tooltip,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-popover,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-tip,
@@ -255,6 +256,7 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) #agt-pet-ctx-me
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu[data-open='true'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-menu-toast[data-open='true'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card[data-open='true'],
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-tm-popover[data-open='true'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-sub-tooltip[data-open='true'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-popover[data-open='true'],
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-home-tip[data-visible='true'],
@@ -263,8 +265,9 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) #agt-pet-ctx-me
   -webkit-backdrop-filter: var(--agt-wp-surface-blur, none);
 }
 
-/* Lift secondary text contrast and specular edge on translucent toolbar card over wallpaper */
-html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card {
+/* Lift secondary text contrast and specular edge on translucent floating cards over wallpaper */
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-card,
+html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-tm-popover {
   --muted-foreground: color-mix(in srgb, var(--foreground, #e5e7eb) 36%, var(--agt-host-muted));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.11),
@@ -272,7 +275,9 @@ html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .agt-toolbar-ca
 }
 
 html[data-agt-wallpaper='on'][data-agt-theme='light']:not([data-agt-wallpaper-hole='1'])
-  .agt-toolbar-card {
+  .agt-toolbar-card,
+html[data-agt-wallpaper='on'][data-agt-theme='light']:not([data-agt-wallpaper-hole='1'])
+  .agt-tm-popover {
   --muted-foreground: color-mix(in srgb, var(--foreground, #111827) 42%, var(--agt-host-muted));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.78),

@@ -180,6 +180,8 @@ export interface SettingsStrings {
   sidebarMaskConversationTitlesDesc: string;
   overviewProgressLabel: string;
   overviewProgressDesc: string;
+  turnMetricsEnabledLabel: string;
+  turnMetricsEnabledDesc: string;
   homeEnabledLabel: string;
   homeEnabledDesc: string;
   monitorEnabledLabel: string;
@@ -522,6 +524,8 @@ const EN_STRINGS: SettingsStrings = {
   overviewProgressDesc: 'Show current-turn tool steps and durations in the right Overview panel.',
   sidebarOverviewStatsLabel: 'Session stats',
   sidebarOverviewStatsDesc: 'Show total tokens, cache hit rate, speed, and estimated cost in Overview.',
+  turnMetricsEnabledLabel: 'Per-turn usage',
+  turnMetricsEnabledDesc: 'Show per-turn tokens, cache hit rate, speed, and estimated cost on each AI reply toolbar with hover detail cards.',
   homeEnabledLabel: 'Home activity panel',
   homeEnabledDesc: 'Show local activity heatmaps and model trends on the New Conversation page.',
   monitorEnabledLabel: 'Session call logs',
@@ -874,6 +878,8 @@ const ZH_STRINGS: SettingsStrings = {
   overviewProgressDesc: '在右侧概览展示本轮工具调用步骤与耗时。',
   sidebarOverviewStatsLabel: '会话统计',
   sidebarOverviewStatsDesc: '在右侧概览展示累计 Token、缓存命中、速度与估算费用。',
+  turnMetricsEnabledLabel: '单轮对话消耗',
+  turnMetricsEnabledDesc: '在每条 AI 回复操作栏后展示本轮 Token、缓存命中、速度与估算费用，悬停查看完整详情。',
   homeEnabledLabel: '首页工作强度',
   homeEnabledDesc: '在新建会话首页展示活跃热力图与模型趋势。',
   monitorEnabledLabel: '请求日志',

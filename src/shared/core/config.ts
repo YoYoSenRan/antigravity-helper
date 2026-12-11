@@ -94,6 +94,9 @@ export interface ThemeConfig {
   overview: {
     progress: boolean;
   };
+  turnMetrics: {
+    enabled: boolean;
+  };
   home: {
     enabled: boolean;
   };
@@ -144,6 +147,9 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   overview: {
     progress: true,
   },
+  turnMetrics: {
+    enabled: true,
+  },
   home: {
     enabled: true,
   },
@@ -182,6 +188,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const rawToolbar = isRecord(obj.toolbar) ? obj.toolbar : {};
   const rawSidebar = isRecord(obj.sidebar) ? obj.sidebar : {};
   const rawOverview = isRecord(obj.overview) ? obj.overview : {};
+  const rawTurnMetrics = isRecord(obj.turnMetrics) ? obj.turnMetrics : {};
   const rawHome = isRecord(obj.home) ? obj.home : {};
   const rawMonitor = isRecord(obj.monitor) ? obj.monitor : {};
   const rawPerf = isRecord(obj.perf) ? obj.perf : {};
@@ -243,6 +250,9 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     },
     overview: {
       progress: boolOr(rawOverview.progress, DEFAULT_CONFIG.overview.progress),
+    },
+    turnMetrics: {
+      enabled: boolOr(rawTurnMetrics.enabled, DEFAULT_CONFIG.turnMetrics.enabled),
     },
     home: {
       enabled: boolOr(rawHome.enabled, DEFAULT_CONFIG.home.enabled),

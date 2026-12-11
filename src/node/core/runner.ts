@@ -55,6 +55,10 @@ import {
   type ConversationTelemetryReader,
 } from '../features/telemetry.ts';
 import {
+  createTurnMetricsReader,
+  type TurnMetricsReader,
+} from '../features/turn-metrics.ts';
+import {
   createActivityPreviewReader,
   type ActivityPreviewReader,
 } from '../features/activity.ts';
@@ -230,6 +234,7 @@ function computeShellReloadSignature(input: {
     config: {
       ...input.config,
       home: { ...input.config.home, enabled: true },
+      turnMetrics: { ...input.config.turnMetrics, enabled: true },
       monitor: { ...input.config.monitor, enabled: true },
       perf: { ...input.config.perf, enabled: true },
     },
@@ -251,6 +256,7 @@ export interface DaemonRpcContext {
   currencyCoordinator?: CurrencyRateCoordinator;
   currencyFetchImpl?: CurrencyFetchLike;
   telemetryReader?: ConversationTelemetryReader;
+  turnMetricsReader?: TurnMetricsReader;
   subagentProgressReader?: SubagentProgressReader;
   activityPreviewReader?: ActivityPreviewReader;
   usageStore?: UsageStore;
@@ -280,6 +286,7 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       : undefined);
   const telemetryReader =
     ctx.telemetryReader ?? createConversationTelemetryReader({ store: sharedUsageStore });
+  const turnMetricsReader = ctx.turnMetricsReader ?? createTurnMetricsReader();
   const subagentProgressReader = ctx.subagentProgressReader ?? createSubagentProgressReader();
   const activityPreviewReader = ctx.activityPreviewReader ?? createActivityPreviewReader();
   const homeAnalyticsReader =
@@ -581,6 +588,15 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
           : '';
       const paths = ctx.getPaths();
       return telemetryReader.read(cascadeId, paths.conversationsDir, paths.usageCacheDbFile);
+    },
+
+    'telemetry.getTurns': async (params) => {
+      const cascadeId =
+        params && typeof params === 'object' && typeof params.cascadeId === 'string'
+          ? params.cascadeId
+          : '';
+      const paths = ctx.getPaths();
+      return turnMetricsReader.read(cascadeId, paths.conversationsDir);
     },
 
     'telemetry.quotaUsage': async (params) => {
@@ -939,6 +955,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     legacyJsonFiles: [currentPaths.monitorCacheFile, currentPaths.homeAnalyticsCacheFile],
   });
   const telemetryReader = createConversationTelemetryReader({ store: usageStore });
+  const turnMetricsReader = createTurnMetricsReader();
   const subagentProgressReader = createSubagentProgressReader();
   const activityPreviewReader = createActivityPreviewReader();
   const perfCollector = createAppPerfCollector({
@@ -1007,6 +1024,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     currencyCoordinator,
     wallpaperStore,
     telemetryReader,
+    turnMetricsReader,
     subagentProgressReader,
     activityPreviewReader,
     usageStore,
@@ -1443,6 +1461,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     await bridge.suspend();
     perfCollector.dispose();
     telemetryReader.clear();
+    turnMetricsReader.clear();
     subagentProgressReader.clear();
     activityPreviewReader.clear();
     usageStore.close();
@@ -1585,6 +1604,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     currencyCoordinator.stop();
     perfCollector.dispose();
     telemetryReader.clear();
+    turnMetricsReader.clear();
     subagentProgressReader.clear();
     activityPreviewReader.clear();
     usageStore.close();

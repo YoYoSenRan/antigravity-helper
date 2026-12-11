@@ -8,6 +8,7 @@ import { getMonitorStrings } from '../../src/shared/features/monitor.ts';
 import { getPerfStrings } from '../../src/shared/features/perf.ts';
 import { getProgressStrings } from '../../src/shared/features/progress.ts';
 import { getSettingsStrings } from '../../src/shared/features/settings.ts';
+import { getTurnMetricsStrings } from '../../src/shared/features/turn-metrics.ts';
 import { getToolbarStrings } from '../../src/runtime/features/toolbar/render.ts';
 import { buildDurationStripHtml } from '../../src/runtime/features/overview/stats.ts';
 
@@ -65,6 +66,7 @@ test('zh-CN plugin UI copy avoids shorthand words and raw technical abbreviation
     { name: 'home', dict: getHomeStrings('zh') },
     { name: 'progress', dict: getProgressStrings('zh') },
     { name: 'activity', dict: getActivityStrings('zh') },
+    { name: 'turnMetrics', dict: getTurnMetricsStrings('zh') },
     { name: 'settings', dict: getSettingsStrings('zh') },
   ];
 

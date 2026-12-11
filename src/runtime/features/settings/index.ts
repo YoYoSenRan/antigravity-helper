@@ -1721,6 +1721,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
           checked: cfg.sidebar.overviewStats,
           disabled: controlsDisabled,
         }) +
+        renderSwitchRowHtml({
+          key: 'turnMetrics.enabled',
+          label: s.turnMetricsEnabledLabel,
+          desc: s.turnMetricsEnabledDesc,
+          checked: cfg.turnMetrics.enabled,
+          disabled: controlsDisabled,
+        }) +
         `</div>` +
         `</section>` +
         `<section class="agt-s-section">` +
@@ -3082,6 +3089,12 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         cfg.sidebar.activityView = !cfg.sidebar.activityView;
         const patched = updateToggleInPlace(key, cfg.sidebar.activityView);
         void submitConfigPatch({ sidebar: { activityView: cfg.sidebar.activityView } }, { silentRerender: patched });
+        return;
+      }
+      case 'turnMetrics.enabled': {
+        cfg.turnMetrics.enabled = !cfg.turnMetrics.enabled;
+        const patched = updateToggleInPlace(key, cfg.turnMetrics.enabled);
+        void submitConfigPatch({ turnMetrics: { enabled: cfg.turnMetrics.enabled } }, { silentRerender: patched });
         return;
       }
       case 'sidebar.maskProjectNames': {

@@ -8,6 +8,7 @@ export const RUNTIME_SLICE_NAMES = [
   'input-assist',
   'folder-drop',
   'activity',
+  'turn-metrics',
   'home',
   'monitor',
   'perf',
@@ -65,6 +66,7 @@ export function getActiveRuntimeSlices(config: ThemeConfig): RuntimeSliceName[] 
   if (config.inputAssist.enabled) active.push('input-assist');
   if (config.sidebar.folderDrop) active.push('folder-drop');
   if (config.sidebar.activityView) active.push('activity');
+  if (config.turnMetrics.enabled) active.push('turn-metrics');
   if (config.home.enabled) active.push('home');
   if (config.monitor.enabled) active.push('monitor');
   if (config.perf.enabled) active.push('perf');

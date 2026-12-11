@@ -47,6 +47,7 @@ import type {
 import type { SubagentProgressSnapshot } from '../features/progress.ts';
 import type { RuntimeSliceName } from './slices.ts';
 import type { ConversationTelemetrySnapshot } from '../features/telemetry.ts';
+import type { TurnMetricsReadResult } from '../features/turn-metrics.ts';
 import type {
   WallpaperConfig,
   WallpaperErrorCode,
@@ -385,6 +386,10 @@ export interface RpcContract {
       error?: string;
     };
   };
+  'telemetry.getTurns': {
+    req: { cascadeId: string };
+    res: TurnMetricsReadResult;
+  };
   'telemetry.quotaUsage': {
     req: { windows: QuotaUsageQueryWindow[] } & QuotaUsageQueryOptions;
     res: {
@@ -491,6 +496,7 @@ export const RPC_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>([
   'update.rollback',
   'update.dismiss',
   'telemetry.get',
+  'telemetry.getTurns',
   'telemetry.quotaUsage',
   'progress.subagent',
   'activity.previews',
@@ -527,6 +533,7 @@ export const RPC_DEFAULT_TIMEOUT_MS: Readonly<Record<RpcMethod, number>> = {
   'update.rollback': 10_000,
   'update.dismiss': 5_000,
   'telemetry.get': 5_000,
+  'telemetry.getTurns': 5_000,
   'telemetry.quotaUsage': 10_000,
   'progress.subagent': 4_000,
   'activity.previews': 4_500,

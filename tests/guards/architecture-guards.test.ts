@@ -62,12 +62,12 @@ const MAX_ALLOWLISTED_MUTATION_OBSERVERS = Object.values(MUTATION_OBSERVER_ALLOW
 
 /**
  * Red-line bundle size budgets (minified, UTF-8).
- * Current baseline: runtime.bundle.js ~1,265 KiB (core ~399.6 KiB, i18n ~244 KiB, pet ~148 KiB, settings ~129 KiB, activity ~34.5 KiB, folder-drop ~16.5 KiB), styles.bundle.css ~252.3 KiB.
+ * Current baseline: runtime.bundle.js ~1,303.6 KiB (core ~399.0 KiB, i18n ~248 KiB, pet ~152 KiB, settings ~131 KiB, activity ~36.8 KiB, turn-metrics ~26.9 KiB, folder-drop ~16.5 KiB), styles.bundle.css ~259.9 KiB.
  */
-const MAX_RUNTIME_BUNDLE_BYTES = 1_276 * 1024;
+const MAX_RUNTIME_BUNDLE_BYTES = 1_316 * 1024;
 const MAX_RUNTIME_CORE_BYTES = 400 * 1024;
 const MIN_I18N_SKIP_SAVINGS_BYTES = 200 * 1024;
-const MAX_STYLES_BUNDLE_BYTES = 258 * 1024;
+const MAX_STYLES_BUNDLE_BYTES = 266 * 1024;
 const MIN_SANITY_BUNDLE_BYTES = 10 * 1024;
 
 function walkTsFiles(dir: string, out: string[] = []): string[] {
@@ -313,6 +313,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: true },
     inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: true },
     sidebar: { ...DEFAULT_CONFIG.sidebar, folderDrop: true, activityView: true },
+    turnMetrics: { enabled: true },
     home: { enabled: true },
     monitor: { enabled: true },
     perf: { ...DEFAULT_CONFIG.perf, enabled: true },
@@ -326,6 +327,7 @@ test('architecture guard: dist/runtime.bundle.js, core shell, on-demand slices, 
     ambient: { ...DEFAULT_CONFIG.ambient, enabled: false },
     inputAssist: { ...DEFAULT_CONFIG.inputAssist, enabled: false },
     sidebar: { ...DEFAULT_CONFIG.sidebar, folderDrop: false, activityView: false },
+    turnMetrics: { enabled: false },
     home: { enabled: false },
     monitor: { enabled: false },
     perf: { ...DEFAULT_CONFIG.perf, enabled: false },

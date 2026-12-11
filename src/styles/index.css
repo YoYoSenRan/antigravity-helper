@@ -9,6 +9,7 @@
 @import './components/menu.css';
 @import './components/sidebar.css';
 @import './components/activity.css';
+@import './components/turn-metrics.css';
 @import './components/stats.css';
 @import './components/progress.css';
 @import './components/subagents.css';

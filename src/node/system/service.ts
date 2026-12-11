@@ -172,8 +172,8 @@ export function isPidMatchingCommand(pid: number, pattern: RegExp): boolean {
       const encoded = Buffer.from(cmd, 'utf16le').toString('base64');
       const res = spawnSync(
         'powershell',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-        { encoding: 'utf8', timeout: 6000, windowsHide: true }
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        { encoding: 'utf8', timeout: 15000, windowsHide: true }
       );
       if (res.status !== 0) return false;
       return pattern.test(String(res.stdout || ''));

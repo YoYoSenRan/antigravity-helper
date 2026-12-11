@@ -24,6 +24,7 @@ export interface RuntimeSliceHandleMap {
   'input-assist': DisposableSliceHandle;
   'folder-drop': DisposableSliceHandle;
   activity: DisposableSliceHandle;
+  'turn-metrics': DisposableSliceHandle;
   home: DisposableSliceHandle;
   monitor: MonitorHandle;
   perf: AppPerfHandle;
