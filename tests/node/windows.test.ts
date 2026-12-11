@@ -146,9 +146,12 @@ test('stopDaemonByPidFile identifies and stops a real daemon.mjs process and rem
     assert.equal(fs.existsSync(pidFile), false);
   } finally {
     try {
-      if (isPidAlive(daemonPid)) process.kill(daemonPid, 'SIGKILL');
+      if (isPidAlive(daemonPid)) {
+        process.kill(daemonPid, 'SIGKILL');
+        for (let i = 0; i < 40 && isPidAlive(daemonPid); i += 1) sleepSync(50);
+      }
     } catch {}
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -382,9 +385,10 @@ test(
       if (spawnedPid && isPidAlive(spawnedPid)) {
         try {
           process.kill(spawnedPid, 'SIGKILL');
+          for (let i = 0; i < 40 && isPidAlive(spawnedPid); i += 1) sleepSync(50);
         } catch {}
       }
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 );
@@ -478,9 +482,12 @@ test(
       }
     } finally {
       try {
-        if (child.pid && isPidAlive(child.pid)) child.kill('SIGKILL');
+        if (child.pid && isPidAlive(child.pid)) {
+          child.kill('SIGKILL');
+          for (let i = 0; i < 40 && isPidAlive(child.pid); i += 1) sleepSync(50);
+        }
       } catch {}
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 );
