@@ -1,6 +1,6 @@
 {
   "name": "antigravity-helper",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Native-styled desktop helper for Antigravity via CDP: context & 5h/7d quota toolbar, session call logs, home activity analytics, task progress, Chinese localization, theme, wallpaper, and pixel companion.",
   "license": "MIT",
   "type": "module",
