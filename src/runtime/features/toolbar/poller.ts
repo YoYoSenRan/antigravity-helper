@@ -69,6 +69,31 @@ function randomBetween(minMs: number, maxMs: number): number {
   return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
 }
 
+const RESET_SWITCH_TOL_MS = 120_000;
+const REM_SWITCH_REBOUND_TOL = 0.015;
+
+function hasQuotaDiscontinuity(
+  prev: readonly QuotaGroup[],
+  next: readonly QuotaGroup[],
+  nowMs: number
+): boolean {
+  for (const ng of next) {
+    const pg = prev.find((g) => g.displayName === ng.displayName || g.shortLabel === ng.shortLabel);
+    if (!pg) continue;
+    for (const [pb, nb] of [
+      [pg.weekly, ng.weekly],
+      [pg.fiveHour, ng.fiveHour],
+    ] as const) {
+      if (!pb || !nb || pb.resetMs === null || nb.resetMs === null) continue;
+      if (nowMs >= pb.resetMs - RESET_SWITCH_TOL_MS) continue;
+      const resetDiff = Math.abs(nb.resetMs - pb.resetMs) > RESET_SWITCH_TOL_MS;
+      const rebounded = !resetDiff && nb.remainingFraction > pb.remainingFraction + REM_SWITCH_REBOUND_TOL;
+      if (resetDiff || rebounded) return true;
+    }
+  }
+  return false;
+}
+
 export interface QuotaPollerOptions {
   isDisposed: () => boolean;
   onDataChange: () => void;
@@ -79,12 +104,14 @@ export interface QuotaPollerOptions {
 export interface QuotaPoller {
   getGroups: () => QuotaGroup[] | null;
   getLastFetchAt: () => number;
+  getLastFreshFetchAt: () => number;
   getSyncStatus: () => SyncStatusKind;
   isManualRefreshing: () => boolean;
   start: () => void;
   ensureInitialFetch: () => void;
   onWake: (contextChanged: boolean) => void;
   onTick: () => void;
+  requestFreshIfDue: (minAgeMs?: number) => void;
   manualRefresh: () => Promise<void>;
   dispose: () => void;
 }
@@ -101,6 +128,7 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
   let pendingForce = false;
   let pendingManual = false;
   let lastFetchAt = 0;
+  let lastFreshFetchAt = 0;
   let lastAttemptAt = 0;
   let lastServiceMissAt = 0;
   let lastWakeAt = 0;
@@ -150,12 +178,14 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
     }
   };
 
-  const applyResponse = (raw: unknown, nowMs: number) => {
+  const applyResponse = (raw: unknown, nowMs: number, fresh = false) => {
     if (opts.isDisposed()) return;
     const parsed = parseQuotaSummary(raw);
     lastFetchAt = nowMs;
+    if (fresh) lastFreshFetchAt = nowMs;
     writeCrossTabTs(CROSS_TAB_FETCH_KEY, nowMs);
     if (parsed.length > 0) {
+      const switched = Boolean(lastGroups && hasQuotaDiscontinuity(lastGroups, parsed, nowMs));
       lastGroups = parsed;
       const expiredSig = computeExpiredBucketSignature(parsed, nowMs);
       if (!expiredSig) {
@@ -170,6 +200,9 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
         coldStartTimer = null;
       }
       if (!manualRefreshing) opts.onDataChange();
+      if (switched && !fresh && nowMs - lastRealForceFetchAt >= CLICK_FORCE_COOLDOWN_MS) {
+        void fetchQuota(true, { bypassCooldown: true });
+      }
     }
   };
 
@@ -217,24 +250,34 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
         consecutiveErrors = 0;
         backoffUntilMs = 0;
         if (forced) markForceCompleted(now, true);
-        applyResponse(res, now);
+        applyResponse(res, now, forced);
       },
       () => internalFetchDepth > 0
     );
     return svc;
   };
 
-  const fetchQuota = async (force = false, options?: { manual?: boolean }): Promise<FetchOutcome> => {
+  const fetchQuota = async (
+    force = false,
+    options?: { manual?: boolean; bypassCooldown?: boolean }
+  ): Promise<FetchOutcome> => {
     if (opts.isDisposed() || document.hidden) return 'skipped';
     const manual = Boolean(options?.manual);
+    const bypassCooldown = Boolean(options?.bypassCooldown);
     const nowBefore = Date.now();
 
-    if (!manual && nowBefore < backoffUntilMs) {
+    if (!manual && !bypassCooldown && nowBefore < backoffUntilMs) {
       return 'skipped';
     }
 
     const effectiveLastForceAt = Math.max(lastForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY));
-    if (force && !manual && effectiveLastForceAt > 0 && nowBefore - effectiveLastForceAt < FORCE_COOLDOWN_MS) {
+    if (
+      force &&
+      !manual &&
+      !bypassCooldown &&
+      effectiveLastForceAt > 0 &&
+      nowBefore - effectiveLastForceAt < FORCE_COOLDOWN_MS
+    ) {
       if (lastGroups && nowBefore - lastFetchAt < WAKE_CACHE_COOLDOWN_MS) return 'skipped';
       return fetchQuota(false);
     }
@@ -286,10 +329,7 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
         consecutiveErrors = 0;
         backoffUntilMs = 0;
         if (force) markForceCompleted(now, true);
-        applyResponse(res, now);
-        if (!force && lastForceFetchAt === 0 && lastGroups?.length && !hasExpiredQuotaBucket(lastGroups, now)) {
-          markForceCompleted(now, false);
-        }
+        applyResponse(res, now, force);
         return 'ok';
       } catch {
         const failNow = Date.now();
@@ -417,6 +457,7 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
   return {
     getGroups: () => lastGroups,
     getLastFetchAt: () => lastFetchAt,
+    getLastFreshFetchAt: () => lastFreshFetchAt,
     getSyncStatus: () => syncStatus,
     isManualRefreshing: () => manualRefreshing,
     start() {
@@ -474,6 +515,15 @@ export function createQuotaPoller(opts: QuotaPollerOptions): QuotaPoller {
           expiredFetchTimer = null;
           if (!opts.isDisposed() && !document.hidden) void fetchQuota(true);
         }, randomBetween(EXPIRED_FETCH_MIN_MS, EXPIRED_FETCH_MAX_MS));
+      }
+    },
+    requestFreshIfDue(minAgeMs = FORCE_COOLDOWN_MS) {
+      if (opts.isDisposed() || document.hidden || fetchInFlight) return;
+      const now = Date.now();
+      if (now < backoffUntilMs) return;
+      const eff = Math.max(lastRealForceFetchAt, readCrossTabTs(CROSS_TAB_FORCE_KEY));
+      if (eff === 0 || now - eff >= Math.max(FORCE_COOLDOWN_MS, minAgeMs)) {
+        void fetchQuota(true);
       }
     },
     manualRefresh,

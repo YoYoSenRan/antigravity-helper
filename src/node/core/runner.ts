@@ -587,7 +587,14 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
       return telemetryReader.readQuotaUsage(
         windows,
         paths.conversationsDir,
-        paths.usageCacheDbFile
+        paths.usageCacheDbFile,
+        params && typeof params === 'object'
+          ? {
+              fresh: params.fresh === true,
+              observedAtMs: typeof params.observedAtMs === 'number' ? params.observedAtMs : undefined,
+              accountKey: typeof params.accountKey === 'string' ? params.accountKey : undefined,
+            }
+          : undefined
       );
     },
 

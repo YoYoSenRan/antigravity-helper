@@ -6,7 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { getSqliteFileStatInfo } from '../../src/node/core/sqlite.ts';
 import { createConversationTelemetryReader } from '../../src/node/features/telemetry.ts';
+import { queryQuotaUsageSql } from '../../src/node/usage/quota.ts';
+import { initUsageStoreSchema, USAGE_STORE_SCHEMA_VERSION } from '../../src/node/usage/schema.ts';
 import { createUsageStore } from '../../src/node/usage/store.ts';
+import { computeQuotaBudgetEstimate } from '../../src/shared/features/quota.ts';
 import {
   buildTelemetryFromMemorySteps,
   computeSpeedDeltaPct,
@@ -1245,4 +1248,202 @@ test('ingestGenMetadataRow rejects >1000 tok/s, buffered thinking flushes, and s
   assert.equal(snap.modelSpeeds?.[0]?.peakTps, 180);
   assert.equal(snap.speedHistory?.length, 2);
   assert.equal(Math.max(...(snap.speedHistory ?? []).map((p) => p.tps)), 180);
+});
+
+test('queryQuotaUsageSql isolates account switches, aligns fresh calibration, handles A->B->A, and self-heals pre-upgrade pollution', () => {
+  const HOUR = 3600_000;
+  const DAY = 24 * HOUR;
+  const baseNow = 1_796_950_000_000;
+  const db = new DatabaseSync(':memory:');
+  try {
+    // 1. Verify v2 -> v3 in-place schema upgrade preserves usage_events
+    initUsageStoreSchema(db);
+    db.exec('PRAGMA user_version = 2; DROP TABLE IF EXISTS quota_state; DROP TABLE IF EXISTS quota_segments;');
+    const insertEv = db.prepare(`
+      INSERT INTO usage_events (
+        cascade_id, gen_idx, step_idx, ts_ms, day_key, hour_local, dow_local,
+        model_id, model_monitor, model_monitor_lower, model_id_lower, model_home,
+        input_tokens, output_tokens, total_tokens, cost_usd, cost_estimated, in_monitor, in_home
+      ) VALUES (?, ?, ?, ?, '2026-12-10', 10, 4, 'gemini-4-neon', 'Gemini 4 Neon', 'gemini 4 neon', 'gemini-4-neon', 'Gemini 4 Neon', 1000, 500, ?, ?, 1, 1, 1)
+    `);
+    let seq = 0;
+    const addEvents = (startMs: number, count: number, stepMs: number, costEach: number, tokEach = 200_000) => {
+      for (let i = 0; i < count; i += 1) {
+        insertEv.run('cid-q', seq, seq, startMs + i * stepMs, tokEach, costEach);
+        seq += 1;
+      }
+    };
+
+    // Account A historical usage over 3 days ($900 across 900 calls, resetA = baseNow + 2d)
+    const resetA = baseNow + 2 * DAY;
+    const startA = resetA - 7 * DAY;
+    addEvents(baseNow - 3 * DAY, 30, 10_000, 30.0, 2_000_000); // $900 pre-switch under A
+
+    initUsageStoreSchema(db);
+    assert.equal(Number(db.prepare('PRAGMA user_version').get()?.user_version), USAGE_STORE_SCHEMA_VERSION);
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS c FROM usage_events').get()?.c), 30);
+
+    const keyWeekly = 'gemini:gemini models:weekly';
+    // Observe Account A with clean full window (50% used -> $900 / 0.5 = $1,800)
+    const snapA1 = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startA, endMs: baseNow, resetMs: resetA, remainingFraction: 0.5 }],
+      baseNow,
+      { fresh: true, observedAtMs: baseNow }
+    );
+    assert.equal(snapA1.buckets[keyWeekly].estimatedCostUsd, 900);
+    assert.equal(snapA1.buckets[keyWeekly].calibrationMode, undefined);
+
+    // Account A runs 10 more calls ($18, 1% drop -> 0.49) before switching
+    const tA2 = baseNow + 10 * 60_000;
+    addEvents(baseNow + 60_000, 10, 20_000, 1.8, 300_000);
+    queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startA, endMs: tA2, resetMs: resetA, remainingFraction: 0.49 }],
+      tA2,
+      { fresh: true, observedAtMs: tA2 }
+    );
+
+    // 2. Switch to Account B (resetB != resetA while resetA has not expired; 42.6% left)
+    const tSwitchB = baseNow + 15 * 60_000;
+    const resetB = baseNow + 3 * DAY + 5 * HOUR;
+    const startB = resetB - 7 * DAY;
+    const snapB0 = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startB, endMs: tSwitchB, resetMs: resetB, remainingFraction: 0.426 }],
+      tSwitchB,
+      { fresh: true, observedAtMs: tSwitchB }
+    );
+    assert.equal(snapB0.buckets[keyWeekly].calibrationMode, 'incremental');
+    assert.equal(snapB0.buckets[keyWeekly].requestCount, 0);
+    assert.equal(snapB0.buckets[keyWeekly].estimatedCostUsd, 0);
+
+    // Account B runs 10 calls ($5.40); cached poll (fresh=false) must NOT advance calibratedUsedFraction
+    addEvents(tSwitchB + 30_000, 10, 15_000, 0.54, 150_000);
+    const tB1Cached = tSwitchB + 4 * 60_000;
+    const snapB1Cached = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startB, endMs: tB1Cached, resetMs: resetB, remainingFraction: 0.423 }],
+      tB1Cached,
+      { fresh: false, observedAtMs: tB1Cached }
+    );
+    assert.equal(snapB1Cached.buckets[keyWeekly].calibrationMode, 'incremental');
+    assert.equal(snapB1Cached.buckets[keyWeekly].calibratedUsedFraction, 0);
+    assert.equal(snapB1Cached.buckets[keyWeekly].requestCount, 10);
+
+    // Fresh poll (fresh=true) arrives at tB1Fresh with 0.423 (0.3% drop -> $5.40 / 0.003 = $1,800)
+    const tB1Fresh = tSwitchB + 5 * 60_000;
+    const snapB1Fresh = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startB, endMs: tB1Fresh, resetMs: resetB, remainingFraction: 0.423 }],
+      tB1Fresh,
+      { fresh: true, observedAtMs: tB1Fresh }
+    );
+    const b1Est = computeQuotaBudgetEstimate(
+      { window: 'weekly', remainingFraction: 0.423, pct: 42, resetMs: resetB },
+      snapB1Fresh.buckets[keyWeekly]
+    );
+    assert.ok(b1Est);
+    assert.equal(b1Est.canEstimateFull, true);
+    assert.equal(b1Est.preliminary, true);
+    assert.equal(b1Est.incremental, true);
+    assert.ok(Math.abs((b1Est.estimatedFullUsd ?? 0) - 1800) < 2);
+
+    // Post-fresh unrefreshed calls ($3.60) + cached poll still at 0.423 must NOT inflate calibratedCostUsd
+    addEvents(tB1Fresh + 20_000, 6, 15_000, 0.6, 150_000);
+    const tB2Cached = tB1Fresh + 2 * 60_000;
+    const snapB2Cached = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startB, endMs: tB2Cached, resetMs: resetB, remainingFraction: 0.423 }],
+      tB2Cached,
+      { fresh: false, observedAtMs: tB2Cached }
+    );
+    assert.ok(Math.abs((snapB2Cached.buckets[keyWeekly].calibratedCostUsd ?? 0) - 5.4) < 0.01);
+
+    // 3. Switch back B -> A: Account A excludes Account B's interval and keeps Segment #1's 1% calibration
+    const tSwitchBackA = tB2Cached + 2 * 60_000;
+    const snapABack = queryQuotaUsageSql(
+      db,
+      [{ key: keyWeekly, pool: 'gemini', startMs: startA, endMs: tSwitchBackA, resetMs: resetA, remainingFraction: 0.49 }],
+      tSwitchBackA,
+      { fresh: true, observedAtMs: tSwitchBackA }
+    );
+    assert.equal(snapABack.buckets[keyWeekly].calibrationMode, 'incremental');
+    assert.ok(Math.abs((snapABack.buckets[keyWeekly].calibratedUsedFraction ?? 0) - 0.01) < 1e-6);
+    assert.ok(Math.abs((snapABack.buckets[keyWeekly].calibratedCostUsd ?? 0) - 18) < 0.05);
+
+    // 4. Clean fresh 5h window (<5% used) aligns calibration strictly to fresh=true snapshot
+    const key5h = 'gemini:gemini models:5h';
+    const tFresh5hStart = tSwitchBackA + 30 * 60_000;
+    const reset5h = tFresh5hStart + 5 * HOUR;
+    addEvents(tFresh5hStart + 60_000, 5, 20_000, 0.42, 100_000); // $2.10 before fresh poll
+    const t5hFresh = tFresh5hStart + 4 * 60_000;
+    const snap5hFresh = queryQuotaUsageSql(
+      db,
+      [{ key: key5h, pool: 'gemini', startMs: tFresh5hStart, endMs: t5hFresh, resetMs: reset5h, remainingFraction: 0.997 }],
+      t5hFresh,
+      { fresh: true, observedAtMs: t5hFresh }
+    );
+    assert.equal(snap5hFresh.buckets[key5h].calibrationMode, 'full');
+    assert.ok(Math.abs((snap5hFresh.buckets[key5h].calibratedCostUsd ?? 0) - 2.1) < 0.01);
+    // Add $3.00 AFTER fresh poll and query with cached poll (still 0.997) -> full stays $700, not $1,700
+    addEvents(t5hFresh + 20_000, 5, 10_000, 0.6, 100_000);
+    const t5hCached = t5hFresh + 2 * 60_000;
+    const snap5hCached = queryQuotaUsageSql(
+      db,
+      [{ key: key5h, pool: 'gemini', startMs: tFresh5hStart, endMs: t5hCached, resetMs: reset5h, remainingFraction: 0.997 }],
+      t5hCached,
+      { fresh: false, observedAtMs: t5hCached }
+    );
+    const est5hCached = computeQuotaBudgetEstimate(
+      { window: '5h', remainingFraction: 0.997, pct: 100, resetMs: reset5h },
+      snap5hCached.buckets[key5h]
+    );
+    assert.ok(est5hCached && est5hCached.canEstimateFull && est5hCached.preliminary);
+    assert.ok(Math.abs((est5hCached.estimatedFullUsd ?? 0) - 700) < 5);
+
+    // 5. Self-healing pre-upgrade pollution guard: fresh DB starts mid-window with polluted full history
+    const healDb = new DatabaseSync(':memory:');
+    try {
+      initUsageStoreSchema(healDb);
+      const ins = healDb.prepare(`
+        INSERT INTO usage_events (
+          cascade_id, gen_idx, step_idx, ts_ms, day_key, hour_local, dow_local,
+          model_id, model_monitor, model_monitor_lower, model_id_lower, model_home,
+          input_tokens, output_tokens, total_tokens, cost_usd, cost_estimated, in_monitor, in_home
+        ) VALUES ('cid-h', ?, ?, ?, '2026-12-10', 10, 4, 'gemini-4-neon', 'Gemini 4 Neon', 'gemini 4 neon', 'gemini-4-neon', 'Gemini 4 Neon', 1000, 500, 200000, ?, 1, 1, 1)
+      `);
+      const tH0 = baseNow;
+      const resetH = tH0 + 3 * DAY;
+      const startH = resetH - 7 * DAY;
+      // Polluted pre-tracking events totaling $1,790 (implying bogus $2,887 at 62% used)
+      for (let i = 0; i < 40; i += 1) ins.run(i, i, tH0 - 2 * DAY + i * 60_000, 44.75);
+      queryQuotaUsageSql(
+        healDb,
+        [{ key: keyWeekly, pool: 'gemini', startMs: startH, endMs: tH0, resetMs: resetH, remainingFraction: 0.38 }],
+        tH0,
+        { fresh: true, observedAtMs: tH0 }
+      );
+      // Severe pollution (>2x): self-heals immediately at just 0.3% drop (>=5 calls, $1.95 -> ~$650 full)
+      for (let i = 0; i < 6; i += 1) ins.run(100 + i, 100 + i, tH0 + 60_000 + i * 20_000, 0.325);
+      const tH1 = tH0 + 4 * 60_000;
+      const healed = queryQuotaUsageSql(
+        healDb,
+        [{ key: keyWeekly, pool: 'gemini', startMs: startH, endMs: tH1, resetMs: resetH, remainingFraction: 0.377 }],
+        tH1,
+        { fresh: true, observedAtMs: tH1 }
+      );
+      assert.equal(healed.buckets[keyWeekly].calibrationMode, 'incremental');
+      const healedEst = computeQuotaBudgetEstimate(
+        { window: 'weekly', remainingFraction: 0.377, pct: 38, resetMs: resetH },
+        healed.buckets[keyWeekly]
+      );
+      assert.ok(healedEst && healedEst.canEstimateFull && healedEst.preliminary);
+      assert.ok(Math.abs((healedEst.estimatedFullUsd ?? 0) - 650) < 5);
+    } finally {
+      healDb.close();
+    }
+  } finally {
+    db.close();
+  }
 });

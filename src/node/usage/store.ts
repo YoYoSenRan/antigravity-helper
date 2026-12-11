@@ -5,7 +5,11 @@ import type {
   MonitorRequestsQuery,
   MonitorRequestsResponse,
 } from '../../shared/features/monitor.ts';
-import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from '../../shared/features/quota.ts';
+import type {
+  QuotaUsageQueryOptions,
+  QuotaUsageQueryWindow,
+  QuotaUsageSnapshot,
+} from '../../shared/features/quota.ts';
 import type { ModelSpeedBaselines } from '../../shared/features/telemetry.ts';
 import { createUsageDbEngine, type UsageDbEngineOptions } from './db.ts';
 import { queryHomeAnalyticsSql } from './home.ts';
@@ -56,7 +60,8 @@ export interface UsageStore {
     windows: readonly QuotaUsageQueryWindow[],
     conversationsDir: string,
     cacheFile?: string,
-    nowMs?: number
+    nowMs?: number,
+    options?: QuotaUsageQueryOptions
   ): Promise<{ ok: boolean; snapshot: QuotaUsageSnapshot | null; error?: string }>;
   queryModelSpeedBaselines(
     models: readonly string[],
@@ -164,7 +169,8 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       windows: readonly QuotaUsageQueryWindow[],
       conversationsDir: string,
       cacheFile?: string,
-      nowMs = Date.now()
+      nowMs = Date.now(),
+      options?: QuotaUsageQueryOptions
     ): Promise<{ ok: boolean; snapshot: QuotaUsageSnapshot | null; error?: string }> {
       const epoch = storeClosedEpoch;
       const refresh = await engine.ensureRefreshed(conversationsDir, cacheFile, false);
@@ -174,7 +180,7 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
       if (!refresh.ok || !refresh.db) {
         return { ok: false, snapshot: null, error: refresh.error };
       }
-      const snapshot = queryQuotaUsageSql(refresh.db, windows, nowMs);
+      const snapshot = queryQuotaUsageSql(refresh.db, windows, nowMs, options);
       try {
         refresh.db.exec('PRAGMA shrink_memory;');
       } catch {}

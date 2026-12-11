@@ -76,456 +76,387 @@ export interface ToolbarUpdateUiState {
 }
 
 export interface ToolbarStrings {
-  cacheShort: string;
-  perfLatest: string;
-  perfAvg: string;
-  perfSessionAvg: string;
-  perfTtft: string;
-  perfRateSamples: string;
-  perfSessionRateSamples: string;
-  perfCacheHit: string;
-  perfCacheRatio: string;
-  perfAdded: string;
-  perfWrite: string;
-  perfCacheRequests: string;
-  perfSessionCacheRequests: string;
-  ariaContext: string;
-  ariaCache: string;
-  ariaSpeed: string;
-  ariaQuota: string;
-  ariaUpdate: string;
-  listSep: string;
-  sectionSep: string;
-  enumSep: string;
-  syncLoading: string;
-  syncError: string;
-  syncCooldown: string;
-  syncNever: string;
-  syncJustNow: string;
-  syncAt: string;
   refreshingTitle: string;
   refreshTitle: string;
   cardAriaLabel: string;
-  actRunningCompact: string;
-  actRunningDefault: string;
-  actRunningCompactTitle: string;
-  actRunningDefaultTitle: string;
-  actErrorCompact: string;
-  actErrorDefault: string;
-  actErrorFallbackTitle: string;
-  actConfirmFallback: string;
-  actConfirmTitle: string;
-  quotaDisabledMeta: string;
-  quotaFullMeta: string;
-  quotaResetIn: string;
-  quotaDisabledFallbackTitle: string;
-  budgetNoUsage: string;
-  budgetNoLocal: string;
-  budgetUsedLabel: string;
-  budgetFullLabel: string;
-  budgetLowThresholdShort: string;
-  paceWindowSpent: string;
-  paceReqCount: string;
-  paceLowThresholdNote: string;
-  paceHeadline: string;
-  paceUnderMin: string;
-  paceIdleKicker: string;
-  paceIdlePill: string;
-  paceIdleHero: string;
-  paceEarlyKicker: string;
-  paceLastsKicker: string;
-  paceEarlyPill: string;
-  paceNearResetPill: string;
-  paceMarginPill: string;
-  paceResetRemPill: string;
-  paceTightRemPill: string;
-  paceInDur: string;
-  paceCap5h: string;
-  paceCap7d: string;
-  paceCapMeta: string;
-  paceSubEarly: string;
-  paceSubTight: string;
-  paceSubOk: string;
-  paceSubIdle: string;
-  paceBurnLabel: string;
-  paceRemFullLabel: string;
-  paceRemTok: string;
-  paceTimeQuotaLabel: string;
-  pacePerDay: string;
-  pacePerHour: string;
-  sharedModelsAria: string;
-  sharedModelsKicker: string;
-  sharedModelsCount: string;
-  sharedModelsTitle: string;
-  cachePopSessionTitle: string;
-  cachePopRecentTitle: string;
-  cachePopHigh: string;
-  cachePopLow: string;
-  cachePopNormal: string;
-  cachePopReused: string;
-  cachePopAddedLabel: string;
-  cachePopWriteLabel: string;
-  cachePopWriteSub: string;
-  cachePopLatestReqLabel: string;
-  cachePopFreshSub: string;
-  cachePopNoteWarn: string;
-  speedPopTitle: string;
-  speedPopFaster: string;
-  speedPopSlower: string;
-  speedPopNearAvg: string;
-  speedPopLatestMeta: string;
-  speedPopSampleSub: string;
-  speedPopNoteShort: string;
-  speedPopSessionAvgLabel: string;
-  speedPopRecentAvgLabel: string;
-  speedPopTtftLabel: string;
-  ctxCatPctPill: string;
-  sparkTitle: string;
-  sparkSummary: string;
-  sparkSummaryTtft: string;
-  ctxTitle: string;
-  ctxCompactedChip: string;
-  ctxCompactedTitle: string;
-  ctxCompactedPendingNote: string;
-  ctxSuggestCompact: string;
-  ctxWarnHigh: string;
-  ctxCatSegTitle: string;
-  ctxCatSegTitleDetail: string;
-  ctxCatLegendTitle: string;
-  ctxRemaining: string;
-  window5h: string;
-  window7d: string;
-  window5hShort: string;
-  window7dShort: string;
-  currentBadge: string;
-  otherPoolsTitle: string;
-  otherPoolsCount: string;
-  accountBtnTitle: string;
-  accountBtnLabel: string;
-  updateFailed: string;
-  updateAvailableVer: string;
-  updateAvailable: string;
-  updateCurrentVer: string;
-  updateDismiss: string;
-  updateApplying: string;
-  updateApply: string;
-  updateRetry: string;
-  updateStageManifest: string;
+  t: readonly string[];
   updateStageDownload: (ver: string | null, pct: number | null) => string;
-  updateStageVerify: string;
-  updateStageDeploy: string;
   updateStageDone: (ver: string | null) => string;
   updateStageReloadTimeout: (ver: string | null) => string;
-  updateReloadTimeoutMeta: string;
-  updateDismissDone: string;
-  updateNotesShow: string;
-  updateNotesHide: string;
-  updateNotesMore: string;
 }
 
-const EN_STRINGS: ToolbarStrings = {
-  cacheShort: 'Cache',
-  perfLatest: 'Latest {0} tok/s',
-  perfAvg: 'Recent avg {0} tok/s',
-  perfSessionAvg: 'Session avg {0} tok/s',
-  perfTtft: 'TTFT {0}',
-  perfRateSamples: 'Last {0} outputs',
-  perfSessionRateSamples: '{0} outputs',
-  perfCacheHit: 'Cache hit {0}',
-  perfCacheRatio: 'Hit {0} / Input {1}',
-  perfAdded: 'New {0}',
-  perfWrite: 'Write {0}',
-  perfCacheRequests: 'Last {0} reqs',
-  perfSessionCacheRequests: '{0} reqs',
-  ariaContext: 'Context {0} ({1} / {2})',
-  ariaCache: 'Cache {0}',
-  ariaSpeed: 'Speed {0} tok/s',
-  ariaQuota: '{0} quota {1}',
-  ariaUpdate: 'Update available v{0}',
-  listSep: ', ',
-  sectionSep: '; ',
-  enumSep: ', ',
-  syncLoading: 'Refreshing…',
-  syncError: 'Refresh failed',
-  syncCooldown: 'Just refreshed',
-  syncNever: 'Not synced',
-  syncJustNow: 'Synced just now',
-  syncAt: 'Synced {0}',
-  refreshingTitle: 'Refreshing quota',
-  refreshTitle: 'Refresh quota',
-  cardAriaLabel: 'Context & model quota details',
-  actRunningCompact: 'Compacting…',
-  actRunningDefault: 'Running…',
-  actRunningCompactTitle: 'Running /compact',
-  actRunningDefaultTitle: 'Running action',
-  actErrorCompact: 'Compact failed',
-  actErrorDefault: 'Action failed',
-  actErrorFallbackTitle: 'Action failed, please retry',
-  actConfirmFallback: 'Confirm?',
-  actConfirmTitle: 'Click again to confirm',
-  quotaDisabledMeta: 'Weekly limit reached, unavailable',
-  quotaFullMeta: 'Full',
-  quotaResetIn: 'Resets in {0}',
-  quotaDisabledFallbackTitle: 'Weekly quota exhausted; window unavailable',
-  budgetNoUsage: 'No usage in window',
-  budgetNoLocal: 'No local usage records',
-  budgetUsedLabel: 'Used',
-  budgetFullLabel: 'Full',
-  budgetLowThresholdShort: 'Used <5%, full not projected',
-  paceWindowSpent: 'Window usage',
-  paceReqCount: '{0} reqs',
-  paceLowThresholdNote: 'Under 5% used; full projects after more usage',
-  paceHeadline: `Time left {0}%${METRIC_GAP}Quota left {1}`,
-  paceUnderMin: '<1m',
-  paceIdleKicker: 'Runout estimate',
-  paceIdlePill: 'Window started',
-  paceIdleHero: 'Too early to project',
-  paceEarlyKicker: 'Est. runout at pace',
-  paceLastsKicker: 'Lasts at current pace',
-  paceEarlyPill: '{0} early',
-  paceNearResetPill: 'Near reset',
-  paceMarginPill: '+{0} margin',
-  paceResetRemPill: 'Est. {0}% at reset',
-  paceTightRemPill: '~{0}% left',
-  paceInDur: 'in ~{0}',
-  paceCap5h: '>48h',
-  paceCap7d: '>14d',
-  paceCapMeta: 'well past reset',
-  paceSubEarly: '{0}; runs out before reset',
-  paceSubTight: '{0}; est. ~{1}% left',
-  paceSubOk: '{0}; est. {1}% left',
-  paceSubIdle: '{0}',
-  paceBurnLabel: 'Avg burn',
-  paceRemFullLabel: 'Est. left / full',
-  paceRemTok: '~{0} left',
-  paceTimeQuotaLabel: 'Time / Quota left',
-  pacePerDay: '/d',
-  pacePerHour: '/h',
-  sharedModelsAria: '{0} shared models: {1}',
-  sharedModelsKicker: 'Shared quota pool',
-  sharedModelsCount: '{0} models',
-  sharedModelsTitle: 'Shared models: {0}',
-  cachePopSessionTitle: 'Session Cache Hit',
-  cachePopRecentTitle: 'Recent Cache Hit',
-  cachePopHigh: 'High hit',
-  cachePopLow: 'Low hit',
-  cachePopNormal: 'Normal',
-  cachePopReused: 'Reused {0} / {1} input',
-  cachePopAddedLabel: 'Uncached input',
-  cachePopWriteLabel: 'Cache write',
-  cachePopWriteSub: 'Write {0}',
-  cachePopLatestReqLabel: 'Latest request',
-  cachePopFreshSub: '+{0} new',
-  cachePopNoteWarn: 'Low hit (<50%), often after prefix edits, model switch, or compaction.',
-  speedPopTitle: 'Output Throughput',
-  speedPopFaster: '+{0}% vs avg',
-  speedPopSlower: '-{0}% vs avg',
-  speedPopNearAvg: 'Near avg',
-  speedPopLatestMeta: `tok/s${METRIC_GAP}latest`,
-  speedPopSampleSub: '{0} (streamed ≥1s)',
-  speedPopNoteShort: 'Measured over streamed replies ≥1s',
-  speedPopSessionAvgLabel: 'Session avg',
-  speedPopRecentAvgLabel: 'Recent avg',
-  speedPopTtftLabel: 'Avg TTFT',
-  ctxCatPctPill: '{0}% of window',
-  sparkTitle: 'Throughput',
-  sparkSummary: `Avg {0}${METRIC_GAP}Peak {1}`,
-  sparkSummaryTtft: `Avg {0}${METRIC_GAP}Peak {1}${METRIC_GAP}TTFT {2}`,
-  ctxTitle: 'Session Context',
-  ctxCompactedChip: 'Compacted ×{0}',
-  ctxCompactedTitle: 'Compacted {0} time(s) in this session',
-  ctxCompactedPendingNote: 'Compacted since the last response; counts update after the next one.',
-  ctxSuggestCompact: 'Try /compact',
-  ctxWarnHigh: 'High',
-  ctxCatSegTitle: '{0}: {1} ({2}%)',
-  ctxCatSegTitleDetail: '{0}: {1} ({2}%); {3}',
-  ctxCatLegendTitle: '{0} ({1}% of window)',
-  ctxRemaining: 'Left {0}',
-  window5h: '5h window',
-  window7d: '7d window',
-  window5hShort: '5h',
-  window7dShort: '7d',
-  currentBadge: 'Active',
-  otherPoolsTitle: 'Other Pools',
-  otherPoolsCount: '{0} pools',
-  accountBtnTitle: 'Open Antigravity account & quota settings',
-  accountBtnLabel: 'Account & Quota',
-  updateFailed: 'Update failed',
-  updateAvailableVer: 'Update v{0} available',
-  updateAvailable: 'Update available',
-  updateCurrentVer: 'Current v{0}',
-  updateDismiss: 'Skip',
-  updateApplying: 'Updating…',
-  updateApply: 'Update now',
-  updateRetry: 'Retry',
-  updateStageManifest: 'Checking manifest…',
-  updateStageDownload: (ver, pct) => {
-    const label = ver ? `Downloading v${ver}` : 'Downloading update';
-    return pct !== null ? `${label} (${pct}%)` : `${label}…`;
-  },
-  updateStageVerify: 'Verifying SHA-256…',
-  updateStageDeploy: 'Installing & restarting…',
-  updateStageDone: (ver) => (ver ? `Updated to v${ver}, reloading…` : 'Updated, reloading…'),
-  updateStageReloadTimeout: (ver) =>
-    ver ? `Updated to v${ver}; reload timed out` : 'Updated; reload timed out',
-  updateReloadTimeoutMeta: 'Restart daemon or reopen app',
-  updateDismissDone: 'Dismiss',
-  updateNotesShow: 'Notes',
-  updateNotesHide: 'Hide',
-  updateNotesMore: '+{0} more in Settings',
-};
+const T_CACHE_SHORT = 0;
+const T_PERF_LATEST = 1;
+const T_PERF_AVG = 2;
+const T_PERF_SESSION_AVG = 3;
+const T_PERF_TTFT = 4;
+const T_PERF_RATE_SAMPLES = 5;
+const T_PERF_SESSION_RATE_SAMPLES = 6;
+const T_PERF_CACHE_HIT = 7;
+const T_PERF_CACHE_RATIO = 8;
+const T_PERF_ADDED = 9;
+const T_PERF_WRITE = 10;
+const T_PERF_CACHE_REQUESTS = 11;
+const T_PERF_SESSION_CACHE_REQUESTS = 12;
+const T_ARIA_CONTEXT = 13;
+const T_ARIA_CACHE = 14;
+const T_ARIA_SPEED = 15;
+const T_ARIA_QUOTA = 16;
+const T_ARIA_UPDATE = 17;
+const T_LIST_SEP = 18;
+const T_SECTION_SEP = 19;
+const T_ENUM_SEP = 20;
+const T_SYNC_LOADING = 21;
+const T_SYNC_ERROR = 22;
+const T_SYNC_COOLDOWN = 23;
+const T_SYNC_NEVER = 24;
+const T_SYNC_JUST_NOW = 25;
+const T_SYNC_AT = 26;
+const T_REFRESHING_TITLE = 27;
+const T_REFRESH_TITLE = 28;
+const T_CARD_ARIA_LABEL = 29;
+const T_ACT_RUNNING_COMPACT = 30;
+const T_ACT_RUNNING_DEFAULT = 31;
+const T_ACT_RUNNING_COMPACT_TITLE = 32;
+const T_ACT_RUNNING_DEFAULT_TITLE = 33;
+const T_ACT_ERROR_COMPACT = 34;
+const T_ACT_ERROR_DEFAULT = 35;
+const T_ACT_ERROR_FALLBACK_TITLE = 36;
+const T_ACT_CONFIRM_FALLBACK = 37;
+const T_ACT_CONFIRM_TITLE = 38;
+const T_QUOTA_DISABLED_META = 39;
+const T_QUOTA_FULL_META = 40;
+const T_QUOTA_RESET_IN = 41;
+const T_QUOTA_DISABLED_FALLBACK_TITLE = 42;
+const T_BUDGET_NO_USAGE = 43;
+const T_BUDGET_NO_LOCAL = 44;
+const T_BUDGET_USED_LABEL = 45;
+const T_BUDGET_EST_USED_LABEL = 46;
+const T_BUDGET_SWITCH_USED_LABEL = 47;
+const T_BUDGET_FULL_LABEL = 48;
+const T_BUDGET_PRELIM_FULL_LABEL = 49;
+const T_BUDGET_SWITCH_WAITING = 50;
+const T_BUDGET_LOW_THRESHOLD_SHORT = 51;
+const T_PACE_WINDOW_SPENT = 52;
+const T_PACE_REQ_COUNT = 53;
+const T_PACE_CAL_REQ_COUNT = 54;
+const T_PACE_LOW_THRESHOLD_NOTE = 55;
+const T_PACE_SWITCH_WAITING_NOTE = 56;
+const T_PACE_PRELIM_FULL_NOTE = 57;
+const T_PACE_PRELIM_SWITCH_NOTE = 58;
+const T_PACE_CALIBRATED_SWITCH_NOTE = 59;
+const T_PACE_HEADLINE = 60;
+const T_PACE_UNDER_MIN = 61;
+const T_PACE_IDLE_KICKER = 62;
+const T_PACE_IDLE_PILL = 63;
+const T_PACE_IDLE_HERO = 64;
+const T_PACE_EARLY_KICKER = 65;
+const T_PACE_LASTS_KICKER = 66;
+const T_PACE_EARLY_PILL = 67;
+const T_PACE_NEAR_RESET_PILL = 68;
+const T_PACE_MARGIN_PILL = 69;
+const T_PACE_RESET_REM_PILL = 70;
+const T_PACE_TIGHT_REM_PILL = 71;
+const T_PACE_IN_DUR = 72;
+const T_PACE_CAP5H = 73;
+const T_PACE_CAP7D = 74;
+const T_PACE_CAP_META = 75;
+const T_PACE_SUB_EARLY = 76;
+const T_PACE_SUB_TIGHT = 77;
+const T_PACE_SUB_OK = 78;
+const T_PACE_SUB_IDLE = 79;
+const T_PACE_BURN_LABEL = 80;
+const T_PACE_REM_FULL_LABEL = 81;
+const T_PACE_REM_TOK = 82;
+const T_PACE_TIME_QUOTA_LABEL = 83;
+const T_PACE_PER_DAY = 84;
+const T_PACE_PER_HOUR = 85;
+const T_SHARED_MODELS_ARIA = 86;
+const T_SHARED_MODELS_KICKER = 87;
+const T_SHARED_MODELS_COUNT = 88;
+const T_SHARED_MODELS_TITLE = 89;
+const T_CACHE_POP_SESSION_TITLE = 90;
+const T_CACHE_POP_RECENT_TITLE = 91;
+const T_CACHE_POP_HIGH = 92;
+const T_CACHE_POP_LOW = 93;
+const T_CACHE_POP_NORMAL = 94;
+const T_CACHE_POP_REUSED = 95;
+const T_CACHE_POP_ADDED_LABEL = 96;
+const T_CACHE_POP_WRITE_LABEL = 97;
+const T_CACHE_POP_WRITE_SUB = 98;
+const T_CACHE_POP_LATEST_REQ_LABEL = 99;
+const T_CACHE_POP_FRESH_SUB = 100;
+const T_CACHE_POP_NOTE_WARN = 101;
+const T_SPEED_POP_TITLE = 102;
+const T_SPEED_POP_FASTER = 103;
+const T_SPEED_POP_SLOWER = 104;
+const T_SPEED_POP_NEAR_AVG = 105;
+const T_SPEED_POP_LATEST_META = 106;
+const T_SPEED_POP_SAMPLE_SUB = 107;
+const T_SPEED_POP_NOTE_SHORT = 108;
+const T_SPEED_POP_SESSION_AVG_LABEL = 109;
+const T_SPEED_POP_RECENT_AVG_LABEL = 110;
+const T_SPEED_POP_TTFT_LABEL = 111;
+const T_CTX_CAT_PCT_PILL = 112;
+const T_SPARK_TITLE = 113;
+const T_SPARK_SUMMARY = 114;
+const T_SPARK_SUMMARY_TTFT = 115;
+const T_CTX_TITLE = 116;
+const T_CTX_COMPACTED_CHIP = 117;
+const T_CTX_COMPACTED_TITLE = 118;
+const T_CTX_COMPACTED_PENDING_NOTE = 119;
+const T_CTX_SUGGEST_COMPACT = 120;
+const T_CTX_WARN_HIGH = 121;
+const T_CTX_CAT_SEG_TITLE = 122;
+const T_CTX_CAT_SEG_TITLE_DETAIL = 123;
+const T_CTX_CAT_LEGEND_TITLE = 124;
+const T_CTX_REMAINING = 125;
+const T_WINDOW5H = 126;
+const T_WINDOW7D = 127;
+const T_WINDOW5H_SHORT = 128;
+const T_WINDOW7D_SHORT = 129;
+const T_CURRENT_BADGE = 130;
+const T_OTHER_POOLS_TITLE = 131;
+const T_OTHER_POOLS_COUNT = 132;
+const T_ACCOUNT_BTN_TITLE = 133;
+const T_ACCOUNT_BTN_LABEL = 134;
+const T_UPDATE_FAILED = 135;
+const T_UPDATE_AVAILABLE_VER = 136;
+const T_UPDATE_AVAILABLE = 137;
+const T_UPDATE_CURRENT_VER = 138;
+const T_UPDATE_DISMISS = 139;
+const T_UPDATE_APPLYING = 140;
+const T_UPDATE_APPLY = 141;
+const T_UPDATE_RETRY = 142;
+const T_UPDATE_STAGE_MANIFEST = 143;
+const T_UPDATE_STAGE_VERIFY = 144;
+const T_UPDATE_STAGE_DEPLOY = 145;
+const T_UPDATE_RELOAD_TIMEOUT_META = 146;
+const T_UPDATE_DISMISS_DONE = 147;
+const T_UPDATE_NOTES_SHOW = 148;
+const T_UPDATE_NOTES_HIDE = 149;
+const T_UPDATE_NOTES_MORE = 150;
 
-const ZH_STRINGS: ToolbarStrings = {
-  cacheShort: '缓存',
-  perfLatest: '最近 {0} tok/s',
-  perfAvg: '近期平均速度 {0} tok/s',
-  perfSessionAvg: '会话平均速度 {0} tok/s',
-  perfTtft: '首字延迟 {0}',
-  perfRateSamples: '近 {0} 次有效输出',
-  perfSessionRateSamples: '共 {0} 次有效输出',
-  perfCacheHit: '缓存命中 {0}',
-  perfCacheRatio: '命中 {0} / 总输入 {1}',
-  perfAdded: '新增 {0}',
-  perfWrite: '写入 {0}',
-  perfCacheRequests: '近 {0} 次请求',
-  perfSessionCacheRequests: '共 {0} 次请求',
-  ariaContext: '上下文 {0}（{1} / {2}）',
-  ariaCache: '缓存 {0}',
-  ariaSpeed: '速率 {0} tok/s',
-  ariaQuota: '{0} 额度 {1}',
-  ariaUpdate: '发现新版本 v{0}',
-  listSep: '，',
-  sectionSep: '；',
-  enumSep: '、',
-  syncLoading: '刷新中…',
-  syncError: '刷新失败',
-  syncCooldown: '刚刷新过',
-  syncNever: '未同步',
-  syncJustNow: '刚刚同步',
-  syncAt: '{0} 同步',
-  refreshingTitle: '正在刷新额度',
-  refreshTitle: '手动刷新额度',
-  cardAriaLabel: '上下文与模型额度详情',
-  actRunningCompact: '压缩中…',
-  actRunningDefault: '执行中…',
-  actRunningCompactTitle: '正在执行 /compact',
-  actRunningDefaultTitle: '正在执行操作',
-  actErrorCompact: '压缩失败',
-  actErrorDefault: '执行失败',
-  actErrorFallbackTitle: '执行失败，请重试',
-  actConfirmFallback: '确认执行？',
-  actConfirmTitle: '再次点击确认执行',
-  quotaDisabledMeta: '每周限额已耗尽，暂不可用',
-  quotaFullMeta: '已满额',
-  quotaResetIn: '{0} 后重置',
-  quotaDisabledFallbackTitle: '周限额已耗尽，当前窗口暂不可用',
-  budgetNoUsage: '当前窗口暂无消耗',
-  budgetNoLocal: '本机暂无消耗记录',
-  budgetUsedLabel: '已用',
-  budgetFullLabel: '满额',
-  budgetLowThresholdShort: '已用 <5%，暂不推算满额',
-  paceWindowSpent: '本周期消耗',
-  paceReqCount: '{0} 次',
-  paceLowThresholdNote: '已用不足 5%，消耗更多后自动推算满额',
-  paceHeadline: `剩余时间 {0}%${METRIC_GAP}剩余额度 {1}`,
-  paceUnderMin: '1 分钟内',
-  paceIdleKicker: '耗尽时间预估',
-  paceIdlePill: '周期刚开始',
-  paceIdleHero: '暂不预估',
-  paceEarlyKicker: '按当前速度预计用完',
-  paceLastsKicker: '按当前速度可用至',
-  paceEarlyPill: '早用完 {0}',
-  paceNearResetPill: '临近重置',
-  paceMarginPill: '余量约 {0}',
-  paceResetRemPill: '重置预计剩余 {0}%',
-  paceTightRemPill: '预计仅剩 {0}%',
-  paceInDur: '约 {0} 后',
-  paceCap5h: '超过 48 小时',
-  paceCap7d: '超过 14 天',
-  paceCapMeta: '远超本周期',
-  paceSubEarly: '{0}，当前速度撑不到重置',
-  paceSubTight: '{0}，届时预计仅剩 {1}%',
-  paceSubOk: '{0}，届时预计剩余 {1}%',
-  paceSubIdle: '{0}',
-  paceBurnLabel: '平均消耗',
-  paceRemFullLabel: '推算剩余 / 满额',
-  paceRemTok: '剩余约 {0}',
-  paceTimeQuotaLabel: '剩余时间 / 额度',
-  pacePerDay: '/天',
-  pacePerHour: '/小时',
-  sharedModelsAria: '共享模型共 {0} 个：{1}',
-  sharedModelsKicker: '共享同一额度池',
-  sharedModelsCount: '{0} 个模型',
-  sharedModelsTitle: '共享模型：{0}',
-  cachePopSessionTitle: '全会话缓存命中率',
-  cachePopRecentTitle: '近期缓存命中率',
-  cachePopHigh: '高命中',
-  cachePopLow: '命中偏低',
-  cachePopNormal: '正常',
-  cachePopReused: '已复用 {0} / 总输入 {1}',
-  cachePopAddedLabel: '新增未命中',
-  cachePopWriteLabel: '缓存写入',
-  cachePopWriteSub: '缓存写入 {0}',
-  cachePopLatestReqLabel: '最近 1 次请求',
-  cachePopFreshSub: '新增 {0}',
-  cachePopNoteWarn: '命中偏低，前缀变动、切换模型或刚压缩会话易触发重算。',
-  speedPopTitle: '模型输出速率',
-  speedPopFaster: '快于平均 +{0}%',
-  speedPopSlower: '低于平均 -{0}%',
-  speedPopNearAvg: '接近平均',
-  speedPopLatestMeta: `tok/s${METRIC_GAP}最近一次`,
-  speedPopSampleSub: '{0}（流式耗时 ≥ 1s）',
-  speedPopNoteShort: '仅统计流式耗时 ≥ 1s 的有效输出',
-  speedPopSessionAvgLabel: '全会话平均速度',
-  speedPopRecentAvgLabel: '近期平均速度',
-  speedPopTtftLabel: '平均首字延迟',
-  ctxCatPctPill: '占窗口 {0}%',
-  sparkTitle: '近期吞吐走势',
-  sparkSummary: `平均 {0}${METRIC_GAP}峰值 {1}`,
-  sparkSummaryTtft: `平均 {0}${METRIC_GAP}峰值 {1}${METRIC_GAP}首字延迟 {2}`,
-  ctxTitle: '当前会话上下文',
-  ctxCompactedChip: '已压缩 {0} 次',
-  ctxCompactedTitle: '本会话已累计压缩 {0} 次',
-  ctxCompactedPendingNote: '自上次回复后已压缩，下一次回复后更新计数。',
-  ctxSuggestCompact: '建议 /compact',
-  ctxWarnHigh: '较高',
-  ctxCatSegTitle: '{0}：{1}（{2}%）',
-  ctxCatSegTitleDetail: '{0}：{1}（{2}%）；{3}',
-  ctxCatLegendTitle: '{0}（占窗口 {1}%）',
-  ctxRemaining: '剩余 {0}',
-  window5h: '5 小时窗口',
-  window7d: '7 天窗口',
-  window5hShort: '5 小时',
-  window7dShort: '7 天',
-  currentBadge: '当前',
-  otherPoolsTitle: '其他模型池',
-  otherPoolsCount: '{0} 组',
-  accountBtnTitle: '打开 Antigravity 账号与额度设置',
-  accountBtnLabel: '查看账号与额度',
-  updateFailed: '更新失败',
-  updateAvailableVer: '发现新版本 v{0}',
-  updateAvailable: '发现新版本',
-  updateCurrentVer: '当前 v{0}',
-  updateDismiss: '忽略此版本',
-  updateApplying: '更新中…',
-  updateApply: '立即更新',
-  updateRetry: '重试',
-  updateStageManifest: '正在检查清单…',
-  updateStageDownload: (ver, pct) => {
-    const label = ver ? `下载 v${ver}` : '下载更新包';
-    return pct !== null ? `${label}（${pct}%）` : `${label}…`;
-  },
-  updateStageVerify: '正在解压并校验…',
-  updateStageDeploy: '正在部署并重启…',
-  updateStageDone: (ver) => (ver ? `已更新至 v${ver}，正在重载…` : '已完成更新，正在重载…'),
-  updateStageReloadTimeout: (ver) =>
-    ver ? `已更新至 v${ver}，自动重载超时` : '已完成更新，自动重载超时',
-  updateReloadTimeoutMeta: '请重启后台服务或重开应用',
-  updateDismissDone: '知道了',
-  updateNotesShow: '更新内容',
-  updateNotesHide: '收起',
-  updateNotesMore: '其余 {0} 项更新详见设置页',
-};
+const TOOLBAR_TEXT_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['Cache', '缓存'],
+  ['Latest {0} tok/s', '最近 {0} tok/s'],
+  ['Recent avg {0} tok/s', '近期平均速度 {0} tok/s'],
+  ['Session avg {0} tok/s', '会话平均速度 {0} tok/s'],
+  ['TTFT {0}', '首字延迟 {0}'],
+  ['Last {0} outputs', '近 {0} 次有效输出'],
+  ['{0} outputs', '共 {0} 次有效输出'],
+  ['Cache hit {0}', '缓存命中 {0}'],
+  ['Hit {0} / Input {1}', '命中 {0} / 总输入 {1}'],
+  ['New {0}', '新增 {0}'],
+  ['Write {0}', '写入 {0}'],
+  ['Last {0} reqs', '近 {0} 次请求'],
+  ['{0} reqs', '共 {0} 次请求'],
+  ['Context {0} ({1} / {2})', '上下文 {0}（{1} / {2}）'],
+  ['Cache {0}', '缓存 {0}'],
+  ['Speed {0} tok/s', '速率 {0} tok/s'],
+  ['{0} quota {1}', '{0} 额度 {1}'],
+  ['Update available v{0}', '发现新版本 v{0}'],
+  [', ', '，'],
+  ['; ', '；'],
+  [', ', '、'],
+  ['Refreshing…', '刷新中…'],
+  ['Refresh failed', '刷新失败'],
+  ['Just refreshed', '刚刷新过'],
+  ['Not synced', '未同步'],
+  ['Synced just now', '刚刚同步'],
+  ['Synced {0}', '{0} 同步'],
+  ['Refreshing quota', '正在刷新额度'],
+  ['Refresh quota', '手动刷新额度'],
+  ['Context & model quota details', '上下文与模型额度详情'],
+  ['Compacting…', '压缩中…'],
+  ['Running…', '执行中…'],
+  ['Running /compact', '正在执行 /compact'],
+  ['Running action', '正在执行操作'],
+  ['Compact failed', '压缩失败'],
+  ['Action failed', '执行失败'],
+  ['Action failed, please retry', '执行失败，请重试'],
+  ['Confirm?', '确认执行？'],
+  ['Click again to confirm', '再次点击确认执行'],
+  ['Weekly limit reached, unavailable', '每周限额已耗尽，暂不可用'],
+  ['Full', '已满额'],
+  ['Resets in {0}', '{0} 后重置'],
+  [
+    'Weekly quota exhausted; window unavailable',
+    '周限额已耗尽，当前窗口暂不可用',
+  ],
+  ['No usage in window', '当前窗口暂无消耗'],
+  ['No local usage records', '本机暂无消耗记录'],
+  ['Used', '已用'],
+  ['Est. used', '推算已用'],
+  ['Since switch', '切号后'],
+  ['Full', '满额'],
+  ['Est. full', '初估满额'],
+  ['Calibrating after account switch', '切号后等待新消耗校准'],
+  ['Calibrating with usage', '使用几次后校准'],
+  ['Window usage', '本周期消耗'],
+  ['{0} reqs', '{0} 次'],
+  ['{0} sampled', '实测 {0} 次'],
+  [
+    'Sampling usage; full capacity projects after a few uses',
+    '实测样本不足，使用几次后自动推算满额',
+  ],
+  [
+    'Isolated from prior account; calibrates after a few uses',
+    '切号后已隔离旧账号记录，使用几次后自动校准',
+  ],
+  [
+    'Early estimate from {0}% usage; improves with use',
+    '按已用 {0}% 实测初估，继续使用会更准',
+  ],
+  [
+    'Early estimate from {0}% post-switch usage; improves with use',
+    '按切号后新增 {0}% 实测初估，继续使用会更准',
+  ],
+  [
+    'Calibrated from {0}% post-switch usage (isolated)',
+    '按切号后新增 {0}% 实测校准，已隔离旧账号数据',
+  ],
+  [`Time left {0}%${METRIC_GAP}Quota left {1}`, `剩余时间 {0}%${METRIC_GAP}剩余额度 {1}`],
+  ['<1m', '1 分钟内'],
+  ['Runout estimate', '耗尽时间预估'],
+  ['Window started', '周期刚开始'],
+  ['Too early to project', '暂不预估'],
+  ['Est. runout at pace', '按当前速度预计用完'],
+  ['Lasts at current pace', '按当前速度可用至'],
+  ['{0} early', '早用完 {0}'],
+  ['Near reset', '临近重置'],
+  ['+{0} margin', '余量约 {0}'],
+  ['Est. {0}% at reset', '重置预计剩余 {0}%'],
+  ['~{0}% left', '预计仅剩 {0}%'],
+  ['in ~{0}', '约 {0} 后'],
+  ['>48h', '超过 48 小时'],
+  ['>14d', '超过 14 天'],
+  ['well past reset', '远超本周期'],
+  ['{0}; runs out before reset', '{0}，当前速度撑不到重置'],
+  ['{0}; est. ~{1}% left', '{0}，届时预计仅剩 {1}%'],
+  ['{0}; est. {1}% left', '{0}，届时预计剩余 {1}%'],
+  ['{0}', '{0}'],
+  ['Avg burn', '平均消耗'],
+  ['Est. left / full', '推算剩余 / 满额'],
+  ['~{0} left', '剩余约 {0}'],
+  ['Time / Quota left', '剩余时间 / 额度'],
+  ['/d', '/天'],
+  ['/h', '/小时'],
+  ['{0} shared models: {1}', '共享模型共 {0} 个：{1}'],
+  ['Shared quota pool', '共享同一额度池'],
+  ['{0} models', '{0} 个模型'],
+  ['Shared models: {0}', '共享模型：{0}'],
+  ['Session Cache Hit', '全会话缓存命中率'],
+  ['Recent Cache Hit', '近期缓存命中率'],
+  ['High hit', '高命中'],
+  ['Low hit', '命中偏低'],
+  ['Normal', '正常'],
+  ['Reused {0} / {1} input', '已复用 {0} / 总输入 {1}'],
+  ['Uncached input', '新增未命中'],
+  ['Cache write', '缓存写入'],
+  ['Write {0}', '缓存写入 {0}'],
+  ['Latest request', '最近 1 次请求'],
+  ['+{0} new', '新增 {0}'],
+  [
+    'Low hit (<50%), often after prefix edits, model switch, or compaction.',
+    '命中偏低，前缀变动、切换模型或刚压缩会话易触发重算。',
+  ],
+  ['Output Throughput', '模型输出速率'],
+  ['+{0}% vs avg', '快于平均 +{0}%'],
+  ['-{0}% vs avg', '低于平均 -{0}%'],
+  ['Near avg', '接近平均'],
+  [`tok/s${METRIC_GAP}latest`, `tok/s${METRIC_GAP}最近一次`],
+  ['{0} (streamed ≥1s)', '{0}（流式耗时 ≥ 1s）'],
+  ['Measured over streamed replies ≥1s', '仅统计流式耗时 ≥ 1s 的有效输出'],
+  ['Session avg', '全会话平均速度'],
+  ['Recent avg', '近期平均速度'],
+  ['Avg TTFT', '平均首字延迟'],
+  ['{0}% of window', '占窗口 {0}%'],
+  ['Throughput', '近期吞吐走势'],
+  [`Avg {0}${METRIC_GAP}Peak {1}`, `平均 {0}${METRIC_GAP}峰值 {1}`],
+  [
+    `Avg {0}${METRIC_GAP}Peak {1}${METRIC_GAP}TTFT {2}`,
+    `平均 {0}${METRIC_GAP}峰值 {1}${METRIC_GAP}首字延迟 {2}`,
+  ],
+  ['Session Context', '当前会话上下文'],
+  ['Compacted ×{0}', '已压缩 {0} 次'],
+  ['Compacted {0} time(s) in this session', '本会话已累计压缩 {0} 次'],
+  [
+    'Compacted since the last response; counts update after the next one.',
+    '自上次回复后已压缩，下一次回复后更新计数。',
+  ],
+  ['Try /compact', '建议 /compact'],
+  ['High', '较高'],
+  ['{0}: {1} ({2}%)', '{0}：{1}（{2}%）'],
+  ['{0}: {1} ({2}%); {3}', '{0}：{1}（{2}%）；{3}'],
+  ['{0} ({1}% of window)', '{0}（占窗口 {1}%）'],
+  ['Left {0}', '剩余 {0}'],
+  ['5h window', '5 小时窗口'],
+  ['7d window', '7 天窗口'],
+  ['5h', '5 小时'],
+  ['7d', '7 天'],
+  ['Active', '当前'],
+  ['Other Pools', '其他模型池'],
+  ['{0} pools', '{0} 组'],
+  ['Open Antigravity account & quota settings', '打开 Antigravity 账号与额度设置'],
+  ['Account & Quota', '查看账号与额度'],
+  ['Update failed', '更新失败'],
+  ['Update v{0} available', '发现新版本 v{0}'],
+  ['Update available', '发现新版本'],
+  ['Current v{0}', '当前 v{0}'],
+  ['Skip', '忽略此版本'],
+  ['Updating…', '更新中…'],
+  ['Update now', '立即更新'],
+  ['Retry', '重试'],
+  ['Checking manifest…', '正在检查清单…'],
+  ['Verifying SHA-256…', '正在解压并校验…'],
+  ['Installing & restarting…', '正在部署并重启…'],
+  ['Restart daemon or reopen app', '请重启后台服务或重开应用'],
+  ['Dismiss', '知道了'],
+  ['Notes', '更新内容'],
+  ['Hide', '收起'],
+  ['+{0} more in Settings', '其余 {0} 项更新详见设置页'],
+];
+
+function buildToolbarStrings(zh: boolean): ToolbarStrings {
+  const idx = zh ? 1 : 0;
+  const t = TOOLBAR_TEXT_PAIRS.map((p) => p[idx]);
+  return {
+    refreshingTitle: t[T_REFRESHING_TITLE],
+    refreshTitle: t[T_REFRESH_TITLE],
+    cardAriaLabel: t[T_CARD_ARIA_LABEL],
+    t,
+    updateStageDownload: (ver, pct) => {
+      const label = zh
+        ? ver
+          ? `下载 v${ver}`
+          : '下载更新包'
+        : ver
+          ? `Downloading v${ver}`
+          : 'Downloading update';
+      return pct !== null ? (zh ? `${label}（${pct}%）` : `${label} (${pct}%)`) : `${label}…`;
+    },
+    updateStageDone: (ver) =>
+      zh
+        ? ver
+          ? `已更新至 v${ver}，正在重载…`
+          : '已完成更新，正在重载…'
+        : ver
+          ? `Updated to v${ver}, reloading…`
+          : 'Updated, reloading…',
+    updateStageReloadTimeout: (ver) =>
+      zh
+        ? ver
+          ? `已更新至 v${ver}，自动重载超时`
+          : '已完成更新，自动重载超时'
+        : ver
+          ? `Updated to v${ver}; reload timed out`
+          : 'Updated; reload timed out',
+  };
+}
+
+const EN_STRINGS: ToolbarStrings = buildToolbarStrings(false);
+const ZH_STRINGS: ToolbarStrings = buildToolbarStrings(true);
 
 export function getToolbarStrings(locale: UiLocale): ToolbarStrings {
   return locale === 'zh' ? ZH_STRINGS : EN_STRINGS;
@@ -614,8 +545,8 @@ function buildActionIconSvg(icon: QuickActionIcon, phase: ActionUiPhase): string
 
 function renderQuotaTriggerParts(group: QuotaGroup, s: ToolbarStrings): string {
   const specs: Array<[QuotaBucket | null, string, string]> = [
-    [group.weekly, s.window7dShort, '7d'],
-    [group.fiveHour, s.window5hShort, '5h'],
+    [group.weekly, s.t[T_WINDOW7D_SHORT], '7d'],
+    [group.fiveHour, s.t[T_WINDOW5H_SHORT], '5h'],
   ];
   return specs
     .map(([b, lbl, winKey]) => {
@@ -640,17 +571,17 @@ function formatPerfRateTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): stri
   const primary = resolvePrimaryTps(perf);
   if (primary === null) return '';
   const isSession = perf.scope === 'session';
-  const parts = [fmt(s.perfLatest, primary.toFixed(1))];
+  const parts = [fmt(s.t[T_PERF_LATEST], primary.toFixed(1))];
   if (perf.avgTps !== null && (perf.rateSamples > 1 || (isSession && perf.cacheRequests > 1))) {
-    parts.push(fmt(isSession ? s.perfSessionAvg : s.perfAvg, perf.avgTps.toFixed(1)));
+    parts.push(fmt(isSession ? s.t[T_PERF_SESSION_AVG] : s.t[T_PERF_AVG], perf.avgTps.toFixed(1)));
   }
   if (perf.avgTtftSec !== null) {
-    parts.push(fmt(s.perfTtft, formatDurationSec(perf.avgTtftSec)));
+    parts.push(fmt(s.t[T_PERF_TTFT], formatDurationSec(perf.avgTtftSec)));
   }
   if (perf.rateSamples > 0) {
-    parts.push(fmt(isSession ? s.perfSessionRateSamples : s.perfRateSamples, perf.rateSamples));
+    parts.push(fmt(isSession ? s.t[T_PERF_SESSION_RATE_SAMPLES] : s.t[T_PERF_RATE_SAMPLES], perf.rateSamples));
   }
-  return parts.join(s.listSep);
+  return parts.join(s.t[T_LIST_SEP]);
 }
 
 function formatPerfCacheTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): string {
@@ -658,17 +589,17 @@ function formatPerfCacheTitle(perf: SessionPerfSnapshot, s: ToolbarStrings): str
   const isSession = perf.scope === 'session';
   const pct = formatCacheHitPct(perf.cacheHitRate * 100);
   const parts = [
-    fmt(s.perfCacheHit, pct),
-    fmt(s.perfCacheRatio, formatTokenCount(perf.cacheReadTokens), formatTokenCount(perf.totalInputTokens)),
+    fmt(s.t[T_PERF_CACHE_HIT], pct),
+    fmt(s.t[T_PERF_CACHE_RATIO], formatTokenCount(perf.cacheReadTokens), formatTokenCount(perf.totalInputTokens)),
   ];
   if (perf.uncachedInputTokens > 0) {
-    parts.push(fmt(s.perfAdded, formatTokenCount(perf.uncachedInputTokens)));
+    parts.push(fmt(s.t[T_PERF_ADDED], formatTokenCount(perf.uncachedInputTokens)));
   }
   if (perf.cacheWriteTokens > 0) {
-    parts.push(fmt(s.perfWrite, formatTokenCount(perf.cacheWriteTokens)));
+    parts.push(fmt(s.t[T_PERF_WRITE], formatTokenCount(perf.cacheWriteTokens)));
   }
-  parts.push(fmt(isSession ? s.perfSessionCacheRequests : s.perfCacheRequests, perf.cacheRequests));
-  return parts.join(s.listSep);
+  parts.push(fmt(isSession ? s.t[T_PERF_SESSION_CACHE_REQUESTS] : s.t[T_PERF_CACHE_REQUESTS], perf.cacheRequests));
+  return parts.join(s.t[T_LIST_SEP]);
 }
 
 function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStrings): string {
@@ -679,7 +610,7 @@ function renderPerfTriggerParts(perf: SessionPerfSnapshot | null, s: ToolbarStri
     const pct = formatCacheHitPct(hitPct);
     parts.push(
       `<span class="agt-toolbar-perf-item"${perf.cacheWarn ? ' data-warn="true"' : ''}>` +
-        `<span class="agt-toolbar-lbl">${escHtml(s.cacheShort)}</span>` +
+        `<span class="agt-toolbar-lbl">${escHtml(s.t[T_CACHE_SHORT])}</span>` +
         `<span class="agt-toolbar-val" data-agt-roll-key="tb-bar:cache" data-agt-roll-val="${hitPct.toFixed(2)}">${pct}</span>` +
         `</span>`
     );
@@ -745,35 +676,35 @@ function renderCachePopoverHtml(
   s: ToolbarStrings
 ): string {
   const isSession = perf.scope === 'session';
-  const title = isSession ? s.cachePopSessionTitle : s.cachePopRecentTitle;
-  const badge = fmt(isSession ? s.perfSessionCacheRequests : s.perfCacheRequests, perf.cacheRequests);
+  const title = isSession ? s.t[T_CACHE_POP_SESSION_TITLE] : s.t[T_CACHE_POP_RECENT_TITLE];
+  const badge = fmt(isSession ? s.t[T_PERF_SESSION_CACHE_REQUESTS] : s.t[T_PERF_CACHE_REQUESTS], perf.cacheRequests);
   const hitPct = (perf.cacheHitRate ?? 0) * 100;
   const pctStr = formatCacheHitPct(hitPct);
   const tone: PopTone = perf.cacheWarn ? 'warn' : hitPct >= 80 ? 'ok' : 'muted';
-  const pill = perf.cacheWarn ? s.cachePopLow : hitPct >= 80 ? s.cachePopHigh : s.cachePopNormal;
+  const pill = perf.cacheWarn ? s.t[T_CACHE_POP_LOW] : hitPct >= 80 ? s.t[T_CACHE_POP_HIGH] : s.t[T_CACHE_POP_NORMAL];
   const fillPct = Math.max(0, Math.min(100, hitPct)).toFixed(1);
 
   const cells: PopCell[] = [];
   const hasLatest = Boolean(latestCache && latestCache.totalTokens > 0);
   if (perf.uncachedInputTokens > 0 || hasLatest) {
     cells.push({
-      key: s.cachePopAddedLabel,
+      key: s.t[T_CACHE_POP_ADDED_LABEL],
       val: formatTokenCount(perf.uncachedInputTokens),
       sub:
         hasLatest && perf.cacheWriteTokens > 0
-          ? fmt(s.cachePopWriteSub, formatTokenCount(perf.cacheWriteTokens))
+          ? fmt(s.t[T_CACHE_POP_WRITE_SUB], formatTokenCount(perf.cacheWriteTokens))
           : undefined,
     });
   }
   if (hasLatest && latestCache) {
     cells.push({
-      key: s.cachePopLatestReqLabel,
+      key: s.t[T_CACHE_POP_LATEST_REQ_LABEL],
       val: formatCacheHitPct(latestCache.cacheHitPct),
-      sub: fmt(s.cachePopFreshSub, formatTokenCount(latestCache.freshInputTokens)),
+      sub: fmt(s.t[T_CACHE_POP_FRESH_SUB], formatTokenCount(latestCache.freshInputTokens)),
     });
   } else if (perf.cacheWriteTokens > 0) {
     cells.push({
-      key: s.cachePopWriteLabel,
+      key: s.t[T_CACHE_POP_WRITE_LABEL],
       val: formatTokenCount(perf.cacheWriteTokens),
     });
   }
@@ -784,9 +715,9 @@ function renderCachePopoverHtml(
     renderPopTop(escHtml(title), pill, tone) +
     renderPopHero(pctStr, badge, tone === 'muted' ? undefined : tone) +
     `<div class="agt-pop-bar"><div class="agt-pop-bar-fill" data-tone="${tone === 'muted' ? 'primary' : tone}" style="width:${fillPct}%"></div></div>` +
-    `<div class="agt-pop-sub">${escHtml(fmt(s.cachePopReused, formatTokenCount(perf.cacheReadTokens), formatTokenCount(perf.totalInputTokens)))}</div>` +
+    `<div class="agt-pop-sub">${escHtml(fmt(s.t[T_CACHE_POP_REUSED], formatTokenCount(perf.cacheReadTokens), formatTokenCount(perf.totalInputTokens)))}</div>` +
     renderPopGrid(cells) +
-    (perf.cacheWarn ? `<div class="agt-pop-note" data-tone="warn">${escHtml(s.cachePopNoteWarn)}</div>` : '') +
+    (perf.cacheWarn ? `<div class="agt-pop-note" data-tone="warn">${escHtml(s.t[T_CACHE_POP_NOTE_WARN])}</div>` : '') +
     `</div>`
   );
 }
@@ -795,7 +726,7 @@ function renderSpeedPopoverHtml(perf: SessionPerfSnapshot, primaryTps: number, s
   const isSession = perf.scope === 'session';
   const badge =
     perf.rateSamples > 0
-      ? fmt(isSession ? s.perfSessionRateSamples : s.perfRateSamples, perf.rateSamples)
+      ? fmt(isSession ? s.t[T_PERF_SESSION_RATE_SAMPLES] : s.t[T_PERF_RATE_SAMPLES], perf.rateSamples)
       : '';
   const hasAvg =
     perf.avgTps !== null &&
@@ -807,25 +738,25 @@ function renderSpeedPopoverHtml(perf: SessionPerfSnapshot, primaryTps: number, s
   if (hasAvg && perf.avgTps !== null) {
     const delta = Math.round(((primaryTps - perf.avgTps) / perf.avgTps) * 100);
     if (delta >= 5) {
-      pill = fmt(s.speedPopFaster, delta);
+      pill = fmt(s.t[T_SPEED_POP_FASTER], delta);
       pillTone = 'ok';
     } else if (delta <= -5) {
-      pill = fmt(s.speedPopSlower, Math.abs(delta));
+      pill = fmt(s.t[T_SPEED_POP_SLOWER], Math.abs(delta));
     } else {
-      pill = s.speedPopNearAvg;
+      pill = s.t[T_SPEED_POP_NEAR_AVG];
     }
   }
 
   const cells: PopCell[] = [];
   if (hasAvg && perf.avgTps !== null) {
     cells.push({
-      key: isSession ? s.speedPopSessionAvgLabel : s.speedPopRecentAvgLabel,
+      key: isSession ? s.t[T_SPEED_POP_SESSION_AVG_LABEL] : s.t[T_SPEED_POP_RECENT_AVG_LABEL],
       val: `${perf.avgTps.toFixed(1)} tok/s`,
     });
   }
   if (perf.avgTtftSec !== null) {
     cells.push({
-      key: s.speedPopTtftLabel,
+      key: s.t[T_SPEED_POP_TTFT_LABEL],
       val: formatDurationSec(perf.avgTtftSec),
     });
   }
@@ -833,9 +764,9 @@ function renderSpeedPopoverHtml(perf: SessionPerfSnapshot, primaryTps: number, s
   return (
     `<div class="agt-ctx-pop agt-ctx-pop-speed agt-pop" role="tooltip">` +
     `<span class="agt-ctx-pop-arrow" aria-hidden="true"></span>` +
-    renderPopTop(escHtml(s.speedPopTitle), pill, pillTone) +
-    renderPopHero(primaryTps.toFixed(1), s.speedPopLatestMeta) +
-    `<div class="agt-pop-sub">${escHtml(badge ? fmt(s.speedPopSampleSub, badge) : s.speedPopNoteShort)}</div>` +
+    renderPopTop(escHtml(s.t[T_SPEED_POP_TITLE]), pill, pillTone) +
+    renderPopHero(primaryTps.toFixed(1), s.t[T_SPEED_POP_LATEST_META]) +
+    `<div class="agt-pop-sub">${escHtml(badge ? fmt(s.t[T_SPEED_POP_SAMPLE_SUB], badge) : s.t[T_SPEED_POP_NOTE_SHORT])}</div>` +
     renderPopGrid(cells) +
     `</div>`
   );
@@ -855,7 +786,7 @@ function renderContextPerfInline(
     const cacheGoodAttr = !perf.cacheWarn && hitPct >= 80 ? ' data-good="true"' : '';
     parts.push(
       `<span class="agt-ctx-perf-item" data-perf-kind="cache"${perf.cacheWarn ? ' data-warn="true"' : ''}${cacheGoodAttr} tabindex="0" aria-label="${escHtml(aria)}">` +
-        `<span class="agt-ctx-perf-lbl">${escHtml(s.cacheShort)}</span>` +
+        `<span class="agt-ctx-perf-lbl">${escHtml(s.t[T_CACHE_SHORT])}</span>` +
         `<b class="agt-ctx-perf-val" data-agt-roll-key="tb:perf:cache" data-agt-roll-val="${hitPct.toFixed(2)}">${pct}</b>` +
         renderCachePopoverHtml(perf, latestCache, s) +
         `</span>`
@@ -921,30 +852,30 @@ export function formatTriggerAriaLabel(
   if (context) {
     const pctLabel = formatContextPct(context.pctExact ?? context.pct);
     sections.push(
-      fmt(s.ariaContext, pctLabel, formatTokenCount(context.usedTokens), formatTokenCount(context.maxTokens))
+      fmt(s.t[T_ARIA_CONTEXT], pctLabel, formatTokenCount(context.usedTokens), formatTokenCount(context.maxTokens))
     );
     if (context.perf) {
       const perfParts: string[] = [];
       if (context.perf.cacheHitRate !== null) {
-        perfParts.push(fmt(s.ariaCache, formatCacheHitPct(context.perf.cacheHitRate * 100)));
+        perfParts.push(fmt(s.t[T_ARIA_CACHE], formatCacheHitPct(context.perf.cacheHitRate * 100)));
       }
       const tps = resolvePrimaryTps(context.perf);
       if (tps !== null) {
-        perfParts.push(fmt(s.ariaSpeed, formatTps(tps)));
+        perfParts.push(fmt(s.t[T_ARIA_SPEED], formatTps(tps)));
       }
-      if (perfParts.length > 0) sections.push(perfParts.join(s.listSep));
+      if (perfParts.length > 0) sections.push(perfParts.join(s.t[T_LIST_SEP]));
     }
   }
   if (group) {
     const parts: string[] = [];
-    if (group.weekly) parts.push(`${s.window7dShort} ${formatQuotaPct(group.weekly.remainingFraction)}`);
-    if (group.fiveHour) parts.push(`${s.window5hShort} ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
-    sections.push(fmt(s.ariaQuota, group.shortLabel, parts.join(s.listSep)));
+    if (group.weekly) parts.push(`${s.t[T_WINDOW7D_SHORT]} ${formatQuotaPct(group.weekly.remainingFraction)}`);
+    if (group.fiveHour) parts.push(`${s.t[T_WINDOW5H_SHORT]} ${formatQuotaPct(group.fiveHour.remainingFraction)}`);
+    sections.push(fmt(s.t[T_ARIA_QUOTA], group.shortLabel, parts.join(s.t[T_LIST_SEP])));
   }
   if (updateVersion) {
-    sections.push(fmt(s.ariaUpdate, updateVersion));
+    sections.push(fmt(s.t[T_ARIA_UPDATE], updateVersion));
   }
-  return sections.join(s.sectionSep);
+  return sections.join(s.t[T_SECTION_SEP]);
 }
 
 export function formatSyncStatusText(
@@ -954,13 +885,13 @@ export function formatSyncStatusText(
   locale: UiLocale = 'en'
 ): string {
   const s = getToolbarStrings(locale);
-  if (status === 'loading') return s.syncLoading;
-  if (status === 'error') return s.syncError;
-  if (status === 'cooldown') return s.syncCooldown;
-  if (!lastFetchAt) return s.syncNever;
-  if (nowMs - lastFetchAt < 45_000) return s.syncJustNow;
+  if (status === 'loading') return s.t[T_SYNC_LOADING];
+  if (status === 'error') return s.t[T_SYNC_ERROR];
+  if (status === 'cooldown') return s.t[T_SYNC_COOLDOWN];
+  if (!lastFetchAt) return s.t[T_SYNC_NEVER];
+  if (nowMs - lastFetchAt < 45_000) return s.t[T_SYNC_JUST_NOW];
   const d = new Date(lastFetchAt);
-  return fmt(s.syncAt, `${pad2(d.getHours())}:${pad2(d.getMinutes())}`);
+  return fmt(s.t[T_SYNC_AT], `${pad2(d.getHours())}:${pad2(d.getMinutes())}`);
 }
 
 function renderSyncControls(
@@ -977,7 +908,7 @@ function renderSyncControls(
     `<div class="agt-toolbar-sync">` +
     `<span class="agt-toolbar-sync-lbl"${statusAttr}>${escHtml(formatSyncStatusText(lastFetchAt, nowMs, status, locale))}</span>` +
     `<button type="button" class="agt-toolbar-refresh" data-agt-toolbar-cmd="refresh"${disabledAttr} ` +
-    `title="${escHtml(loading ? s.refreshingTitle : s.refreshTitle)}" aria-label="${escHtml(s.refreshTitle)}">` +
+    `title="${escHtml(loading ? s.t[T_REFRESHING_TITLE] : s.t[T_REFRESH_TITLE])}" aria-label="${escHtml(s.t[T_REFRESH_TITLE])}">` +
     buildRefreshSvg(loading) +
     `</button>` +
     `</div>`
@@ -999,14 +930,14 @@ export function renderQuickActionButton(
   let labelHtml: string;
   let titleText = item.state.title;
   if (phase === 'running') {
-    labelHtml = `<span>${escHtml(id === 'compact' ? s.actRunningCompact : s.actRunningDefault)}</span>`;
-    titleText = id === 'compact' ? s.actRunningCompactTitle : s.actRunningDefaultTitle;
+    labelHtml = `<span>${escHtml(id === 'compact' ? s.t[T_ACT_RUNNING_COMPACT] : s.t[T_ACT_RUNNING_DEFAULT])}</span>`;
+    titleText = id === 'compact' ? s.t[T_ACT_RUNNING_COMPACT_TITLE] : s.t[T_ACT_RUNNING_DEFAULT_TITLE];
   } else if (phase === 'error') {
-    labelHtml = `<span>${escHtml(id === 'compact' ? s.actErrorCompact : s.actErrorDefault)}</span>`;
-    titleText = uiState?.hint || s.actErrorFallbackTitle;
+    labelHtml = `<span>${escHtml(id === 'compact' ? s.t[T_ACT_ERROR_COMPACT] : s.t[T_ACT_ERROR_DEFAULT])}</span>`;
+    titleText = uiState?.hint || s.t[T_ACT_ERROR_FALLBACK_TITLE];
   } else if (phase === 'confirm') {
-    labelHtml = `<span>${escHtml(item.state.confirmLabel || s.actConfirmFallback)}</span>`;
-    titleText = s.actConfirmTitle;
+    labelHtml = `<span>${escHtml(item.state.confirmLabel || s.t[T_ACT_CONFIRM_FALLBACK])}</span>`;
+    titleText = s.t[T_ACT_CONFIRM_TITLE];
   } else if (item.state.compactLabel) {
     labelHtml =
       `<span class="agt-act-lbl-full">${escHtml(item.state.label)}</span>` +
@@ -1036,16 +967,16 @@ function formatBucketMeta(
   locale: UiLocale,
   s: ToolbarStrings
 ): string {
-  if (bucket.disabled) return s.quotaDisabledMeta;
-  if (bucket.remainingFraction >= 1 && bucket.resetMs === null) return s.quotaFullMeta;
+  if (bucket.disabled) return s.t[T_QUOTA_DISABLED_META];
+  if (bucket.remainingFraction >= 1 && bucket.resetMs === null) return s.t[T_QUOTA_FULL_META];
   const cd = formatQuotaCountdown(bucket.resetMs, bucket.remainingFraction, nowMs);
-  if (cd === '—') return s.quotaFullMeta;
+  if (cd === '—') return s.t[T_QUOTA_FULL_META];
   const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs, locale);
   return clock
     ? locale === 'zh'
       ? `${cd}（${clock}）`
       : `${cd} (${clock})`
-    : fmt(s.quotaResetIn, cd);
+    : fmt(s.t[T_QUOTA_RESET_IN], cd);
 }
 
 function renderQuotaBudgetLine(
@@ -1057,11 +988,14 @@ function renderQuotaBudgetLine(
   rollKey?: string
 ): string {
   if (!hasQuotaUsage || bucket.disabled) return '';
-  if (bucket.remainingFraction >= 0.995 && !budget) {
-    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.budgetNoUsage)}</span></div>`;
+  if (bucket.remainingFraction >= 1 && !budget) {
+    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.t[T_BUDGET_NO_USAGE])}</span></div>`;
   }
   if (!budget) {
-    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.budgetNoLocal)}</span></div>`;
+    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.t[T_BUDGET_NO_LOCAL])}</span></div>`;
+  }
+  if (budget.incremental && !budget.canEstimateFull && budget.requestCount <= 0) {
+    return `<div class="agt-quota-budget"><span class="agt-quota-budget-muted">${escHtml(s.t[T_BUDGET_SWITCH_WAITING])}</span></div>`;
   }
   const approx = budget.costEstimated ? '≈' : '';
   const spentText = `${approx}${formatBudgetCurrency(budget.spentUsd, currency)}`;
@@ -1072,19 +1006,25 @@ function renderQuotaBudgetLine(
   const tokRollAttrs = rollKey
     ? ` data-agt-roll-key="${escHtml(`${rollKey}:tok`)}" data-agt-roll-val="${budget.spentTokens}"`
     : '';
+  const usedLabel = budget.incremental
+    ? budget.canEstimateFull
+      ? s.t[T_BUDGET_EST_USED_LABEL]
+      : s.t[T_BUDGET_SWITCH_USED_LABEL]
+    : s.t[T_BUDGET_USED_LABEL];
 
   const leftSpan =
-    `<span class="agt-quota-budget-left">${escHtml(s.budgetUsedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
+    `<span class="agt-quota-budget-left">${escHtml(usedLabel)} <b class="agt-quota-budget-val"${spentRollAttrs}>${escHtml(spentText)}</b>` +
     `<span class="agt-quota-budget-tok"${tokRollAttrs}>${escHtml(tokText)}</span></span>`;
   let rightSpan: string;
   if (!budget.canEstimateFull || budget.estimatedFullUsd === null) {
-    rightSpan = `<span class="agt-quota-budget-right agt-quota-budget-muted">${escHtml(s.budgetLowThresholdShort)}</span>`;
+    rightSpan = `<span class="agt-quota-budget-right agt-quota-budget-muted">${escHtml(s.t[T_BUDGET_LOW_THRESHOLD_SHORT])}</span>`;
   } else {
     const fullText = `≈${formatBudgetCurrency(budget.estimatedFullUsd, currency)}`;
+    const fullLabel = budget.preliminary ? s.t[T_BUDGET_PRELIM_FULL_LABEL] : s.t[T_BUDGET_FULL_LABEL];
     const fullRollAttrs = rollKey
       ? ` data-agt-roll-key="${escHtml(`${rollKey}:full`)}" data-agt-roll-val="${budget.estimatedFullUsd}"`
       : '';
-    rightSpan = `<span class="agt-quota-budget-right">${escHtml(s.budgetFullLabel)} <b class="agt-quota-budget-val"${fullRollAttrs}>${escHtml(fullText)}</b></span>`;
+    rightSpan = `<span class="agt-quota-budget-right">${escHtml(fullLabel)} <b class="agt-quota-budget-val"${fullRollAttrs}>${escHtml(fullText)}</b></span>`;
   }
   return `<div class="agt-quota-budget">${leftSpan}${rightSpan}</div>`;
 }
@@ -1128,20 +1068,36 @@ function renderQuotaPaceOverlay(
   const approx = budget?.costEstimated ? '≈' : '';
   const spentText = budget ? `${approx}${formatBudgetCurrency(budget.spentUsd, currency)}` : '';
   const tokText = budget ? formatTelemetryTokens(budget.spentTokens) : '';
-  const reqText = budget ? fmt(s.paceReqCount, budget.requestCount.toLocaleString('en-US')) : '';
+  const reqText =
+    budget && budget.requestCount > 0
+      ? fmt(
+          budget.incremental ? s.t[T_PACE_CAL_REQ_COUNT] : s.t[T_PACE_REQ_COUNT],
+          budget.requestCount.toLocaleString('en-US')
+        )
+      : '';
   const hasFullBudget = Boolean(budget && budget.canEstimateFull && budget.estimatedFullUsd !== null);
+  const fullNote = (): string => {
+    if (!budget || !hasFullBudget) return '';
+    const drop = String(budget.calibratedDropPct ?? budget.usedPct);
+    if (budget.preliminary) {
+      return `<div class="agt-pop-note">${escHtml(fmt(budget.incremental ? s.t[T_PACE_PRELIM_SWITCH_NOTE] : s.t[T_PACE_PRELIM_FULL_NOTE], drop))}</div>`;
+    }
+    return budget.incremental
+      ? `<div class="agt-pop-note">${escHtml(fmt(s.t[T_PACE_CALIBRATED_SWITCH_NOTE], drop))}</div>`
+      : '';
+  };
   const makeRemFullCell = (): PopCell => {
     const b = budget!;
     const fullStr = `≈${formatBudgetCurrency(b.estimatedFullUsd!, currency)}`;
     const remUsdStr =
       b.estimatedRemainingUsd !== null ? `≈${formatBudgetCurrency(b.estimatedRemainingUsd, currency)}` : fullStr;
     return {
-      key: s.paceRemFullLabel,
+      key: s.t[T_PACE_REM_FULL_LABEL],
       val: remUsdStr,
       valMuted: b.estimatedRemainingUsd !== null ? ` / ${fullStr}` : undefined,
       sub:
         b.estimatedFullTokens !== null
-          ? fmt(s.paceRemTok, formatTelemetryTokens(Math.max(0, b.estimatedFullTokens - b.spentTokens)))
+          ? fmt(s.t[T_PACE_REM_TOK], formatTelemetryTokens(Math.max(0, b.estimatedFullTokens * bucket.remainingFraction)))
           : undefined,
     };
   };
@@ -1149,7 +1105,7 @@ function renderQuotaPaceOverlay(
   if (pacing) {
     const headlineTimePct = Math.max(1, Math.min(99, Math.round(pacing.timeLeftPct)));
     const remPctLabel = formatQuotaPct(bucket.remainingFraction);
-    const headline = fmt(s.paceHeadline, headlineTimePct, remPctLabel);
+    const headline = fmt(s.t[T_PACE_HEADLINE], headlineTimePct, remPctLabel);
     const resetDesc = formatResetLabel(bucket, nowMs, meta, locale);
     const exhaustInMs = pacing.exhaustInMs;
     const runsOutEarly = exhaustInMs !== null && exhaustInMs <= pacing.leftMs;
@@ -1164,28 +1120,28 @@ function renderQuotaPaceOverlay(
     let compactHero = false;
 
     if (pacing.status === 'idle') {
-      kicker = s.paceIdleKicker;
-      pill = s.paceIdlePill;
+      kicker = s.t[T_PACE_IDLE_KICKER];
+      pill = s.t[T_PACE_IDLE_PILL];
       tone = 'muted';
-      heroVal = s.paceIdleHero;
+      heroVal = s.t[T_PACE_IDLE_HERO];
       compactHero = true;
-      sub = resetDesc ? fmt(s.paceSubIdle, resetDesc) : '';
+      sub = resetDesc ? fmt(s.t[T_PACE_SUB_IDLE], resetDesc) : '';
     } else if (runsOutEarly && exhaustInMs !== null) {
-      kicker = s.paceEarlyKicker;
+      kicker = s.t[T_PACE_EARLY_KICKER];
       const earlyMs = pacing.leftMs - exhaustInMs;
-      pill = earlyMs >= 60_000 ? fmt(s.paceEarlyPill, formatQuotaDuration(earlyMs)) : s.paceNearResetPill;
+      pill = earlyMs >= 60_000 ? fmt(s.t[T_PACE_EARLY_PILL], formatQuotaDuration(earlyMs)) : s.t[T_PACE_NEAR_RESET_PILL];
       tone = pacing.status === 'exhaust' ? 'err' : 'warn';
       if (exhaustInMs < 60_000) {
-        heroVal = s.paceUnderMin;
+        heroVal = s.t[T_PACE_UNDER_MIN];
       } else {
         const dur = formatQuotaDuration(exhaustInMs);
         const clock = formatQuotaResetClock(nowMs + exhaustInMs, 0, nowMs, locale);
         heroVal = clock || dur;
-        heroMeta = clock ? fmt(s.paceInDur, dur) : '';
+        heroMeta = clock ? fmt(s.t[T_PACE_IN_DUR], dur) : '';
       }
-      sub = resetDesc ? fmt(s.paceSubEarly, resetDesc) : '';
+      sub = resetDesc ? fmt(s.t[T_PACE_SUB_EARLY], resetDesc) : '';
     } else {
-      kicker = s.paceLastsKicker;
+      kicker = s.t[T_PACE_LASTS_KICKER];
       const isTight = pacing.status === 'tight';
       tone = isTight ? 'warn' : 'ok';
       const capped = exhaustInMs !== null && exhaustInMs > capMs;
@@ -1193,24 +1149,24 @@ function renderQuotaPaceOverlay(
         const marginMs = exhaustInMs !== null ? exhaustInMs - pacing.leftMs : 0;
         pill =
           marginMs >= 60_000 && !capped
-            ? fmt(s.paceMarginPill, formatQuotaDuration(marginMs))
-            : fmt(s.paceTightRemPill, pacing.projectedEndPct);
+            ? fmt(s.t[T_PACE_MARGIN_PILL], formatQuotaDuration(marginMs))
+            : fmt(s.t[T_PACE_TIGHT_REM_PILL], pacing.projectedEndPct);
       } else {
-        pill = fmt(s.paceResetRemPill, pacing.projectedEndPct);
+        pill = fmt(s.t[T_PACE_RESET_REM_PILL], pacing.projectedEndPct);
       }
       if (capped) {
-        heroVal = bucket.window === '5h' ? s.paceCap5h : s.paceCap7d;
-        heroMeta = s.paceCapMeta;
+        heroVal = bucket.window === '5h' ? s.t[T_PACE_CAP5H] : s.t[T_PACE_CAP7D];
+        heroMeta = s.t[T_PACE_CAP_META];
       } else if (exhaustInMs !== null) {
         const dur = formatQuotaDuration(exhaustInMs);
         const clock = formatQuotaResetClock(nowMs + exhaustInMs, 0, nowMs, locale);
         heroVal = clock || dur;
-        heroMeta = clock ? fmt(s.paceInDur, dur) : '';
+        heroMeta = clock ? fmt(s.t[T_PACE_IN_DUR], dur) : '';
       } else {
         heroVal = remPctLabel;
       }
       sub = resetDesc
-        ? fmt(isTight ? s.paceSubTight : s.paceSubOk, resetDesc, pacing.projectedEndPct)
+        ? fmt(isTight ? s.t[T_PACE_SUB_TIGHT] : s.t[T_PACE_SUB_OK], resetDesc, pacing.projectedEndPct)
         : '';
     }
 
@@ -1222,20 +1178,20 @@ function renderQuotaPaceOverlay(
     if (pacing.status !== 'idle' && exhaustInMs !== null && exhaustInMs > 0) {
       const isWeekly = bucket.window === 'weekly';
       const unitMs = isWeekly ? 86_400_000 : 3_600_000;
-      const unit = isWeekly ? s.pacePerDay : s.pacePerHour;
+      const unit = isWeekly ? s.t[T_PACE_PER_DAY] : s.t[T_PACE_PER_HOUR];
       const pctRate = (bucket.remainingFraction / exhaustInMs) * unitMs * 100;
       const pctStr =
         pctRate < 0.1 ? '<0.1%' : pctRate >= 100 ? `${Math.round(pctRate)}%` : `${pctRate.toFixed(1)}%`;
 
       if (hasFullBudget && budget && budget.estimatedRemainingUsd !== null && budget.estimatedRemainingUsd > 0) {
         cells.push({
-          key: s.paceBurnLabel,
+          key: s.t[T_PACE_BURN_LABEL],
           val: `≈${formatBudgetCurrency((budget.estimatedRemainingUsd / exhaustInMs) * unitMs, currency)}${unit}`,
           sub: `${pctStr}${unit}${METRIC_GAP}${reqText}`,
         });
       } else {
         cells.push({
-          key: s.paceBurnLabel,
+          key: s.t[T_PACE_BURN_LABEL],
           val: `${pctStr}${unit}`,
           sub: budget ? reqText : undefined,
         });
@@ -1244,34 +1200,43 @@ function renderQuotaPaceOverlay(
 
     if (hasFullBudget) {
       cells.push(makeRemFullCell());
-    } else if (budget) {
+      noteHtml = fullNote();
+    } else if (budget && budget.requestCount > 0) {
       cells.push({
-        key: s.paceWindowSpent,
+        key: s.t[T_PACE_WINDOW_SPENT],
         val: `${spentText}${METRIC_GAP}${tokText}`,
         sub: pacing.status === 'idle' ? reqText : undefined,
       });
-      noteHtml = `<div class="agt-pop-note">${escHtml(s.paceLowThresholdNote)}</div>`;
-    } else if (pacing.status !== 'idle') {
-      cells.push({
-        key: s.paceTimeQuotaLabel,
-        val: `${headlineTimePct}% / ${remPctLabel}`,
-      });
+      noteHtml = `<div class="agt-pop-note">${escHtml(budget.incremental ? s.t[T_PACE_SWITCH_WAITING_NOTE] : s.t[T_PACE_LOW_THRESHOLD_NOTE])}</div>`;
+    } else {
+      if (pacing.status !== 'idle') {
+        cells.push({
+          key: s.t[T_PACE_TIME_QUOTA_LABEL],
+          val: `${headlineTimePct}% / ${remPctLabel}`,
+        });
+      }
+      if (budget?.incremental) {
+        noteHtml = `<div class="agt-pop-note">${escHtml(s.t[T_PACE_SWITCH_WAITING_NOTE])}</div>`;
+      }
     }
 
     const heroSummary = heroMeta ? `${heroVal} ${heroMeta}` : heroVal;
     aria = sub
-      ? `${headline}${s.listSep}${kicker} ${heroSummary}${s.listSep}${sub}`
-      : `${headline}${s.listSep}${kicker} ${heroSummary}`;
+      ? `${headline}${s.t[T_LIST_SEP]}${kicker} ${heroSummary}${s.t[T_LIST_SEP]}${sub}`
+      : `${headline}${s.t[T_LIST_SEP]}${kicker} ${heroSummary}`;
   } else if (budget) {
-    cells.push({
-      key: s.paceWindowSpent,
-      val: `${spentText}${METRIC_GAP}${tokText}`,
-      sub: reqText,
-    });
+    if (budget.requestCount > 0) {
+      cells.push({
+        key: s.t[T_PACE_WINDOW_SPENT],
+        val: `${spentText}${METRIC_GAP}${tokText}`,
+        sub: reqText,
+      });
+    }
     if (hasFullBudget) {
       cells.push(makeRemFullCell());
+      noteHtml = fullNote();
     } else {
-      noteHtml = `<div class="agt-pop-note">${escHtml(s.paceLowThresholdNote)}</div>`;
+      noteHtml = `<div class="agt-pop-note">${escHtml(budget.incremental ? s.t[T_PACE_SWITCH_WAITING_NOTE] : s.t[T_PACE_LOW_THRESHOLD_NOTE])}</div>`;
     }
   }
 
@@ -1319,7 +1284,7 @@ function renderFluidMeter(
     rollKey
   );
   const titleAttr = bucket.disabled
-    ? ` title="${escHtml(bucket.disabledReason || s.quotaDisabledFallbackTitle)}"`
+    ? ` title="${escHtml(bucket.disabledReason || s.t[T_QUOTA_DISABLED_FALLBACK_TITLE])}"`
     : '';
   const rollAttrs = rollKey
     ? ` data-agt-roll-key="${escHtml(rollKey)}" data-agt-roll-val="${clampedPct.toFixed(2)}"`
@@ -1378,17 +1343,17 @@ function renderModelFooter(models: string[], s: ToolbarStrings, activeModelLabel
         `<span class="agt-quota-models-dot" aria-hidden="true"></span>` +
         `<span class="agt-quota-models-name">${escHtml(m)}</span>` +
         `</span>` +
-        (matched ? `<span class="agt-pop-pill" data-tone="primary">${escHtml(s.currentBadge)}</span>` : '') +
+        (matched ? `<span class="agt-pop-pill" data-tone="primary">${escHtml(s.t[T_CURRENT_BADGE])}</span>` : '') +
         `</div>`
       );
     })
     .join('');
   const extra =
     `<span class="agt-quota-model-more-wrap">` +
-    `<span class="agt-quota-model-tag agt-quota-model-more" tabindex="0" aria-label="${escHtml(fmt(s.sharedModelsAria, models.length, models.join(s.enumSep)))}">+${overflow}</span>` +
+    `<span class="agt-quota-model-tag agt-quota-model-more" tabindex="0" aria-label="${escHtml(fmt(s.t[T_SHARED_MODELS_ARIA], models.length, models.join(s.t[T_ENUM_SEP])))}">+${overflow}</span>` +
     `<span class="agt-quota-models-arrow" aria-hidden="true"></span>` +
     `<div class="agt-quota-models-pop agt-pop" role="tooltip">` +
-    renderPopTop(escHtml(s.sharedModelsKicker), fmt(s.sharedModelsCount, models.length)) +
+    renderPopTop(escHtml(s.t[T_SHARED_MODELS_KICKER]), fmt(s.t[T_SHARED_MODELS_COUNT], models.length)) +
     `<div class="agt-quota-models-pop-list">${listItems}</div>` +
     `</div>` +
     `</span>`;
@@ -1415,14 +1380,14 @@ function renderContextSection(
   const statusChips: string[] = [];
   if (compactionCount > 0) {
     statusChips.push(
-      `<span class="agt-ctx-chip" data-kind="compacted" data-agt-roll-key="tb:ctx-compactions" data-agt-roll-val="${compactionCount}" title="${escHtml(fmt(s.ctxCompactedTitle, compactionCount))}">${escHtml(fmt(s.ctxCompactedChip, compactionCount))}</span>`
+      `<span class="agt-ctx-chip" data-kind="compacted" data-agt-roll-key="tb:ctx-compactions" data-agt-roll-val="${compactionCount}" title="${escHtml(fmt(s.t[T_CTX_COMPACTED_TITLE], compactionCount))}">${escHtml(fmt(s.t[T_CTX_COMPACTED_CHIP], compactionCount))}</span>`
     );
   }
   if (inlineActions.length === 0) {
     if (context.level === 'low') {
-      statusChips.push(`<span class="agt-ctx-chip" data-kind="low">${escHtml(s.ctxSuggestCompact)}</span>`);
+      statusChips.push(`<span class="agt-ctx-chip" data-kind="low">${escHtml(s.t[T_CTX_SUGGEST_COMPACT])}</span>`);
     } else if (context.level === 'warn' && compactionCount === 0) {
-      statusChips.push(`<span class="agt-ctx-chip" data-kind="warn">${escHtml(s.ctxWarnHigh)}</span>`);
+      statusChips.push(`<span class="agt-ctx-chip" data-kind="warn">${escHtml(s.t[T_CTX_WARN_HIGH])}</span>`);
     }
   }
   const statusChip = statusChips.join('');
@@ -1440,10 +1405,10 @@ function renderContextSection(
             const catPct = ((cat.tokens / context.maxTokens) * 100).toFixed(1);
             const detail = cat.items
               .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
-              .join(s.listSep);
+              .join(s.t[T_LIST_SEP]);
             const tip = detail
-              ? fmt(s.ctxCatSegTitleDetail, cat.label, formatTokenCount(cat.tokens), catPct, detail)
-              : fmt(s.ctxCatSegTitle, cat.label, formatTokenCount(cat.tokens), catPct);
+              ? fmt(s.t[T_CTX_CAT_SEG_TITLE_DETAIL], cat.label, formatTokenCount(cat.tokens), catPct, detail)
+              : fmt(s.t[T_CTX_CAT_SEG_TITLE], cat.label, formatTokenCount(cat.tokens), catPct);
             return `<span class="agt-ctx-seg" data-cat="${cat.key}" style="flex-grow:${cat.tokens}" title="${escHtml(tip)}"></span>`;
           })
           .join('')
@@ -1455,8 +1420,8 @@ function renderContextSection(
       const catPct = ((cat.tokens / context.maxTokens) * 100).toFixed(1);
       const detail = cat.items
         .map((it) => `${it.label} ${formatTokenCount(it.tokens)}`)
-        .join(s.listSep);
-      const tip = fmt(s.ctxCatLegendTitle, detail || cat.label, catPct);
+        .join(s.t[T_LIST_SEP]);
+      const tip = fmt(s.t[T_CTX_CAT_LEGEND_TITLE], detail || cat.label, catPct);
       const breakdownHtml =
         cat.items.length > 0
           ? `<div class="agt-ctx-cat-items">` +
@@ -1481,7 +1446,7 @@ function renderContextSection(
         `<span class="agt-ctx-cat-arrow" aria-hidden="true"></span>` +
         renderPopTop(
           `<span class="agt-ctx-leg-dot" data-cat="${cat.key}"></span>${escHtml(cat.label)}`,
-          fmt(s.ctxCatPctPill, catPct)
+          fmt(s.t[T_CTX_CAT_PCT_PILL], catPct)
         ) +
         renderPopHero(formatTokenCount(cat.tokens), 'tokens') +
         breakdownHtml +
@@ -1515,7 +1480,7 @@ function renderContextSection(
     legendTailHtml +
     `</div>`;
 
-  const summaryMeta = `${narrowMeta}${METRIC_GAP}${fmt(s.ctxRemaining, formatTokenCount(context.remainingTokens))}`;
+  const summaryMeta = `${narrowMeta}${METRIC_GAP}${fmt(s.t[T_CTX_REMAINING], formatTokenCount(context.remainingTokens))}`;
   const syncHtml = hasQuotaBelow ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '';
   const actionsWrapHtml = inlineActionsHtml
     ? `<div class="agt-ctx-actions">${inlineActionsHtml}</div>`
@@ -1530,7 +1495,7 @@ function renderContextSection(
       : '';
 
   const pendingCompactionNoteHtml = context.compactedSinceLastCall
-    ? `<div class="agt-ctx-pending-note"><span class="agt-ctx-pending-dot" aria-hidden="true"></span><span>${escHtml(s.ctxCompactedPendingNote)}</span></div>`
+    ? `<div class="agt-ctx-pending-note"><span class="agt-ctx-pending-dot" aria-hidden="true"></span><span>${escHtml(s.t[T_CTX_COMPACTED_PENDING_NOTE])}</span></div>`
     : '';
 
   let sparkHtml = '';
@@ -1543,8 +1508,8 @@ function renderContextSection(
     const ttftVal = telemetry.avgTtftSec !== null ? formatDurationSec(telemetry.avgTtftSec) : null;
     sparkHtml = buildSpeedSparklineHtml(telemetry.speedHistory, {
       compact: true,
-      title: s.sparkTitle,
-      summaryMeta: ttftVal ? fmt(s.sparkSummaryTtft, avgVal, peakVal, ttftVal) : fmt(s.sparkSummary, avgVal, peakVal),
+      title: s.t[T_SPARK_TITLE],
+      summaryMeta: ttftVal ? fmt(s.t[T_SPARK_SUMMARY_TTFT], avgVal, peakVal, ttftVal) : fmt(s.t[T_SPARK_SUMMARY], avgVal, peakVal),
       className: 'agt-toolbar-spark',
       gradSuffix: 'tb-speed',
       rollKeyPrefix: 'tb:spark',
@@ -1555,7 +1520,7 @@ function renderContextSection(
     `<div class="agt-ctx${hasQuotaBelow ? ' has-divider' : ''}">` +
     `<div class="agt-ctx-head">` +
     `<div class="agt-ctx-left">` +
-    `<span class="agt-toolbar-title">${escHtml(s.ctxTitle)}</span>` +
+    `<span class="agt-toolbar-title">${escHtml(s.t[T_CTX_TITLE])}</span>` +
     `<b class="agt-ctx-pct" data-level="${context.level}" data-agt-roll-key="tb:ctx-pct" data-agt-roll-val="${(context.pctExact ?? context.pct).toFixed(2)}">${pctLabel}</b>` +
     statusChip +
     `<span class="agt-ctx-meta" data-agt-roll-key="tb:ctx-meta">${escHtml(summaryMeta)}</span>` +
@@ -1576,14 +1541,14 @@ function renderCompactPoolRow(group: QuotaGroup, nowMs: number, s: ToolbarString
   const poolLvl = getPoolLevel(group);
   const titleHint =
     group.models.length > 0
-      ? ` title="${escHtml(fmt(s.sharedModelsTitle, group.models.join(s.enumSep)))}"`
+      ? ` title="${escHtml(fmt(s.t[T_SHARED_MODELS_TITLE], group.models.join(s.t[T_ENUM_SEP])))}"`
       : '';
 
   const numParts: string[] = [];
   const barParts: string[] = [];
   const specs: Array<[QuotaBucket | null, string, string]> = [
-    [group.weekly, s.window7dShort, '7d'],
-    [group.fiveHour, s.window5hShort, '5h'],
+    [group.weekly, s.t[T_WINDOW7D_SHORT], '7d'],
+    [group.fiveHour, s.t[T_WINDOW5H_SHORT], '5h'],
   ];
   for (const [b, lbl, winKey] of specs) {
     if (!b) continue;
@@ -1633,8 +1598,8 @@ function resolveBucketBudget(
 function renderAccountShortcutRow(s: ToolbarStrings): string {
   return (
     `<div class="agt-quota-account-row">` +
-    `<button type="button" class="agt-quota-account-btn" data-agt-toolbar-cmd="open-account" title="${escHtml(s.accountBtnTitle)}">` +
-    `<span>${escHtml(s.accountBtnLabel)}</span>` +
+    `<button type="button" class="agt-quota-account-btn" data-agt-toolbar-cmd="open-account" title="${escHtml(s.t[T_ACCOUNT_BTN_TITLE])}">` +
+    `<span>${escHtml(s.t[T_ACCOUNT_BTN_LABEL])}</span>` +
     `<svg class="agt-quota-account-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
     `<path d="M6.25 4.25 10 8l-3.75 3.75" />` +
     `</svg>` +
@@ -1664,7 +1629,7 @@ function renderQuotaSection(
   const renderGroupMeters = (group: QuotaGroup): string =>
     (group.weekly
       ? renderFluidMeter(
-          s.window7d,
+          s.t[T_WINDOW7D],
           group.weekly,
           nowMs,
           resolveBucketBudget(group, group.weekly, quotaUsage),
@@ -1677,7 +1642,7 @@ function renderQuotaSection(
       : '') +
     (group.fiveHour
       ? renderFluidMeter(
-          s.window5h,
+          s.t[T_WINDOW5H],
           group.fiveHour,
           nowMs,
           resolveBucketBudget(group, group.fiveHour, quotaUsage),
@@ -1698,7 +1663,7 @@ function renderQuotaSection(
       `<div class="agt-quota-head-left">` +
       `<span class="agt-quota-dot" data-level="${activeLvl}"></span>` +
       `<span class="agt-toolbar-title">${escHtml(active.shortLabel)}</span>` +
-      `<span class="agt-quota-badge">${escHtml(s.currentBadge)}</span>` +
+      `<span class="agt-quota-badge">${escHtml(s.t[T_CURRENT_BADGE])}</span>` +
       (modelLabel ? `<span class="agt-quota-model" title="${escHtml(modelLabel)}">${escHtml(modelLabel)}</span>` : '') +
       `</div>` +
       (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '') +
@@ -1727,7 +1692,7 @@ function renderQuotaSection(
       `<div class="agt-quota-head-left">` +
       `<span class="agt-quota-dot" data-level="${lvl}"></span>` +
       `<span class="agt-toolbar-title">${escHtml(group.shortLabel)}</span>` +
-      (isActive ? `<span class="agt-quota-badge">${escHtml(s.currentBadge)}</span>` : '') +
+      (isActive ? `<span class="agt-quota-badge">${escHtml(s.t[T_CURRENT_BADGE])}</span>` : '') +
       `</div>` +
       headRight +
       `</div>` +
@@ -1755,8 +1720,8 @@ function renderQuotaSection(
     `<div class="agt-quota-col agt-quota-col-right" data-active="false">` +
     `<div class="agt-quota-col-head">` +
     `<div class="agt-quota-head-left">` +
-    `<span class="agt-toolbar-title">${escHtml(s.otherPoolsTitle)}</span>` +
-    `<span class="agt-quota-count">${escHtml(fmt(s.otherPoolsCount, others.length))}</span>` +
+    `<span class="agt-toolbar-title">${escHtml(s.t[T_OTHER_POOLS_TITLE])}</span>` +
+    `<span class="agt-quota-count">${escHtml(fmt(s.t[T_OTHER_POOLS_COUNT], others.length))}</span>` +
     `</div>` +
     (showSyncControls ? renderSyncControls(lastFetchAt, nowMs, syncStatus, locale, s) : '') +
     `</div>` +
@@ -1807,12 +1772,12 @@ export function resolveToolbarUpdateProgressView(
   });
 
   if (hasError) {
-    return mk('error', updateUi?.error || s.updateFailed, prog?.barPct ?? 40, '', Boolean(prog));
+    return mk('error', updateUi?.error || s.t[T_UPDATE_FAILED], prog?.barPct ?? 40, '', Boolean(prog));
   }
 
   if (prog && (applying || prog.stage === 'done')) {
     const targetVer = prog.targetVersion || latest;
-    if (prog.stage === 'manifest') return mk('running', s.updateStageManifest);
+    if (prog.stage === 'manifest') return mk('running', s.t[T_UPDATE_STAGE_MANIFEST]);
     if (prog.stage === 'downloading') {
       const metaText =
         prog.totalBytes && prog.totalBytes > 0
@@ -1822,27 +1787,27 @@ export function resolveToolbarUpdateProgressView(
             : '';
       return mk('running', s.updateStageDownload(targetVer, prog.downloadPct), prog.barPct, metaText);
     }
-    if (prog.stage === 'verifying') return mk('running', s.updateStageVerify, prog.barPct ?? 88, 'SHA-256');
+    if (prog.stage === 'verifying') return mk('running', s.t[T_UPDATE_STAGE_VERIFY], prog.barPct ?? 88, 'SHA-256');
     if (prog.stage === 'deploying') {
       const pct = prog.barPct ?? 96;
-      return mk('running', s.updateStageDeploy, pct, `${pct}%`);
+      return mk('running', s.t[T_UPDATE_STAGE_DEPLOY], pct, `${pct}%`);
     }
     if (prog.stage === 'done') {
       return updateUi?.reloadTimedOut
-        ? mk('error', s.updateStageReloadTimeout(targetVer), 100, s.updateReloadTimeoutMeta)
+        ? mk('error', s.updateStageReloadTimeout(targetVer), 100, s.t[T_UPDATE_RELOAD_TIMEOUT_META])
         : mk('done', s.updateStageDone(targetVer), 100, '100%');
     }
   }
 
-  if (applying) return mk('running', s.updateStageManifest);
+  if (applying) return mk('running', s.t[T_UPDATE_STAGE_MANIFEST]);
   if (prog?.stage === 'error') {
     return mk('error', formatUpdateErrorMessage(prog.error, locale, 'apply'), prog.barPct ?? 40);
   }
   return mk(
     'idle',
-    latest ? fmt(s.updateAvailableVer, latest) : s.updateAvailable,
+    latest ? fmt(s.t[T_UPDATE_AVAILABLE_VER], latest) : s.t[T_UPDATE_AVAILABLE],
     null,
-    current ? fmt(s.updateCurrentVer, current) : '',
+    current ? fmt(s.t[T_UPDATE_CURRENT_VER], current) : '',
     false
   );
 }
@@ -1888,7 +1853,7 @@ function renderUpdateBanner(
   const notesBtnHtml = hasNotes
     ? `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-notes" aria-expanded="${
         notesOpen ? 'true' : 'false'
-      }">${escHtml(notesOpen ? s.updateNotesHide : s.updateNotesShow)}</button>`
+      }">${escHtml(notesOpen ? s.t[T_UPDATE_NOTES_HIDE] : s.t[T_UPDATE_NOTES_SHOW])}</button>`
     : '';
 
   const notesBodyHtml = notesOpen
@@ -1911,7 +1876,7 @@ function renderUpdateBanner(
         .join('') +
       `</ul>` +
       (remainingCount > 0
-        ? `<div class="agt-update-notes-more">${escHtml(fmt(s.updateNotesMore, remainingCount))}</div>`
+        ? `<div class="agt-update-notes-more">${escHtml(fmt(s.t[T_UPDATE_NOTES_MORE], remainingCount))}</div>`
         : '') +
       `</div>`
     : '';
@@ -1928,7 +1893,7 @@ function renderUpdateBanner(
       `</div>`
     : '';
 
-  const primaryLabel = applying ? s.updateApplying : hasError ? s.updateRetry : s.updateApply;
+  const primaryLabel = applying ? s.t[T_UPDATE_APPLYING] : hasError ? s.t[T_UPDATE_RETRY] : s.t[T_UPDATE_APPLY];
   const barToneAttr =
     view.tone === 'error'
       ? ' data-tone="error"'
@@ -1941,12 +1906,12 @@ function renderUpdateBanner(
     : isReloadTimedOut
       ? `<div class="agt-update-actions">` +
         `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-clear-done">${escHtml(
-          s.updateDismissDone
+          s.t[T_UPDATE_DISMISS_DONE]
         )}</button>` +
         `</div>`
       : `<div class="agt-update-actions">` +
         notesBtnHtml +
-        `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.updateDismiss)}</button>` +
+        `<button type="button" class="agt-update-btn" data-agt-toolbar-cmd="update-dismiss"${disabledAttr}>${escHtml(s.t[T_UPDATE_DISMISS])}</button>` +
         `<button type="button" class="agt-update-btn" data-variant="primary" data-agt-toolbar-cmd="update-apply"${disabledAttr}>${escHtml(
           primaryLabel
         )}</button>` +

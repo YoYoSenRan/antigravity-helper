@@ -39,7 +39,11 @@ import type {
   PerfReloadUiRequest,
   PerfReloadUiResult,
 } from '../features/perf.ts';
-import type { QuotaUsageQueryWindow, QuotaUsageSnapshot } from '../features/quota.ts';
+import type {
+  QuotaUsageQueryOptions,
+  QuotaUsageQueryWindow,
+  QuotaUsageSnapshot,
+} from '../features/quota.ts';
 import type { SubagentProgressSnapshot } from '../features/progress.ts';
 import type { RuntimeSliceName } from './slices.ts';
 import type { ConversationTelemetrySnapshot } from '../features/telemetry.ts';
@@ -365,7 +369,7 @@ export interface RpcContract {
     };
   };
   'telemetry.quotaUsage': {
-    req: { windows: QuotaUsageQueryWindow[] };
+    req: { windows: QuotaUsageQueryWindow[] } & QuotaUsageQueryOptions;
     res: {
       ok: boolean;
       snapshot: QuotaUsageSnapshot | null;

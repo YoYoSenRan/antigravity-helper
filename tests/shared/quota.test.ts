@@ -526,7 +526,7 @@ test('renderCardHtml renders cold-start idle, tight depletion clock, ultra-slow 
   assert.match(slowEn, /&gt;14d<\/b><span class="agt-pop-hero-meta">well past reset<\/span>/);
 });
 
-test('quota pool classification, window derivation, and budget projection enforce >=5% threshold', () => {
+test('quota pool classification, window derivation, progressive calibration, and post-switch rendering', () => {
   const HOUR = 3600_000;
   const DAY = 24 * HOUR;
   const now = 1_764_700_000_000;
@@ -543,7 +543,7 @@ test('quota pool classification, window derivation, and budget projection enforc
           },
           {
             window: 'weekly',
-            remaining: { case: 'remainingFraction', value: 0.97 }, // 3% used (<5%)
+            remaining: { case: 'remainingFraction', value: 0.999 }, // 0.1% used (<0.2% min threshold)
             resetTime: { seconds: Math.floor((now + 6 * DAY) / 1000) },
           },
         ],
@@ -571,14 +571,16 @@ test('quota pool classification, window derivation, and budget projection enforc
   assert.equal(doesModelMatchQuotaPool('gpt-5', 'GPT-5', 'third_party'), true);
 
   const windows = buildQuotaUsageQueryWindows(groups, now);
-  // Full Claude 5h bucket is excluded; 3 active buckets remain
+  // Full Claude 5h bucket (100%) is excluded; 3 active buckets remain (including 99.9% weekly)
   assert.equal(windows.length, 3);
   assert.equal(windows[0]?.pool, 'gemini');
   assert.equal(windows[0]?.key, buildQuotaBucketKey(groups[0], '5h'));
   assert.equal(windows[0]?.endMs, now);
   assert.equal(windows[0]?.startMs, (groups[0].fiveHour!.resetMs as number) - 5 * HOUR);
+  assert.equal(windows[0]?.remainingFraction, 0.9);
+  assert.equal(windows[0]?.resetMs, groups[0].fiveHour!.resetMs);
 
-  // >=5% used projects full and remaining budget
+  // >=1.5% used projects stable full and remaining budget
   const est5h = computeQuotaBudgetEstimate(groups[0].fiveHour!, {
     requestCount: 781,
     totalTokens: 170_000_000,
@@ -593,27 +595,77 @@ test('quota pool classification, window derivation, and budget projection enforc
   });
   assert.ok(est5h);
   assert.equal(est5h.canEstimateFull, true);
+  assert.equal(est5h.preliminary, false);
   assert.ok(Math.abs((est5h.estimatedFullUsd ?? 0) - 946) < 0.5);
   assert.ok(Math.abs((est5h.estimatedRemainingUsd ?? 0) - 851.4) < 0.5);
 
-  // <5% used hides projected full capacity
+  // <0.2% used hides projected full capacity
   const estLow = computeQuotaBudgetEstimate(groups[0].weekly!, {
-    requestCount: 140,
-    totalTokens: 34_200_000,
-    inputTokens: 1_000_000,
-    outputTokens: 200_000,
-    cacheReadTokens: 33_000_000,
+    requestCount: 5,
+    totalTokens: 3_200_000,
+    inputTokens: 100_000,
+    outputTokens: 20_000,
+    cacheReadTokens: 3_080_000,
     cacheWriteTokens: 0,
-    estimatedCostUsd: 18.5,
-    costSamples: 140,
+    estimatedCostUsd: 1.85,
+    costSamples: 5,
     costEstimated: true,
-    longContextRequests: 10,
+    longContextRequests: 0,
   });
   assert.ok(estLow);
   assert.equal(estLow.canEstimateFull, false);
   assert.equal(estLow.estimatedFullUsd, null);
 
-  // Render Plan A sub-rows and hover popover budget details
+  // <3 samples hides projected full capacity even if drop >=0.2% (guards small pools like Claude)
+  const estFewSamples = computeQuotaBudgetEstimate(groups[1].weekly!, {
+    requestCount: 2,
+    totalTokens: 500_000,
+    inputTokens: 50_000,
+    outputTokens: 10_000,
+    cacheReadTokens: 440_000,
+    cacheWriteTokens: 0,
+    estimatedCostUsd: 0.4,
+    costSamples: 2,
+    costEstimated: true,
+    longContextRequests: 0,
+    calibrationMode: 'incremental',
+    calibratedUsedFraction: 0.006,
+    calibratedCostUsd: 0.4,
+    calibratedTokens: 500_000,
+    calibratedSamples: 2,
+  });
+  assert.ok(estFewSamples);
+  assert.equal(estFewSamples.canEstimateFull, false);
+
+  // Post-switch incremental calibration (>=0.2% drop, >=3 samples) -> preliminary (<1.5%)
+  const estIncPrelim = computeQuotaBudgetEstimate(groups[1].weekly!, {
+    requestCount: 14,
+    totalTokens: 3_000_000,
+    inputTokens: 300_000,
+    outputTokens: 60_000,
+    cacheReadTokens: 2_640_000,
+    cacheWriteTokens: 0,
+    estimatedCostUsd: 3.6,
+    costSamples: 14,
+    costEstimated: true,
+    longContextRequests: 0,
+    calibrationMode: 'incremental',
+    calibratedUsedFraction: 0.004,
+    calibratedCostUsd: 3.2,
+    calibratedTokens: 2_800_000,
+    calibratedSamples: 12,
+  });
+  assert.ok(estIncPrelim);
+  assert.equal(estIncPrelim.canEstimateFull, true);
+  assert.equal(estIncPrelim.preliminary, true);
+  assert.equal(estIncPrelim.incremental, true);
+  assert.equal(estIncPrelim.calibratedDropPct, 0.4);
+  assert.equal(estIncPrelim.requestCount, 12);
+  assert.ok(Math.abs((estIncPrelim.estimatedFullUsd ?? 0) - 800) < 0.5);
+  assert.ok(Math.abs((estIncPrelim.estimatedRemainingUsd ?? 0) - 648) < 0.5);
+  assert.ok(Math.abs(estIncPrelim.spentUsd - 152) < 0.5);
+
+  // Render Plan A sub-rows and hover popover budget details (EN)
   const enConfig = { ...DEFAULT_CONFIG, i18n: { enabled: false } };
   const html = renderCardHtml(
     groups,
@@ -645,16 +697,16 @@ test('quota pool classification, window derivation, and budget projection enforc
           longContextRequests: 333,
         },
         [buildQuotaBucketKey(groups[0], 'weekly')]: {
-          requestCount: 140,
-          totalTokens: 34_200_000,
-          inputTokens: 1_000_000,
-          outputTokens: 200_000,
-          cacheReadTokens: 33_000_000,
+          requestCount: 5,
+          totalTokens: 3_200_000,
+          inputTokens: 100_000,
+          outputTokens: 20_000,
+          cacheReadTokens: 3_080_000,
           cacheWriteTokens: 0,
-          estimatedCostUsd: 18.5,
-          costSamples: 140,
+          estimatedCostUsd: 1.85,
+          costSamples: 5,
           costEstimated: true,
-          longContextRequests: 10,
+          longContextRequests: 0,
         },
       },
       scannedDbCount: 2,
@@ -663,11 +715,75 @@ test('quota pool classification, window derivation, and budget projection enforc
   );
   assert.match(html, /Used <b class="agt-quota-budget-val"[^>]*>≈\$94\.60<\/b>.*170M/);
   assert.match(html, /Full <b class="agt-quota-budget-val"[^>]*>≈\$946\.0<\/b>/);
-  assert.match(html, /Used &lt;5%, full not projected/);
+  assert.match(html, /Calibrating with usage/);
   assert.match(html, /No usage in window/);
   assert.match(html, /Est\. left \/ full<\/div><div class="agt-pop-cv">≈\$851\.4<span class="agt-pop-cv-muted"> \/ ≈\$946\.0<\/span><\/div><div class="agt-pop-cs">~1\.53B left<\/div>/);
   assert.match(html, /Avg burn<\/div><div class="agt-pop-cv">≈\$23\.65\/h<\/div><div class="agt-pop-cs">2\.5%\/h\u2003781 reqs<\/div>/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
+
+  // Render Chinese post-switch waiting and preliminary incremental states
+  const zhSwitchHtml = renderCardHtml(
+    groups,
+    0,
+    'Gemini 4 Neon',
+    null,
+    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    now,
+    now,
+    'idle',
+    [],
+    [],
+    new Map(),
+    null,
+    undefined,
+    true,
+    {
+      buckets: {
+        [buildQuotaBucketKey(groups[0], '5h')]: {
+          requestCount: 0,
+          totalTokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 0,
+          costSamples: 0,
+          costEstimated: false,
+          longContextRequests: 0,
+          calibrationMode: 'incremental',
+          calibratedUsedFraction: 0,
+          calibratedCostUsd: 0,
+          calibratedTokens: 0,
+          calibratedSamples: 0,
+        },
+        [buildQuotaBucketKey(groups[1], 'weekly')]: {
+          requestCount: 14,
+          totalTokens: 3_000_000,
+          inputTokens: 300_000,
+          outputTokens: 60_000,
+          cacheReadTokens: 2_640_000,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 3.6,
+          costSamples: 14,
+          costEstimated: true,
+          longContextRequests: 0,
+          calibrationMode: 'incremental',
+          calibratedUsedFraction: 0.004,
+          calibratedCostUsd: 3.2,
+          calibratedTokens: 2_800_000,
+          calibratedSamples: 12,
+        },
+      },
+      scannedDbCount: 2,
+      updatedAtMs: now,
+    }
+  );
+  assert.match(zhSwitchHtml, /切号后等待新消耗校准/);
+  assert.match(zhSwitchHtml, /切号后已隔离旧账号记录，使用几次后自动校准/);
+  assert.match(zhSwitchHtml, /推算已用 <b class="agt-quota-budget-val"[^>]*>≈\$152\.0<\/b>/);
+  assert.match(zhSwitchHtml, /初估满额 <b class="agt-quota-budget-val"[^>]*>≈\$800\.0<\/b>/);
+  assert.match(zhSwitchHtml, /实测 12 次/);
+  assert.match(zhSwitchHtml, /按切号后新增 0\.4% 实测初估，继续使用会更准/);
 
   // Overflow model chip (+N) renders unified popover listing all models and highlighting active model
   const manyModelGroups = parseQuotaSummary({
@@ -819,6 +935,54 @@ test('createQuotaPoller backs off on errors, deduplicates wake bursts, and caps 
     } finally {
       disposed = true;
       poller2.dispose();
+    }
+    // 3. Account-switch resetMs jump on a non-forced response triggers immediate force=true anchor fetch
+    disposed = false;
+    fetchCalls = [];
+    storageMap.clear();
+    const nowSec = Math.floor(Date.now() / 1000);
+    let activeResetSec = nowSec + 3 * 86_400;
+    const switchSvc = {
+      retrieveUserQuotaSummary: async (force?: boolean) => {
+        fetchCalls.push(Boolean(force));
+        return {
+          groups: [
+            {
+              displayName: 'Gemini Models',
+              buckets: [
+                {
+                  window: 'weekly',
+                  remaining: { case: 'remainingFraction', value: 0.45 },
+                  resetTime: { seconds: activeResetSec },
+                },
+              ],
+            },
+          ],
+        };
+      },
+    };
+    (fakeAnchor.__reactFiber$test.memoizedProps.value.core as { cloudCodeService: typeof switchSvc }).cloudCodeService =
+      switchSvc;
+    const poller3 = createQuotaPoller({
+      isDisposed: () => disposed,
+      onDataChange: () => {},
+      onLiveSyncStatus: () => {},
+    });
+    try {
+      poller3.ensureInitialFetch();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(fetchCalls, [false]);
+      assert.equal(poller3.getLastFreshFetchAt(), 0);
+
+      // Simulate host-triggered cached call after switching to another account with a different weekly reset time
+      activeResetSec = nowSec + 5 * 86_400;
+      await switchSvc.retrieveUserQuotaSummary(false);
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(fetchCalls[fetchCalls.length - 1], true, 'account switch discontinuity should trigger fresh force=true fetch');
+      assert.ok(poller3.getLastFreshFetchAt() > 0);
+    } finally {
+      disposed = true;
+      poller3.dispose();
     }
   } finally {
     disposed = true;

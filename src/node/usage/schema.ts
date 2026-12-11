@@ -6,7 +6,7 @@ import {
 } from '../core/sqlite.ts';
 
 export const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i;
-export const USAGE_STORE_SCHEMA_VERSION = 2;
+export const USAGE_STORE_SCHEMA_VERSION = 3;
 export const MONITOR_MAX_SINGLE_CALL_DUR_SEC = 600;
 export const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -95,20 +95,24 @@ export function resolveUsageCacheDbTarget(
 export function initUsageStoreSchema(db: LocalSqliteDb): void {
   const verRow = db.prepare('PRAGMA user_version').get();
   const curVer = Number(verRow?.user_version) || 0;
-  if (curVer === 1 && USAGE_STORE_SCHEMA_VERSION === 2) {
-    // In-place index upgrade from v1 without discarding synced usage_events.
-    db.exec(`
-      DROP INDEX IF EXISTS idx_ue_mon_model_ts;
-      DROP INDEX IF EXISTS idx_ue_mon_drop_ts;
-      DROP INDEX IF EXISTS idx_ue_mon_err_ts;
-      DROP INDEX IF EXISTS idx_ue_conv_ts;
-      PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION};
-    `);
+  if (curVer === 1 || curVer === 2) {
+    // In-place upgrade from v1/v2 without discarding synced usage_events.
+    if (curVer === 1) {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_ue_mon_model_ts;
+        DROP INDEX IF EXISTS idx_ue_mon_drop_ts;
+        DROP INDEX IF EXISTS idx_ue_mon_err_ts;
+        DROP INDEX IF EXISTS idx_ue_conv_ts;
+      `);
+    }
+    db.exec(`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION};`);
   } else if (curVer !== USAGE_STORE_SCHEMA_VERSION) {
     db.exec(`
       DROP TABLE IF EXISTS usage_events;
       DROP TABLE IF EXISTS conv_active_spans;
       DROP TABLE IF EXISTS file_cursors;
+      DROP TABLE IF EXISTS quota_state;
+      DROP TABLE IF EXISTS quota_segments;
       PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION};
     `);
   }
@@ -179,6 +183,35 @@ export function initUsageStoreSchema(db: LocalSqliteDb): void {
       end_sec REAL NOT NULL,
       PRIMARY KEY (cascade_id, start_sec, end_sec)
     );
+
+    CREATE TABLE IF NOT EXISTS quota_state (
+      bucket_key TEXT PRIMARY KEY,
+      account_key TEXT NOT NULL DEFAULT '',
+      reset_ms INTEGER NOT NULL DEFAULT 0,
+      last_seen_ms INTEGER NOT NULL DEFAULT 0,
+      last_rem REAL NOT NULL DEFAULT 1,
+      active_seg_id INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS quota_segments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bucket_key TEXT NOT NULL,
+      pool TEXT NOT NULL,
+      account_key TEXT NOT NULL DEFAULT '',
+      reset_ms INTEGER NOT NULL,
+      window_start_ms INTEGER NOT NULL,
+      is_isolated INTEGER NOT NULL DEFAULT 0,
+      seg_start_ms INTEGER NOT NULL,
+      seg_end_ms INTEGER NOT NULL,
+      anchor_ts_ms INTEGER NOT NULL DEFAULT 0,
+      anchor_rem REAL,
+      last_fresh_ts_ms INTEGER NOT NULL DEFAULT 0,
+      last_fresh_rem REAL,
+      closed INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_qseg_lookup
+      ON quota_segments(bucket_key, reset_ms, account_key, id);
 
     CREATE INDEX IF NOT EXISTS idx_ue_mon_ts
       ON usage_events(in_monitor, ts_ms DESC, gen_idx DESC, cascade_id ASC);

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type {
   QuotaPoolKind,
+  QuotaUsageQueryOptions,
   QuotaUsageQueryWindow,
   QuotaUsageSnapshot,
 } from '../../shared/features/quota.ts';
@@ -147,9 +148,34 @@ function normalizeQuotaWindows(rawWindows: unknown): QuotaUsageQueryWindow[] | n
       return null;
     }
     seenKeys.add(key);
-    out.push({ key, pool: pool as QuotaPoolKind, startMs, endMs });
+    const win: QuotaUsageQueryWindow = { key, pool: pool as QuotaPoolKind, startMs, endMs };
+    if (rec.remainingFraction !== undefined && rec.remainingFraction !== null) {
+      const rf = Number(rec.remainingFraction);
+      if (!Number.isFinite(rf) || rf < 0 || rf > 1) return null;
+      win.remainingFraction = rf;
+    }
+    if (rec.resetMs !== undefined && rec.resetMs !== null) {
+      const rm = Number(rec.resetMs);
+      if (!Number.isFinite(rm) || rm <= 0) return null;
+      win.resetMs = rm;
+    }
+    out.push(win);
   }
   return out;
+}
+
+function normalizeQuotaQueryOptions(raw?: QuotaUsageQueryOptions): QuotaUsageQueryOptions | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: QuotaUsageQueryOptions = {};
+  if (raw.fresh === true) out.fresh = true;
+  if (typeof raw.observedAtMs === 'number' && Number.isFinite(raw.observedAtMs) && raw.observedAtMs > 0) {
+    out.observedAtMs = Math.round(raw.observedAtMs);
+  }
+  if (typeof raw.accountKey === 'string') {
+    const trimmed = raw.accountKey.trim().slice(0, 64);
+    if (trimmed) out.accountKey = trimmed;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function toUint8Array(value: unknown): Uint8Array | null {
@@ -182,7 +208,8 @@ export interface ConversationTelemetryReader {
   readQuotaUsage(
     windows: readonly QuotaUsageQueryWindow[],
     conversationsDir: string,
-    cacheFile?: string
+    cacheFile?: string,
+    options?: QuotaUsageQueryOptions
   ): Promise<QuotaUsageReadResult>;
   clear(): void;
 }
@@ -587,19 +614,29 @@ export function createConversationTelemetryReader(
   const readQuotaUsage = async (
     rawWindows: readonly QuotaUsageQueryWindow[],
     conversationsDir: string,
-    cacheFile?: string
+    cacheFile?: string,
+    rawOptions?: QuotaUsageQueryOptions
   ): Promise<QuotaUsageReadResult> => {
     const windows = normalizeQuotaWindows(rawWindows);
     if (!windows) {
       return { ok: false, snapshot: null, error: 'Invalid quota usage windows' };
     }
-
-    const reqKey = `${conversationsDir}|${cacheFile || ''}|${windows.map((w) => `${w.key}:${w.pool}:${w.startMs}:${w.endMs}`).join(',')}`;
+    const queryOptions = normalizeQuotaQueryOptions(rawOptions);
+    const optKey = queryOptions
+      ? `${queryOptions.fresh ? 1 : 0}:${queryOptions.observedAtMs ?? 0}:${queryOptions.accountKey ?? ''}`
+      : '';
+    const reqKey = `${conversationsDir}|${cacheFile || ''}|${optKey}|${windows.map((w) => `${w.key}:${w.pool}:${w.startMs}:${w.endMs}:${w.resetMs ?? ''}:${w.remainingFraction ?? ''}`).join(',')}`;
     if (inFlightQuotaUsage && inFlightQuotaUsage.key === reqKey) {
       return inFlightQuotaUsage.promise;
     }
 
-    const task = getUsageStore().queryQuotaUsage(windows, conversationsDir, cacheFile);
+    const task = getUsageStore().queryQuotaUsage(
+      windows,
+      conversationsDir,
+      cacheFile,
+      Date.now(),
+      queryOptions
+    );
     inFlightQuotaUsage = { key: reqKey, promise: task };
     try {
       return await task;

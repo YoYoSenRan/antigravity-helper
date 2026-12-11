@@ -10,6 +10,19 @@ export interface QuotaUsageQueryWindow {
   pool: QuotaPoolKind;
   startMs: number;
   endMs: number;
+  /** Optional server remaining fraction [0, 1] for account-switch detection & fresh calibration. */
+  remainingFraction?: number;
+  /** Optional server reset epoch ms identifying the active quota cycle. */
+  resetMs?: number;
+}
+
+export interface QuotaUsageQueryOptions {
+  /** True when the quota snapshot came from a fresh server fetch (force=true). */
+  fresh?: boolean;
+  /** Client epoch ms when the quota snapshot was fetched. */
+  observedAtMs?: number;
+  /** Optional opaque hashed account fingerprint (never raw PII/email). */
+  accountKey?: string;
 }
 
 export interface QuotaUsageBucketStats {
@@ -23,6 +36,16 @@ export interface QuotaUsageBucketStats {
   costSamples: number;
   costEstimated: boolean;
   longContextRequests: number;
+  /** Full local window vs post-switch isolated incremental calibration. */
+  calibrationMode?: 'full' | 'incremental';
+  /** Observed server quota drop fraction across fresh-aligned calibration intervals. */
+  calibratedUsedFraction?: number;
+  /** Local USD cost strictly aligned to calibrated fresh-fetch intervals. */
+  calibratedCostUsd?: number;
+  /** Local tokens strictly aligned to calibrated fresh-fetch intervals. */
+  calibratedTokens?: number;
+  /** Count of costed requests strictly aligned to calibrated fresh-fetch intervals. */
+  calibratedSamples?: number;
 }
 
 export interface QuotaUsageSnapshot {
@@ -39,12 +62,21 @@ export interface QuotaBudgetEstimate {
   costEstimated: boolean;
   longContextRequests: number;
   canEstimateFull: boolean;
+  /** True while calibrated drop is in the early converging band (0.2% .. 1.5%). */
+  preliminary?: boolean;
+  /** True when isolated from pre-switch / foreign-account history. */
+  incremental?: boolean;
+  /** Observed server drop percentage backing the calibration (rounded to 0.1%). */
+  calibratedDropPct?: number;
   estimatedFullUsd: number | null;
   estimatedRemainingUsd: number | null;
   estimatedFullTokens: number | null;
 }
 
-export const QUOTA_BUDGET_MIN_USED_FRACTION = 0.05;
+export const QUOTA_BUDGET_MIN_USED_FRACTION = 0.002;
+export const QUOTA_BUDGET_STABLE_USED_FRACTION = 0.015;
+export const QUOTA_BUDGET_MIN_SAMPLES = 3;
+const QUOTA_PACE_MIN_USED_FRACTION = 0.05;
 
 export interface QuotaPacing {
   timeLeftPct: number;
@@ -508,7 +540,7 @@ export function computeQuotaPacing(bucket: QuotaBucket, nowMs: number): QuotaPac
   const floorMs = QUOTA_PACE_FLOOR_MS[bucket.window];
   if (
     elapsedMs < QUOTA_PACE_MIN_ELAPSED_MS ||
-    (elapsedMs < floorMs && used < QUOTA_BUDGET_MIN_USED_FRACTION)
+    (elapsedMs < floorMs && used < QUOTA_PACE_MIN_USED_FRACTION)
   ) {
     return {
       timeLeftPct,
@@ -648,7 +680,7 @@ export function buildQuotaUsageQueryWindows(
     const buckets: Array<QuotaBucket | null> = [group.fiveHour, group.weekly];
     for (const bucket of buckets) {
       if (!bucket || bucket.disabled || bucket.resetMs === null) continue;
-      if (!Number.isFinite(bucket.resetMs) || bucket.remainingFraction >= 0.995) continue;
+      if (!Number.isFinite(bucket.resetMs) || bucket.remainingFraction >= 1) continue;
       const spanMs = QUOTA_WINDOW_SPAN_MS[bucket.window];
       const startMs = bucket.resetMs - spanMs;
       const endMs = Math.max(startMs, Math.min(nowMs, bucket.resetMs));
@@ -656,7 +688,14 @@ export function buildQuotaUsageQueryWindows(
       const key = buildQuotaBucketKey(group, bucket.window);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ key, pool, startMs, endMs });
+      out.push({
+        key,
+        pool,
+        startMs,
+        endMs,
+        remainingFraction: bucket.remainingFraction,
+        resetMs: bucket.resetMs,
+      });
     }
   }
   return out;
@@ -664,39 +703,65 @@ export function buildQuotaUsageQueryWindows(
 
 /**
  * Computes observed window consumption and inferred full/remaining capacity from a quota bucket
- * and its aggregated local SQLite usage. Enforces a 5% minimum used fraction before projecting full capacity.
+ * and its local SQLite usage (supports both clean full windows and post-switch incremental calibration).
  */
 export function computeQuotaBudgetEstimate(
   bucket: QuotaBucket,
   usage: QuotaUsageBucketStats | null | undefined
 ): QuotaBudgetEstimate | null {
-  if (bucket.disabled || !usage) return null;
-  if (!Number.isFinite(bucket.remainingFraction)) return null;
+  if (bucket.disabled || !usage || !Number.isFinite(bucket.remainingFraction)) return null;
   const usedFraction = Math.max(0, Math.min(1, 1 - bucket.remainingFraction));
   const usedPct = Math.round(usedFraction * 1000) / 10;
-  if (usage.requestCount <= 0) return null;
+  const incremental = usage.calibrationMode === 'incremental';
+  if (usage.requestCount <= 0 && !incremental) return null;
 
-  const spentUsd = Math.max(0, Number(usage.estimatedCostUsd) || 0);
-  const spentTokens = Math.max(0, Math.round(Number(usage.totalTokens) || 0));
+  const hasCal = usage.calibratedUsedFraction !== undefined;
+  const calDrop = hasCal
+    ? Math.max(0, Math.min(1, Number(usage.calibratedUsedFraction) || 0))
+    : usedFraction;
+  const calUsd = hasCal
+    ? Math.max(0, Number(usage.calibratedCostUsd) || 0)
+    : Math.max(0, Number(usage.estimatedCostUsd) || 0);
+  const calTokens = hasCal
+    ? Math.max(0, Math.round(Number(usage.calibratedTokens) || 0))
+    : Math.max(0, Math.round(Number(usage.totalTokens) || 0));
+  const calSamples = hasCal
+    ? Math.max(0, Math.round(Number(usage.calibratedSamples) || 0))
+    : Math.max(0, Math.round(Number(usage.costSamples) || 0));
+
   const canEstimateFull =
-    usedFraction >= QUOTA_BUDGET_MIN_USED_FRACTION &&
-    usage.costSamples > 0 &&
-    spentUsd > 0;
+    calDrop >= QUOTA_BUDGET_MIN_USED_FRACTION &&
+    calSamples >= QUOTA_BUDGET_MIN_SAMPLES &&
+    calUsd > 0;
 
-  const estimatedFullUsd = canEstimateFull ? spentUsd / usedFraction : null;
+  const estimatedFullUsd = canEstimateFull ? calUsd / calDrop : null;
   const estimatedRemainingUsd =
-    estimatedFullUsd !== null ? Math.max(0, estimatedFullUsd - spentUsd) : null;
+    estimatedFullUsd !== null ? Math.max(0, estimatedFullUsd * bucket.remainingFraction) : null;
   const estimatedFullTokens =
-    canEstimateFull && spentTokens > 0 ? spentTokens / usedFraction : null;
+    canEstimateFull && calTokens > 0 ? calTokens / calDrop : null;
+
+  const rawSpentUsd = Math.max(0, Number(usage.estimatedCostUsd) || 0);
+  const rawSpentTokens = Math.max(0, Math.round(Number(usage.totalTokens) || 0));
+  const spentUsd =
+    incremental && estimatedFullUsd !== null && estimatedRemainingUsd !== null
+      ? Math.max(0, estimatedFullUsd - estimatedRemainingUsd)
+      : rawSpentUsd;
+  const spentTokens =
+    incremental && estimatedFullTokens !== null
+      ? Math.max(0, Math.round(estimatedFullTokens * usedFraction))
+      : rawSpentTokens;
 
   return {
     spentUsd,
     spentTokens,
-    requestCount: usage.requestCount,
+    requestCount: incremental && canEstimateFull && hasCal ? calSamples : usage.requestCount,
     usedPct,
-    costEstimated: Boolean(usage.costEstimated),
+    costEstimated: Boolean(usage.costEstimated || incremental),
     longContextRequests: Math.max(0, Math.round(Number(usage.longContextRequests) || 0)),
     canEstimateFull,
+    preliminary: canEstimateFull && calDrop < QUOTA_BUDGET_STABLE_USED_FRACTION,
+    incremental,
+    calibratedDropPct: Math.round(calDrop * 1000) / 10,
     estimatedFullUsd,
     estimatedRemainingUsd,
     estimatedFullTokens,

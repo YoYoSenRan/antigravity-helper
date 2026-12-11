@@ -35,6 +35,7 @@ import {
   isComposerRunning,
   openAccountSettingsScreen,
   readContextFromProvider,
+  readHostAccountFingerprint,
   readSelectedModelLabel,
   type AgentStateManager,
   type AgentStateProvider,
@@ -177,6 +178,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   let lastQuotaUsageSig = '';
   let lastQuotaUsageFetchedAt = 0;
   let quotaUsageInFlight: Promise<void> | null = null;
+  let inFlightFreshAt = 0;
+  let pendingFreshQuotaSync = false;
+  let lastSyncedFreshAt = 0;
+  let lastSyncedAccountKey = '';
   let quotaUsageUnsupportedUntilMs = 0;
   let lastTriggerEl: HTMLButtonElement | null = null;
   let lastTriggerHtml = '';
@@ -516,8 +521,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const groups = poller?.getGroups() ?? null;
     if (!groups || groups.length === 0) return;
 
+    const observedAtMs = poller?.getLastFetchAt() || nowMs;
+    const lastFreshAt = poller?.getLastFreshFetchAt() || 0;
+    const fresh = lastFreshAt > 0 && lastFreshAt === observedAtMs && lastFreshAt > lastSyncedFreshAt;
+    const accountKey = readHostAccountFingerprint();
     const windows = buildQuotaUsageQueryWindows(groups, nowMs);
-    const sig = windows.map((w) => `${w.key}:${Math.floor(w.startMs / 60_000)}`).join('|');
+    const sig = `${accountKey}|${fresh ? 1 : 0}|${windows.map((w) => `${w.key}:${Math.floor(w.startMs / 60_000)}:${Math.round((w.remainingFraction ?? 1) * 10000)}`).join('|')}`;
     if (windows.length === 0) {
       if (!lastQuotaUsage || lastQuotaUsageSig !== '') {
         lastQuotaUsage = { buckets: {}, scannedDbCount: 0, updatedAtMs: nowMs };
@@ -528,23 +537,46 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       return;
     }
 
+    const freshPending = fresh;
+    const accountChanged = Boolean(
+      accountKey && lastSyncedAccountKey && accountKey !== lastSyncedAccountKey
+    );
     if (
       !force &&
+      !freshPending &&
+      !accountChanged &&
       lastQuotaUsage &&
       sig === lastQuotaUsageSig &&
       nowMs - lastQuotaUsageFetchedAt < QUOTA_USAGE_CACHE_TTL_MS
     ) {
       return;
     }
-    if (quotaUsageInFlight) return;
+    if (quotaUsageInFlight) {
+      if ((freshPending && lastFreshAt > inFlightFreshAt) || accountChanged || force) {
+        pendingFreshQuotaSync = true;
+      }
+      return;
+    }
 
-    const req = callDaemon('telemetry.quotaUsage', { windows }, QUOTA_USAGE_RPC_TIMEOUT_MS)
+    inFlightFreshAt = fresh ? lastFreshAt : 0;
+    const req = callDaemon(
+      'telemetry.quotaUsage',
+      {
+        windows,
+        fresh,
+        observedAtMs,
+        ...(accountKey ? { accountKey } : {}),
+      },
+      QUOTA_USAGE_RPC_TIMEOUT_MS
+    )
       .then((res) => {
         if (disposed || isStaleGeneration()) return;
         if (res.ok && res.snapshot) {
           lastQuotaUsage = res.snapshot;
           lastQuotaUsageSig = sig;
           lastQuotaUsageFetchedAt = Date.now();
+          if (fresh) lastSyncedFreshAt = Math.max(lastSyncedFreshAt, lastFreshAt);
+          if (accountKey) lastSyncedAccountKey = accountKey;
           render();
         } else if (res.error && /unsupported|unknown method|invalid/i.test(res.error)) {
           quotaUsageUnsupportedUntilMs = Date.now() + QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS;
@@ -560,6 +592,11 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       .finally(() => {
         if (quotaUsageInFlight === req) {
           quotaUsageInFlight = null;
+          inFlightFreshAt = 0;
+          if (pendingFreshQuotaSync && !disposed) {
+            pendingFreshQuotaSync = false;
+            refreshQuotaUsage(true);
+          }
         }
       });
     quotaUsageInFlight = req;
@@ -570,7 +607,12 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         isDisposed: isInactive,
         onDataChange: () => {
           render();
-          if (isOpen) refreshQuotaUsage(false);
+          const obs = poller?.getLastFetchAt() ?? 0;
+          const isFresh = obs > 0 && poller?.getLastFreshFetchAt() === obs;
+          const acc = readHostAccountFingerprint();
+          if (isOpen || isFresh || (acc && lastSyncedAccountKey && acc !== lastSyncedAccountKey)) {
+            refreshQuotaUsage(isFresh);
+          }
         },
         onLiveSyncStatus: applyLiveSyncStatus,
         onBeforeManualRefresh: () => syncContextFromHost(currentComposerBox),
@@ -637,6 +679,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         render();
       }
       refreshQuotaUsage(false);
+      poller?.requestFreshIfDue(120_000);
     } else {
       hover.clearTransit();
       resetConfirmActions();

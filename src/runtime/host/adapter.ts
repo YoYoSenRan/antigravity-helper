@@ -1022,6 +1022,39 @@ export function readContextFromProvider(
 }
 
 /**
+ * Returns an opaque local FNV-1a hash of the signed-in account identifier from host Redux state
+ * (never exposes raw email/ID; returns empty string when unavailable).
+ */
+export function readHostAccountFingerprint(): string {
+  try {
+    const state = findHostReduxStore()?.getState?.();
+    if (!state || typeof state !== 'object') return '';
+    let raw = '';
+    for (const k of ['auth', 'account', 'user', 'userStatus', 'session', 'profile', 'cloudCode']) {
+      const s = state[k] as Record<string, unknown> | undefined;
+      if (!s || typeof s !== 'object') continue;
+      for (const f of ['email', 'userEmail', 'accountEmail', 'accountId', 'userId', 'sub']) {
+        const v = s[f];
+        if (typeof v === 'string' && v.trim()) {
+          raw = v.trim().toLowerCase();
+          break;
+        }
+      }
+      if (raw) break;
+    }
+    if (!raw) return '';
+    let h = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i += 1) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return `a${(h >>> 0).toString(16).padStart(8, '0')}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Opens Antigravity's native Account & Quota settings screen via host Redux & commandsService.
  */
 export function openAccountSettingsScreen(): boolean {

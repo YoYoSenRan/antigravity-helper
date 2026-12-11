@@ -260,7 +260,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
         if (code === 'ENOENT' || code === 'ENOTDIR') {
           failedSignatures.clear();
           storeDb.exec(
-            'BEGIN; DELETE FROM usage_events; DELETE FROM conv_active_spans; DELETE FROM file_cursors; COMMIT;'
+            'BEGIN; DELETE FROM usage_events; DELETE FROM conv_active_spans; DELETE FROM file_cursors; DELETE FROM quota_state; DELETE FROM quota_segments; COMMIT;'
           );
           try {
             storeDb.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;');
