@@ -20,6 +20,7 @@ import {
 } from '../../src/node/system/manifest.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
+import { createUsageStore } from '../../src/node/usage/store.ts';
 import { createUpdateCoordinator, type FetchLike } from '../../src/node/system/updater.ts';
 import {
   callDaemon,
@@ -103,6 +104,7 @@ test('mergeConfigPatch updates nested keys cleanly without clobbering siblings o
 
 test('callDaemon round-trips config, update, and rollback through dispatchRpcPayload and cleans up properly', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-rpc-test-'));
+  const usageStore = createUsageStore();
   const g = globalThis as Record<string, unknown>;
   let disposeRpc: (() => void) | null = null;
 
@@ -165,6 +167,7 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
       getConfig: () => activeConfig,
       getPaths: () => paths,
       updateCoordinator: coordinator,
+      usageStore,
       onConfigUpdated: (next) => {
         activeConfig = next;
       },
@@ -290,6 +293,7 @@ test('callDaemon round-trips config, update, and rollback through dispatchRpcPay
     disposeRpc = null;
   } finally {
     disposeRpc?.();
+    usageStore.close();
     delete g[RPC_SEND_BINDING];
     delete g[RPC_RECV_CALLBACK];
     delete g[RPC_UPDATE_EVENT_CALLBACK];

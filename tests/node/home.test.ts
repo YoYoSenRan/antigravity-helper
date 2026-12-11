@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createHomeAnalyticsReader } from '../../src/node/usage/home.ts';
 import { USAGE_STORE_SCHEMA_VERSION } from '../../src/node/usage/schema.ts';
+import { createUsageStore } from '../../src/node/usage/store.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
 import { findVisibleHomeMount, HOME_SEAT_ID } from '../../src/runtime/features/home/index.ts';
@@ -638,6 +639,7 @@ test('config, RPC whitelist, daemon handler, settings copy, and formatting helpe
   assert.equal(req.method, 'analytics.getHome');
 
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-home-rpc-'));
+  const usageStore = createUsageStore();
   try {
     const paths = resolvePaths(DEFAULT_CONFIG, { homeDir: tmpBase, baseDir: path.join(tmpBase, '.agt') });
     const handlers = createDaemonRpcHandlers({
@@ -645,11 +647,13 @@ test('config, RPC whitelist, daemon handler, settings copy, and formatting helpe
       getConfig: () => DEFAULT_CONFIG,
       getPaths: () => paths,
       onConfigUpdated: () => {},
+      usageStore,
     });
     const res = await handlers['analytics.getHome']({ range: '7d', projectId: 'all' });
     assert.equal(res.ok, true);
     assert.equal(res.snapshot?.summary.tokens, 0);
   } finally {
+    usageStore.close();
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 

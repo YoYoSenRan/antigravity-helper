@@ -196,26 +196,28 @@ test('appendPinnedProjectIds appends unique IDs to native pinnedProjectIds and e
 test('fileOpsService.inspectDirs resolves folders, parent dirs, symlinks, and blocks roots and macOS .app bundles', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-folder-drop-'));
   try {
+    const isWin = process.platform === 'win32';
     const dirA = path.join(tmpRoot, 'proj-alpha');
     const dirB = path.join(tmpRoot, 'proj beta');
     const fileInB = path.join(dirB, 'package.json');
     const fakeApp = path.join(tmpRoot, 'Sample.app');
     const symA = path.join(tmpRoot, 'proj-alpha-link');
+    const rootDir = isWin ? path.parse(tmpRoot).root : '/';
     fs.mkdirSync(dirA);
     fs.mkdirSync(dirB);
     fs.mkdirSync(fakeApp);
     fs.writeFileSync(fileInB, '{}', 'utf8');
-    fs.symlinkSync(dirA, symA);
+    fs.symlinkSync(dirA, symA, isWin ? 'junction' : undefined);
 
-    const svc = createFileOpsService({ platform: 'darwin', homeDir: tmpRoot });
+    const svc = createFileOpsService({ platform: isWin ? 'win32' : 'darwin', homeDir: tmpRoot });
     const res = await svc.inspectDirs([
       dirA,
       symA, // symlink pointing to dirA -> canonical realpath dedup
       fileInB,
       dirB, // duplicate of fileInB's parent dir -> deduplicated
       '~/proj-alpha', // tilde duplicate -> deduplicated
-      '/', // root dir -> rejected
-      fakeApp, // macOS .app bundle -> rejected
+      rootDir, // root dir -> rejected
+      ...(isWin ? [] : [fakeApp]), // macOS .app bundle -> rejected on darwin
       path.join(tmpRoot, 'does-not-exist'),
       'relative/bad',
     ]);
@@ -231,9 +233,11 @@ test('fileOpsService.inspectDirs resolves folders, parent dirs, symlinks, and bl
     assert.equal(okItems[1]!.fromFile, true);
     assert.ok(okItems[1]!.fileUri?.includes('proj%20beta'));
 
-    assert.equal(errItems.length, 4);
-    assert.ok(errItems.some((e) => e.rawPath === '/' && e.error?.includes('Root')));
-    assert.ok(errItems.some((e) => e.rawPath === fakeApp && e.error?.includes('bundle')));
+    assert.equal(errItems.length, isWin ? 3 : 4);
+    assert.ok(errItems.some((e) => e.rawPath === rootDir && e.error?.includes('Root')));
+    if (!isWin) {
+      assert.ok(errItems.some((e) => e.rawPath === fakeApp && e.error?.includes('bundle')));
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

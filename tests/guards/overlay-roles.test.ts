@@ -360,6 +360,7 @@ function createDomEnv() {
     disconnect() {}
   }
 
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const prev: Record<string, unknown> = {
     window: (globalThis as Record<string, unknown>).window,
     document: (globalThis as Record<string, unknown>).document,
@@ -381,12 +382,22 @@ function createDomEnv() {
   (globalThis as Record<string, unknown>).ResizeObserver = undefined;
   (globalThis as Record<string, unknown>).requestAnimationFrame = fakeWin.requestAnimationFrame;
   (globalThis as Record<string, unknown>).cancelAnimationFrame = fakeWin.cancelAnimationFrame;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel' },
+    configurable: true,
+    writable: true,
+  });
 
   const restore = () => {
     for (const id of timers) clearTimeout(id);
     for (const id of intervals) clearInterval(id);
     for (const [k, v] of Object.entries(prev)) {
       (globalThis as Record<string, unknown>)[k] = v;
+    }
+    if (prevNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
     }
   };
 

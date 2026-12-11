@@ -377,7 +377,13 @@ test('resolveFileContextTarget and resolveMenuTriggerZone route file surfaces wh
   }
 
   const prevElement = (globalThis as Record<string, unknown>).Element;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   (globalThis as Record<string, unknown>).Element = FakeEl;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel' },
+    configurable: true,
+    writable: true,
+  });
   try {
     const conv = new FakeEl('div', { 'data-testid': 'conversation-view' });
 
@@ -464,6 +470,11 @@ test('resolveFileContextTarget and resolveMenuTriggerZone route file surfaces wh
     assert.equal(resolveMenuTriggerZone(blank as unknown as Node, false, false), 'conversation');
   } finally {
     (globalThis as Record<string, unknown>).Element = prevElement;
+    if (prevNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
   }
 });
 
@@ -484,7 +495,7 @@ test('file-ops readForSave blocks sensitive credential paths (including symlinks
     const safeFile = path.join(tmpDir, 'notes.md');
     fs.writeFileSync(safeFile, '# Safe');
 
-    const svc = createFileOpsService({ platform: 'darwin' });
+    const svc = createFileOpsService();
     const blockedDirect = await svc.readForSave(fakeKey);
     assert.equal(blockedDirect.ok, false);
     assert.match(blockedDirect.error ?? '', /sensitive/i);
