@@ -2005,7 +2005,19 @@ export function mountSessionStats(
     }
   };
 
-  const attachHoverPopup = (popupEl: HTMLElement) => {
+  const isHoverPopupVisible = (popupEl: HTMLElement): boolean => {
+    if (!popupEl.isConnected || popupEl.hidden) return false;
+    if (
+      popupEl.hasAttribute('data-closed') ||
+      popupEl.getAttribute('data-state') === 'closed' ||
+      popupEl.getAttribute('aria-hidden') === 'true'
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const attachHoverPopup = (popupEl: HTMLElement, fromMutation = false) => {
     if (!enableHover || isStale() || !popupEl.isConnected) return;
     const cid = findSidebarHoverCardCascadeId(popupEl);
     if (!cid) {
@@ -2022,12 +2034,18 @@ export function mountSessionStats(
       return;
     }
 
-    popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
-    notifyOverlayOpen('hover-card');
-
+    const visible = isHoverPopupVisible(popupEl);
     const existing = hoverPopups.get(popupEl);
     if (existing && existing.sectionEl.isConnected) {
-      if (existing.cascadeId !== cid) {
+      const switchedRow = existing.cascadeId !== cid;
+      if (!fromMutation && !switchedRow && popupEl.hasAttribute(HOVER_SUPPRESSED_ATTR)) {
+        return;
+      }
+      if (visible && (fromMutation || switchedRow)) {
+        popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+        notifyOverlayOpen('hover-card');
+      }
+      if (switchedRow) {
         existing.cascadeId = cid;
         existing.lastRenderKey = '';
       }
@@ -2035,6 +2053,11 @@ export function mountSessionStats(
       scheduleHoverPopupViewportFit(existing);
       return;
     }
+
+    if (!visible) return;
+    popupEl.removeAttribute(HOVER_SUPPRESSED_ATTR);
+    notifyOverlayOpen('hover-card');
+
     if (existing) {
       teardownHoverPopupBinding(existing, false);
       hoverPopups.delete(popupEl);
@@ -2114,7 +2137,7 @@ export function mountSessionStats(
         if (seenPopups.has(node)) return;
         seenPopups.add(node);
       }
-      attachHoverPopup(node);
+      attachHoverPopup(node, true);
       return;
     }
     const nested = node.querySelectorAll<HTMLElement>(SELECTORS.hoverCardPopup);
@@ -2125,7 +2148,7 @@ export function mountSessionStats(
         if (seenPopups.has(popup)) continue;
         seenPopups.add(popup);
       }
-      attachHoverPopup(popup);
+      attachHoverPopup(popup, true);
     }
   };
 

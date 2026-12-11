@@ -1383,13 +1383,15 @@ export function mountMenu(config: ThemeConfig, opts: MountMenuOptions = {}): () 
     const menuEl = document.getElementById(MENU_ELEMENT_ID);
     const scrollTarget = e.target;
     if (scrollTarget instanceof Node && menuEl?.contains(scrollTarget)) return;
-    // Ignore unrelated background pane scrolls (e.g. streaming terminal/sidebar) when file menu is open.
+    // Ignore unrelated background pane scrolls (e.g. streaming terminal/sidebar).
+    const anchorEl = activeMode === 'file' ? activeFileTarget?.targetEl : activeComposerBox;
     if (
-      activeMode === 'file' &&
-      activeFileTarget?.targetEl &&
+      anchorEl &&
       scrollTarget instanceof Node &&
       scrollTarget !== document &&
-      !scrollTarget.contains(activeFileTarget.targetEl)
+      scrollTarget !== document.documentElement &&
+      scrollTarget !== document.body &&
+      !scrollTarget.contains(anchorEl)
     ) {
       return;
     }

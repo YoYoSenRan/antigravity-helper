@@ -82,6 +82,16 @@ const QUOTA_USAGE_RPC_TIMEOUT_MS = 10_000;
 const QUOTA_USAGE_UNSUPPORTED_COOLDOWN_MS = 30_000;
 const TELEMETRY_RETRY_DELAY_MS = 1_500;
 const MAX_TELEMETRY_LAG_RETRIES = 2;
+const SUB_POPOVER_HOVER_SEL =
+  '.agt-quota-bar:hover,.agt-ctx-perf-item:hover,.agt-ctx-leg-item[data-cat-row]:hover,.agt-quota-model-more-wrap:hover,.agt-ctx-spark:hover';
+
+function isSubPopoverHovered(cardEl: HTMLElement): boolean {
+  try {
+    return Boolean(cardEl.querySelector(SUB_POPOVER_HOVER_SEL));
+  } catch {
+    return false;
+  }
+}
 
 function readProviderStepCount(provider: AgentStateProvider | null): number {
   if (!provider) return 0;
@@ -1093,6 +1103,9 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
         handleSparklinePointer(e);
       });
       cardEl.addEventListener('mouseover', (e) => {
+        if (cardDirty && isOpen && cardEl && !isSubPopoverHovered(cardEl)) {
+          render({ skipContextSync: true });
+        }
         const targetEl = e.target as HTMLElement | null;
         const catTarget = targetEl?.closest<HTMLElement>('[data-cat-row], .agt-ctx-seg[data-cat]');
         const ctxEl = cardEl?.querySelector<HTMLElement>('.agt-ctx');
@@ -1201,7 +1214,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
       (st) => st.phase === 'running'
     );
     if (!(poller?.isManualRefreshing() ?? false) && !hasBusyQuickAction) {
-      if (!isOpen) {
+      if (!isOpen || isSubPopoverHovered(els.cardEl)) {
         cardDirty = true;
       } else {
         cardDirty = false;

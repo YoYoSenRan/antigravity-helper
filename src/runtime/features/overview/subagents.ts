@@ -422,11 +422,26 @@ export function mountOverviewSubagents(
     staleTip.remove();
   }
 
+  const onWindowScroll = (ev: Event) => {
+    if (!hoveredRow) return;
+    const t = ev.target;
+    if (
+      t instanceof Node &&
+      t !== document &&
+      t !== document.documentElement &&
+      t !== document.body &&
+      !t.contains(hoveredRow)
+    ) {
+      return;
+    }
+    hideTooltip();
+  };
+
   document.addEventListener('pointerover', onPointerOver, true);
   document.addEventListener('pointerout', onPointerOut, true);
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('focusout', onFocusOut, true);
-  window.addEventListener('scroll', hideTooltip, true);
+  window.addEventListener('scroll', onWindowScroll, true);
   window.addEventListener('blur', hideTooltip);
 
   if (document.body) {
@@ -504,7 +519,7 @@ export function mountOverviewSubagents(
     document.removeEventListener('pointerout', onPointerOut, true);
     document.removeEventListener('focusin', onFocusIn, true);
     document.removeEventListener('focusout', onFocusOut, true);
-    window.removeEventListener('scroll', hideTooltip, true);
+    window.removeEventListener('scroll', onWindowScroll, true);
     window.removeEventListener('blur', hideTooltip);
 
     if (opts.generation === undefined || globalThis.__AGT_GEN__ === opts.generation) {

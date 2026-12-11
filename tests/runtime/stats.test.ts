@@ -1618,3 +1618,198 @@ test('mountSessionStats redraws sparkline curve and header to match selected tim
     });
   }
 });
+
+test('mountSessionStats scheduleFullSync does not dismiss toolbar-card when hover popup is already attached or suppressed', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevEl = globalThis.Element;
+  const prevObs = globalThis.MutationObserver;
+  const prevGetEntry = sharedTelemetryStore.getEntry;
+  const prevRequest = sharedTelemetryStore.request;
+  const prevNeedsRetry = sharedTelemetryStore.needsRetry;
+  const prevSubscribe = sharedTelemetryStore.subscribe;
+  resetOverlayBus();
+
+  const cid = '22222222-3333-4444-8555-666666666666';
+  const listeners: Array<() => void> = [];
+  let stateObj = {
+    trajectorySummaries: { summaries: { [cid]: { status: 2, stepCount: 10 } } },
+    sidePanelV2: {},
+    conversation: {},
+    multiConvoLayout: {},
+  };
+  const fakeStore = {
+    getState: () => stateObj,
+    subscribe: (fn: () => void) => {
+      listeners.push(fn);
+      return () => {
+        const i = listeners.indexOf(fn);
+        if (i >= 0) listeners.splice(i, 1);
+      };
+    },
+  };
+
+  class StubEl {
+    tagName: string;
+    className = '';
+    innerHTML = '';
+    hidden = false;
+    style: Record<string, string> = {};
+    parentElement: StubEl | null = null;
+    children: StubEl[] = [];
+    attrs = new Map<string, string>();
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      return true;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    appendChild(child: StubEl) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const i = this.parentElement.children.indexOf(this);
+      if (i >= 0) this.parentElement.children.splice(i, 1);
+      this.parentElement = null;
+    }
+    querySelector(sel: string): StubEl | null {
+      for (const ch of this.children) {
+        if (sel.includes('data-agt-hover-stats') && ch.hasAttribute('data-agt-hover-stats')) return ch;
+      }
+      return null;
+    }
+    querySelectorAll() {
+      return [];
+    }
+    matches(sel: string) {
+      return sel === '[data-hover-card-popup]' && this.hasAttribute('data-hover-card-popup');
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    getBoundingClientRect() {
+      return { left: 100, top: 100, right: 340, bottom: 260, width: 240, height: 160 };
+    }
+  }
+
+  const popupEl = new StubEl('div');
+  popupEl.setAttribute('data-hover-card-popup', '');
+  (popupEl as unknown as Record<string, unknown>).__reactFiber$test = {
+    memoizedProps: { cascadeId: cid },
+    return: {
+      memoizedProps: { 'data-testid': 'conversation-list-sidebar' },
+    },
+  };
+
+  const rootEl = new StubEl('div');
+  (rootEl as unknown as Record<string, unknown>).__reactFiber$root = {
+    memoizedProps: { value: { store: fakeStore } },
+  };
+  const body = new StubEl('body');
+  body.appendChild(rootEl);
+  body.appendChild(popupEl);
+
+  const fakeDoc = {
+    hidden: false,
+    body,
+    documentElement: new StubEl('html'),
+    getElementById: (id: string) => (id === 'root' ? rootEl : null),
+    createElement: (tag: string) => new StubEl(tag),
+    querySelectorAll: (sel: string) => (sel === '[data-hover-card-popup]' ? [popupEl] : []),
+    querySelector: (sel: string) => (sel.includes('conversation-row-sidebar') ? rootEl : null),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const fakeWin = {
+    innerHeight: 800,
+    innerWidth: 1200,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ position: 'static' }),
+  };
+  class FakeObs {
+    observe() {}
+    disconnect() {}
+  }
+
+  Object.assign(globalThis, {
+    document: fakeDoc,
+    window: fakeWin,
+    HTMLElement: StubEl,
+    Element: StubEl,
+    MutationObserver: FakeObs,
+  });
+  (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = () => null;
+  (sharedTelemetryStore as unknown as Record<string, unknown>).request = () => {};
+  (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = () => false;
+  (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = () => () => {};
+
+  let toolbarClosedCount = 0;
+  const unsubToolbar = registerOverlay('toolbar-card', () => {
+    toolbarClosedCount += 1;
+  });
+
+  try {
+    const handle = mountSessionStats({
+      ...DEFAULT_CONFIG,
+      sidebar: { ...DEFAULT_CONFIG.sidebar, overviewStats: false, hoverStats: true },
+    });
+
+    // Initial attachment of visible sidebar hover popup notifies overlay bus once.
+    assert.equal(toolbarClosedCount, 1);
+
+    // Opening toolbar-card suppresses the existing sidebar hover popup.
+    notifyOverlayOpen('toolbar-card');
+    assert.equal(popupEl.getAttribute('data-agt-hc-suppressed'), 'true');
+
+    // Subsequent Redux store updates must NOT unsuppress or re-notify overlay-bus to kill toolbar-card.
+    toolbarClosedCount = 0;
+    stateObj = {
+      ...stateObj,
+      trajectorySummaries: { summaries: { [cid]: { status: 2, stepCount: 11 } } },
+    };
+    for (const fn of listeners) fn();
+    assert.equal(toolbarClosedCount, 0, 'Redux tick must not dismiss open toolbar-card');
+    assert.equal(popupEl.getAttribute('data-agt-hc-suppressed'), 'true');
+
+    handle.dispose();
+  } finally {
+    unsubToolbar();
+    resetOverlayBus();
+    (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = prevGetEntry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).request = prevRequest;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = prevNeedsRetry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = prevSubscribe;
+    Object.assign(globalThis, {
+      document: prevDoc,
+      window: prevWin,
+      HTMLElement: prevHtmlEl,
+      Element: prevEl,
+      MutationObserver: prevObs,
+    });
+  }
+});

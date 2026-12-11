@@ -1819,9 +1819,20 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   }
 
   const onWindowScroll = (ev: Event): void => {
+    const t = ev.target instanceof Node ? ev.target : null;
+    if (
+      t &&
+      t !== document &&
+      t !== document.documentElement &&
+      t !== document.body &&
+      panelEl &&
+      !t.contains(panelEl) &&
+      !panelEl.contains(t)
+    ) {
+      return;
+    }
     hideTip();
     if (popoverOpen) {
-      const t = ev.target instanceof Node ? ev.target : null;
       if (!t || !popoverEl?.contains(t)) {
         closePopover();
       }

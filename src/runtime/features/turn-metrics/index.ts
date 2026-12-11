@@ -451,10 +451,14 @@ export function buildTurnPopoverHtml(
   );
 }
 
-function positionPopover(triggerEl: HTMLElement, popEl: HTMLElement): boolean {
-  if (typeof triggerEl.getBoundingClientRect !== 'function') return false;
+function positionPopover(
+  triggerEl: HTMLElement,
+  popEl: HTMLElement,
+  lockPlacement = false
+): { placementChanged: boolean; top: number; left: number } | null {
+  if (typeof triggerEl.getBoundingClientRect !== 'function') return null;
   const r = triggerEl.getBoundingClientRect();
-  if (r.width <= 0 && r.height <= 0) return false;
+  if (r.width <= 0 && r.height <= 0) return null;
 
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
@@ -463,20 +467,23 @@ function positionPopover(triggerEl: HTMLElement, popEl: HTMLElement): boolean {
   const gap = 8;
 
   const left = Math.max(12, Math.min(vw - cardW - 12, Math.round(r.left)));
+  const prevPlacement = popEl.getAttribute('data-placement');
   const spaceBelow = vh - r.bottom - 12;
   const spaceAbove = r.top - 12;
-  const placeTop = spaceBelow < cardH + gap && spaceAbove > spaceBelow;
+  const placeTop =
+    lockPlacement && (prevPlacement === 'top' || prevPlacement === 'bottom')
+      ? prevPlacement === 'top'
+      : spaceBelow < cardH + gap && spaceAbove > spaceBelow;
   const top = placeTop
     ? Math.max(12, Math.round(r.top - gap - cardH))
     : Math.max(12, Math.min(vh - cardH - 12, Math.round(r.bottom + gap)));
 
   const nextPlacement = placeTop ? 'top' : 'bottom';
-  const prevPlacement = popEl.getAttribute('data-placement');
 
   popEl.style.left = `${left}px`;
   popEl.style.top = `${top}px`;
   popEl.setAttribute('data-placement', nextPlacement);
-  return prevPlacement !== nextPlacement;
+  return { placementChanged: prevPlacement !== nextPlacement, top: r.top, left: r.left };
 }
 
 function scheduleAnimFrame(fn: () => void): number {
@@ -544,6 +551,8 @@ export function mountTurnMetrics(
   let activeTrigger: HTMLSpanElement | null = null;
   let activePinned = false;
   let activeSig = '';
+  let anchorTop = 0;
+  let anchorLeft = 0;
 
   const isStale = (): boolean =>
     disposed || (opts.generation !== undefined && globalThis.__AGT_GEN__ !== opts.generation);
@@ -580,9 +589,32 @@ export function mountTurnMetrics(
     }
   };
 
-  const onWindowScrollOrResize = () => {
+  const onWindowScrollOrResize = (ev?: Event) => {
     if (!popEl || !popOpen || !activeTrigger) return;
-    if (!activePinned || !activeTrigger.isConnected) {
+    if (!activeTrigger.isConnected) {
+      closePopover();
+      return;
+    }
+    if (ev?.type === 'scroll') {
+      const scrollTarget = ev.target;
+      if (containsNode(popEl, scrollTarget)) return;
+      const isRootTarget =
+        scrollTarget === window ||
+        scrollTarget === document ||
+        scrollTarget === document.documentElement ||
+        scrollTarget === document.body;
+      if (scrollTarget && !isRootTarget && !containsNode(scrollTarget as Node, activeTrigger)) {
+        // Ignore scrolls in unrelated panes (overview progress, terminal, sidebar, background tabs).
+        return;
+      }
+      if (typeof activeTrigger.getBoundingClientRect === 'function') {
+        const cur = activeTrigger.getBoundingClientRect();
+        if (Math.abs(cur.top - anchorTop) < 2 && Math.abs(cur.left - anchorLeft) < 2) {
+          return;
+        }
+      }
+    }
+    if (!activePinned) {
       closePopover();
       return;
     }
@@ -595,7 +627,11 @@ export function mountTurnMetrics(
         closePopover();
         return;
       }
-      positionPopover(activeTrigger, popEl);
+      const pos = positionPopover(activeTrigger, popEl);
+      if (pos) {
+        anchorTop = pos.top;
+        anchorLeft = pos.left;
+      }
     });
   };
 
@@ -688,8 +724,12 @@ export function mountTurnMetrics(
       activeSig = slot.sig;
     }
 
-    const placementChanged = positionPopover(triggerEl, card);
-    if (!wasOpen && (!wasMounted || placementChanged)) {
+    const pos = positionPopover(triggerEl, card);
+    if (pos) {
+      anchorTop = pos.top;
+      anchorLeft = pos.left;
+    }
+    if (!wasOpen && (!wasMounted || Boolean(pos?.placementChanged))) {
       // Commit starting translateY(±8px) opacity:0 state before flipping data-open="true" (matches toolbar card).
       void card.offsetWidth;
     }
@@ -848,7 +888,11 @@ export function mountTurnMetrics(
           activeSig = sig;
           scheduleAnimFrame(() => {
             if (popEl && popOpen && activeTrigger === existing.triggerEl) {
-              positionPopover(existing.triggerEl, popEl);
+              const pos = positionPopover(existing.triggerEl, popEl, true);
+              if (pos) {
+                anchorTop = pos.top;
+                anchorLeft = pos.left;
+              }
             }
           });
         }

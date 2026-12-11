@@ -731,6 +731,31 @@ test('mountTurnMetrics injects Style A inline metrics, pins/closes popover clean
     assert.equal(popEl.getAttribute('role'), null);
     assert.equal(popEl.getAttribute('inert'), '');
 
+    // Hover open -> unrelated pane scrolls & non-moving ancestor scrolls must NOT auto-close popover.
+    triggerEl.dispatch('mouseenter');
+    await new Promise((r) => setTimeout(r, 55));
+    assert.equal(popEl.getAttribute('data-open'), 'true');
+    assert.equal(popEl.getAttribute('data-pinned'), 'false');
+
+    const unrelatedPane = new MockEl('div');
+    body.appendChild(unrelatedPane);
+    for (const fn of winListeners.get('scroll') ?? []) fn({ type: 'scroll', target: unrelatedPane });
+    assert.equal(popEl.getAttribute('data-open'), 'true', 'scroll in unrelated pane must not close hover popover');
+
+    for (const fn of winListeners.get('scroll') ?? []) fn({ type: 'scroll', target: popEl });
+    assert.equal(popEl.getAttribute('data-open'), 'true', 'scroll inside popover must not close hover popover');
+
+    // Ancestor scroll where trigger stays at same screen coordinates (e.g. streaming below) keeps popover open.
+    for (const fn of winListeners.get('scroll') ?? []) fn({ type: 'scroll', target: toolbar });
+    assert.equal(popEl.getAttribute('data-open'), 'true', 'ancestor scroll without trigger shift must keep popover open');
+
+    // Ancestor scroll that actually moves trigger away closes unpinned hover popover.
+    const origGetRect = triggerEl.getBoundingClientRect.bind(triggerEl);
+    triggerEl.getBoundingClientRect = () => ({ left: 160, top: 140, right: 380, bottom: 164, width: 220, height: 24 });
+    for (const fn of winListeners.get('scroll') ?? []) fn({ type: 'scroll', target: toolbar });
+    assert.equal(popEl.getAttribute('data-open'), 'false', 'ancestor scroll moving trigger must close unpinned popover');
+    triggerEl.getBoundingClientRect = origGetRect;
+
     // English popover formatting check.
     const enHtml = buildTurnPopoverHtml(turnItem, cfg.currency, 'en');
     assert.match(enHtml, /Turn Usage/);

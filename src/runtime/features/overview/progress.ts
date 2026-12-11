@@ -1256,6 +1256,7 @@ export function mountOverviewProgress(
       typeof performance.now !== 'function'
     ) {
       cancelScrollRaf();
+      ignoreScrollUntilMs = Date.now() + PROGRAMMATIC_SCROLL_GUARD_MS;
       el.scrollTop = target;
       programmaticScrollTop = el.scrollTop;
       return;
@@ -1279,6 +1280,7 @@ export function mountOverviewProgress(
       const eased = 1 - Math.pow(1 - progress, 3);
       const nextTop =
         progress >= 1 ? latestTarget : startTop + (latestTarget - startTop) * eased;
+      ignoreScrollUntilMs = Date.now() + 180;
       el.scrollTop = nextTop;
       programmaticScrollTop = el.scrollTop;
       if (progress < 1 && Math.abs(latestTarget - nextTop) >= 0.5) {
@@ -1355,7 +1357,7 @@ export function mountOverviewProgress(
     syncBackBottomVisibility();
     if (activeCardNodeId) {
       if (pinnedCardNodeId) positionCardEl(currentPanel, cardDom.root, getRowEl(activeCardNodeId));
-      else closeDetailCard();
+      else if (!isPointerOverCard) closeDetailCard();
     }
   };
 
