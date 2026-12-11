@@ -458,8 +458,8 @@ function positionPopover(triggerEl: HTMLElement, popEl: HTMLElement): boolean {
 
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
-  const cardW = popEl.offsetWidth || Math.min(448, vw - 24);
-  const cardH = popEl.offsetHeight || 236;
+  const cardW = popEl.offsetWidth || Math.min(428, vw - 24);
+  const cardH = popEl.offsetHeight || 216;
   const gap = 8;
 
   const left = Math.max(12, Math.min(vw - cardW - 12, Math.round(r.left)));

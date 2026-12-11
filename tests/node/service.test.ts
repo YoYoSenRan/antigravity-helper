@@ -363,7 +363,7 @@ test('isEligibleAntigravityTarget accepts Antigravity host pages and rejects bro
 
 test('stopDaemonByPidFile refuses to kill unrelated recycled PIDs and removes stale pid file', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-pid-guard-'));
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
     stdio: 'ignore',
   });
   try {
@@ -531,7 +531,7 @@ test('waitForDevStandbyAck resolves on async ack, prod exit, and timeout', async
     }
 
     // 4. isRunningProductionDaemon ignores unrelated process PIDs written into daemon.pid.
-    const fakeProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+    const fakeProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
       stdio: 'ignore',
     });
     try {
