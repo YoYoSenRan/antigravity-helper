@@ -82,6 +82,21 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
   assert.equal(BASE_ZH_CN_DICT['Your plan'], '当前方案');
   assert.equal(BASE_ZH_CN_DICT['Hide name and email'], '隐藏姓名和邮箱');
   assert.equal(BASE_ZH_CN_DICT['Delivered to agent'], '已送达 Agent');
+  assert.equal(BASE_ZH_CN_DICT['Mute tab'], '静音标签页');
+  assert.equal(BASE_ZH_CN_DICT['Unmute tab'], '取消静音标签页');
+  assert.equal(BASE_ZH_CN_DICT['Banked resets vault'], '储备重置金库');
+  assert.equal(
+    BASE_ZH_CN_DICT['Could not reset quota right now. Please try again in a moment.'],
+    '暂时无法重置配额，请稍后再试。'
+  );
+  assert.equal(BASE_ZH_CN_DICT['Resetting Gemini usage'], '正在重置 Gemini 用量');
+  assert.equal(BASE_ZH_CN_DICT['Open the Swarm UI'], '打开 Swarm 界面');
+  assert.equal(BASE_ZH_CN_DICT['Close project invitations popover'], '关闭项目邀请弹窗');
+  assert.equal(BASE_ZH_CN_DICT['Failed to save changes'], '保存更改失败');
+  assert.equal(
+    BASE_ZH_CN_DICT['No cookies found for the selected sites in Chrome.'],
+    '未在 Chrome 中找到所选站点的 Cookie。'
+  );
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Worktree'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Hooks'), false);
@@ -391,6 +406,30 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('Showing 2 of 5 instances'), '当前显示 2/5 个实例');
   assert.equal(tr.translate("Couldn't connect to GitHub"), '无法连接到 GitHub');
   assert.equal(tr.translate('Demo (Archived)'), 'Demo（已归档）');
+  // Antigravity v2.40.0 dynamic templates
+  assert.equal(tr.translate('Out of quota · resets in 2h 10m'), '配额已用尽 · 2 小时 10 分钟后重置');
+  assert.equal(tr.translate('Accept invitation to Core'), '接受 Core 的邀请');
+  assert.equal(tr.translate('Decline invitation to Core'), '拒绝 Core 的邀请');
+  assert.equal(tr.translate('2 invitations, review project invitations'), '2 条邀请，查看项目邀请');
+  assert.equal(
+    tr.translate('3 plugins. Disabling or removing the bundle applies only to the ones it installed.'),
+    '3 个插件。禁用或移除此插件包仅影响由其安装的插件。'
+  );
+  assert.equal(
+    tr.translate('Imported 4 cookies from Chrome Default and reloaded example.com.'),
+    '已从 Chrome Default 导入 4 条 Cookie 并重新加载 example.com。'
+  );
+  assert.equal(
+    tr.translate('Imported 3 cookies for 2 sites from Chrome. No cookies found for a.com in Chrome.'),
+    '已从 Chrome 为 2 个站点导入 3 条 Cookie。未在 Chrome 中找到 a.com 的 Cookie。'
+  );
+  assert.equal(
+    tr.translate("Imported 2 cookies for 1 site; couldn't import b.com."),
+    '已为 1 个站点导入 2 条 Cookie；无法导入 b.com。'
+  );
+  assert.equal(tr.translate('See more plugins'), '查看更多插件');
+  assert.equal(tr.translate('Scroll to: Summary on page 4'), '滚动至第 4 页：Summary');
+  assert.equal(tr.translate('Highlight annotation on page 3'), '第 3 页上的 Highlight 批注');
   // Generic verb rules must not partially mangle full English prose sentences
   assert.equal(tr.translate('Open the file and check it.'), null);
   assert.equal(tr.translate('Reading this sentence ends cleanly.'), null);

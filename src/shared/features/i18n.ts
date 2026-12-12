@@ -63,7 +63,7 @@ const COUNT_ENTITY_MAP = /*#__PURE__*/ expandMap(
     'timer,timers=个计时器;project,projects=个项目;draft,drafts=份草稿;tool,tools=个工具;' +
     'update,updates=条进展;day,days=天;second,seconds=秒;item,items=项;file,files=个文件;' +
     'plugin,plugins=个插件;skill,skills=个技能;task,tasks=个任务;message,messages=条消息;' +
-    'result,results=条结果;match,matches=处匹配;change,changes=处变更'
+    'result,results=条结果;match,matches=处匹配;change,changes=处变更;invitation,invitations=条邀请'
 );
 const APPROVAL_ACTION_MAP = /*#__PURE__*/ expandMap(
   'run=运行;run (unsandboxed)=在沙箱外运行;read=读取;write=写入;use=使用;access=访问;' +
@@ -248,6 +248,10 @@ const RE_COULDNT_SAVE_CHOICE =
 const RE_BUNDLE_MANAGED_ORG_DISABLE =
   /^(.+?)\.\s*Managed by your organization\.\s*Disabling the bundle turns off its plugins\.?$/i;
 const RE_BUNDLE_MANAGED_ORG = /^(.+?)\.\s*Managed by your organization\.?$/i;
+const RE_BUNDLE_DISABLING_ONLY =
+  /^(.+?)\.\s*Disabling or removing the bundle applies only to the ones it installed\.?$/i;
+const RE_REVIEW_PROJECT_INVITES = /^(.+?),\s*review project invitations$/i;
+const RE_PAGE_ANNOTATION = /^(.+?)\s+annotations?\s+on page\s+(\d+)$/i;
 const RE_STARTING_LOCAL_WS = /^(.+?)\.\s*Starting in local workspace\.?$/i;
 
 /**
@@ -415,7 +419,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
       '$1 个 Agent 正在后台静默工作。需要您介入的事项会显示在这里。',
     ],
     [
-      /^(\d+)\s+(questions?|comments?|conversations?|agents?|permissions?|subagents?|timers?|projects?|drafts?|tools?|updates?|days?|seconds?)$/i,
+      /^(\d+)\s+(questions?|comments?|conversations?|agents?|permissions?|subagents?|timers?|projects?|drafts?|tools?|updates?|days?|seconds?|plugins?|skills?|tasks?|invitations?)$/i,
       (m) => `${m[1]} ${COUNT_ENTITY_MAP[m[2].toLowerCase()] || m[2]}`,
     ],
   ],
@@ -442,6 +446,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^·\s*verified by\s+(.+)$/i, '· 已由 $1 验证'],
   ],
   A: [
+    [/^Accept invitation to\s+(.+)$/i, '接受 $1 的邀请'],
     [/^Artifact\s+image\s+(\d+)$/i, '产物图片 $1'],
     [/^Always allow\s+(\S(?:.*\S)?)\s*\(still asks before deleting or sending\)$/i, '始终允许 $1（删除或发送前仍会询问）'],
     [/^Add\s*\((\d+)\)$/i, '添加 ($1)'],
@@ -524,6 +529,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Close\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `关闭 ${m[1].trim()}` : null)],
   ],
   D: [
+    [/^Decline invitation to\s+(.+)$/i, '拒绝 $1 的邀请'],
     [/^Delete\s+(project|workspace|group|conversation)$/i, (m) => `删除${ENTITY_MAP[m[1].toLowerCase()] || m[1]}`],
     [/^Deleted\s+"(.+)"\.?$/i, '已删除“$1”。'],
     [/^Detached at\s+(.+)$/i, '游离头指针于 $1'],
@@ -616,7 +622,25 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Hide\s+(.+?)\s+from this list$/i, (m) => (isSafeActionTarget(m[1]) ? `从此列表中隐藏 ${m[1].trim()}` : null)],
     [/^Help us improve\s+(.+?)\.?$/i, '帮助我们改进 $1。'],
   ],
-  I: [[/^Install\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `安装 ${m[1].trim()}` : null)]],
+  I: [
+    [/^Imported\s+(\d+)\s+cookies?\s+from\s+(.+?)\s+and\s+reloaded\s+(.+?)\.?$/i, '已从 $2 导入 $1 条 Cookie 并重新加载 $3。'],
+    [
+      /^Imported\s+(\d+)\s+cookies?\s+for\s+(.+?)\s+from\s+(.+?)\.(?:\s*No cookies found for\s+(.+?)\s+in Chrome\.?)?$/i,
+      (m) => {
+        const site = m[2].trim().replace(/^(\d+)\s+sites?$/i, '$1 个站点');
+        const tail = m[4] ? `未在 Chrome 中找到 ${m[4].trim()} 的 Cookie。` : '';
+        return `${joinZh(`已从 ${m[3].trim()} 为 ${site}`, `导入 ${m[1]} 条 Cookie。`)}${tail}`;
+      },
+    ],
+    [
+      /^Imported\s+(\d+)\s+cookies?\s+for\s+(.+?);\s*couldn't import\s+(.+?)\.?$/i,
+      (m) => {
+        const site = m[2].trim().replace(/^(\d+)\s+sites?$/i, '$1 个站点');
+        return `${joinZh(`已为 ${site}`, `导入 ${m[1]} 条 Cookie`)}；无法导入 ${m[3].trim()}。`;
+      },
+    ],
+    [/^Install\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `安装 ${m[1].trim()}` : null)],
+  ],
   L: [
     [/^Line\s+(\d+)\s*→\s*(\d+)$/i, '第 $1 → $2 行'],
     [/^Line\s+(\d+)$/i, '第 $1 行'],
@@ -689,6 +713,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Nothing is running on port\s+(\d+)\.?$/i, '端口 $1 上没有运行任何服务'],
   ],
   O: [
+    [/^Out of quota\s*·\s*resets in\s+(.+)$/i, (m) => `配额已用尽 · ${formatCompactDurationZh(m[1])}后重置`],
     [/^Open\s+(\S(?:.*\S)?)\s+skill$/i, '打开 $1 技能'],
     [
       /^Open Settings(\s+again)?\s+for\s+(.+)$/i,
@@ -774,6 +799,14 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
       (m) => `查看另外 ${m[1]} ${COUNT_ENTITY_MAP[m[2].toLowerCase()] || m[2]}`,
     ],
     [/^See\s+(\d+)\s+more$/i, '查看更多 ($1)'],
+    [
+      /^See more\s+([a-z ]+)$/i,
+      (m) => {
+        const ent = ENTITY_MAP[m[1].trim().toLowerCase()];
+        return ent ? `查看更多${ent}` : null;
+      },
+    ],
+    [/^Scroll to:\s*(.+?)\s+on page\s+(\d+)$/i, '滚动至第 $2 页：$1'],
     [/^Show more\s*\((\d+)\)$/i, '显示更多 ($1)'],
     [/^Show submitted\s*\((\d+)\)$/i, '显示已提交 ($1)'],
     [/^Show\s+(\d+)\s+more\s*\((\d+)\s+remaining\)$/i, '显示更多 $1 项（剩余 $2 项）'],
@@ -1085,145 +1118,151 @@ export function createTextTranslator(
 
     // First-character bucket dispatch
     const bucketKey = c0 >= 48 && c0 <= 57 ? '0' : trimmed[0].toUpperCase();
-    if (bucketKey === '0' || c0 === 44 || c0 === 43 || c0 === 40 || c0 === 183) {
+    if (bucketKey === '0') {
+      const numHit = runRules(trimmed, BUCKET_RULES['0'], lookupExact);
+      if (numHit !== null) return numHit;
+    } else if (c0 === 44 || c0 === 43 || c0 === 40 || c0 === 183) {
       return runRules(trimmed, BUCKET_RULES[bucketKey], lookupExact);
-    }
-
-    // Cross-initial structured families (check before generic verb fallbacks inside buckets)
-    const mRelDay = trimmed.match(RE_REL_DAY_TIME);
-    if (mRelDay) return `${REL_DAY_MAP[mRelDay[1].toLowerCase()] || mRelDay[1]} ${mRelDay[2]}`;
-    const mSchAt = trimmed.match(RE_SCHEDULE_AT);
-    if (mSchAt) return `${SCHEDULE_DAY_MAP[mSchAt[1].toLowerCase()] || mSchAt[1]} ${mSchAt[2].trim()}`;
-    const mSideT = trimmed.match(RE_SIDEBAR_AGENTS_TOAST);
-    if (mSideT) {
-      const act = mSideT[1].toLowerCase() === 'added' ? '已添加' : '已隐藏';
-      const dir = mSideT[3].toLowerCase() === 'to' ? ' 到侧边栏' : '（从侧边栏）';
-      const subj = mSideT[2].trim().replace(/^(\d+)\s+team agents?$/i, '$1 个团队 Agent');
-      return `${act} ${subj}${dir}`;
-    }
-    const mLiveV = trimmed.match(RE_LIVE_VOICE_MODE);
-    if (mLiveV) return `${mLiveV[1].toLowerCase().startsWith('live') ? '实时对话' : '语音模式'}，${mLiveV[2].trim()}`;
-    const mNb = trimmed.match(RE_NOTEBOOK_EXEC);
-    if (mNb) {
-      const v = mNb[1].toLowerCase();
-      const obj = mNb[2] ? ' Notebook 单元格' : ' Notebook';
-      return v === 'executing' ? `正在执行${obj}` : v === 'executed' ? `已执行${obj}` : `执行${obj}失败`;
-    }
-    const mSendCmd = trimmed.match(RE_SEND_CMD_INPUT_STATE);
-    if (mSendCmd) {
-      const st = mSendCmd[1].toLowerCase();
-      const pre =
-        st === 'rejected'
-          ? '已拒绝向命令发送'
-          : st === 'sent'
-            ? '已向命令发送'
-            : st === 'suggested'
-              ? '建议向命令发送'
-              : '向命令发送';
-      return `${pre}${mSendCmd[2].toLowerCase() === 'input' ? '输入' : '终止请求'}${st === 'error' ? '失败' : ''}`;
-    }
-    const mSrchQ = trimmed.match(RE_SEARCHED_QUOTED);
-    if (mSrchQ) {
-      const p = mSrchQ[1].toLowerCase();
-      const zh =
-        p === 'searched for'
-          ? '已搜索'
-          : p === 'searched web:'
-            ? '已网页搜索'
-            : p === 'code search:'
-              ? '代码搜索'
-              : p === 'browser task:'
-                ? '浏览器任务'
-                : '已生成图片';
-      return `${zh}“${mSrchQ[2]}”`;
-    }
-    const mAnDots = trimmed.match(RE_ANALYZING_DOTS);
-    if (mAnDots && isSafeStatusTarget(mAnDots[2])) {
-      const v = mAnDots[1].toLowerCase();
-      return `${v === 'analyzing' ? '正在分析' : v === 'checking' ? '正在检查' : '正在排序'} ${mAnDots[2].trim()}…`;
-    }
-    if (trimmed.indexOf(':') > 0) {
-      const mCol = trimmed.match(RE_TIMELINE_COLON);
-      if (mCol) {
-        const lblZh = TIMELINE_COLON_MAP[mCol[1].toLowerCase()];
-        if (lblZh) {
-          const valRaw = mCol[2].trim();
-          return `${lblZh}：${lookupExact(valRaw) ?? valRaw}`;
-        }
+    } else {
+      // Cross-initial structured families (check before generic verb fallbacks inside buckets)
+      const mRelDay = trimmed.match(RE_REL_DAY_TIME);
+      if (mRelDay) return `${REL_DAY_MAP[mRelDay[1].toLowerCase()] || mRelDay[1]} ${mRelDay[2]}`;
+      const mSchAt = trimmed.match(RE_SCHEDULE_AT);
+      if (mSchAt) return `${SCHEDULE_DAY_MAP[mSchAt[1].toLowerCase()] || mSchAt[1]} ${mSchAt[2].trim()}`;
+      const mSideT = trimmed.match(RE_SIDEBAR_AGENTS_TOAST);
+      if (mSideT) {
+        const act = mSideT[1].toLowerCase() === 'added' ? '已添加' : '已隐藏';
+        const dir = mSideT[3].toLowerCase() === 'to' ? ' 到侧边栏' : '（从侧边栏）';
+        const subj = mSideT[2].trim().replace(/^(\d+)\s+team agents?$/i, '$1 个团队 Agent');
+        return `${act} ${subj}${dir}`;
       }
-    }
-    const mActP = trimmed.match(RE_ACTION_PREFIX);
-    if (mActP && isSafeStatusTarget(mActP[2])) {
-      const tpl = ACTION_PREFIX_MAP[mActP[1].toLowerCase()];
-      if (tpl) {
-        const valRaw = mActP[2].trim();
-        const valZh = mActP[1].toLowerCase() === 'back to' ? (lookupExact(valRaw) ?? valRaw) : valRaw;
-        return tpl.replace('$|', () => valZh);
+      const mLiveV = trimmed.match(RE_LIVE_VOICE_MODE);
+      if (mLiveV) return `${mLiveV[1].toLowerCase().startsWith('live') ? '实时对话' : '语音模式'}，${mLiveV[2].trim()}`;
+      const mNb = trimmed.match(RE_NOTEBOOK_EXEC);
+      if (mNb) {
+        const v = mNb[1].toLowerCase();
+        const obj = mNb[2] ? ' Notebook 单元格' : ' Notebook';
+        return v === 'executing' ? `正在执行${obj}` : v === 'executed' ? `已执行${obj}` : `执行${obj}失败`;
       }
-    }
-    if ((bucketKey === 'E' || bucketKey === 'R') && RE_EPHEMERAL_SUMMARY.test(trimmed)) {
-      return trimmed.split(/,\s*/).map(translateEphemeralClause).join('、');
-    }
-    const mConvOp = (bucketKey === 'C' || bucketKey === 'F') ? trimmed.match(RE_CONV_OP) : null;
-    if (mConvOp) {
-      const a = mConvOp[2].toLowerCase();
-      return mConvOp[1][0] === 'C'
-        ? `无法${CONV_OP_MAP[a] || mConvOp[2]}`
-        : `${a === 'mark as unread' ? '标记对话为未读' : CONV_OP_MAP[a] || mConvOp[2]}失败`;
-    }
-    const mPageDev = (bucketKey === 'T' || bucketKey === 'A') ? trimmed.match(RE_PAGE_DEV) : null;
-    if (mPageDev) {
-      const dev = DEVICE_KIND_MAP[mPageDev[2].toLowerCase()] || mPageDev[2];
-      return `${mPageDev[1][0] === 'T' ? '此页面' : '此页面中的内嵌页面'}请求连接到${dev}`;
-    }
-    const mSysApp = (bucketKey === 'A' || bucketKey === 'E') ? trimmed.match(RE_SYS_APP_SETUP) : null;
-    if (mSysApp) {
-      const head = mSysApp[1][0] === 'A' ? '在系统设置中添加该应用并启用权限。' : '在系统设置中启用该应用，或将其拖入列表中。';
-      return `${head}${mSysApp[2] ? '若已启用，请先移除再重新添加。' : ''}`;
-    }
-    const mAmend = (bucketKey === 'A' || bucketKey === 'S') ? trimmed.match(RE_AMEND_COMMIT) : null;
-    if (mAmend) {
-      const head = mAmend[1][0] === 'A' ? '将已暂存的变更追加修订到当前提交' : '暂存并将所有变更追加修订到当前提交';
-      return `${head}${mAmend[2] ? '。该提交已推送，修订后需要强制推送。' : ''}`;
-    }
-    const mOutSet = (bucketKey === 'A' || bucketKey === 'S') ? trimmed.match(RE_OUTSIDE_SETTINGS) : null;
-    if (mOutSet) {
-      const sc = mOutSet[2].toLowerCase() === 'projects' ? '项目' : '工作区';
-      return `${sc}外独立对话的${mOutSet[1][0] === 'A' ? ' Agent 设置与权限' : '设置'}。`;
-    }
-    const mSrvCon = (bucketKey === 'E' || bucketKey === 'Y') ? trimmed.match(RE_SERVER_CONNECT) : null;
-    if (mSrvCon) {
-      const kind = mSrvCon[2].toLowerCase() === 'hostname' ? '主机名' : ' URL ';
-      return mSrvCon[1] ? `您的连接已过期，请输入服务器${kind}以重新连接。` : `请输入服务器${kind}以连接账号。`;
-    }
-
-    // Compositional Verb + KnownNoun fallback (strictly requires exact dictionary hit on the object)
-    if (trimmed.indexOf(' ') > 0) {
-      if (trimmed.startsWith('Click to ')) {
-        const rz = resolveVerbPhrase(trimmed.slice(9));
-        if (rz) return joinZh('点击', rz);
-      } else if (trimmed.startsWith('Failed to ')) {
-        const rz = resolveVerbPhrase(trimmed.slice(10));
-        if (rz) return `${rz}失败`;
-      } else if (trimmed.startsWith("Couldn't ") || trimmed.startsWith('Unable to ') || trimmed.startsWith('Could not ')) {
-        const off = trimmed.startsWith("Couldn't ") ? 9 : 10;
-        const rz = resolveVerbPhrase(trimmed.slice(off));
-        if (rz) return joinZh('无法', rz);
-      } else {
-        const mVc = trimmed.match(RE_VERB_COMP);
-        if (mVc) {
-          const vz = VERB_COMP_MAP[mVc[1]!];
-          if (vz) {
-            const rest = mVc[2]!.trim();
-            const rz = lookupExact(rest) ?? (rest ? lookupExact(rest[0]!.toUpperCase() + rest.slice(1)) : null);
-            if (rz) return joinZh(vz, rz);
+      const mSendCmd = trimmed.match(RE_SEND_CMD_INPUT_STATE);
+      if (mSendCmd) {
+        const st = mSendCmd[1].toLowerCase();
+        const pre =
+          st === 'rejected'
+            ? '已拒绝向命令发送'
+            : st === 'sent'
+              ? '已向命令发送'
+              : st === 'suggested'
+                ? '建议向命令发送'
+                : '向命令发送';
+        return `${pre}${mSendCmd[2].toLowerCase() === 'input' ? '输入' : '终止请求'}${st === 'error' ? '失败' : ''}`;
+      }
+      const mSrchQ = trimmed.match(RE_SEARCHED_QUOTED);
+      if (mSrchQ) {
+        const p = mSrchQ[1].toLowerCase();
+        const zh =
+          p === 'searched for'
+            ? '已搜索'
+            : p === 'searched web:'
+              ? '已网页搜索'
+              : p === 'code search:'
+                ? '代码搜索'
+                : p === 'browser task:'
+                  ? '浏览器任务'
+                  : '已生成图片';
+        return `${zh}“${mSrchQ[2]}”`;
+      }
+      const mAnDots = trimmed.match(RE_ANALYZING_DOTS);
+      if (mAnDots && isSafeStatusTarget(mAnDots[2])) {
+        const v = mAnDots[1].toLowerCase();
+        return `${v === 'analyzing' ? '正在分析' : v === 'checking' ? '正在检查' : '正在排序'} ${mAnDots[2].trim()}…`;
+      }
+      if (trimmed.indexOf(':') > 0) {
+        const mCol = trimmed.match(RE_TIMELINE_COLON);
+        if (mCol) {
+          const lblZh = TIMELINE_COLON_MAP[mCol[1].toLowerCase()];
+          if (lblZh) {
+            const valRaw = mCol[2].trim();
+            return `${lblZh}：${lookupExact(valRaw) ?? valRaw}`;
           }
         }
       }
+      const mActP = trimmed.match(RE_ACTION_PREFIX);
+      if (mActP && isSafeStatusTarget(mActP[2])) {
+        const tpl = ACTION_PREFIX_MAP[mActP[1].toLowerCase()];
+        if (tpl) {
+          const valRaw = mActP[2].trim();
+          const valZh = mActP[1].toLowerCase() === 'back to' ? (lookupExact(valRaw) ?? valRaw) : valRaw;
+          return tpl.replace('$|', () => valZh);
+        }
+      }
+      if ((bucketKey === 'E' || bucketKey === 'R') && RE_EPHEMERAL_SUMMARY.test(trimmed)) {
+        return trimmed.split(/,\s*/).map(translateEphemeralClause).join('、');
+      }
+      const mConvOp = (bucketKey === 'C' || bucketKey === 'F') ? trimmed.match(RE_CONV_OP) : null;
+      if (mConvOp) {
+        const a = mConvOp[2].toLowerCase();
+        return mConvOp[1][0] === 'C'
+          ? `无法${CONV_OP_MAP[a] || mConvOp[2]}`
+          : `${a === 'mark as unread' ? '标记对话为未读' : CONV_OP_MAP[a] || mConvOp[2]}失败`;
+      }
+      const mPageDev = (bucketKey === 'T' || bucketKey === 'A') ? trimmed.match(RE_PAGE_DEV) : null;
+      if (mPageDev) {
+        const dev = DEVICE_KIND_MAP[mPageDev[2].toLowerCase()] || mPageDev[2];
+        return `${mPageDev[1][0] === 'T' ? '此页面' : '此页面中的内嵌页面'}请求连接到${dev}`;
+      }
+      const mSysApp = (bucketKey === 'A' || bucketKey === 'E') ? trimmed.match(RE_SYS_APP_SETUP) : null;
+      if (mSysApp) {
+        const head = mSysApp[1][0] === 'A' ? '在系统设置中添加该应用并启用权限。' : '在系统设置中启用该应用，或将其拖入列表中。';
+        return `${head}${mSysApp[2] ? '若已启用，请先移除再重新添加。' : ''}`;
+      }
+      const mAmend = (bucketKey === 'A' || bucketKey === 'S') ? trimmed.match(RE_AMEND_COMMIT) : null;
+      if (mAmend) {
+        const head = mAmend[1][0] === 'A' ? '将已暂存的变更追加修订到当前提交' : '暂存并将所有变更追加修订到当前提交';
+        return `${head}${mAmend[2] ? '。该提交已推送，修订后需要强制推送。' : ''}`;
+      }
+      const mOutSet = (bucketKey === 'A' || bucketKey === 'S') ? trimmed.match(RE_OUTSIDE_SETTINGS) : null;
+      if (mOutSet) {
+        const sc = mOutSet[2].toLowerCase() === 'projects' ? '项目' : '工作区';
+        return `${sc}外独立对话的${mOutSet[1][0] === 'A' ? ' Agent 设置与权限' : '设置'}。`;
+      }
+      const mSrvCon = (bucketKey === 'E' || bucketKey === 'Y') ? trimmed.match(RE_SERVER_CONNECT) : null;
+      if (mSrvCon) {
+        const kind = mSrvCon[2].toLowerCase() === 'hostname' ? '主机名' : ' URL ';
+        return mSrvCon[1] ? `您的连接已过期，请输入服务器${kind}以重新连接。` : `请输入服务器${kind}以连接账号。`;
+      }
+
+      // Compositional Verb + KnownNoun fallback (strictly requires exact dictionary hit on the object)
+      if (trimmed.indexOf(' ') > 0) {
+        if (trimmed.startsWith('Click to ')) {
+          const rz = resolveVerbPhrase(trimmed.slice(9));
+          if (rz) return joinZh('点击', rz);
+        } else if (trimmed.startsWith('Failed to ')) {
+          const rz = resolveVerbPhrase(trimmed.slice(10));
+          if (rz) return `${rz}失败`;
+        } else if (trimmed.startsWith("Couldn't ") || trimmed.startsWith('Unable to ') || trimmed.startsWith('Could not ')) {
+          const off = trimmed.startsWith("Couldn't ") ? 9 : 10;
+          const rz = resolveVerbPhrase(trimmed.slice(off));
+          if (rz) return joinZh('无法', rz);
+        } else {
+          const mVc = trimmed.match(RE_VERB_COMP);
+          if (mVc) {
+            const vz = VERB_COMP_MAP[mVc[1]!];
+            if (vz) {
+              const rest = mVc[2]!.trim();
+              const rz = lookupExact(rest) ?? (rest ? lookupExact(rest[0]!.toUpperCase() + rest.slice(1)) : null);
+              if (rz) return joinZh(vz, rz);
+            }
+          }
+        }
+      }
+
+      const bucketHit = runRules(trimmed, BUCKET_RULES[bucketKey], lookupExact);
+      if (bucketHit !== null) return bucketHit;
     }
 
-    const bucketHit = runRules(trimmed, BUCKET_RULES[bucketKey], lookupExact);
-    if (bucketHit !== null) return bucketHit;
+    const resolveHead = (h: string): string =>
+      lookupExact(h) ?? runRules(h, BUCKET_RULES['0'], lookupExact) ?? h;
 
     // Trailing suffix fallbacks
     const lastCh = trimmed.charCodeAt(trimmed.length - 1);
@@ -1245,6 +1284,11 @@ export function createTextTranslator(
         const lbl = mTok[1].trim();
         return `${lookupExact(lbl) ?? lbl}：${mTok[2]} tokens`;
       }
+      const mInv = trimmed.match(RE_REVIEW_PROJECT_INVITES);
+      if (mInv) return `${resolveHead(mInv[1].trim())}，查看项目邀请`;
+    } else if (lastCh >= 48 && lastCh <= 57) {
+      const mAnn = trimmed.match(RE_PAGE_ANNOTATION);
+      if (mAnn) return `第 ${mAnn[2]} 页上的 ${mAnn[1].trim()} 批注`;
     } else if (lastCh === 46) {
       const low = trimmed.toLowerCase();
       if (low.endsWith('click to retry.')) {
@@ -1261,15 +1305,19 @@ export function createTextTranslator(
       } else if (low.endsWith('plugins.')) {
         const mOrgDis = trimmed.match(RE_BUNDLE_MANAGED_ORG_DISABLE);
         if (mOrgDis) {
-          const head = mOrgDis[1].trim();
-          return `${lookupExact(head) ?? head}。由您所在的组织托管，禁用此插件包会关闭其包含的插件。`;
+          return `${resolveHead(mOrgDis[1].trim())}。由您所在的组织托管，禁用此插件包会关闭其包含的插件。`;
+        }
+      } else if (low.endsWith('installed.')) {
+        const mBunOnly = trimmed.match(RE_BUNDLE_DISABLING_ONLY);
+        if (mBunOnly) {
+          return `${resolveHead(mBunOnly[1].trim())}。禁用或移除此插件包仅影响由其安装的插件。`;
         }
       } else if (low.endsWith('organization.')) {
         const mOrg = trimmed.match(RE_BUNDLE_MANAGED_ORG);
-        if (mOrg) return `${lookupExact(mOrg[1].trim()) ?? mOrg[1].trim()}。由您所在的组织托管。`;
+        if (mOrg) return `${resolveHead(mOrg[1].trim())}。由您所在的组织托管。`;
       } else if (low.endsWith('local workspace.')) {
         const mLocalWs = trimmed.match(RE_STARTING_LOCAL_WS);
-        if (mLocalWs) return `${lookupExact(mLocalWs[1].trim()) ?? mLocalWs[1].trim()}。正在本地工作区中启动。`;
+        if (mLocalWs) return `${resolveHead(mLocalWs[1].trim())}。正在本地工作区中启动。`;
       }
     } else if (lastCh === 110 || lastCh === 78) {
       if (trimmed.endsWith(' plan')) {

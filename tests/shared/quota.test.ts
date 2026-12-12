@@ -151,10 +151,21 @@ test('classifyQuotaLevel, expiration detection, and countdown formatting', () =>
   assert.equal(formatQuotaCountdown(now + 30_000, 0.5, now), '0m');
   assert.equal(formatQuotaCountdown(now + 135 * 60_000, 0.5, now), '2h 15m');
   assert.equal(formatQuotaCountdown(now + (3 * 24 + 4) * 3600_000, 0.5, now), '3d 4h');
+  // Minute-boundary alignment: 22:34:40 -> next day 05:54:13 stays 7h 20m so wall clock matches 05:54
+  const satLate = new Date(2026, 11, 12, 22, 34, 40).getTime();
+  const sunMorning = new Date(2026, 11, 13, 5, 54, 13).getTime();
+  assert.equal(formatQuotaCountdown(sunMorning, 0.03, satLate), '7h 20m');
+  assert.equal(formatQuotaResetClock(sunMorning, 0.03, satLate, 'zh'), '明天 05:54');
+  assert.equal(formatQuotaResetClock(sunMorning, 0.03, satLate, 'en'), 'Tomorrow 05:54');
+  // Year-end rollover to next calendar day also resolves as Tomorrow
+  const dec31Night = new Date(2026, 11, 31, 23, 20, 0).getTime();
+  const jan1Early = new Date(2027, 0, 1, 2, 10, 0).getTime();
+  assert.equal(formatQuotaResetClock(jan1Early, 0.5, dec31Night, 'zh'), '明天 02:10');
+  assert.equal(formatQuotaResetClock(jan1Early, 0.5, dec31Night, 'en'), 'Tomorrow 02:10');
 
   const baseDay = new Date(2026, 11, 2, 13, 10, 0).getTime();
   const sameDayReset = new Date(2026, 11, 2, 15, 5, 0).getTime();
-  const nextDayReset = new Date(2026, 11, 5, 17, 0, 0).getTime(); // Saturday
+  const nextDayReset = new Date(2026, 11, 5, 17, 0, 0).getTime(); // Saturday (+3d)
   const nextWeekSameWeekday = new Date(2026, 11, 9, 12, 30, 0).getTime(); // Next Wednesday (6d 23h)
   const overWeekReset = new Date(2026, 11, 12, 17, 0, 0).getTime(); // +10d
   assert.equal(formatQuotaResetClock(null, 0.5, baseDay), '');
@@ -458,6 +469,8 @@ test('renderCardHtml renders cold-start idle, tight depletion clock, ultra-slow 
   assert.match(zhHtml, /按当前速度可用至<\/span><span class="agt-pop-pill" data-tone="warn">余量约 4h 41m<\/span>/);
   assert.match(zhHtml, /约 3d 23h 后<\/span>/);
   assert.match(zhHtml, /重置（3d 19h 后），届时预计仅剩 3%/);
+  assert.match(zhHtml, /<span class="agt-quota-meter-meta">3d 19h\u2003[^（<]+<\/span>/);
+  assert.doesNotMatch(zhHtml, /<span class="agt-quota-meter-meta">[^<]*）<\/span>/);
   assert.doesNotMatch(zhHtml, /预计剩余 0%|预计仅剩 0%/);
 
   const enHtml = renderCardHtml(

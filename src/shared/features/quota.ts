@@ -506,7 +506,10 @@ export function formatQuotaCountdown(
   nowMs: number
 ): string {
   if (resetMs === null || remainingFraction >= 1) return '—';
-  return formatQuotaDuration(Math.max(0, resetMs - nowMs));
+  const diffMs = resetMs - nowMs;
+  if (!(diffMs >= 60_000)) return '0m';
+  const alignedMins = Math.floor(resetMs / 60_000) - Math.floor(nowMs / 60_000);
+  return formatQuotaDuration(Math.max(60_000, alignedMins * 60_000));
 }
 
 /**
@@ -597,15 +600,11 @@ export function formatQuotaResetClock(
   const now = new Date(nowMs);
   if (Number.isNaN(target.getTime())) return '';
   const hhmm = `${pad2(target.getHours())}:${pad2(target.getMinutes())}`;
-  const sameDay =
-    target.getFullYear() === now.getFullYear() &&
-    target.getMonth() === now.getMonth() &&
-    target.getDate() === now.getDate();
-  if (sameDay) return hhmm;
-  const diffMs = target.getTime() - nowMs;
-  if (diffMs >= 7 * 86_400_000 || (diffMs >= 6 * 86_400_000 && target.getDay() === now.getDay())) {
-    return `${target.getMonth() + 1}/${target.getDate()} ${hhmm}`;
-  }
+  const toDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((toDay(target) - toDay(now)) / 86_400_000);
+  if (dayDiff === 0) return hhmm;
+  if (dayDiff === 1) return locale === 'zh' ? `明天 ${hhmm}` : `Tomorrow ${hhmm}`;
+  if (dayDiff >= 7) return `${target.getMonth() + 1}/${target.getDate()} ${hhmm}`;
   const labels = locale === 'zh' ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN;
   const weekday = labels[target.getDay()] ?? '';
   return weekday ? `${weekday} ${hhmm}` : hhmm;

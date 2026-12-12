@@ -972,11 +972,7 @@ function formatBucketMeta(
   const cd = formatQuotaCountdown(bucket.resetMs, bucket.remainingFraction, nowMs);
   if (cd === '—') return s.t[T_QUOTA_FULL_META];
   const clock = formatQuotaResetClock(bucket.resetMs, bucket.remainingFraction, nowMs, locale);
-  return clock
-    ? locale === 'zh'
-      ? `${cd}（${clock}）`
-      : `${cd} (${clock})`
-    : fmt(s.t[T_QUOTA_RESET_IN], cd);
+  return clock ? `${cd}${METRIC_GAP}${clock}` : fmt(s.t[T_QUOTA_RESET_IN], cd);
 }
 
 function renderQuotaBudgetLine(
