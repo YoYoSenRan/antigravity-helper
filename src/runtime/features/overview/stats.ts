@@ -1,7 +1,7 @@
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import type { ThemeConfig } from '../../../shared/core/config.ts';
-import { formatCacheHitPct, formatDurationSec, formatTps } from '../../../shared/features/context.ts';
+import { formatCacheHitPct, formatTps } from '../../../shared/features/context.ts';
 import {
   DEFAULT_CURRENCY_CONFIG,
   formatExchangeRate,
@@ -507,6 +507,34 @@ function resolveCompareTone(better: boolean, strong: boolean): CompareTone {
   return better ? (strong ? 'ok' : 'ok-soft') : strong ? 'warn' : 'warn-soft';
 }
 
+function resolveDisplaySpeedDelta(resolved: ResolvedModelSpeedCompare | null): number | null {
+  if (!resolved) return null;
+  if (
+    resolved.curTps !== null &&
+    resolved.baseTps !== null &&
+    formatTps(resolved.curTps) === formatTps(resolved.baseTps)
+  ) {
+    return 0;
+  }
+  return resolved.tpsDeltaPct;
+}
+
+function resolveDisplayTtftDelta(
+  resolved: ResolvedModelSpeedCompare | null,
+  isZh: boolean
+): number | null {
+  if (!resolved) return null;
+  if (
+    resolved.curTtftSec !== null &&
+    resolved.baseTtftSec !== null &&
+    formatCompactDurationSec(resolved.curTtftSec, isZh) ===
+      formatCompactDurationSec(resolved.baseTtftSec, isZh)
+  ) {
+    return 0;
+  }
+  return resolved.ttftDeltaPct;
+}
+
 function formatSpeedCompareBadge(
   pct: number | null,
   isZh: boolean,
@@ -588,8 +616,8 @@ const r10 = (v: number | null | undefined): number => (v != null ? Math.round(v 
 function dimDesc(key: SpeedCompareDim, labels: UiLabels, isZh: boolean): string {
   const lbl = labels.dimLabels[key];
   return isZh
-    ? `对比同模型${lbl}历史均值与速度走势，不含当前会话`
-    : `Same-model ${key === 'all' ? 'all-time' : `trailing ${lbl}`} avg & speed trend, excl. current`;
+    ? `对比同模型${lbl}历史均值（不含当前会话）与速度走势`
+    : `Same-model ${key === 'all' ? 'all-time' : `trailing ${lbl}`} avg (excl. current) & speed trend`;
 }
 
 function buildCompareSparklineHtml(
@@ -613,7 +641,9 @@ function buildCompareSparklineHtml(
   const dimTrend = resolvedSpeed?.trend;
   if (dimTrend && dimTrend.length >= 2) {
     const curTps = resolvedSpeed?.curTps ?? null;
-    const valNum = baseTps !== null ? Math.round(baseTps) : dimTrend[dimTrend.length - 1]!.tps.toFixed(1);
+    const valNum = baseTps !== null ? formatTps(baseTps) : dimTrend[dimTrend.length - 1]!.tps.toFixed(1);
+    const spanMs = dimTrend[dimTrend.length - 1]!.tsMs - dimTrend[0]!.tsMs;
+    const sameDay = spanMs >= 0 && spanMs < 86_400_000;
     return buildSpeedSparklineHtml(
       dimTrend.map((p) => ({ seq: p.n, tps: p.tps, modelId: '', timestampMs: p.tsMs })),
       {
@@ -621,10 +651,12 @@ function buildCompareSparklineHtml(
         rollKeyPrefix: 'stats:spark',
         className: underDimBar ? 'agt-stats-spark-under-dim' : undefined,
         referenceTps: curTps,
-        defaultValText: isZh ? `${dimLabel}速度 ${valNum} tok/s` : `${dimLabel} ${valNum} tok/s`,
+        title: isZh ? `${dimLabel}速度` : dimLabel,
+        defaultValText: `${valNum} tok/s`,
+        defaultValNum: baseTps,
         summaryMeta:
           slowText ||
-          (curTps !== null ? `${multiPrefix}${isZh ? '当前' : 'Curr'} ${Math.round(curTps)}` : undefined),
+          (curTps !== null ? `${multiPrefix}${isZh ? '当前' : 'Curr'} ${formatTps(curTps)}` : undefined),
         summaryMetaTone: slowPct ? 'warn' : '',
         formatPointVal: (s) => `${s.tps.toFixed(1)} tok/s`,
         formatPointMeta: (s) => {
@@ -635,7 +667,7 @@ function buildCompareSparklineHtml(
             else {
               const d = new Date(s.timestampMs);
               const md = `${d.getMonth() + 1}/${d.getDate()}`;
-              t = dim === '7d' ? `${md} ${hm}` : md;
+              t = dim === '7d' || sameDay ? `${md} ${hm}` : md;
             }
           }
           return [t, `${s.seq}${isZh ? '次' : ' reqs'}`].filter(Boolean).join(METRIC_GAP);
@@ -649,12 +681,13 @@ function buildCompareSparklineHtml(
       ? snap.activeSpeedHistory
       : snap.speedHistory;
   const lastPt = sessionSamples?.[sessionSamples.length - 1];
+  const baseTpsStr = baseTps !== null ? formatTps(baseTps) : '';
   const summaryMeta = slowText
     ? baseTps !== null
-      ? `${dimLabel} ${Math.round(baseTps)}${METRIC_GAP}${slowText}`
+      ? `${dimLabel} ${baseTpsStr}${METRIC_GAP}${slowText}`
       : slowText
     : baseTps !== null
-      ? `${multiPrefix}${dimLabel} ${Math.round(baseTps)}`
+      ? `${multiPrefix}${dimLabel} ${baseTpsStr}`
       : !compact && activeModel
         ? formatDimInsufficient(dimLabel, isZh)
         : undefined;
@@ -663,7 +696,8 @@ function buildCompareSparklineHtml(
     rollKeyPrefix: 'stats:spark',
     className: underDimBar ? 'agt-stats-spark-under-dim' : undefined,
     referenceTps: baseTps,
-    defaultValText: !compact && lastPt ? `${labels.latestShort} ${lastPt.tps.toFixed(1)} tok/s` : undefined,
+    title: !compact && lastPt ? labels.latestShort : undefined,
+    defaultValText: !compact && lastPt ? `${lastPt.tps.toFixed(1)} tok/s` : undefined,
     summaryMeta,
     summaryMetaTone: slowPct ? 'warn' : '',
     formatPointMeta:
@@ -701,7 +735,7 @@ function buildSpeedDimBarHtml(
     !activeModel ||
     (activeModel.rateSamples === 0 &&
       activeModel.ttftSamples === 0 &&
-      (activeModel.cacheSamples ?? 0) === 0)
+      (activeModel.cacheSamples ?? 0) < MIN_CACHE_COMPARE_SAMPLES)
   ) {
     return '';
   }
@@ -768,25 +802,32 @@ function buildGridHtml(
       resolvedSpeed.curCacheHitRate !== null &&
       resolvedSpeed.baseCacheHitRate !== null
   );
-  const primaryCacheRate = hasCacheCompare ? resolvedSpeed!.curCacheHitRate : snap.cacheHitRate;
+  const primaryCacheRate =
+    activeModel && activeModel.cacheHitRate !== undefined && activeModel.cacheHitRate !== null
+      ? activeModel.cacheHitRate
+      : snap.cacheHitRate;
   const cacheVal = primaryCacheRate !== null ? formatCacheHitPct(primaryCacheRate * 100) : '--';
-  const cacheLevel = snap.cacheWarn
-    ? 'warn'
-    : cacheBadge?.tone === 'warn'
-      ? 'neutral'
-      : primaryCacheRate !== null && primaryCacheRate >= 0.7
-        ? 'ok'
-        : 'neutral';
+  const totalPromptTokens = snap.inputTokens + snap.cacheReadTokens + snap.cacheWriteTokens;
+  const isCacheLowWarn =
+    activeModel && activeModel.cacheHitRate !== undefined && activeModel.cacheHitRate !== null
+      ? totalPromptTokens >= 20_000 && primaryCacheRate !== null && primaryCacheRate < 0.5
+      : snap.cacheWarn;
+  const cacheLevel = isCacheLowWarn ? 'warn' : 'neutral';
   let cacheSub: string;
   const cacheTipParts: string[] = [];
   if (hasCacheCompare) {
     const baseRatePct = resolvedSpeed!.baseCacheHitRate! * 100;
+    const roundedBase = Math.round(baseRatePct * 10) / 10;
     const baseSubPct =
       baseRatePct >= 100
         ? '100%'
         : baseRatePct <= 0
           ? '0%'
-          : `${(Math.round(baseRatePct * 10) / 10).toFixed(1)}%`;
+          : roundedBase >= 100
+            ? '99.9%'
+            : roundedBase <= 0
+              ? '0.1%'
+              : `${roundedBase.toFixed(1)}%`;
     const baseTipPct = formatCacheHitPct(baseRatePct);
     const deltaPp = resolvedSpeed!.cacheDeltaPp!;
     cacheSub = `${labels.baseShort} ${baseSubPct}${METRIC_GAP}${labels.cacheReadShort} ${formatCompactSubTokens(snap.cacheReadTokens)}`;
@@ -835,6 +876,8 @@ function buildGridHtml(
             ? `当前 ${cacheSamples} 次请求，满 ${MIN_CACHE_COMPARE_SAMPLES} 次后参与历史对比`
             : `${cacheSamples} reqs so far; compares at ${MIN_CACHE_COMPARE_SAMPLES}+ reqs`
         );
+      } else if (activeModel && resolvedSpeed && resolvedSpeed.baseCacheHitRate === null) {
+        cacheTipParts.push(formatDimInsufficient(dimLabel, isZh));
       }
     }
   }
@@ -850,9 +893,7 @@ function buildGridHtml(
   const costSub =
     snap.source === 'memory' ? `${reqBase}${METRIC_GAP}${labels.recentOnlyShort}` : reqBase;
 
-  const speedBadge = resolvedSpeed
-    ? formatSpeedCompareBadge(resolvedSpeed.tpsDeltaPct, isZh, labels)
-    : null;
+  const speedBadge = formatSpeedCompareBadge(resolveDisplaySpeedDelta(resolvedSpeed), isZh, labels);
   let speedLbl: string;
   let primarySpeed: number | null;
   let speedSub: string;
@@ -863,7 +904,7 @@ function buildGridHtml(
     primarySpeed = resolvedSpeed.curTps;
     const peakTps = activeModel.peakTps ?? snap.peakTps ?? null;
     if (resolvedSpeed.baseTps !== null) {
-      const basePart = `${labels.baseShort} ${Math.round(resolvedSpeed.baseTps)}`;
+      const basePart = `${labels.baseShort} ${formatTps(resolvedSpeed.baseTps)}`;
       speedSub =
         peakTps !== null
           ? `${basePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
@@ -898,7 +939,7 @@ function buildGridHtml(
       speedTipParts.push(`${labels.peakShort} ${peakTps.toFixed(1)} tok/s`);
     }
     if (resolvedSpeed.curTtftSec !== null) {
-      speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(resolvedSpeed.curTtftSec)}`);
+      speedTipParts.push(`${labels.ttftLabel} ${formatCompactDurationSec(resolvedSpeed.curTtftSec, isZh)}`);
     }
   } else {
     const hasLatestPeak =
@@ -915,7 +956,7 @@ function buildGridHtml(
     } else {
       speedSub =
         snap.avgTtftSec !== null
-          ? `${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`
+          ? `${labels.ttftLabel} ${formatCompactDurationSec(snap.avgTtftSec, isZh)}`
           : `${labels.ttftLabel} --`;
     }
     if (snap.latestTps !== null && snap.latestTps !== undefined) {
@@ -928,7 +969,7 @@ function buildGridHtml(
       speedTipParts.push(`${labels.peakShort} ${snap.peakTps.toFixed(1)} tok/s`);
     }
     if (snap.avgTtftSec !== null) {
-      speedTipParts.push(`${labels.ttftLabel} ${formatDurationSec(snap.avgTtftSec)}`);
+      speedTipParts.push(`${labels.ttftLabel} ${formatCompactDurationSec(snap.avgTtftSec, isZh)}`);
     }
   }
 
@@ -1016,17 +1057,21 @@ export function buildDurationStripHtml(
   const modelText = formatCompactDurationSec(modelSec, isZh);
   const toolText = formatCompactDurationSec(toolSec, isZh);
   const ttftText = formatCompactDurationSec(ttftSec, isZh);
-  const ttftBadge = resolved ? formatTtftCompareBadge(resolved.ttftDeltaPct, isZh) : null;
+  const baseTtftText =
+    resolved && resolved.baseTtftSec !== null
+      ? formatCompactDurationSec(resolved.baseTtftSec, isZh)
+      : null;
+  const ttftBadge = formatTtftCompareBadge(resolveDisplayTtftDelta(resolved, isZh), isZh);
   const ttftCmpHtml = ttftBadge
     ? `<span class="agt-stats-dur-cmp" data-tone="${ttftBadge.tone}">${escHtml(ttftBadge.text)}</span>`
     : '';
   const ttftTitleAttr =
     resolved && ttftSec !== null
-      ? resolved.baseTtftSec !== null
+      ? baseTtftText !== null
         ? ` title="${escHtml(
             isZh
-              ? `${labels.ttftLabel} ${ttftText}，${labels.dimLabels[dim]}历史 ${formatCompactDurationSec(resolved.baseTtftSec, true)}`
-              : `${labels.ttftLabel} ${ttftText}, vs ${labels.dimLabels[dim]} ${formatCompactDurationSec(resolved.baseTtftSec, false)}`
+              ? `${labels.ttftLabel} ${ttftText}，${labels.dimLabels[dim]}历史 ${baseTtftText}`
+              : `${labels.ttftLabel} ${ttftText}, vs ${labels.dimLabels[dim]} ${baseTtftText}`
           )}"`
         : ` title="${escHtml(formatDimInsufficient(labels.dimLabels[dim], isZh))}"`
       : '';
@@ -1110,37 +1155,18 @@ export function buildStatsMetaHtml(input: {
   let row1RightHtml = '';
   let row2RightHtml = '';
 
-  if (mode === 'overview') {
-    if (live.isRunning && live.runningStartMs !== null) {
-      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
-      row1RightHtml =
-        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
-        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
-      if (live.waitingCount > 0) {
-        row2RightHtml = `<span class="agt-stats-meta-warn">${escHtml(labels.statusWaiting(live.waitingCount))}</span>`;
-      } else if (live.backgroundTaskCount > 0) {
-        row2RightHtml = `<span class="agt-stats-meta-accent">${escHtml(labels.statusBackground(live.backgroundTaskCount))}</span>`;
-      } else {
-        row2RightHtml = outputSplitSpan || stepsSpan;
-      }
-    } else if (live.completedDurationMs !== null) {
-      row1RightHtml = `<span class="agt-stats-meta-strong">${escHtml(`${labels.completedDurationPrefix}${formatLiveText('verbose', live.completedDurationMs, isZh)}`)}</span>`;
-      row2RightHtml = outputSplitSpan;
-    } else {
-      row1RightHtml = outputSplitSpan || stepsSpan;
-      row2RightHtml = outputSplit ? stepsSpan : '';
-    }
+  if (live.isRunning && live.runningStartMs !== null) {
+    const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
+    row1RightHtml =
+      `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
+      `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
+    row2RightHtml = outputSplitSpan || stepsSpan;
+  } else if (mode === 'overview' && live.completedDurationMs !== null) {
+    row1RightHtml = `<span class="agt-stats-meta-strong">${escHtml(`${labels.completedDurationPrefix}${formatLiveText('verbose', live.completedDurationMs, isZh)}`)}</span>`;
+    row2RightHtml = outputSplitSpan || stepsSpan;
   } else {
-    if (live.isRunning && live.runningStartMs !== null) {
-      const elapsedStr = formatLiveText('verbose', nowMs - live.runningStartMs, isZh);
-      row1RightHtml =
-        `<span class="agt-stats-meta-accent" data-agt-live-elapsed="verbose" data-agt-live-prefix="${escHtml(labels.elapsedPrefix)}">` +
-        `${escHtml(`${labels.elapsedPrefix}${elapsedStr}`)}</span>`;
-      row2RightHtml = outputSplitSpan;
-    } else {
-      row1RightHtml = outputSplitSpan;
-      row2RightHtml = stepsSpan;
-    }
+    row1RightHtml = outputSplitSpan || stepsSpan;
+    row2RightHtml = outputSplit ? stepsSpan : '';
   }
 
   const row1Html =
@@ -1180,22 +1206,27 @@ export function buildStatsMetaHtml(input: {
         snap.modelSpeeds
           .map((m) => {
             const resolved = resolveModelSpeedCompare(m, dim);
-            const sb = formatSpeedCompareBadge(resolved.tpsDeltaPct, isZh, labels);
-            const tb = formatTtftCompareBadge(resolved.ttftDeltaPct, isZh);
+            const sb = formatSpeedCompareBadge(resolveDisplaySpeedDelta(resolved), isZh, labels);
+            const tb = formatTtftCompareBadge(resolveDisplayTtftDelta(resolved, isZh), isZh);
+            const curTtftText =
+              resolved.curTtftSec !== null
+                ? formatCompactDurationSec(resolved.curTtftSec, isZh)
+                : null;
             const tpsStr = resolved.curTps !== null ? formatTps(resolved.curTps) : '--';
             const sbHtml = sb
               ? ` <span class="agt-stats-split-cmp" data-tone="${sb.tone}">${escHtml(sb.text)}</span>`
               : '';
             const ttftStr =
-              resolved.curTtftSec !== null
-                ? `${METRIC_GAP}${labels.ttftLabel} ${formatCompactDurationSec(resolved.curTtftSec, isZh)}` +
+              curTtftText !== null
+                ? `${METRIC_GAP}${labels.ttftLabel} ${curTtftText}` +
                   (tb
                     ? ` <span class="agt-stats-split-cmp" data-tone="${tb.tone}">${escHtml(tb.text)}</span>`
                     : '')
                 : '';
+            const fullName = `${m.model} (${m.calls})`;
             return (
               `<div class="agt-stats-model-split-row">` +
-              `<span class="agt-stats-model-split-name" title="${escHtml(m.model)}">${escHtml(`${m.model} (${m.calls})`)}</span>` +
+              `<span class="agt-stats-model-split-name" title="${escHtml(fullName)}">${escHtml(fullName)}</span>` +
               `<span class="agt-stats-model-split-stat">${escHtml(tpsStr)}${sbHtml}${ttftStr}</span>` +
               `</div>`
             );
@@ -1406,7 +1437,9 @@ export function mountSessionStats(
             const c = resolveModelSpeedCompare(m, selectedSpeedDim);
             const t = c.trend;
             const ts = t && t.length > 1 ? `${t.length}:${t[0]!.tsMs}:${t[t.length - 1]!.tps}` : '';
-            return `${m.model}:${m.calls}:${r10(c.curTps)}:${r10(c.baseTps)}:${r10(c.curTtftSec)}:${r10(c.baseTtftSec)}:${c.curCacheHitRate != null ? Math.round(c.curCacheHitRate * 1000) : -1}:${c.baseCacheHitRate != null ? Math.round(c.baseCacheHitRate * 1000) : -1}:${c.cacheDeltaPp ?? 'n'}:${c.intraSlowPct ?? 0}:${ts}`;
+            const b = m.baselines;
+            const dm = (b?.h24 ? 1 : 0) | (b?.d7 ? 2 : 0) | (b?.d30 ? 4 : 0) | (b?.all ? 8 : 0);
+            return `${m.model}:${m.calls}:${dm}:${r10(c.curTps)}:${r10(c.baseTps)}:${r10(c.curTtftSec)}:${r10(c.baseTtftSec)}:${c.curCacheHitRate != null ? Math.round(c.curCacheHitRate * 1000) : -1}:${c.baseCacheHitRate != null ? Math.round(c.baseCacheHitRate * 1000) : -1}:${c.cacheDeltaPp ?? 'n'}:${c.intraSlowPct ?? 0}:${ts}`;
           })
           .join(',')
       : '';
@@ -1443,10 +1476,12 @@ export function mountSessionStats(
           snap?.startedAtMs ?? 0,
           loading ? 1 : 0,
           live.kind,
+          live.isRunning ? 1 : 0,
           live.waitingCount,
           live.backgroundTaskCount,
           live.runningStartMs ?? 0,
           live.completedDurationMs ?? 0,
+          live.lastUserInputMs ?? 0,
           live.stepCount,
         ].join('|');
 
@@ -1595,10 +1630,12 @@ export function mountSessionStats(
       hoverSamples?.[hoverSamples.length - 1]?.seq ?? 0,
       loading ? 1 : 0,
       live.kind,
+      live.isRunning ? 1 : 0,
       live.waitingCount,
       live.backgroundTaskCount,
       live.runningStartMs ?? 0,
       live.completedDurationMs ?? 0,
+      live.lastUserInputMs ?? 0,
       live.stepCount,
       snap?.lastUserMessage ?? '',
     ].join('|');
@@ -1636,7 +1673,9 @@ export function mountSessionStats(
       const statusLabel =
         live.kind === 'running'
           ? labels.statusRunning
-          : badge.text;
+          : live.kind === 'completed'
+            ? labels.statusCompleted
+            : badge.text;
 
       parts.push(
         `<div class="agt-hc-status" data-kind="${badge.kind}">` +

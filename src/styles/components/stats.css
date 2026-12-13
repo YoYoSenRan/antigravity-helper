@@ -338,10 +338,6 @@ html[data-agt-theme='light'] .agt-stats-split-cmp[data-tone='warn-soft'] {
   font-size: 13.5px;
 }
 
-.agt-stats-tile-val[data-level='ok'] {
-  color: color-mix(in srgb, var(--agt-ok) 88%, var(--foreground, var(--agt-text)));
-}
-
 .agt-stats-tile-val[data-level='warn'] {
   color: var(--agt-warn);
 }
@@ -686,11 +682,6 @@ html[data-agt-theme='light'] .agt-stats-split-cmp[data-tone='warn-soft'] {
 
 .agt-stats-meta-accent {
   color: var(--primary, var(--agt-accent));
-  font-weight: 500;
-}
-
-.agt-stats-meta-warn {
-  color: var(--agt-warn);
   font-weight: 500;
 }
 

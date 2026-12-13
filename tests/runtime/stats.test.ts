@@ -1097,8 +1097,8 @@ test('duration strip and meta multi-model split reflect active speed comparison 
   const dur24h = buildDurationStripHtml(snap, true, '24h');
   assert.match(dur24h, /data-tone="warn">慢 33%</);
 
-  // Sub-deadband TTFT changes emit ok-soft / warn-soft tones
-  const durSoft = buildDurationStripHtml(
+  // Equal displayed TTFT (10.8s -> 11秒 vs 11.4s -> 11秒) suppresses contradictory badge
+  const durEqualDisplay = buildDurationStripHtml(
     makeSnap({
       activeModel: 'Gemini 4 Neon',
       modelSpeeds: [
@@ -1106,7 +1106,6 @@ test('duration strip and meta multi-model split reflect active speed comparison 
           ...snap.modelSpeeds![0],
           baselines: {
             h24: { avgTps: 112.0, avgTtftSec: 11.4, rateSamples: 80, ttftSamples: 80 },
-            d7: { avgTps: 118.0, avgTtftSec: 10.2, rateSamples: 80, ttftSamples: 80 },
           },
         },
       ],
@@ -1114,15 +1113,36 @@ test('duration strip and meta multi-model split reflect active speed comparison 
     true,
     '24h'
   );
-  assert.match(durSoft, /data-tone="ok-soft">快 5%</);
+  assert.doesNotMatch(durEqualDisplay, /agt-stats-dur-cmp/);
+
+  // Distinct sub-deadband TTFT values emit ok-soft / warn-soft tones
+  const durSoft = buildDurationStripHtml(
+    makeSnap({
+      activeModel: 'Gemini 4 Neon',
+      modelSpeeds: [
+        {
+          ...snap.modelSpeeds![0],
+          avgTtftSec: 8.4,
+          baselines: {
+            h24: { avgTps: 112.0, avgTtftSec: 8.9, rateSamples: 80, ttftSamples: 80 },
+            d7: { avgTps: 118.0, avgTtftSec: 7.9, rateSamples: 80, ttftSamples: 80 },
+          },
+        },
+      ],
+    }),
+    true,
+    '24h'
+  );
+  assert.match(durSoft, /data-tone="ok-soft">快 6%</);
   const durWarnSoft = buildDurationStripHtml(
     makeSnap({
       activeModel: 'Gemini 4 Neon',
       modelSpeeds: [
         {
           ...snap.modelSpeeds![0],
+          avgTtftSec: 8.4,
           baselines: {
-            d7: { avgTps: 118.0, avgTtftSec: 10.2, rateSamples: 80, ttftSamples: 80 },
+            d7: { avgTps: 118.0, avgTtftSec: 7.9, rateSamples: 80, ttftSamples: 80 },
           },
         },
       ],
@@ -1384,7 +1404,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     // Multi-model sparkline filters to active Neon samples (no 290.0 Hydrogen spike)
     assert.doesNotMatch(bodyEl.innerHTML, /290\.0 tok\/s/);
 
-    // Switch dimension to '24h' (近24小时) -> 115.1 vs 121.2 (慢 5%, warn-soft), TTFT 10.8 vs 8.1 (慢 33%, warn), cache 86.9% vs 88.0% (低 1.1%, warn-soft, green ok value)
+    // Switch dimension to '24h' (近24小时) -> 115.1 vs 121.2 (慢 5%, warn-soft), TTFT 10.8 vs 8.1 (慢 33%, warn), cache 86.9% vs 88.0% (低 1.1%, warn-soft, neutral value color)
     bodyEl.dispatchClick({
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null,
@@ -1397,7 +1417,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.match(bodyEl.innerHTML, /data-tone="warn">慢 33%</);
     assert.match(bodyEl.innerHTML, /data-tone="warn-soft">低 1\.1%</);
     assert.match(bodyEl.innerHTML, /近24小时历史 88\.00%，低 1\.1 个百分点/);
-    assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /data-level="neutral" data-agt-roll-key="stats:cache"/);
     assert.match(bodyEl.innerHTML, /历史 88\.0% 命中 438M/);
     assert.match(bodyEl.innerHTML, /近24小时 121 近期变慢 23%/);
     assert.match(bodyEl.innerHTML, /data-agt-speed-dim="24h" aria-pressed="true"/);
@@ -1410,9 +1430,9 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.equal(storage.get('agt:stats:speedDim'), 'all');
     assert.equal((bodyEl.innerHTML.match(/data-tone="muted">持平</g) ?? []).length, 2);
     assert.match(bodyEl.innerHTML, /全部历史 86\.90%，与历史持平/);
-    assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /data-level="neutral" data-agt-roll-key="stats:cache"/);
 
-    // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%, warn), TTFT 慢 26% (warn), cache 86.9% vs 84.0% (高 2.9%, ok, green ok value)
+    // Switch dimension to '30d' (近30天) -> 115.1 vs 133 (慢 13%, warn), TTFT 慢 26% (warn), cache 86.9% vs 84.0% (高 2.9%, ok, neutral value color)
     bodyEl.dispatchClick({
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '30d' } : null,
@@ -1422,7 +1442,7 @@ test('mountSessionStats renders explicit speed dimension tabs, switches baseline
     assert.match(bodyEl.innerHTML, /data-tone="warn">慢 13%</);
     assert.match(bodyEl.innerHTML, /data-tone="warn">慢 26%</);
     assert.match(bodyEl.innerHTML, /data-tone="ok">高 2\.9%</);
-    assert.match(bodyEl.innerHTML, /data-level="ok" data-agt-roll-key="stats:cache"/);
+    assert.match(bodyEl.innerHTML, /data-level="neutral" data-agt-roll-key="stats:cache"/);
     assert.match(bodyEl.innerHTML, /历史 84\.0% 命中 438M/);
 
     // Expand '+1 模型' multi-model split
@@ -1634,8 +1654,8 @@ test('mountSessionStats redraws sparkline curve and header to match selected tim
     ) as TrendEl;
     const bodyEl = sectionEl.children.find((c) => c.className === 'agt-ov-stats-body') as TrendEl;
 
-    // Default 7d trend renders 7d series + 当前 144 reference label
-    assert.match(bodyEl.innerHTML, /近7天速度 152 tok\/s/);
+    // Default 7d trend renders separate title + numeric roll value + 当前 144 reference label
+    assert.match(bodyEl.innerHTML, /<span class="agt-stats-spark-title">近7天速度<\/span><span class="agt-stats-spark-val" data-agt-roll-key="stats:spark:val" data-agt-roll-val="152\.0">152 tok\/s<\/span>/);
     assert.match(bodyEl.innerHTML, /当前 144/);
     assert.match(bodyEl.innerHTML, /data-val="141\.3 tok\/s"/);
     assert.match(bodyEl.innerHTML, /45次/);
@@ -1646,7 +1666,7 @@ test('mountSessionStats redraws sparkline curve and header to match selected tim
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null,
     });
-    assert.match(bodyEl.innerHTML, /近24小时速度 161 tok\/s/);
+    assert.match(bodyEl.innerHTML, /<span class="agt-stats-spark-title">近24小时速度<\/span><span class="agt-stats-spark-val" data-agt-roll-key="stats:spark:val" data-agt-roll-val="161\.0">161 tok\/s<\/span>/);
     assert.match(bodyEl.innerHTML, /data-val="171\.2 tok\/s"/);
     assert.match(bodyEl.innerHTML, /12次/);
     assert.doesNotMatch(bodyEl.innerHTML, /141\.3 tok\/s/);
@@ -1656,7 +1676,7 @@ test('mountSessionStats redraws sparkline curve and header to match selected tim
       closest: (sel: string) =>
         sel === '[data-agt-speed-dim]' ? { getAttribute: () => '30d' } : null,
     });
-    assert.match(bodyEl.innerHTML, /近30天速度 138 tok\/s/);
+    assert.match(bodyEl.innerHTML, /<span class="agt-stats-spark-title">近30天速度<\/span><span class="agt-stats-spark-val" data-agt-roll-key="stats:spark:val" data-agt-roll-val="138\.0">138 tok\/s<\/span>/);
     assert.match(bodyEl.innerHTML, /data-val="122\.6 tok\/s"/);
     assert.match(bodyEl.innerHTML, /110次/);
     assert.doesNotMatch(bodyEl.innerHTML, /171\.2 tok\/s/);
@@ -1858,6 +1878,207 @@ test('mountSessionStats scheduleFullSync does not dismiss toolbar-card when hove
   } finally {
     unsubToolbar();
     resetOverlayBus();
+    (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = prevGetEntry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).request = prevRequest;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = prevNeedsRetry;
+    (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = prevSubscribe;
+    Object.assign(globalThis, {
+      document: prevDoc,
+      window: prevWin,
+      HTMLElement: prevHtmlEl,
+      Element: prevEl,
+      MutationObserver: prevObs,
+    });
+  }
+});
+
+test('session stats audit regressions: neutral cache val, stable multi-model cache rate, equal-display flat, zh TTFT unit, waiting meta, and non-dup completed hover', () => {
+  // 1. Waiting status keeps thinking/reply breakdown in meta row 2 instead of duplicating header badge.
+  const waitingMeta = buildStatsMetaHtml({
+    snap: makeSnap(),
+    live: makeLive({ kind: 'waiting', isRunning: true, waitingCount: 1, runningStartMs: 1_764_687_692_000 }),
+    nowMs: 1_764_687_720_000,
+    isZh: true,
+    mode: 'overview',
+  });
+  assert.match(waitingMeta, /思考 6\.9K\u2003回答 13\.4K/);
+  assert.doesNotMatch(waitingMeta, /待确认/);
+
+  // 2. Overview & hover card UI checks: equal-display speed -> 持平, Chinese TTFT unit -> 秒,
+  //    stable multi-model cache rate when dim has no baseline, 99.96% base -> 99.9%, completed hover no duplicate clock.
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevEl = globalThis.Element;
+  const prevObs = globalThis.MutationObserver;
+  const prevGetEntry = sharedTelemetryStore.getEntry;
+  const prevRequest = sharedTelemetryStore.request;
+  const prevNeedsRetry = sharedTelemetryStore.needsRetry;
+  const prevSubscribe = sharedTelemetryStore.subscribe;
+
+  class AuditEl extends MockDomNode {
+    hidden = false;
+    title = '';
+    private _innerHtml = '';
+    style: Record<string, string> = {};
+    get innerHTML() { return this._innerHtml; }
+    set innerHTML(val: string) { this._innerHtml = String(val); }
+    get classList() { return { contains: (tok: string) => this.className.split(/\s+/).includes(tok) }; }
+    override append(...nodes: Array<MockDomNode | string>) {
+      for (const n of nodes) if (typeof n !== 'string') this.appendChild(n);
+    }
+    removeAttribute(name: string) { this.attrs.delete(name); }
+    dispatchClick(target: unknown) {
+      for (const fn of this.listeners.get('click') ?? []) fn({ target });
+    }
+  }
+
+  const cid = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+  const body = new AuditEl('body');
+  const rootEl = new AuditEl('div');
+  rootEl.id = 'root';
+  (rootEl as unknown as Record<string, unknown>).__reactFiber$test = {
+    memoizedProps: {
+      value: {
+        store: {
+          getState: () => ({ trajectorySummaries: { summaries: { [cid]: { status: 1, stepCount: 10 } } } }),
+          subscribe: () => () => {},
+          dispatch: () => {},
+        },
+      },
+    },
+  };
+  body.appendChild(rootEl);
+  const panel = new AuditEl('div');
+  panel.setAttribute('data-overview-panel', 'true');
+  panel.setAttribute('data-cascade-id', cid);
+  const scrollWrap = new AuditEl('div');
+  scrollWrap.className = 'overflow-y-auto';
+  panel.appendChild(scrollWrap);
+  body.appendChild(panel);
+
+  const popup = new AuditEl('div');
+  popup.setAttribute('data-hover-card-popup', '');
+  (popup as unknown as Record<string, unknown>).__reactFiber$test = {
+    memoizedProps: { cascadeId: cid },
+    return: {
+      memoizedProps: { 'data-testid': 'conversation-list-sidebar' },
+    },
+  };
+  body.appendChild(popup);
+
+  const storage = new Map<string, string>([['agt:stats:speedDim', '7d']]);
+  const snap = makeSnap({
+    cascadeId: cid,
+    cacheHitRate: 0.72,
+    cacheWarn: false,
+    activeModel: 'Gemini 4 Neon',
+    modelSpeeds: [
+      {
+        model: 'Gemini 4 Neon',
+        calls: 20,
+        avgTps: 158.4,
+        peakTps: 210,
+        latestTps: 160,
+        avgTtftSec: 8.4,
+        rateSamples: 20,
+        ttftSamples: 20,
+        cacheHitRate: 0.96,
+        cacheSamples: 20,
+        intraRecentTps: null,
+        intraFirstHalfTps: null,
+        intraRecentTtftSec: null,
+        intraFirstHalfTtftSec: null,
+        baselines: {
+          // 7d: 158.4 vs 157.6 -> both display 158 -> must show 持平, NOT 快 1%; baseCache 99.96% -> 99.9%
+          d7: { avgTps: 157.6, avgTtftSec: 8.4, rateSamples: 100, ttftSamples: 100, cacheHitRate: 0.9996, cacheSamples: 100 },
+          // 24h intentionally missing -> activeModel cacheHitRate (96.00%) must NOT jump to snap.cacheHitRate (72.00%)!
+        },
+      },
+    ],
+  });
+
+  Object.assign(globalThis, {
+    document: {
+      hidden: false,
+      body,
+      documentElement: body,
+      createElement: (tag: string) => new AuditEl(tag),
+      createElementNS: (_ns: string, tag: string) => new AuditEl(tag),
+      createTextNode: (t: string) => ({ nodeType: 3, nodeValue: t }),
+      getElementById: (id: string) => (id === 'root' ? rootEl : null),
+      querySelector: (sel: string) =>
+        sel.includes('conversation-row-sidebar') ? rootEl : body.querySelectorAll(sel)[0] ?? null,
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('overview-panel')) return [panel];
+        if (sel.includes('hover-card-popup')) return [popup];
+        return body.querySelectorAll(sel);
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    window: {
+      innerHeight: 900,
+      localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ position: 'static' }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    HTMLElement: AuditEl,
+    Element: AuditEl,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+  });
+
+  (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = () => ({ snapshot: snap, inFlight: null });
+  (sharedTelemetryStore as unknown as Record<string, unknown>).request = () => {};
+  (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = () => false;
+  (sharedTelemetryStore as unknown as Record<string, unknown>).subscribe = () => () => {};
+
+  try {
+    const handle = mountSessionStats(
+      {
+        ...DEFAULT_CONFIG,
+        i18n: { ...DEFAULT_CONFIG.i18n, enabled: true },
+        sidebar: { ...DEFAULT_CONFIG.sidebar, overviewStats: true, hoverStats: true },
+      },
+      { getSidebarTiming: () => ({ runningStartMs: null, completedDurationMs: 42_000 }) }
+    );
+    const sec = scrollWrap.children.find((c) => c.getAttribute('data-agt-overview-stats') === 'true') as AuditEl;
+    const bodyEl = sec.children.find((c) => c.className === 'agt-ov-stats-body') as AuditEl;
+
+    // 158.4 vs 157.6 both display 158 -> badge must be 持平 (not 快 1%), Chinese TTFT tooltip uses 秒 (not s), 99.96% -> 99.9%
+    assert.match(bodyEl.innerHTML, /158 tok\/s/);
+    assert.match(bodyEl.innerHTML, /历史 158/);
+    assert.match(bodyEl.innerHTML, /data-tone="muted">持平</);
+    assert.doesNotMatch(bodyEl.innerHTML, /快 1%/);
+    assert.match(bodyEl.innerHTML, /首字延迟 8\.4秒/);
+    assert.doesNotMatch(bodyEl.innerHTML, /首字延迟 8\.4s/);
+    assert.match(bodyEl.innerHTML, /历史 99\.9%/);
+    assert.doesNotMatch(bodyEl.innerHTML, /历史 100\.0%/);
+    assert.match(bodyEl.innerHTML, /96\.00%/);
+
+    // Switch to 24h (no baseline): main cache value must stay 96.00% (never jump to 72.00%)
+    bodyEl.dispatchClick({
+      closest: (sel: string) => (sel === '[data-agt-speed-dim]' ? { getAttribute: () => '24h' } : null),
+    });
+    assert.match(bodyEl.innerHTML, /96\.00%/);
+    assert.doesNotMatch(bodyEl.innerHTML, /72\.00%/);
+    assert.match(bodyEl.innerHTML, /暂无近24小时历史/);
+
+    // Completed hover card renders 00:42 once (not "已完成 00:42" + "00:42")
+    const hcSec = popup.children.find((c) => c.getAttribute('data-agt-hover-stats') === 'true') as AuditEl;
+    assert.ok(hcSec, 'hover stats section attached');
+    assert.match(hcSec.innerHTML, /<span>已完成<\/span>/);
+    assert.equal((hcSec.innerHTML.match(/00:42/g) ?? []).length, 1);
+
+    handle.dispose();
+  } finally {
     (sharedTelemetryStore as unknown as Record<string, unknown>).getEntry = prevGetEntry;
     (sharedTelemetryStore as unknown as Record<string, unknown>).request = prevRequest;
     (sharedTelemetryStore as unknown as Record<string, unknown>).needsRetry = prevNeedsRetry;

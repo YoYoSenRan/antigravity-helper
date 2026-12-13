@@ -32,6 +32,7 @@ export interface SpeedSparklineOptions {
   summaryMeta?: string;
   summaryMetaTone?: 'warn' | '';
   defaultValText?: string;
+  defaultValNum?: number | null;
   referenceTps?: number | null;
   formatPointVal?: (sample: SpeedSample) => string;
   formatPointMeta?: (sample: SpeedSample) => string;
@@ -138,8 +139,12 @@ export function buildSpeedSparklineHtml(
   const titleHtml = opts.title
     ? `<span class="agt-stats-spark-title">${escHtml(opts.title)}</span>`
     : '';
+  const rollValNum =
+    typeof opts.defaultValNum === 'number' && Number.isFinite(opts.defaultValNum)
+      ? opts.defaultValNum
+      : lastPt.sample.tps;
   const valRollAttrs = opts.rollKeyPrefix
-    ? ` data-agt-roll-key="${escHtml(`${opts.rollKeyPrefix}:val`)}" data-agt-roll-val="${lastPt.sample.tps.toFixed(1)}"`
+    ? ` data-agt-roll-key="${escHtml(`${opts.rollKeyPrefix}:val`)}" data-agt-roll-val="${rollValNum.toFixed(1)}"`
     : '';
   const metaRollAttrs =
     opts.rollKeyPrefix && opts.summaryMeta
