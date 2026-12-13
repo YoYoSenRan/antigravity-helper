@@ -343,6 +343,10 @@ export interface PetLiveActorSnapshot {
   readonly y: number;
   readonly vx: number;
   readonly facing: 1 | -1;
+  /** Optional horizontal offset from actor center to skull center in track CSS pixels. */
+  readonly headDx?: number;
+  /** Optional height from feet to skull top in track CSS pixels (tracks sitting/sleeping poses). */
+  readonly headH?: number;
 }
 
 export type AmbientActivityState =

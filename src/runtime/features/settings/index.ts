@@ -110,7 +110,6 @@ import {
   subscribeWallpaperState,
 } from '../../host/rpc.ts';
 import type { RuntimeSliceName } from '../../../shared/core/slices.ts';
-import { ensurePetAtlasLoaded, getCachedPetAtlas, subscribePetAtlas } from '../pet/atlas.ts';
 import { seedWallpaperBlobCache } from '../../host/wallpaper-cache.ts';
 import type { AmbientHandle } from '../ambient/index.ts';
 import type { PetHandle } from '../pet/index.ts';
@@ -1314,19 +1313,14 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const petThumbLight =
         document.documentElement?.getAttribute('data-agt-theme') === 'light' ||
         state.wallpaperTone === 'light';
-      const petAtlasUrl = getCachedPetAtlas()?.url ?? '';
-      if (!petAtlasUrl) void ensurePetAtlasLoaded();
-      const petPresetCards = PET_PRESETS.map((preset, presetIdx) => {
+      const petPresetCards = PET_PRESETS.map((preset) => {
         const selected = petCfg.preset === preset.id;
         const name = locale === 'zh' ? preset.labelZh : preset.labelEn;
         const sub = locale === 'zh' ? preset.subZh : preset.subEn;
-        const thumbHtml = petAtlasUrl
-          ? `<span class="agt-s-pet-preset-thumb agt-s-pet-preset-thumb-atlas" aria-hidden="true" style="background-image:url(&quot;${escHtml(petAtlasUrl)}&quot;);background-position:0 ${-presetIdx * 34}px"></span>`
-          : buildPetPresetThumbSvg(preset.sprite, petThumbLight);
         return (
           `<button type="button" role="radio" class="agt-s-pet-preset-btn" data-agt-pet-preset="${preset.id}" ` +
           `aria-checked="${selected ? 'true' : 'false'}"${petSubDisabled ? ' disabled' : ''}>` +
-          thumbHtml +
+          buildPetPresetThumbSvg(preset.sprite, petThumbLight) +
           `<span class="agt-s-pet-preset-meta">` +
           `<span class="agt-s-pet-preset-name">${escHtml(name)}</span>` +
           `<span class="agt-s-pet-preset-sub">${escHtml(sub)}</span>` +
@@ -4359,11 +4353,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     }
   });
 
-  const unsubscribePetAtlas = subscribePetAtlas(() => {
-    if (isStale() || activeSection !== 'pet') return;
-    renderPane();
-  });
-
   const unsubscribeLiveConfig = subscribeLiveConfig((snap) => {
     if (isStale() || configPendingOps > 0 || !snap) return;
     const ambientChanged = JSON.stringify(state.config.ambient) !== JSON.stringify(snap.ambient);
@@ -4494,7 +4483,6 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
     unsubscribeSliceChange();
     unsubscribeWallpaper();
     unsubscribePerfRelief();
-    unsubscribePetAtlas();
     unsubscribeLiveConfig();
     clearSavedPillTimer();
     clearUpdateReloadTimer();

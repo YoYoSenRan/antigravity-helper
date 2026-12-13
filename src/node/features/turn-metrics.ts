@@ -7,12 +7,15 @@ import {
 } from '../../shared/features/monitor.ts';
 import {
   createTelemetryAccumulator,
+  estimateRowCostUsd,
   ingestGenMetadataRow,
   mergeTimeIntervalsMs,
   parseGenMetadataBlob,
+  parseStepMetadataCheckpoint,
   parseStepMetadataTiming,
   resolveToolExecutionInterval,
   sumTimeIntervalsSec,
+  type ParsedCheckpointMetadata,
   type ParsedGenMetadataRow,
   type TelemetryAccumulator,
   type TimeIntervalMs,
@@ -35,7 +38,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_CACHE_ENTRIES = 12;
 const CACHE_IDLE_EVICT_MS = 3 * 60_000;
 const USER_INPUT_STEP_TYPE = 14;
+const CHECKPOINT_STEP_TYPE = 23;
 const TOOL_STEP_TYPE = 132;
+const DONE_STEP_STATUS = 3;
+const CLEARED_STEP_STATUS = 5;
 
 function toUint8Array(value: unknown): Uint8Array | null {
   if (!value) return null;
@@ -53,11 +59,23 @@ function iterateRows(
   return typeof stmt.iterate === 'function' ? stmt.iterate(...params) : stmt.all(...params);
 }
 
+interface ModelIdentity {
+  modelId: string;
+  modelLabel: string;
+}
+
+interface CheckpointEvent {
+  stepIdx: number;
+  meta: ParsedCheckpointMetadata;
+  afterTokens: number | null;
+}
+
 interface TurnBucket {
   startStepIdx: number;
   endStepIdx: number;
   acc: TelemetryAccumulator;
   toolIntervals: TimeIntervalMs[];
+  checkpoints: CheckpointEvent[];
   cacheDrop: boolean;
   cacheDropInputTokens: number;
   errorCount: number;
@@ -70,6 +88,8 @@ interface CachedTurnsEntry {
   sealedTurns: TurnMetricsItem[];
   sealedSeenKeys: Set<string>;
   sealedBaselineByModel: Map<string, number>;
+  sealedModelByNum: Map<number, ModelIdentity>;
+  sealedLastModel: ModelIdentity | null;
   sealedMaxGenIdx: number;
   tailStartStepIdx: number;
   snapshot: ConversationTurnsSnapshot;
@@ -90,6 +110,7 @@ function createTurnBucket(startStepIdx: number, endStepIdx: number): TurnBucket 
     endStepIdx,
     acc: createTelemetryAccumulator(),
     toolIntervals: [],
+    checkpoints: [],
     cacheDrop: false,
     cacheDropInputTokens: 0,
     errorCount: 0,
@@ -98,9 +119,146 @@ function createTurnBucket(startStepIdx: number, endStepIdx: number): TurnBucket 
   };
 }
 
-function finalizeTurnBucket(bucket: TurnBucket): TurnMetricsItem | null {
+function resolveCompactionSummary(checkpoints: readonly CheckpointEvent[]): {
+  compactionCount: number;
+  compactionBeforeTokens: number | null;
+  compactionAfterTokens: number | null;
+} {
+  let beforeTokens: number | null = null;
+  let afterTokens: number | null = null;
+  for (let i = 0; i < checkpoints.length; i += 1) {
+    const cp = checkpoints[i]!;
+    const promptTok = cp.meta.inputTokens + cp.meta.cacheReadTokens + cp.meta.cacheWriteTokens;
+    if (beforeTokens === null && promptTok > 0) {
+      beforeTokens = promptTok;
+    }
+    if (cp.afterTokens !== null && cp.afterTokens > 0) {
+      afterTokens = cp.afterTokens;
+    }
+  }
+  return {
+    compactionCount: checkpoints.length,
+    compactionBeforeTokens: beforeTokens,
+    compactionAfterTokens: afterTokens,
+  };
+}
+
+function finalizeStandaloneCompactionBucket(
+  bucket: TurnBucket,
+  modelByNum: ReadonlyMap<number, ModelIdentity>,
+  lastModel: ModelIdentity | null
+): TurnMetricsItem | null {
+  if (bucket.checkpoints.length === 0) return null;
+  const seenKeys = new Set<string>();
+  let requestCount = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let responseOutputTokens = 0;
+  let thinkingOutputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let durationSec = 0;
+  let costUsdSum = 0;
+  let costSamples = 0;
+  let costEstimated = false;
+  let longContext = false;
+  let modelLabel = '';
+  const models = new Set<string>();
+
+  for (let i = 0; i < bucket.checkpoints.length; i += 1) {
+    const { meta } = bucket.checkpoints[i]!;
+    if (meta.dedupKey) {
+      if (seenKeys.has(meta.dedupKey)) continue;
+      seenKeys.add(meta.dedupKey);
+    }
+    requestCount += 1;
+    inputTokens += meta.inputTokens;
+    outputTokens += meta.outputTokens;
+    responseOutputTokens += meta.responseOutputTokens;
+    thinkingOutputTokens += meta.thinkingOutputTokens;
+    cacheReadTokens += meta.cacheReadTokens;
+    cacheWriteTokens += meta.cacheWriteTokens;
+    if (meta.durationSec !== null && meta.durationSec > 0) {
+      durationSec += meta.durationSec;
+    }
+
+    const identity =
+      (meta.modelNum > 0 ? modelByNum.get(meta.modelNum) : undefined) ?? lastModel;
+    if (identity) {
+      const displayModel =
+        identity.modelLabel ||
+        normalizeMonitorModelName(identity.modelLabel, identity.modelId) ||
+        identity.modelId;
+      if (displayModel) {
+        modelLabel = displayModel;
+        models.add(displayModel);
+      }
+      const cost = estimateRowCostUsd({
+        modelId: identity.modelId,
+        modelLabel: identity.modelLabel,
+        inputTokens: meta.inputTokens,
+        outputTokens: meta.outputTokens,
+        cacheReadTokens: meta.cacheReadTokens,
+        cacheWriteTokens: meta.cacheWriteTokens,
+      });
+      if (cost) {
+        costUsdSum += cost.costUsd;
+        costSamples += 1;
+        if (cost.estimated) costEstimated = true;
+        if (cost.longContext) longContext = true;
+      }
+    }
+  }
+
+  if (requestCount === 0) return null;
+
+  const totalInput = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const totalTokens = totalInput + outputTokens;
+  const cacheHitRate = totalInput > 0 ? cacheReadTokens / totalInput : null;
+  const modelsList = Array.from(models);
+  const compSummary = resolveCompactionSummary(bucket.checkpoints);
+
+  return {
+    startStepIdx: bucket.startStepIdx,
+    endStepIdx: bucket.endStepIdx,
+    requestCount,
+    inputTokens,
+    outputTokens,
+    responseOutputTokens,
+    thinkingOutputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+    cacheHitRate,
+    cacheDrop: false,
+    cacheDropInputTokens: 0,
+    avgTps: null,
+    peakTps: null,
+    avgTtftSec: null,
+    modelTimeSec: Math.round(durationSec * 10) / 10,
+    toolTimeSec: 0,
+    estimatedCostUsd: costSamples > 0 ? Math.round(costUsdSum * 10_000) / 10_000 : null,
+    costEstimated,
+    longContext,
+    errorCount: bucket.errorCount,
+    modelLabel,
+    ...(modelsList.length > 1 ? { models: modelsList } : {}),
+    turnKind: 'compaction',
+    compactionCount: compSummary.compactionCount,
+    compactionBeforeTokens: compSummary.compactionBeforeTokens,
+    compactionAfterTokens: compSummary.compactionAfterTokens,
+  };
+}
+
+function finalizeTurnBucket(
+  bucket: TurnBucket,
+  modelByNum: ReadonlyMap<number, ModelIdentity>,
+  lastModel: ModelIdentity | null
+): TurnMetricsItem | null {
   const { acc } = bucket;
-  if (acc.requestCount === 0 && bucket.errorCount === 0) return null;
+  if (acc.requestCount === 0 && bucket.errorCount === 0) {
+    return finalizeStandaloneCompactionBucket(bucket, modelByNum, lastModel);
+  }
 
   const totalInput = acc.inputTokens + acc.cacheReadTokens + acc.cacheWriteTokens;
   const totalTokens = totalInput + acc.outputTokens;
@@ -119,6 +277,8 @@ function finalizeTurnBucket(bucket: TurnBucket): TurnMetricsItem | null {
     acc.modelLabel ||
     modelsList[modelsList.length - 1] ||
     normalizeMonitorModelName(acc.modelLabel, acc.modelId);
+  const compSummary =
+    bucket.checkpoints.length > 0 ? resolveCompactionSummary(bucket.checkpoints) : null;
 
   return {
     startStepIdx: bucket.startStepIdx,
@@ -145,6 +305,13 @@ function finalizeTurnBucket(bucket: TurnBucket): TurnMetricsItem | null {
     errorCount: bucket.errorCount,
     modelLabel: primaryModel,
     ...(modelsList.length > 1 ? { models: modelsList } : {}),
+    ...(compSummary
+      ? {
+          compactionCount: compSummary.compactionCount,
+          compactionBeforeTokens: compSummary.compactionBeforeTokens,
+          compactionAfterTokens: compSummary.compactionAfterTokens,
+        }
+      : {}),
     ...(acc.sumRateStreamSec > 0
       ? {
           rateOutputTokens: acc.sumRateOutput,
@@ -303,19 +470,21 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
 
       const userStepIdxs: number[] = [];
       const toolEvents: Array<{ stepIdx: number; interval: TimeIntervalMs }> = [];
+      const checkpointEvents: CheckpointEvent[] = [];
 
       if (tables.has('steps')) {
         // `+step_type` forces INTEGER PRIMARY KEY scan without a temp B-tree sort.
         const stepStmt = db.prepare(
-          `SELECT idx, step_type,
-                  CASE WHEN step_type = ${TOOL_STEP_TYPE} THEN metadata ELSE NULL END AS meta_blob
+          `SELECT idx, step_type, status,
+                  CASE WHEN step_type IN (${CHECKPOINT_STEP_TYPE}, ${TOOL_STEP_TYPE}) THEN metadata ELSE NULL END AS meta_blob
            FROM steps
-           WHERE idx >= ? AND +step_type IN (${USER_INPUT_STEP_TYPE}, ${TOOL_STEP_TYPE})
+           WHERE idx >= ? AND +step_type IN (${USER_INPUT_STEP_TYPE}, ${CHECKPOINT_STEP_TYPE}, ${TOOL_STEP_TYPE})
            ORDER BY idx ASC`
         );
         for (const row of iterateRows(stepStmt, scanStepFloor)) {
           const sIdx = typeof row.idx === 'number' ? row.idx : Number(row.idx);
           const sType = typeof row.step_type === 'number' ? row.step_type : Number(row.step_type);
+          const sStatus = typeof row.status === 'number' ? row.status : Number(row.status);
           if (!Number.isFinite(sIdx)) continue;
           if (sType === USER_INPUT_STEP_TYPE) {
             userStepIdxs.push(sIdx);
@@ -324,6 +493,18 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
             if (bytes) {
               const iv = resolveToolExecutionInterval(parseStepMetadataTiming(bytes));
               if (iv) toolEvents.push({ stepIdx: sIdx, interval: iv });
+            }
+          } else if (
+            sType === CHECKPOINT_STEP_TYPE &&
+            (sStatus === DONE_STEP_STATUS || sStatus === CLEARED_STEP_STATUS) &&
+            row.meta_blob
+          ) {
+            const bytes = toUint8Array(row.meta_blob);
+            if (bytes) {
+              const meta = parseStepMetadataCheckpoint(bytes);
+              if (meta) {
+                checkpointEvents.push({ stepIdx: sIdx, meta, afterTokens: null });
+              }
             }
           }
         }
@@ -346,6 +527,15 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
         parsedGmRows.push(parsed);
       }
 
+      if (checkpointEvents.length > 0) {
+        const firstCpIdx = checkpointEvents[0]!.stepIdx;
+        const lastCpIdx = checkpointEvents[checkpointEvents.length - 1]!.stepIdx;
+        if (lastCpIdx > maxSeenGmStepIdx) maxSeenGmStepIdx = lastCpIdx;
+        if (minSeenGmStepIdx === null || firstCpIdx < minSeenGmStepIdx) {
+          minSeenGmStepIdx = firstCpIdx;
+        }
+      }
+
       const leadingStartIdx =
         !canIncremental &&
         minSeenGmStepIdx !== null &&
@@ -366,23 +556,97 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
         }
       }
 
+      // Attach checkpoint events to their owning turn bucket and resolve measured post-compaction
+      // context tokens from the first valid subsequent gen_metadata request.
+      let gmAfterCursor = 0;
+      for (let i = 0; i < checkpointEvents.length; i += 1) {
+        const cp = checkpointEvents[i]!;
+        const nextCpStepIdx =
+          i + 1 < checkpointEvents.length ? checkpointEvents[i + 1]!.stepIdx : null;
+        while (gmAfterCursor < parsedGmRows.length) {
+          const gm = parsedGmRows[gmAfterCursor]!;
+          if (gm.maxStepIdx <= cp.stepIdx) {
+            gmAfterCursor += 1;
+            continue;
+          }
+          if (nextCpStepIdx !== null && gm.maxStepIdx >= nextCpStepIdx) {
+            break;
+          }
+          const gmPrompt = gm.inputTokens + gm.cacheReadTokens + gm.cacheWriteTokens;
+          if (!gm.hasError && gmPrompt > 0) {
+            cp.afterTokens = gmPrompt;
+            break;
+          }
+          gmAfterCursor += 1;
+        }
+        const bi = findBucketIndexForStep(buckets, cp.stepIdx);
+        if (bi >= 0) {
+          buckets[bi]!.checkpoints.push(cp);
+        }
+      }
+
       const seenKeys = canIncremental ? new Set(existing!.sealedSeenKeys) : new Set<string>();
       const baselineByModel = canIncremental
         ? new Map(existing!.sealedBaselineByModel)
         : new Map<string, number>();
+      const modelByNum = canIncremental
+        ? new Map(existing!.sealedModelByNum)
+        : new Map<number, ModelIdentity>();
+      let lastModel: ModelIdentity | null = canIncremental ? existing!.sealedLastModel : null;
 
-      // Seal all buckets strictly before the final bucket so active streaming only rescans 1 turn.
-      const sealCount = buckets.length > 1 ? buckets.length - 1 : 0;
+      // Seal buckets strictly before the final bucket, keeping any trailing compaction bucket
+      // unsealed while it waits for the first post-compaction model call to measure afterTokens.
+      let sealCount = buckets.length > 1 ? buckets.length - 1 : 0;
+      while (sealCount > 0) {
+        const candidate = buckets[sealCount - 1]!;
+        const hasPendingAfter =
+          candidate.checkpoints.length > 0 &&
+          candidate.checkpoints[candidate.checkpoints.length - 1]!.afterTokens === null;
+        const laterHasCheckpoint = buckets.slice(sealCount).some((b) => b.checkpoints.length > 0);
+        if (hasPendingAfter && !laterHasCheckpoint) {
+          sealCount -= 1;
+        } else {
+          break;
+        }
+      }
+
       const nextSealedSeenKeys = canIncremental
         ? new Set(existing!.sealedSeenKeys)
         : new Set<string>();
       const nextSealedBaselineByModel = canIncremental
         ? new Map(existing!.sealedBaselineByModel)
         : new Map<string, number>();
+      const nextSealedModelByNum = canIncremental
+        ? new Map(existing!.sealedModelByNum)
+        : new Map<number, ModelIdentity>();
+      let nextSealedLastModel: ModelIdentity | null = canIncremental
+        ? existing!.sealedLastModel
+        : null;
       let nextSealedMaxGenIdx = canIncremental ? existing!.sealedMaxGenIdx : -1;
+
+      let cpBaselineCursor = 0;
+      const advanceCheckpointsUpTo = (stepIdxLimit: number) => {
+        while (
+          cpBaselineCursor < checkpointEvents.length &&
+          checkpointEvents[cpBaselineCursor]!.stepIdx <= stepIdxLimit
+        ) {
+          const cpEv = checkpointEvents[cpBaselineCursor]!;
+          const cpBi = findBucketIndexForStep(buckets, cpEv.stepIdx);
+          // Context compaction intentionally rebuilds the prompt prefix; clear cache baseline so
+          // the first post-compaction call is not misreported as an unexpected cache drop.
+          baselineByModel.clear();
+          if (cpBi >= 0 && cpBi < sealCount) {
+            nextSealedBaselineByModel.clear();
+          }
+          cpBaselineCursor += 1;
+        }
+      };
 
       for (let i = 0; i < parsedGmRows.length; i += 1) {
         const parsed = parsedGmRows[i]!;
+        if (parsed.maxStepIdx >= 0) {
+          advanceCheckpointsUpTo(parsed.maxStepIdx);
+        }
         const bi = findBucketIndexForStep(buckets, parsed.maxStepIdx);
         if (bi < 0) continue;
         const bucket = buckets[bi]!;
@@ -415,6 +679,18 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
           const modelMonitor = normalizeMonitorModelName(parsed.modelLabel, parsed.modelId);
           const displayModel = parsed.modelLabel || modelMonitor || parsed.modelId;
           if (displayModel) bucket.models.add(displayModel);
+          if (parsed.modelId || parsed.modelLabel) {
+            const identity: ModelIdentity = {
+              modelId: parsed.modelId,
+              modelLabel: parsed.modelLabel,
+            };
+            lastModel = identity;
+            if (isSealing) nextSealedLastModel = identity;
+            if (parsed.modelNum > 0) {
+              modelByNum.set(parsed.modelNum, identity);
+              if (isSealing) nextSealedModelByNum.set(parsed.modelNum, identity);
+            }
+          }
 
           const modelKey = modelMonitor || parsed.modelId || '__unknown__';
           const prevHit = baselineByModel.get(modelKey) ?? null;
@@ -436,11 +712,12 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
           }
         }
       }
+      advanceCheckpointsUpTo(Number.POSITIVE_INFINITY);
 
       const newlySealedTurns: TurnMetricsItem[] = [];
       const tailTurns: TurnMetricsItem[] = [];
       for (let i = 0; i < buckets.length; i += 1) {
-        const finalized = finalizeTurnBucket(buckets[i]!);
+        const finalized = finalizeTurnBucket(buckets[i]!, modelByNum, lastModel);
         if (!finalized) continue;
         if (i < sealCount) {
           newlySealedTurns.push(finalized);
@@ -454,7 +731,7 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
         : newlySealedTurns;
       const allTurns = [...sealedTurns, ...tailTurns];
       const nextTailStartStepIdx =
-        buckets.length > 0 ? buckets[buckets.length - 1]!.startStepIdx : scanStepFloor;
+        sealCount < buckets.length ? buckets[sealCount]!.startStepIdx : scanStepFloor;
 
       const snapshot: ConversationTurnsSnapshot = {
         cascadeId,
@@ -468,6 +745,8 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
         sealedTurns,
         sealedSeenKeys: nextSealedSeenKeys,
         sealedBaselineByModel: nextSealedBaselineByModel,
+        sealedModelByNum: nextSealedModelByNum,
+        sealedLastModel: nextSealedLastModel,
         sealedMaxGenIdx: nextSealedMaxGenIdx,
         tailStartStepIdx: nextTailStartStepIdx,
         snapshot,

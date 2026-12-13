@@ -216,41 +216,94 @@ function readLiveSummaryMeta(
 }
 
 function isCacheLowWarn(item: TurnMetricsItem): boolean {
+  if (item.turnKind === 'compaction') return false;
   if (item.cacheDrop) return true;
   if (item.cacheHitRate === null) return false;
   const promptTok = item.inputTokens + item.cacheReadTokens + item.cacheWriteTokens;
   return promptTok >= 20_000 && item.cacheHitRate < 0.5;
 }
 
+function computeCompactionSavedPct(
+  before: number | null | undefined,
+  after: number | null | undefined
+): number | null {
+  if (
+    before === null ||
+    before === undefined ||
+    after === null ||
+    after === undefined ||
+    before <= 0 ||
+    after <= 0 ||
+    after >= before
+  ) {
+    return null;
+  }
+  return Math.max(1, Math.min(99, Math.round(((before - after) / before) * 100)));
+}
+
 function buildInlineMetricsHtml(
   item: TurnMetricsItem,
   currency: ThemeConfig['currency'],
-  strings: TurnMetricsStrings
+  strings: TurnMetricsStrings,
+  locale: UiLocale
 ): { html: string; sig: string } {
+  const isZh = locale === 'zh';
   const parts: Array<{ text: string; tone?: 'warn' | 'err' }> = [];
 
-  if (item.totalTokens > 0) {
-    parts.push({ text: formatTurnTokens(item.totalTokens) });
-  } else if (item.errorCount > 0) {
-    parts.push({ text: strings.errorBadge(item.errorCount), tone: 'err' });
-  }
+  if (item.turnKind === 'compaction') {
+    parts.push({ text: strings.compactionInlineLabel });
 
-  if (item.cacheHitRate !== null) {
-    const cacheWarn = isCacheLowWarn(item);
-    parts.push({
-      text: `${strings.inlineCachePrefix} ${formatTurnCachePct(item.cacheHitRate)}`,
-      tone: cacheWarn ? 'warn' : undefined,
-    });
-  }
+    const before =
+      typeof item.compactionBeforeTokens === 'number' && item.compactionBeforeTokens > 0
+        ? item.compactionBeforeTokens
+        : null;
+    const after =
+      typeof item.compactionAfterTokens === 'number' && item.compactionAfterTokens > 0
+        ? item.compactionAfterTokens
+        : null;
 
-  if (item.avgTps !== null) {
-    parts.push({ text: `${formatTurnTps(item.avgTps)} ${strings.tpsUnit}` });
-  }
+    if (before !== null && after !== null) {
+      parts.push({ text: `${formatTurnTokens(before)} → ${formatTurnTokens(after)}` });
+    } else if (before !== null) {
+      parts.push({ text: strings.compactionBeforeInline(formatTurnTokens(before)) });
+    } else if (item.totalTokens > 0) {
+      parts.push({ text: formatTurnTokens(item.totalTokens) });
+    }
 
-  if (item.estimatedCostUsd !== null) {
-    const costStr = formatCompactCurrency(item.estimatedCostUsd, currency);
-    if (costStr && costStr !== '--') {
-      parts.push({ text: `≈${costStr}` });
+    if (item.modelTimeSec > 0) {
+      parts.push({ text: formatTurnDuration(item.modelTimeSec, isZh) });
+    }
+
+    if (item.estimatedCostUsd !== null) {
+      const costStr = formatCompactCurrency(item.estimatedCostUsd, currency);
+      if (costStr && costStr !== '--') {
+        parts.push({ text: `≈${costStr}` });
+      }
+    }
+  } else {
+    if (item.totalTokens > 0) {
+      parts.push({ text: formatTurnTokens(item.totalTokens) });
+    } else if (item.errorCount > 0) {
+      parts.push({ text: strings.errorBadge(item.errorCount), tone: 'err' });
+    }
+
+    if (item.cacheHitRate !== null) {
+      const cacheWarn = isCacheLowWarn(item);
+      parts.push({
+        text: `${strings.inlineCachePrefix} ${formatTurnCachePct(item.cacheHitRate)}`,
+        tone: cacheWarn ? 'warn' : undefined,
+      });
+    }
+
+    if (item.avgTps !== null) {
+      parts.push({ text: `${formatTurnTps(item.avgTps)} ${strings.tpsUnit}` });
+    }
+
+    if (item.estimatedCostUsd !== null) {
+      const costStr = formatCompactCurrency(item.estimatedCostUsd, currency);
+      if (costStr && costStr !== '--') {
+        parts.push({ text: `≈${costStr}` });
+      }
     }
   }
 
@@ -267,6 +320,10 @@ function buildInlineMetricsHtml(
     .join('');
 
   const sig = [
+    item.turnKind ?? '',
+    item.compactionCount ?? 0,
+    item.compactionBeforeTokens ?? '',
+    item.compactionAfterTokens ?? '',
     item.startStepIdx,
     item.endStepIdx,
     item.requestCount,
@@ -291,6 +348,159 @@ function buildInlineMetricsHtml(
   return { html, sig };
 }
 
+function buildTokenBreakdownHtml(item: TurnMetricsItem, s: TurnMetricsStrings): string {
+  const pcts = computeTokenBreakdownPcts(item);
+  const barSegments: string[] = [];
+  if (pcts.cachePct > 0) {
+    barSegments.push(`<span class="agt-tm-seg-cache" style="width:${pcts.cachePct.toFixed(2)}%"></span>`);
+  }
+  if (pcts.inputPct > 0) {
+    barSegments.push(`<span class="agt-tm-seg-input" style="width:${pcts.inputPct.toFixed(2)}%"></span>`);
+  }
+  if (pcts.responsePct > 0) {
+    barSegments.push(`<span class="agt-tm-seg-resp" style="width:${pcts.responsePct.toFixed(2)}%"></span>`);
+  }
+  if (pcts.thinkingPct > 0) {
+    barSegments.push(`<span class="agt-tm-seg-think" style="width:${pcts.thinkingPct.toFixed(2)}%"></span>`);
+  }
+  if (barSegments.length === 0) return '';
+
+  const cacheReadStr = formatTurnTokens(item.cacheReadTokens);
+  const cacheWriteStr = item.cacheWriteTokens > 0 ? formatTurnTokens(item.cacheWriteTokens) : undefined;
+  const inputStr = formatTurnTokens(item.inputTokens);
+  const respStr = formatTurnTokens(item.responseOutputTokens);
+  const thinkStr = formatTurnTokens(item.thinkingOutputTokens);
+
+  return (
+    `<div class="agt-tm-breakdown">` +
+      `<div class="agt-tm-bar">${barSegments.join('')}</div>` +
+      `<div class="agt-tm-legend">` +
+        `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-cache"></i>${escHtml(s.legendCacheRead(cacheReadStr, cacheWriteStr))}</span>` +
+        `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-input"></i>${escHtml(s.legendInput(inputStr))}</span>` +
+        `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-resp"></i>${escHtml(s.legendResponse(respStr))}</span>` +
+        (item.thinkingOutputTokens > 0
+          ? `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-think"></i>${escHtml(s.legendThinking(thinkStr))}</span>`
+          : '') +
+      `</div>` +
+    `</div>`
+  );
+}
+
+function buildCompactionPopoverHtml(
+  item: TurnMetricsItem,
+  currency: ThemeConfig['currency'],
+  locale: UiLocale,
+  s: TurnMetricsStrings
+): string {
+  const isZh = locale === 'zh';
+  const before =
+    typeof item.compactionBeforeTokens === 'number' && item.compactionBeforeTokens > 0
+      ? item.compactionBeforeTokens
+      : null;
+  const after =
+    typeof item.compactionAfterTokens === 'number' && item.compactionAfterTokens > 0
+      ? item.compactionAfterTokens
+      : null;
+  const savedTokens = before !== null && after !== null && before > after ? before - after : null;
+  const savedPct = computeCompactionSavedPct(before, after);
+
+  const badges: string[] = [];
+  if (savedPct !== null) {
+    badges.push(`<span class="agt-tm-badge" data-tone="ok">${escHtml(s.compactionFreedBadge(savedPct))}</span>`);
+  } else {
+    badges.push(`<span class="agt-tm-badge" data-tone="primary">${escHtml(s.compactionSummaryBadge)}</span>`);
+  }
+  if (item.longContext) {
+    badges.push(`<span class="agt-tm-badge" data-tone="primary">${escHtml(s.longContextBadge)}</span>`);
+  }
+  if (item.errorCount > 0) {
+    badges.push(`<span class="agt-tm-badge" data-tone="err">${escHtml(s.errorBadge(item.errorCount))}</span>`);
+  }
+
+  const totalTokStr = formatTurnTokens(item.totalTokens);
+  const beforeValStr = before !== null ? formatTurnTokens(before) : totalTokStr;
+  const beforeSubStr =
+    item.outputTokens > 0
+      ? s.compactionSummaryOutSub(formatTurnTokens(item.outputTokens))
+      : s.compactionTotalSub(totalTokStr);
+
+  const afterValStr = after !== null ? formatTurnTokens(after) : s.compactionPendingVal;
+  const afterTone = after !== null ? (savedTokens !== null ? 'ok' : '') : 'muted';
+  const afterSubStr =
+    savedTokens !== null
+      ? s.compactionFreedSub(formatTurnTokens(savedTokens))
+      : s.compactionTotalSub(totalTokStr);
+
+  const durStr = formatTurnDuration(item.modelTimeSec, isZh);
+  const cacheSubStr = s.compactionCacheHitSub(formatTurnCachePct(item.cacheHitRate));
+
+  let costMain = '--';
+  let costSub = s.costUnknownSub;
+  if (item.estimatedCostUsd !== null) {
+    const formatted = formatCompactCurrency(item.estimatedCostUsd, currency);
+    if (formatted && formatted !== '--') {
+      costMain = `≈${formatted}`;
+      costSub = item.longContext ? s.costLongCtxSub : s.compactionCostSub;
+    }
+  }
+
+  const breakdownHtml = buildTokenBreakdownHtml(item, s);
+  const modelsNote =
+    item.models && item.models.length > 1
+      ? `<div class="agt-tm-models">${escHtml(s.modelsUsedPrefix)}${escHtml(item.models.join(' / '))}</div>`
+      : '';
+
+  const footerLeftHtml =
+    savedTokens !== null && savedPct !== null
+      ? `<span>${escHtml(s.compactionFootFreed(formatTurnTokens(savedTokens), savedPct))}</span>`
+      : after === null
+        ? `<span>${escHtml(s.compactionFootPending)}</span>`
+        : '';
+  const footerRightHtml =
+    item.totalTokens > 0
+      ? `<span class="agt-tm-peak">${escHtml(s.compactionFootTotal(totalTokStr))}</span>`
+      : '';
+  const footerHtml =
+    footerLeftHtml || footerRightHtml
+      ? `<div class="agt-tm-foot">${footerLeftHtml}${footerRightHtml}</div>`
+      : '';
+
+  return (
+    `<div class="agt-tm-head">` +
+      `<div class="agt-tm-head-left">` +
+        `<span class="agt-tm-title">${escHtml(s.compactionTitle)}</span>` +
+        (item.modelLabel ? `<span class="agt-tm-model">${escHtml(item.modelLabel)}</span>` : '') +
+      `</div>` +
+      `<div class="agt-tm-badges">${badges.join('')}</div>` +
+    `</div>` +
+    `<div class="agt-tm-kpis">` +
+      `<div class="agt-tm-kpi">` +
+        `<div class="agt-tm-kpi-lbl">${escHtml(s.kpiCompactionBefore)}</div>` +
+        `<div class="agt-tm-kpi-val">${escHtml(beforeValStr)}</div>` +
+        `<div class="agt-tm-kpi-sub">${escHtml(beforeSubStr)}</div>` +
+      `</div>` +
+      `<div class="agt-tm-kpi">` +
+        `<div class="agt-tm-kpi-lbl">${escHtml(s.kpiCompactionAfter)}</div>` +
+        `<div class="agt-tm-kpi-val"${afterTone ? ` data-tone="${afterTone}"` : ''}>${escHtml(afterValStr)}</div>` +
+        `<div class="agt-tm-kpi-sub">${escHtml(afterSubStr)}</div>` +
+      `</div>` +
+      `<div class="agt-tm-kpi">` +
+        `<div class="agt-tm-kpi-lbl">${escHtml(s.kpiCompactionDuration)}</div>` +
+        `<div class="agt-tm-kpi-val">${escHtml(durStr)}</div>` +
+        `<div class="agt-tm-kpi-sub">${escHtml(cacheSubStr)}</div>` +
+      `</div>` +
+      `<div class="agt-tm-kpi">` +
+        `<div class="agt-tm-kpi-lbl">${escHtml(s.kpiCost)}</div>` +
+        `<div class="agt-tm-kpi-val">${escHtml(costMain)}</div>` +
+        `<div class="agt-tm-kpi-sub">${escHtml(costSub)}</div>` +
+      `</div>` +
+    `</div>` +
+    breakdownHtml +
+    modelsNote +
+    footerHtml
+  );
+}
+
 /**
  * Builds the rich hover/pinned detail popover HTML for a single conversation turn.
  */
@@ -300,11 +510,21 @@ export function buildTurnPopoverHtml(
   locale: UiLocale
 ): string {
   const s = getTurnMetricsStrings(locale);
+  if (item.turnKind === 'compaction') {
+    return buildCompactionPopoverHtml(item, currency, locale, s);
+  }
+
   const isZh = locale === 'zh';
   const cacheWarn = isCacheLowWarn(item);
   const cacheTone = item.cacheHitRate === null ? '' : cacheWarn ? 'warn' : 'ok';
+  const midTurnCompactions = item.compactionCount ?? 0;
 
   const badges: string[] = [];
+  if (midTurnCompactions > 0) {
+    badges.push(
+      `<span class="agt-tm-badge" data-tone="primary">${escHtml(s.midTurnCompactedBadge(midTurnCompactions))}</span>`
+    );
+  }
   if (item.longContext) {
     badges.push(`<span class="agt-tm-badge" data-tone="primary">${escHtml(s.longContextBadge)}</span>`);
   }
@@ -322,10 +542,6 @@ export function buildTurnPopoverHtml(
   const outTokStr = formatTurnTokens(item.outputTokens);
   const cachePctStr = formatTurnCachePct(item.cacheHitRate);
   const cacheReadStr = formatTurnTokens(item.cacheReadTokens);
-  const cacheWriteStr = item.cacheWriteTokens > 0 ? formatTurnTokens(item.cacheWriteTokens) : undefined;
-  const inputStr = formatTurnTokens(item.inputTokens);
-  const respStr = formatTurnTokens(item.responseOutputTokens);
-  const thinkStr = formatTurnTokens(item.thinkingOutputTokens);
 
   const avgTpsStr = formatTurnTps(item.avgTps);
   const ttftStr = formatTurnDuration(item.avgTtftSec, isZh);
@@ -347,20 +563,7 @@ export function buildTurnPopoverHtml(
     }
   }
 
-  const pcts = computeTokenBreakdownPcts(item);
-  const barSegments: string[] = [];
-  if (pcts.cachePct > 0) {
-    barSegments.push(`<span class="agt-tm-seg-cache" style="width:${pcts.cachePct.toFixed(2)}%"></span>`);
-  }
-  if (pcts.inputPct > 0) {
-    barSegments.push(`<span class="agt-tm-seg-input" style="width:${pcts.inputPct.toFixed(2)}%"></span>`);
-  }
-  if (pcts.responsePct > 0) {
-    barSegments.push(`<span class="agt-tm-seg-resp" style="width:${pcts.responsePct.toFixed(2)}%"></span>`);
-  }
-  if (pcts.thinkingPct > 0) {
-    barSegments.push(`<span class="agt-tm-seg-think" style="width:${pcts.thinkingPct.toFixed(2)}%"></span>`);
-  }
+  const breakdownHtml = buildTokenBreakdownHtml(item, s);
 
   const totalSec = item.modelTimeSec + item.toolTimeSec;
   const totalDurStr = formatTurnDuration(totalSec, isZh);
@@ -372,6 +575,22 @@ export function buildTurnPopoverHtml(
     item.models && item.models.length > 1
       ? `<div class="agt-tm-models">${escHtml(s.modelsUsedPrefix)}${escHtml(item.models.join(' / '))}</div>`
       : '';
+
+  let compactionNoteHtml = '';
+  if (midTurnCompactions > 0) {
+    const beforeStr =
+      typeof item.compactionBeforeTokens === 'number' && item.compactionBeforeTokens > 0
+        ? formatTurnTokens(item.compactionBeforeTokens)
+        : null;
+    const afterStr =
+      typeof item.compactionAfterTokens === 'number' && item.compactionAfterTokens > 0
+        ? formatTurnTokens(item.compactionAfterTokens)
+        : null;
+    const savedPct = computeCompactionSavedPct(item.compactionBeforeTokens, item.compactionAfterTokens);
+    compactionNoteHtml = `<div class="agt-tm-note">${escHtml(
+      s.midTurnCompactionNote(midTurnCompactions, beforeStr, afterStr, savedPct)
+    )}</div>`;
+  }
 
   const warnings: string[] = [];
   if (item.cacheDrop) {
@@ -432,21 +651,10 @@ export function buildTurnPopoverHtml(
         `<div class="agt-tm-kpi-sub">${escHtml(costSub)}</div>` +
       `</div>` +
     `</div>` +
-    (barSegments.length > 0
-      ? `<div class="agt-tm-breakdown">` +
-          `<div class="agt-tm-bar">${barSegments.join('')}</div>` +
-          `<div class="agt-tm-legend">` +
-            `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-cache"></i>${escHtml(s.legendCacheRead(cacheReadStr, cacheWriteStr))}</span>` +
-            `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-input"></i>${escHtml(s.legendInput(inputStr))}</span>` +
-            `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-resp"></i>${escHtml(s.legendResponse(respStr))}</span>` +
-            (item.thinkingOutputTokens > 0
-              ? `<span class="agt-tm-leg"><i class="agt-tm-leg-dot is-think"></i>${escHtml(s.legendThinking(thinkStr))}</span>`
-              : '') +
-          `</div>` +
-        `</div>`
-      : '') +
+    breakdownHtml +
     modelsNote +
     footerHtml +
+    compactionNoteHtml +
     warnings.join('')
   );
 }
@@ -736,7 +944,10 @@ export function mountTurnMetrics(
 
     card.removeAttribute('inert');
     card.setAttribute('role', 'dialog');
-    card.setAttribute('aria-label', strings.cardTitle);
+    card.setAttribute(
+      'aria-label',
+      slot.item.turnKind === 'compaction' ? strings.compactionTitle : strings.cardTitle
+    );
     card.setAttribute('aria-hidden', 'false');
     card.setAttribute('data-pinned', pinned ? 'true' : 'false');
     card.setAttribute('data-open', 'true');
@@ -869,12 +1080,14 @@ export function mountTurnMetrics(
     cascadeId: string,
     item: TurnMetricsItem
   ) => {
-    const { html, sig } = buildInlineMetricsHtml(item, config.currency, strings);
+    const { html, sig } = buildInlineMetricsHtml(item, config.currency, strings, locale);
     if (!html) {
       removeHostForToolbar(toolbarEl);
       return;
     }
 
+    const triggerLabel =
+      item.turnKind === 'compaction' ? strings.compactionTriggerAriaLabel : strings.triggerAriaLabel;
     const actionRow = findToolbarActionRow(toolbarEl);
     const existing = slotByToolbar.get(toolbarEl);
     if (existing && existing.hostEl.isConnected && existing.hostEl.parentElement === actionRow) {
@@ -882,8 +1095,13 @@ export function mountTurnMetrics(
       existing.cascadeId = cascadeId;
       if (existing.sig !== sig) {
         existing.sig = sig;
+        existing.triggerEl.setAttribute('aria-label', triggerLabel);
         existing.triggerEl.innerHTML = html;
         if (activeTrigger === existing.triggerEl && popEl && popOpen) {
+          popEl.setAttribute(
+            'aria-label',
+            item.turnKind === 'compaction' ? strings.compactionTitle : strings.cardTitle
+          );
           popEl.innerHTML = buildTurnPopoverHtml(item, config.currency, locale);
           activeSig = sig;
           scheduleAnimFrame(() => {
@@ -925,7 +1143,7 @@ export function mountTurnMetrics(
     triggerEl.setAttribute('role', 'button');
     triggerEl.setAttribute('tabindex', '0');
     triggerEl.setAttribute('aria-expanded', 'false');
-    triggerEl.setAttribute('aria-label', strings.triggerAriaLabel);
+    triggerEl.setAttribute('aria-label', triggerLabel);
     triggerEl.innerHTML = html;
 
     triggerEl.addEventListener('mouseenter', () => hover.onTriggerEnter(triggerEl));

@@ -103,11 +103,15 @@ export interface PixelSpriteDef {
   readonly w: number;
   readonly h: number;
   readonly seatDrop: number;
+  readonly headX: number;
   readonly headY: number;
   readonly eyePos: ReadonlyArray<readonly [number, number]> | null;
-  readonly eyeWidth?: 1 | 2;
+  readonly eyeWidth?: number;
+  readonly eyeHeight?: number;
   readonly sleepEyeOffsetY?: number;
+  readonly builtInHat?: boolean;
   readonly frames: ReadonlyArray<readonly string[]>;
+  readonly hatlessFrames?: ReadonlyArray<readonly string[]>;
   readonly sleepFrame?: readonly string[];
   readonly darkPalette: Readonly<Record<string, string>>;
   readonly lightPalette: Readonly<Record<string, string>>;
@@ -122,35 +126,538 @@ export type PetSpriteKey =
   | 'mini_cat'
   | 'mini_wisp';
 
-const pal = (s: string): Readonly<Record<string, string>> => Object.fromEntries(s.split(' ').map((kv) => [kv[0], '#' + kv.slice(1)]));
+const pal = (s: string): Readonly<Record<string, string>> =>
+  Object.fromEntries(s.split(' ').map((kv) => [kv[0], '#' + kv.slice(1)]));
 
-function decRle(row: string): string {
-  return row.replace(/(\d+)(.)/g, (_, n: string, ch: string) => ch.repeat(Number(n)));
+interface PixelGridBuilder {
+  readonly g: string[][];
+  set: (x: number, y: number, ch: string) => void;
+  rect: (x: number, y: number, rw: number, rh: number, ch: string) => void;
+  ellipse: (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    ch: string,
+    pred?: (x: number, y: number, dx: number, dy: number) => boolean
+  ) => void;
+  roundRect: (
+    x: number,
+    y: number,
+    rw: number,
+    rh: number,
+    r: number,
+    ch: string,
+    pred?: (x: number, y: number) => boolean
+  ) => void;
+  tri: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, ch: string) => void;
+  outline: (ch?: string) => void;
+  paste: (src: PixelGridBuilder) => void;
+  rows: () => readonly string[];
 }
 
-function buildSpriteFrames(
-  baseEnc: readonly string[],
-  diffs: ReadonlyArray<Readonly<Record<number, string>>>,
-  sleepDiff: Readonly<Record<number, string>>
-): { frames: ReadonlyArray<readonly string[]>; sleepFrame: readonly string[] } {
-  const base = baseEnc.map(decRle);
-  const patch = (d: Readonly<Record<number, string>>) =>
-    base.map((row, i) => (i in d ? decRle(d[i]) : row));
-  return {
-    frames: [base, ...diffs.map(patch)],
-    sleepFrame: patch(sleepDiff),
+function createPixelGrid(w: number, h: number): PixelGridBuilder {
+  const g: string[][] = Array.from({ length: h }, () => Array<string>(w).fill('.'));
+  const set = (x: number, y: number, ch: string) => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix >= 0 && ix < w && iy >= 0 && iy < h) g[iy][ix] = ch;
   };
+  const rect = (x: number, y: number, rw: number, rh: number, ch: string) => {
+    for (let j = 0; j < rh; j += 1) {
+      for (let i = 0; i < rw; i += 1) set(x + i, y + j, ch);
+    }
+  };
+  const ellipse = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    ch: string,
+    pred?: (x: number, y: number, dx: number, dy: number) => boolean
+  ) => {
+    for (let y = Math.floor(cy - ry - 1); y <= Math.ceil(cy + ry + 1); y += 1) {
+      for (let x = Math.floor(cx - rx - 1); x <= Math.ceil(cx + rx + 1); x += 1) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1 && (!pred || pred(x, y, dx, dy))) set(x, y, ch);
+      }
+    }
+  };
+  const roundRect = (
+    x: number,
+    y: number,
+    rw: number,
+    rh: number,
+    r: number,
+    ch: string,
+    pred?: (x: number, y: number) => boolean
+  ) => {
+    for (let j = 0; j < rh; j += 1) {
+      for (let i = 0; i < rw; i += 1) {
+        const px = x + i;
+        const py = y + j;
+        const cx = i < r ? r : i >= rw - r ? rw - 1 - r : i;
+        const cy = j < r ? r : j >= rh - r ? rh - 1 - r : j;
+        if (Math.hypot(i - cx, j - cy) <= r + 0.35 && (!pred || pred(px, py))) set(px, py, ch);
+      }
+    }
+  };
+  const tri = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, ch: string) => {
+    const minX = Math.floor(Math.min(x0, x1, x2));
+    const maxX = Math.ceil(Math.max(x0, x1, x2));
+    const minY = Math.floor(Math.min(y0, y1, y2));
+    const maxY = Math.ceil(Math.max(y0, y1, y2));
+    const area = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number) =>
+      (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const a = area(x0, y0, x1, y1, x2, y2);
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const w0 = area(x1, y1, x2, y2, x, y);
+        const w1 = area(x2, y2, x0, y0, x, y);
+        const w2 = area(x0, y0, x1, y1, x, y);
+        if (
+          (a >= 0 && w0 >= -0.5 && w1 >= -0.5 && w2 >= -0.5) ||
+          (a < 0 && w0 <= 0.5 && w1 <= 0.5 && w2 <= 0.5)
+        ) {
+          set(x, y, ch);
+        }
+      }
+    }
+  };
+  const outline = (ch = 'O') => {
+    const copy = g.map((r) => r.slice());
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (copy[y][x] !== '.') continue;
+        if (
+          (x + 1 < w && copy[y][x + 1] !== '.' && copy[y][x + 1] !== ch) ||
+          (x > 0 && copy[y][x - 1] !== '.' && copy[y][x - 1] !== ch) ||
+          (y + 1 < h && copy[y + 1][x] !== '.' && copy[y + 1][x] !== ch) ||
+          (y > 0 && copy[y - 1][x] !== '.' && copy[y - 1][x] !== ch)
+        ) {
+          g[y][x] = ch;
+        }
+      }
+    }
+  };
+  const paste = (src: PixelGridBuilder) => {
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (src.g[y][x] !== '.') g[y][x] = src.g[y][x];
+      }
+    }
+  };
+  return { g, set, rect, ellipse, roundRect, tri, outline, paste, rows: () => g.map((r) => r.join('')) };
+}
+
+function buildHdOatCat(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(36, 32);
+  if (sleep) {
+    p.ellipse(7.5, 25.5, 4.0, 2.2, 'M');
+    p.ellipse(6.5, 24.5, 2.8, 1.3, 'H');
+    p.set(5, 25, 'S');
+    p.set(7, 26, 'S');
+    p.set(9, 25, 'S');
+    p.ellipse(17, 24, 10.2, 5.0, 'M', (_x, _y, _dx, dy) => dy < 0.85);
+    p.ellipse(16, 21.5, 8.2, 2.7, 'H');
+    p.ellipse(15, 20.5, 5.5, 1.3, 'L');
+    for (const sx of [11, 14, 17]) {
+      p.rect(sx, 20, 2, 3, 'S');
+      p.set(sx, 23, 'D');
+    }
+    p.ellipse(24, 27.8, 2.8, 1.5, 'W');
+    p.ellipse(18, 27.8, 2.6, 1.5, 'W');
+    p.outline();
+    const h = createPixelGrid(36, 32);
+    h.tri(13.5, 15, 15, 8.5, 19.8, 13, 'M');
+    h.tri(14.8, 14, 15.6, 10.2, 18.4, 13, 'P');
+    h.tri(24.5, 13, 28.8, 8.5, 30.2, 15, 'M');
+    h.tri(25.8, 13, 28.2, 10.2, 29, 14, 'P');
+    h.ellipse(22, 19, 9.2, 6.6, 'M');
+    h.ellipse(21.5, 16.6, 7.6, 4.0, 'H');
+    h.ellipse(21, 14.6, 5.0, 1.8, 'L');
+    h.ellipse(22.5, 22.4, 6.8, 2.8, 'W');
+    h.rect(19, 13, 1, 3, 'S');
+    h.rect(21, 13, 2, 3, 'S');
+    h.rect(24, 13, 1, 3, 'S');
+    h.rect(13, 19, 2, 1, 'S');
+    h.rect(13, 21, 2, 1, 'S');
+    h.rect(29, 19, 2, 1, 'S');
+    h.rect(29, 21, 2, 1, 'S');
+    h.rect(15, 20, 3, 2, 'B');
+    h.rect(26, 20, 3, 2, 'B');
+    h.rect(21, 21, 2, 1, 'P');
+    h.set(20, 22, 'D');
+    h.set(21, 23, 'D');
+    h.set(22, 22, 'D');
+    h.set(23, 23, 'D');
+    h.set(24, 22, 'D');
+    h.outline();
+    p.paste(h);
+    p.rect(18, 26, 8, 1, 'S');
+    return p.rows();
+  }
+  const tailDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const earDip = f === 2 ? 1 : 0;
+  for (let i = 0; i < 10; i += 1) {
+    const t = i / 9;
+    p.ellipse(
+      10 - t * 6.2 + Math.sin(t * 2.5) * 1.4 + tailDx * t,
+      22 - t * 10.5,
+      1.9,
+      1.7,
+      i % 3 === 1 ? 'S' : i > 6 ? 'W' : 'M'
+    );
+  }
+  p.outline();
+  const b = createPixelGrid(36, 32);
+  const lf = f === 1 ? -2 : f === 3 ? 2 : 0;
+  const rf = -lf;
+  const lLift = f === 1 ? -1 : 0;
+  const rLift = f === 3 ? -1 : 0;
+  b.roundRect(10 + rf, 24 + rLift, 4, 6, 1.2, 'S');
+  b.rect(10 + rf, 28 + rLift, 4, 2, 'H');
+  b.roundRect(21 + lf, 24 + lLift, 4, 6, 1.2, 'S');
+  b.rect(21 + lf, 28 + lLift, 4, 2, 'H');
+  b.ellipse(16.5, 22, 7.6, 5.2, 'M');
+  b.ellipse(16, 20, 6.2, 3.0, 'H');
+  b.rect(11, 18, 2, 3, 'S');
+  b.rect(14, 18, 2, 3, 'S');
+  b.ellipse(21.5, 23, 3.4, 3.4, 'W');
+  b.roundRect(12 + lf, 24 + lLift, 4, 6, 1.2, 'M');
+  b.rect(12 + lf, 28 + lLift, 4, 2, 'W');
+  b.roundRect(19 + rf, 24 + rLift, 4, 6, 1.2, 'H');
+  b.rect(19 + rf, 28 + rLift, 4, 2, 'W');
+  b.outline();
+  p.paste(b);
+  p.rect(13 + lf, 24 + lLift, 2, 1, 'M');
+  p.rect(20 + rf, 24 + rLift, 2, 1, 'H');
+  if (f === 0 || f === 2) {
+    p.rect(16, 27, 1, 3, 'O');
+    p.rect(18, 27, 1, 3, 'O');
+  }
+  const h = createPixelGrid(36, 32);
+  h.tri(13, 11, 14.5, 3.5 + earDip, 19.8, 8.2, 'M');
+  h.tri(14.5, 10, 15.3, 5.5 + earDip, 18.2, 8.5, 'P');
+  h.set(14, 6 + earDip, 'H');
+  h.tri(24, 8.2, 28.5, 3.5 + earDip, 30, 11, 'M');
+  h.tri(25.2, 8.5, 27.8, 5.5 + earDip, 28.5, 10, 'P');
+  h.ellipse(21.5, 14, 9.6, 7.0, 'M');
+  h.ellipse(21, 11.6, 8.0, 4.3, 'H');
+  h.ellipse(20.5, 9.2, 5.4, 2.0, 'L');
+  h.ellipse(22.2, 17.6, 6.8, 2.8, 'W');
+  h.rect(19, 8, 1, 3, 'S');
+  h.rect(21, 7, 2, 4, 'S');
+  h.rect(24, 8, 1, 3, 'S');
+  h.rect(13, 14, 2, 1, 'S');
+  h.rect(13, 16, 2, 1, 'S');
+  h.rect(29, 14, 2, 1, 'S');
+  h.rect(29, 16, 2, 1, 'S');
+  h.rect(14, 15, 3, 2, 'B');
+  h.rect(26, 15, 3, 2, 'B');
+  h.rect(21, 16, 2, 1, 'P');
+  h.set(19, 17, 'D');
+  h.set(20, 18, 'D');
+  h.set(21, 17, 'D');
+  h.set(22, 17, 'D');
+  h.set(23, 18, 'D');
+  h.set(24, 17, 'D');
+  h.outline();
+  p.paste(h);
+  p.rect(18, 22, 7, 1, 'S');
+  return p.rows();
+}
+
+function buildHdClayBase(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(36, 32);
+  const glow = f === 1 ? 'G' : 'A';
+  if (sleep) {
+    p.rect(17, 10, 2, 4, 'D');
+    p.ellipse(18, 9, 2.2, 2.0, glow);
+    p.set(17, 8, 'L');
+    p.roundRect(7, 14, 22, 15, 6, 'M');
+    p.roundRect(8, 15, 20, 7, 4, 'H');
+    p.rect(11, 15, 14, 2, 'L');
+    p.rect(8, 26, 20, 2, 'S');
+    p.rect(10, 28, 16, 1, 'D');
+    p.rect(10, 22, 3, 2, 'B');
+    p.rect(23, 22, 3, 2, 'B');
+    p.rect(16, 23, 4, 1, 'U');
+    p.outline();
+    return p.rows();
+  }
+  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
+  p.rect(17, 5, 2, 4, 'D');
+  p.ellipse(18, 3.5, 2.4, 2.1, glow);
+  p.set(17, 2, 'L');
+  p.roundRect(11, 26 + (f === 1 ? -1 : 0), 5, 4, 1.5, 'S');
+  p.roundRect(20, 26 + (f === 3 ? -1 : 0), 5, 4, 1.5, 'S');
+  p.ellipse(7, 18 + lf, 2.6, 2.2, 'M');
+  p.set(6, 17 + lf, 'H');
+  p.ellipse(29, 18 - lf, 2.6, 2.2, 'M');
+  p.set(29, 17 - lf, 'H');
+  p.roundRect(8, 8, 20, 19, 5, 'M');
+  p.roundRect(9, 9, 18, 10, 4, 'H');
+  p.rect(12, 9, 12, 2, 'L');
+  p.rect(9, 24, 18, 2, 'S');
+  p.rect(11, 26, 14, 1, 'D');
+  p.rect(10, 11, 2, 2, 'L');
+  p.rect(10, 18, 3, 2, 'B');
+  p.rect(23, 18, 3, 2, 'B');
+  p.set(16, 19, 'U');
+  p.rect(17, 20, 2, 1, 'U');
+  p.set(19, 19, 'U');
+  p.outline();
+  return p.rows();
+}
+
+function buildHdMistWisp(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(36, 32);
+  if (sleep) {
+    p.ellipse(18, 22, 11.5, 7, 'M', (_x, _y, _dx, dy) => dy < 0.85);
+    p.tri(15, 16, 18, 11, 21, 16, 'H');
+    p.ellipse(17.5, 19.5, 8.8, 3.8, 'H');
+    p.ellipse(16.5, 17.5, 5.2, 1.6, 'L');
+    p.ellipse(18, 25, 7, 2.6, 'W');
+    p.set(18, 17, 'A');
+    p.set(17, 18, 'A');
+    p.set(19, 18, 'A');
+    p.set(18, 19, 'A');
+    p.set(18, 18, 'L');
+    p.rect(10, 23, 3, 2, 'B');
+    p.rect(23, 23, 3, 2, 'B');
+    p.outline();
+    return p.rows();
+  }
+  const tipDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const wave = f === 1 ? 1 : f === 3 ? -1 : 0;
+  p.ellipse(7.2, 18 + wave, 2.6, 2.0, 'H');
+  p.ellipse(28.8, 18 - wave, 2.6, 2.0, 'H');
+  p.tri(13, 10, 18 + tipDx, 2.5, 23, 10, 'H');
+  p.ellipse(18, 17, 10.2, 9.0, 'M');
+  p.ellipse(17.5, 13.5, 8.2, 5.2, 'H');
+  p.ellipse(17, 10, 4.6, 2.2, 'L');
+  p.ellipse(12, 26 + (f === 1 ? -1 : 0), 3.0, 2.6, 'S');
+  p.ellipse(18, 27 + (f === 2 ? -1 : 0), 3.6, 2.6, 'M');
+  p.ellipse(24, 26 + (f === 3 ? -1 : 0), 3.0, 2.6, 'S');
+  p.ellipse(18, 22, 6.2, 3.8, 'W');
+  p.set(18, 8, 'A');
+  p.set(17, 9, 'A');
+  p.set(19, 9, 'A');
+  p.set(18, 10, 'A');
+  p.set(18, 9, 'L');
+  p.rect(10, 17, 3, 2, 'B');
+  p.rect(23, 17, 3, 2, 'B');
+  p.set(17, 18, 'D');
+  p.set(18, 19, 'D');
+  p.set(19, 18, 'D');
+  p.outline();
+  return p.rows();
+}
+
+function buildHdSlateBot(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(36, 32);
+  const led = f === 2 ? 'A' : 'C';
+  if (sleep) {
+    p.rect(17, 9, 2, 3, 'D');
+    p.ellipse(18, 8, 2, 1.8, 'S');
+    p.roundRect(8, 12, 20, 15, 4, 'M');
+    p.roundRect(9, 13, 18, 5, 3, 'H');
+    p.rect(12, 13, 12, 1, 'L');
+    p.roundRect(10, 15, 16, 8, 2.5, 'V');
+    p.rect(11, 16, 4, 1, 'G');
+    p.rect(11, 17, 2, 1, 'G');
+    p.rect(15, 24, 6, 2, 'D');
+    p.roundRect(10, 26, 6, 3, 1, 'S');
+    p.roundRect(20, 26, 6, 3, 1, 'S');
+    p.outline();
+    return p.rows();
+  }
+  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
+  p.rect(17, 4, 2, 4, 'D');
+  p.ellipse(18, 3, 2.2, 2.0, led);
+  p.set(17, 2, 'L');
+  p.roundRect(11, 25 + (f === 1 ? -1 : 0), 5, 5, 1.2, 'S');
+  p.rect(12, 28 + (f === 1 ? -1 : 0), 3, 1, 'C');
+  p.roundRect(20, 25 + (f === 3 ? -1 : 0), 5, 5, 1.2, 'S');
+  p.rect(21, 28 + (f === 3 ? -1 : 0), 3, 1, 'C');
+  p.roundRect(11, 19, 14, 7, 2, 'S');
+  p.rect(12, 20, 12, 4, 'M');
+  p.rect(16, 21, 4, 2, led);
+  p.roundRect(7, 19 + lf, 4, 6, 1.2, 'M');
+  p.rect(8, 23 + lf, 2, 2, 'D');
+  p.roundRect(25, 19 - lf, 4, 6, 1.2, 'M');
+  p.rect(26, 23 - lf, 2, 2, 'D');
+  p.roundRect(8, 7, 20, 13, 4, 'M');
+  p.roundRect(9, 8, 18, 4, 3, 'H');
+  p.rect(12, 8, 12, 1, 'L');
+  p.rect(6, 11, 2, 5, 'D');
+  p.rect(28, 11, 2, 5, 'D');
+  p.roundRect(10, 10, 16, 8, 2.4, 'V');
+  p.rect(11, 11, 4, 1, 'G');
+  p.rect(11, 12, 2, 1, 'G');
+  p.set(23, 16, 'G');
+  p.outline();
+  return p.rows();
+}
+
+function buildHdMiniCat(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(32, 28);
+  if (sleep) {
+    p.ellipse(6.5, 22, 3.2, 1.8, 'M');
+    p.set(5, 21, 'W');
+    p.set(6, 21, 'W');
+    p.ellipse(15, 21, 9.0, 4.5, 'M', (_x, _y, _dx, dy) => dy < 0.85);
+    p.ellipse(14.5, 19, 7.0, 2.1, 'H');
+    p.ellipse(20, 24.5, 2.8, 1.4, 'W');
+    p.ellipse(15, 24.5, 2.4, 1.4, 'W');
+    p.outline();
+    const h = createPixelGrid(32, 28);
+    h.tri(12.5, 13.5, 13.8, 8, 18, 12, 'M');
+    h.tri(13.6, 12.6, 14.3, 9.6, 16.8, 12, 'P');
+    h.tri(21.8, 12, 25.4, 8, 26.8, 13.5, 'M');
+    h.tri(22.8, 12, 24.8, 9.6, 25.6, 12.6, 'P');
+    h.ellipse(19.5, 17, 8.0, 5.7, 'M');
+    h.ellipse(19, 15, 6.5, 3.3, 'H');
+    h.ellipse(19.5, 20, 6.0, 2.5, 'W');
+    h.tri(17, 18.5, 19.5, 14.5, 22, 18.5, 'W');
+    h.rect(13, 18, 2, 2, 'B');
+    h.rect(24, 18, 2, 2, 'B');
+    h.rect(19, 19, 2, 1, 'P');
+    h.set(18, 20, 'D');
+    h.set(19, 21, 'D');
+    h.set(20, 21, 'D');
+    h.set(21, 20, 'D');
+    h.outline();
+    p.paste(h);
+    return p.rows();
+  }
+  const tailDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const earDip = f === 2 ? 1 : 0;
+  for (let i = 0; i < 9; i += 1) {
+    const t = i / 8;
+    p.ellipse(
+      9 - t * 5.4 + Math.sin(t * 2.5) * 1.1 + tailDx * t,
+      19 - t * 9,
+      1.6,
+      1.5,
+      i > 5 ? 'W' : i % 3 === 1 ? 'D' : 'M'
+    );
+  }
+  p.outline();
+  const b = createPixelGrid(32, 28);
+  const lf = f === 1 ? -2 : f === 3 ? 2 : 0;
+  const rf = -lf;
+  const lLift = f === 1 ? -1 : 0;
+  const rLift = f === 3 ? -1 : 0;
+  b.roundRect(9 + rf, 21 + rLift, 3.5, 5, 1, 'D');
+  b.rect(9 + rf, 24 + rLift, 3.5, 2, 'W');
+  b.roundRect(18 + lf, 21 + lLift, 3.5, 5, 1, 'D');
+  b.rect(18 + lf, 24 + lLift, 3.5, 2, 'W');
+  b.ellipse(14.5, 19, 6.4, 4.4, 'M');
+  b.ellipse(14, 17.4, 5.2, 2.2, 'H');
+  b.ellipse(18.5, 20, 3.0, 3.0, 'W');
+  b.roundRect(11 + lf, 21 + lLift, 3.5, 5, 1, 'M');
+  b.rect(11 + lf, 24 + lLift, 3.5, 2, 'W');
+  b.roundRect(17 + rf, 21 + rLift, 3.5, 5, 1, 'H');
+  b.rect(17 + rf, 24 + rLift, 3.5, 2, 'W');
+  b.outline();
+  p.paste(b);
+  const h = createPixelGrid(32, 28);
+  h.tri(11.8, 9.5, 13, 3 + earDip, 17.4, 7.5, 'M');
+  h.tri(13, 8.8, 13.5, 4.8 + earDip, 16.2, 7.5, 'P');
+  h.tri(21.2, 7.5, 25.2, 3 + earDip, 26.4, 9.5, 'M');
+  h.tri(22.2, 7.5, 24.6, 4.8 + earDip, 25.3, 8.8, 'P');
+  h.ellipse(19.2, 12.5, 8.2, 5.9, 'M');
+  h.ellipse(18.8, 10.6, 6.8, 3.5, 'H');
+  h.ellipse(19.5, 15.6, 6.0, 2.5, 'W');
+  h.tri(17, 14.5, 19.5, 10.5, 22, 14.5, 'W');
+  h.rect(13, 14, 2, 2, 'B');
+  h.rect(24, 14, 2, 2, 'B');
+  h.rect(19, 14, 2, 1, 'P');
+  h.set(18, 15, 'D');
+  h.set(19, 16, 'D');
+  h.set(20, 16, 'D');
+  h.set(21, 15, 'D');
+  h.outline();
+  p.paste(h);
+  return p.rows();
+}
+
+function buildHdMiniPenguin(f = 0, sleep = false, hatless = false): readonly string[] {
+  const p = createPixelGrid(32, 28);
+  if (sleep) {
+    p.ellipse(16, 20.5, 9.2, 5.5, 'M', (_x, _y, _dx, dy) => dy < 0.85);
+    p.ellipse(16, 22, 6.6, 3.5, 'W');
+    p.ellipse(16, 15.5, 7.4, 5.0, 'M');
+    p.ellipse(16, 16.8, 5.6, 3.5, 'W');
+    p.rect(10, 17, 2, 2, 'B');
+    p.rect(20, 17, 2, 2, 'B');
+    p.rect(14, 17, 4, 1, 'K');
+    p.rect(15, 18, 2, 1, 'K');
+    p.ellipse(16, 10.2, 7.0, 3.6, 'R', (_x, _y, _dx, dy) => dy < 0.35);
+    for (let x = 11; x <= 21; x += 2) p.rect(x, 8, 1, 2, 'T');
+    p.roundRect(9, 10, 14, 2, 0.8, 'T');
+    p.ellipse(16, 6, 2.2, 1.9, 'W');
+    p.outline();
+    return p.rows();
+  }
+  const pomDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const flap = f === 1 ? -1 : f === 3 ? 1 : 0;
+  p.roundRect(10, 24 + (f === 1 ? -1 : 0), 5, 3, 1, 'K');
+  p.roundRect(17, 24 + (f === 3 ? -1 : 0), 5, 3, 1, 'K');
+  p.ellipse(7.2, 18 + flap, 2.0, 3.4, 'M');
+  p.set(6, 19 + flap, 'D');
+  p.set(6, 20 + flap, 'D');
+  p.ellipse(24.8, 18 - flap, 2.0, 3.4, 'M');
+  p.set(26, 19 - flap, 'D');
+  p.set(26, 20 - flap, 'D');
+  p.ellipse(16, 18.8, 8.2, 7.0, 'M');
+  p.ellipse(15.5, hatless ? 13.5 : 14.5, 7.2, hatless ? 5.6 : 5.0, 'H');
+  p.ellipse(16, 20, 6.0, 5.0, 'W');
+  p.ellipse(13.5, 15, 3.3, 3.2, 'W');
+  p.ellipse(18.5, 15, 3.3, 3.2, 'W');
+  p.rect(10, 16, 2, 2, 'B');
+  p.rect(20, 16, 2, 2, 'B');
+  p.rect(14, 16, 4, 1, 'K');
+  p.rect(15, 17, 2, 1, 'K');
+  if (!hatless) {
+    p.ellipse(16, 8.2, 7.4, 4.0, 'R', (_x, _y, _dx, dy) => dy < 0.35);
+    for (let x = 10; x <= 22; x += 2) p.rect(x, 6, 1, 2, 'T');
+    p.roundRect(8, 8, 16, 2.6, 1.0, 'T');
+    for (let x = 9; x <= 23; x += 2) p.set(x, 9, 'R');
+    p.ellipse(16 + pomDx, 3.4, 2.3, 2.0, 'W');
+  }
+  p.outline();
+  return p.rows();
+}
+
+function buildHdSantaHat(sway = 0): readonly string[] {
+  const p = createPixelGrid(19, 13);
+  p.tri(6, 8, 11, 2, 16, 8, 'R');
+  p.tri(8, 7, 11, 3, 14, 7, 'H');
+  p.ellipse(7, 4.2, 2.8, 2.0, 'R');
+  p.ellipse(4.5, 5.5, 2.0, 1.6, 'D');
+  p.roundRect(5, 8, 12, 3, 1.1, 'W');
+  p.rect(6, 10, 10, 1, 'S');
+  p.ellipse(2.6, 7.2 + sway, 1.9, 1.9, 'W');
+  p.set(2, 8 + sway, 'S');
+  p.outline();
+  return p.rows();
 }
 
 interface PresetSpriteThumbBase {
   readonly w: number;
   readonly h: number;
   readonly seatDrop: number;
+  readonly headX: number;
   readonly headY: number;
   readonly eyePos: ReadonlyArray<readonly [number, number]>;
-  readonly eyeWidth: 1 | 2;
+  readonly eyeWidth: number;
+  readonly eyeHeight: number;
   readonly sleepEyeOffsetY: number;
-  readonly baseEnc: readonly string[];
+  readonly buildFrame: (f: number, sleep: boolean) => readonly string[];
   readonly darkPalette: Readonly<Record<string, string>>;
   readonly lightPalette: Readonly<Record<string, string>>;
   readonly visorEyeColor?: string;
@@ -160,99 +667,89 @@ const PET_PRESET_SPRITE_BASES: Readonly<
   Record<'clay_base' | 'oat_cat' | 'mist_wisp' | 'slate_bot', PresetSpriteThumbBase>
 > = /* @__PURE__ */ (() => ({
   clay_base: {
-    w: 18,
-    h: 16,
-    seatDrop: 3,
-    headY: 2,
+    w: 36,
+    h: 32,
+    seatDrop: 2,
+    headX: 18,
+    headY: 7,
     eyePos: [
-      [5, 5],
-      [11, 5],
+      [12, 14],
+      [21, 14],
     ],
-    eyeWidth: 2,
-    sleepEyeOffsetY: 1,
-    baseEnc: [
-      '8.OO8.', '7.OAGO7.', '3.12O3.', '..O12LO..', '..O4HMHHM3HSO..', '..OH10MSO..',
-      '..OH10MSO..', '.OOHB3MUU3MBSOO.', 'OMOH10MSOMO', '.OOH3MHMMH3MSOO.',
-      '..OH11SO..', '..O12DO..', '3.12O3.', '4.OMMO..OMMO4.', '4.4O..4O4.', '18.',
-    ],
-    darkPalette: pal('O3d2824 Ldfbaa8 Hcfa08c Mbc8670 Sa36f5b D875948 Bd98d96 U7a4d3f Ad4b97c Gede0b4'),
-    lightPalette: pal('O4a302b Le4bea9 Hd5a38e Mc18870 Sa8715b D8c5b48 Bd4828c U7d4d3e Ac7a55e Ge0cb89'),
+    eyeWidth: 3,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 6,
+    buildFrame: buildHdClayBase,
+    darkPalette: pal('O3e2621 Lf0cdb9 Hdfa892 Mca8b73 Sad6f59 D8a5240 Be595a0 U6e4033 Ae5c378 Gfaebb8'),
+    lightPalette: pal('O4b2e28 Lebc4ae Hd89e87 Mc28168 Sa3654e D824b3a Bdd8994 U6e4033 Ad4aa54 Gf5df9c'),
   },
   oat_cat: {
-    w: 18,
-    h: 16,
-    seatDrop: 3,
-    headY: 2,
+    w: 36,
+    h: 32,
+    seatDrop: 2,
+    headX: 21,
+    headY: 7,
     eyePos: [
-      [4, 5],
-      [9, 5],
+      [16, 11],
+      [24, 11],
     ],
-    eyeWidth: 2,
-    sleepEyeOffsetY: 2,
-    baseEnc: [
-      '..OO7.OO5.', '.OHMO5.OMHO4.', '.OHP7OPHO4.', '.OHHLSLSLSLHHO4.', '.OH9MHO.OO.',
-      '.OH9MHOOWWO', '.OH9MHOOMO.', '.OHB3MP3MBHOOMO.', '.OH3M3W3MHOOMO.',
-      '..OHMM3WMMHO.OMO.', '..OHS5WSDOOMO..', '..ODS6WD3O3.', '..11O5.',
-      '3.OWWO.OWWO6.', '3.4O.4O6.', '18.',
-    ],
-    darkPalette: pal('O3d3530 Lece6dc Hdfd7cb Mcbc2b4 Sa99d8d D8e8274 Wf2ede6 Pd9a3ab Bdba0a8'),
-    lightPalette: pal('O473e38 Lebe4d8 Hddd3c5 Mc9beb0 Sa39585 D897b6d Wf5f0e8 Pcf939d Bd2919a'),
+    eyeWidth: 3,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 6,
+    buildFrame: buildHdOatCat,
+    darkPalette: pal('O3d302a Lf7f1e6 Hede3d3 Mddd0bc Sbfa990 D8e735a Wfbf8f3 Pe49aa6 Bebaab2'),
+    lightPalette: pal('O4a3b34 Lf5efe4 He9dfd0 Md8cab6 Sb59e85 D856a52 Wfdfaf5 Pdc8c9a Be39ca6'),
   },
   mist_wisp: {
-    w: 18,
-    h: 16,
+    w: 36,
+    h: 32,
     seatDrop: 2,
-    headY: 2,
+    headX: 18,
+    headY: 7,
     eyePos: [
-      [5, 5],
-      [11, 5],
+      [12, 13],
+      [21, 13],
     ],
-    eyeWidth: 2,
-    sleepEyeOffsetY: 1,
-    baseEnc: [
-      '7.4O7.', '5.OOHLLHOO5.', '3.OOH6LHOO3.', '..OHH3LAALLHHSO..', '..OH10MSO..',
-      '..OH10MSO..', '..OH10MSO..', '.OOHB8MBSOO.', 'OMOHM8WMHOMO', '.OOHMM6WMMHOO.',
-      '..OH10MHO..', '..O12SO..', '..ODDOO4DOODDO..', '..OO..OODDOO..OO..', '7.4O7.', '18.',
-    ],
-    darkPalette: pal('O2c3748 Ld6e2f0 Hb4c6dc M8fa7c5 S728aad D5a7091 Adcd0a8 Wcfd6e0 Bc498b4'),
-    lightPalette: pal('O38465c Lcfe0f2 Ha6bcd6 M7f9aba S647fa3 D4e6688 Accbd8a Wdfe5ee Bbd8aa9'),
+    eyeWidth: 3,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 7,
+    buildFrame: buildHdMistWisp,
+    darkPalette: pal('O283447 Le6f1fc Hc2d6eb M9ab5d4 S7895b8 D587498 Wedf5fd Ae6b74c Bd9a2bc'),
+    lightPalette: pal('O324157 Ldfecfa Hb4cbe3 M89a7ca S6786ac D4b678a Wf4f9fe Ad9a438 Bcf94b1'),
   },
   slate_bot: {
-    w: 18,
-    h: 16,
-    seatDrop: 3,
-    headY: 2,
+    w: 36,
+    h: 32,
+    seatDrop: 2,
+    headX: 18,
+    headY: 6,
     eyePos: [
-      [5, 5],
-      [11, 5],
+      [12, 12],
+      [21, 12],
     ],
-    eyeWidth: 2,
-    sleepEyeOffsetY: 1,
-    baseEnc: [
-      '7.4O7.', '7.OCCO7.', '3.12O3.', '..O12LO..', '.OOH4VGG4VHOO.', 'ODO5VG6VODO',
-      'ODO12VODO', '.OOH10VHOO.', '..OH3MOCCO3MHO..', '.OOH10MHOO.', 'ODO12DODO',
-      '..14O..', '3.OODDO..ODDOO3.', '3.OOCCO..OCCOO3.', '3.4O4.4O3.', '18.',
-    ],
-    darkPalette: pal('O222938 Lcdd5e0 Haeb8c7 M8792a3 D626e82 V18202e G364a66 C6ea8b8 Acfb97e'),
-    lightPalette: pal('O2e374a Lc2cbd8 H9faab9 M7a8699 D586478 V1c2638 G3e5678 C4e8ea0 Abda15d'),
-    visorEyeColor: '#84c7d4',
+    eyeWidth: 3,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 5,
+    buildFrame: buildHdSlateBot,
+    darkPalette: pal('O1e2636 Ldde6f0 Hb5c2d3 M8d9bb0 S68768c D48556a V161e2c G3c5270 C6ed2e2 Af0cb78'),
+    lightPalette: pal('O273247 Ld2dce8 Ha7b6c9 M7f8fa6 S5c6b82 D3f4c61 V1a2436 G435c7d C45b5c8 Ad8ae58'),
+    visorEyeColor: '#7ce2f2',
   },
 }))();
 
-function buildPresetSpriteFromBase(
-  base: PresetSpriteThumbBase,
-  diffs: ReadonlyArray<Readonly<Record<number, string>>>,
-  sleepDiff: Readonly<Record<number, string>>
-): PixelSpriteDef {
+function buildPresetSpriteFromBase(base: PresetSpriteThumbBase): PixelSpriteDef {
   return {
     w: base.w,
     h: base.h,
     seatDrop: base.seatDrop,
+    headX: base.headX,
     headY: base.headY,
     eyePos: base.eyePos,
     eyeWidth: base.eyeWidth,
+    eyeHeight: base.eyeHeight,
     sleepEyeOffsetY: base.sleepEyeOffsetY,
-    ...buildSpriteFrames(base.baseEnc, diffs, sleepDiff),
+    frames: [0, 1, 2, 3].map((f) => base.buildFrame(f, false)),
+    sleepFrame: base.buildFrame(0, true),
     darkPalette: base.darkPalette,
     lightPalette: base.lightPalette,
     ...(base.visorEyeColor ? { visorEyeColor: base.visorEyeColor } : {}),
@@ -260,130 +757,65 @@ function buildPresetSpriteFromBase(
 }
 
 /**
- * High-density integer-scaled matte pixel sprites (18x16 main, 16x14 sidekicks)
- * with hue-shifted outlines, 4-step shading, cheeks, tails/wings, and dedicated sleep poses.
+ * High-density 1px integer-grid pixel sprites (36x32 lead, 32x28 sidekicks, all authored facing right)
+ * with hue-shifted outlines, 5-tone shading, 4-frame stride cycles, and loaf sleep poses.
  */
 export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @__PURE__ */ (() => ({
-  clay_base: buildPresetSpriteFromBase(
-    PET_PRESET_SPRITE_BASES.clay_base,
-    [
-      { 1: '7.OGGO7.', 7: '.OOHB3MUU3MBSOMO', 8: 'OMOH10MSOO.', 9: '.OOH3MHMMH3MSO..', 13: '4.OMMO..4O4.', 14: '4.4O10.' },
-      { 1: '7.OAAO7.' },
-      { 7: 'OMOHB3MUU3MBSOO.', 8: '.OOH10MSOMO', 9: '..OH3MHMMH3MSOO.', 13: '4.4O..OMMO4.', 14: '10.4O4.' },
-    ],
-    {
-      0: '18.', 1: '8.OO8.', 2: '7.OAAO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '..O4HMHHM3HSO..',
-      7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOH10MSOO.', 10: '.OOH3MHMMH3MSOO.',
-      11: '..OH11SO..', 12: '..O12DO..', 13: '3.12O3.',
-    }
-  ),
-
-  oat_cat: buildPresetSpriteFromBase(
-    PET_PRESET_SPRITE_BASES.oat_cat,
-    [
-      { 4: '.OH9MHO..OO', 5: '.OH9MHO.OWO', 6: '.OH9MHO.OMO', 7: '.OHB3MP3MBHO.OMO', 13: '3.OWWO.4O6.', 14: '3.4O11.' },
-      { 0: '.OO8.OO5.', 1: 'OHMOO5.OMHO4.' },
-      { 4: '.OH9MHOO3.', 5: '.OH9MHOOWO.', 13: '3.4O.OWWO6.', 14: '8.4O6.' },
-    ],
-    {
-      0: '18.', 1: '18.', 2: '..OO7.OO5.', 3: '.OHMO5.OMHO4.', 4: '.OHP7OPHO4.',
-      5: '.OHHLSLSLSLHHO4.', 6: '.OH9MHO4.', 7: '.OH9MHO4.', 8: '.OHB3MP3MBHOO3.',
-      9: '.OH3M3W3MH3O..', 10: '.OHSM5WMSHOMO..', 11: '.ODS7WSDWWO..',
-      12: '..O10DMO3.', 13: '3.11O4.', 14: '18.',
-    }
-  ),
-
-  mist_wisp: buildPresetSpriteFromBase(
-    PET_PRESET_SPRITE_BASES.mist_wisp,
-    [
-      { 0: '8.4O6.', 7: 'OMOHB8MBSOO.', 8: '.OOHM8WMHOMO', 9: '..OHMM6WMMHOO.', 12: '3.ODDOO4DOODD..', 13: '3.4O..4O.OO..', 14: '18.' },
-      { 12: '..O4DOO4D3O..', 13: '..4O..4O6.', 14: '18.' },
-      { 0: '6.4O8.', 7: '.OOHB8MBSOMO', 8: 'OMOHM8WMHOO.', 9: '.OOHMM6WMMHO..', 13: '..OO..4O..4O..', 14: '18.' },
-    ],
-    {
-      0: '18.', 1: '7.4O7.', 2: '5.OOHLLHOO5.', 3: '3.OOH6LHOO3.', 4: '..OHH3LAALLHHSO..',
-      7: '..OH10MSO..', 8: '..OHB8MBSO..', 9: '.OOHM8WMHOO.', 10: '.OOHMM6WMMHOO.',
-      11: '..OH10MHO..', 12: '..O12SO..', 13: '..O12DO..', 14: '3.12O3.',
-    }
-  ),
-
-  slate_bot: buildPresetSpriteFromBase(
-    PET_PRESET_SPRITE_BASES.slate_bot,
-    [
-      { 1: '7.OAAO7.', 9: 'ODOH10MHOO.', 10: '.OO12DODO', 12: '3.OODDO..5O3.', 13: '3.OOCCO10.', 14: '3.4O11.' },
-      { 8: '..OH3MOAAO3MHO..' },
-      { 1: '7.OAAO7.', 9: '.OOH10MHODO', 10: 'ODO12DOO.', 12: '3.5O..ODDOO3.', 13: '10.OCCOO3.', 14: '11.4O3.' },
-    ],
-    {
-      0: '18.', 1: '7.4O7.', 2: '7.ODDO7.', 3: '3.12O3.', 4: '..O12LO..', 5: '.OOH4VGG4VHOO.',
-      6: 'ODO5VG6VODO', 7: 'ODO12VODO', 8: '.OOH10VHOO.', 9: '..OH3MODDO3MHO..',
-      10: '.OOH10MHOO.', 11: '..O12DO..', 12: '..14O..',
-    }
-  ),
-
+  clay_base: buildPresetSpriteFromBase(PET_PRESET_SPRITE_BASES.clay_base),
+  oat_cat: buildPresetSpriteFromBase(PET_PRESET_SPRITE_BASES.oat_cat),
+  mist_wisp: buildPresetSpriteFromBase(PET_PRESET_SPRITE_BASES.mist_wisp),
+  slate_bot: buildPresetSpriteFromBase(PET_PRESET_SPRITE_BASES.slate_bot),
   mini_cat: {
-    w: 16,
-    h: 14,
+    w: 32,
+    h: 28,
     seatDrop: 2,
-    headY: 1,
+    headX: 19,
+    headY: 7,
     eyePos: [
-      [4, 5],
-      [8, 5],
+      [15, 10],
+      [21, 10],
     ],
-    eyeWidth: 1,
-    sleepEyeOffsetY: 2,
-    ...buildSpriteFrames(
-      [
-        '..OO5.OO5.', '.OHMO3.OMHO4.', '.OHP5OPHO4.', '.OHH5MHHO..OO', '.OH3MW3MHO.OWO',
-        '.OHM5WMWHOOMO', '.OWBWWPWWBWO.OMO', '..O7WO.OMO.', '..OHM3WMHOOMO..',
-        '..ODM3WMD3O3.', '..9O5.', '3.OWO.OWO6.', '3.3O.3O6.', '16.',
-      ],
-      [
-        { 3: '.OHH5MHHO3.O', 4: '.OH3MW3MHO..OO', 5: '.OHM5WMWHOOWO', 11: '3.OWO.3O6.', 12: '3.3O10.' },
-        { 0: '.OO6.OO5.', 1: 'OHMOO3.OMHO4.' },
-        { 3: '.OHH5MHHOO3.', 4: '.OH3MW3MH3O..', 5: '.OHM5WMWOWO..', 6: '.OWBWWPWWBWOOMO.', 11: '3.3O.OWO6.', 12: '7.3O6.' },
-      ],
-      {
-        0: '16.', 1: '16.', 2: '..OO5.OO5.', 3: '.OHMO3.OMHO4.', 4: '.OHP5OPHO4.',
-        5: '.OHH5MHHO4.', 6: '.OH3MW3MHO4.', 7: '.OHM5WMWHO3.', 8: '.OWBWWPWWBWOO3.',
-        9: '.OHM6WMHOO..', 10: '.ODM6WMOWO..', 11: '..O7DOMO3.', 12: '3.9O4.',
-      }
-    ),
-    darkPalette: pal('O2c2e3a Hb2abc7 M928aa8 D716a87 Webe9f0 Pd69ea9 Bd89eab'),
-    lightPalette: pal('O383b4a Ha39bbd M837a9c D645d7a Wf2f0f7 Pcc8f9c Bcf8f9e'),
+    eyeWidth: 3,
+    eyeHeight: 3,
+    sleepEyeOffsetY: 5,
+    frames: [0, 1, 2, 3].map((f) => buildHdMiniCat(f, false)),
+    sleepFrame: buildHdMiniCat(0, true),
+    darkPalette: pal('O2a2938 Hbbb3cf M9990b2 D665c80 Wf5f3fa Pe29fb0 Be8a5b4'),
+    lightPalette: pal('O343347 Haea5c4 M8c82a6 D5e5478 Wf9f8fc Pd88fa2 Bdf95a6'),
   },
-
   mini_wisp: {
-    w: 16,
-    h: 14,
+    w: 32,
+    h: 28,
     seatDrop: 2,
-    headY: 1,
+    headX: 16,
+    headY: 5,
     eyePos: [
-      [5, 6],
-      [10, 6],
+      [11, 12],
+      [18, 12],
     ],
-    eyeWidth: 1,
-    sleepEyeOffsetY: 1,
-    ...buildSpriteFrames(
-      [
-        '7.OO7.', '6.OWWO6.', '4.OO4ROO4.', '3.ORT4RTRO3.', '..OO8TOO..', '..OHMM4WMMHO..',
-        '..OHM6WMHO..', '.OOHBWWKKWWBHOO.', 'OMOHM6WMHOMO', 'OMODM6WMDOMO',
-        '.OODM6WMDOO.', '..OO8DOO..', '3.OKKO..OKKO3.', '3.4O..4O3.',
-      ],
-      [
-        { 0: '8.OO6.', 1: '7.OWWO5.', 6: '.OOHM6WMHOO.', 7: 'OMOHBWWKKWWBHOMO', 8: '.OOHM6WMHOO.', 9: '..ODM6WMDO..', 10: '..ODM6WMDO..', 12: '3.OKKO..4O3.', 13: '3.4O9.' },
-        {},
-        { 0: '6.OO8.', 1: '5.OWWO7.', 6: '.OOHM6WMHOO.', 7: 'OMOHBWWKKWWBHOMO', 8: '.OOHM6WMHOO.', 9: '..ODM6WMDO..', 10: '..ODM6WMDO..', 12: '3.4O..OKKO3.', 13: '9.4O3.' },
-      ],
-      {
-        0: '16.', 1: '7.OO7.', 2: '6.OWWO6.', 3: '4.OO4ROO4.', 4: '3.ORT4RTRO3.', 5: '..OO8TOO..',
-        6: '..OHMM4WMMHO..', 7: '..OHM6WMHO..', 8: '..OHBWWKKWWBHO..', 9: '.OOHM6WMHOO.',
-        12: '3.4O..4O3.', 13: '16.',
-      }
-    ),
-    darkPalette: pal('O253242 Wedf0f4 Rb87a7a Tcfa19a H84a6b5 M668999 D4a6b7a Kd9a46c Bd69ca8'),
-    lightPalette: pal('O304054 Wf5f7fa Rb36d6d Tca968e H7498a8 M577b8c D405f6e Kcf9456 Bcc8d9b'),
+    eyeWidth: 3,
+    eyeHeight: 3,
+    sleepEyeOffsetY: 2,
+    builtInHat: true,
+    frames: [0, 1, 2, 3].map((f) => buildHdMiniPenguin(f, false, false)),
+    hatlessFrames: [0, 1, 2, 3].map((f) => buildHdMiniPenguin(f, false, true)),
+    sleepFrame: buildHdMiniPenguin(0, true, false),
+    darkPalette: pal('O212f40 Wf4f7fb Rc76c6e Te6a49d H8fb3c4 M6c92a6 D4c6f82 Kf0a648 Be39ea9'),
+    lightPalette: pal('O2a3b50 Wf9fbfd Rbd5f61 Tde968f H7ea5b8 M5d8499 D416375 Ke29638 Bd98f9b'),
   },
+}))();
+
+/** Crisp 1px-outlined conical Santa hat sprite (19x13, 2-frame swaying pom-pom, authored facing right). */
+export const PET_SANTA_HAT_SPRITE: PixelSpriteDef = /* @__PURE__ */ (() => ({
+  w: 19,
+  h: 13,
+  seatDrop: 0,
+  headX: 10,
+  headY: 0,
+  eyePos: null,
+  frames: [buildHdSantaHat(0), buildHdSantaHat(1)],
+  darkPalette: pal('O3a2525 Rdc2626 Hf87171 D991b1b Wffffff Scbd5e1'),
+  lightPalette: pal('O422828 Rcc1f1f Hef4444 D881717 Wffffff Sbac7d8'),
 }))();
 
 export interface PetPresetMeta {
@@ -1555,7 +1987,7 @@ export function pickPetReactionLine(
 }
 
 /**
- * Generates a crisp static inline SVG thumbnail for a pixel sprite (used in Settings cards).
+ * Generates a crisp run-length-merged inline SVG thumbnail for an HD pixel preset sprite (Settings cards).
  */
 export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boolean): string {
   const base =
@@ -1563,33 +1995,50 @@ export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boole
       ? PET_PRESET_SPRITE_BASES[spriteKey as keyof typeof PET_PRESET_SPRITE_BASES]
       : null;
   if (!base) return '';
-  const rows = base.baseEnc.map(decRle);
+  const rows = base.buildFrame(0, false);
   const palette = lightMode ? base.lightPalette : base.darkPalette;
   const rects: string[] = [];
 
   for (let r = 0; r < rows.length; r += 1) {
     const row = rows[r];
-    for (let c = 0; c < row.length; c += 1) {
+    let c = 0;
+    while (c < row.length) {
       const ch = row[c];
-      if (ch === '.') continue;
+      if (ch === '.') {
+        c += 1;
+        continue;
+      }
+      let end = c + 1;
+      while (end < row.length && row[end] === ch) end += 1;
       const fill = palette[ch];
-      if (!fill) continue;
-      rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="${fill}"/>`);
+      if (fill) {
+        rects.push(`<rect x="${c}" y="${r}" width="${end - c}" height="1" fill="${fill}"/>`);
+      }
+      c = end;
     }
   }
 
   if (base.eyePos) {
-    const eyeFill = base.visorEyeColor ?? (lightMode ? '#222633' : '#181c26');
-    const ew = base.eyeWidth ?? 1;
-    const shineFill = base.visorEyeColor ? '#d9f4fa' : 'rgba(255,255,255,0.72)';
+    const eyeFill = base.visorEyeColor ?? '#241c1a';
+    const ew = base.eyeWidth;
+    const eh = base.eyeHeight;
+    const shineFill = base.visorEyeColor ? '#e8fbff' : '#ffffff';
     for (const [ex, ey] of base.eyePos) {
-      rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="2" fill="${eyeFill}"/>`);
+      rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" fill="${eyeFill}"/>`);
+      if (!base.visorEyeColor) {
+        rects.push(`<rect x="${ex}" y="${ey + eh - 1}" width="${ew}" height="1" fill="#5c4030"/>`);
+      }
       rects.push(`<rect x="${ex}" y="${ey}" width="1" height="1" fill="${shineFill}"/>`);
+      if (eh >= 4) {
+        rects.push(
+          `<rect x="${ex + ew - 1}" y="${ey + eh - 2}" width="1" height="1" fill="rgba(255,255,255,0.68)"/>`
+        );
+      }
     }
   }
 
   return (
-    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -1 ${base.w + 2} ${base.h + 1}" ` +
+    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -2 ${base.w + 2} ${base.h + 3}" ` +
     `shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`
   );
 }

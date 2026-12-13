@@ -62,7 +62,6 @@ import {
   createActivityPreviewReader,
   type ActivityPreviewReader,
 } from '../features/activity.ts';
-import { readPetAtlasBase64 } from '../features/pet-atlas.ts';
 import {
   createSubagentProgressReader,
   type SubagentProgressReader,
@@ -431,10 +430,6 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
 
     'wallpaper.getMedia': async (params) => {
       return wallpaperStore.readMediaBase64(ctx.getPaths(), params?.expectedHash);
-    },
-
-    'pet.getAtlas': (params) => {
-      return readPetAtlasBase64(params?.expectedHash);
     },
 
     'update.check': async (params) => {

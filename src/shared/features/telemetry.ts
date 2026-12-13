@@ -213,6 +213,20 @@ export interface StepTimingFields {
   completedAtMs: number | null;
 }
 
+export interface ParsedCheckpointMetadata {
+  createdAtMs: number | null;
+  completedAtMs: number | null;
+  durationSec: number | null;
+  modelNum: number;
+  inputTokens: number;
+  outputTokens: number;
+  responseOutputTokens: number;
+  thinkingOutputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  dedupKey: string | null;
+}
+
 export interface ConversationTelemetrySnapshot {
   cascadeId: string;
   source: 'sqlite' | 'memory';
@@ -930,6 +944,79 @@ export function resolveToolExecutionInterval(timing: StepTimingFields | null): T
   const span = timing.completedAtMs - startMs;
   if (span <= 0 || span > MAX_TOOL_INTERVAL_MS) return null;
   return { startMs, endMs: timing.completedAtMs };
+}
+
+/**
+ * Extracts timing and model usage fields from a checkpoint step's metadata protobuf blob
+ * (f1=createdAt, f8=completedAt, f9=modelUsage). Returns null if no usage tokens are recorded.
+ */
+export function parseStepMetadataCheckpoint(bytes: Uint8Array): ParsedCheckpointMetadata | null {
+  if (!bytes || bytes.length === 0) return null;
+  let createdAtMs: number | null = null;
+  let completedAtMs: number | null = null;
+  let usage: ParsedUsageFields | null = null;
+  let i = 0;
+  while (i < bytes.length) {
+    const tag = decodeVarint(bytes, i);
+    if (!tag) break;
+    i = tag[1];
+    const fn = Number(tag[0] >> 3n);
+    const wt = Number(tag[0] & 7n);
+    if (wt === 2 && (fn === 1 || fn === 8 || fn === 9)) {
+      const len = decodeVarint(bytes, i);
+      if (!len) break;
+      const n = toSafeNonNegInt(len[0]);
+      const end = len[1] + n;
+      if (end > bytes.length) break;
+      const slice = bytes.subarray(len[1], end);
+      i = end;
+      if (fn === 1) createdAtMs = parseProtoTimestampMs(slice);
+      else if (fn === 8) completedAtMs = parseProtoTimestampMs(slice);
+      else if (fn === 9) usage = parseUsageSubmessage(slice);
+    } else {
+      const next = skipWireValue(bytes, wt, i);
+      if (next === null) break;
+      i = next;
+    }
+  }
+
+  if (!usage) return null;
+  const outputRaw = usage.outputTokens;
+  const respRaw = usage.responseOutputTokens;
+  const thinkRaw = usage.thinkingOutputTokens;
+  const resolvedOut = outputRaw > 0 ? outputRaw : respRaw + thinkRaw;
+  const resolvedResp = respRaw > 0 ? respRaw : Math.max(0, resolvedOut - thinkRaw);
+  const totalTok = usage.inputTokens + resolvedOut + usage.cacheReadTokens + usage.cacheWriteTokens;
+  if (totalTok <= 0) return null;
+
+  let durationSec: number | null = null;
+  if (createdAtMs !== null && completedAtMs !== null) {
+    const spanMs = completedAtMs - createdAtMs;
+    if (spanMs > 0 && spanMs <= MAX_TOOL_INTERVAL_MS) {
+      durationSec = Math.round((spanMs / 1000) * 10) / 10;
+    }
+  }
+
+  const providerPrefix = usage.apiProvider ? String(usage.apiProvider) : '';
+  const dedupKey = usage.responseId
+    ? `r:${providerPrefix}:${usage.responseId}`
+    : usage.messageId
+      ? `m:${providerPrefix}:${usage.messageId}`
+      : null;
+
+  return {
+    createdAtMs,
+    completedAtMs,
+    durationSec,
+    modelNum: usage.modelNum,
+    inputTokens: usage.inputTokens,
+    outputTokens: resolvedOut,
+    responseOutputTokens: resolvedResp,
+    thinkingOutputTokens: thinkRaw,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    dedupKey,
+  };
 }
 
 /**

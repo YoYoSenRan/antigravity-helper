@@ -37,6 +37,8 @@ export const AMBIENT_STAGE_ID = 'agt-ambient-stage';
 export const AMBIENT_MENU_ID = 'agt-amb-ctx-menu';
 const NATIVE_HOLIDAY_HIDE_ATTR = 'data-agt-hide-native-holiday';
 
+const { round: rn, sin, cos, abs, min, max, floor, hypot, exp, pow, PI } = Math;
+const rnd = () => Math.random();
 const TOP_BLEED_X = 24;
 const TOP_CANVAS_H = 204;
 const RIDGE_Y = 172;
@@ -368,9 +370,9 @@ function setupCanvas(
   w: number,
   h: number
 ): CanvasRenderingContext2D | null {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.max(1, Math.round(w * dpr));
-  canvas.height = Math.max(1, Math.round(h * dpr));
+  const dpr = min(2, window.devicePixelRatio || 1);
+  canvas.width = max(1, rn(w * dpr));
+  canvas.height = max(1, rn(h * dpr));
   canvas.style.width = `${w}px`;
   canvas.style.height = `${h}px`;
   const ctx = canvas.getContext('2d');
@@ -428,7 +430,7 @@ const rgba = (rgb: string, a: number): string => `rgba(${rgb},${a.toFixed(3)})`;
 
 function fillDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
   ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.arc(x, y, r, 0, PI * 2);
   ctx.fill();
 }
 
@@ -479,7 +481,7 @@ function drawCornerTwinkles(
 ): void {
   for (let i = 0; i < pts.length; i += 1) {
     const [x, y, r] = pts[i];
-    const tw = 0.42 + 0.58 * Math.sin(t * speed + i * 1.7 + x * 0.08);
+    const tw = 0.42 + 0.58 * sin(t * speed + i * 1.7 + x * 0.08);
     const col = rgba(rgb, baseAlpha * tw);
     if (star) {
       drawFourPointStar(ctx, x * scale, y * scale, r * scale, col);
@@ -524,7 +526,7 @@ function drawFractalFern(
 ): void {
   if (progress <= 0 || len < 2.2) return;
   const rand = mulberry32(seed);
-  const segs = Math.max(3, Math.round(len / 4.2));
+  const segs = max(3, rn(len / 4.2));
   const stepLen = len / segs;
   let px = x;
   let py = y;
@@ -535,19 +537,19 @@ function drawFractalFern(
     const prevT = (i - 1) / segs;
     const r1 = rand();
     const r2 = rand();
-    const nx = px + Math.cos(curAng) * stepLen;
-    const ny = py + Math.sin(curAng) * stepLen;
+    const nx = px + cos(curAng) * stepLen;
+    const ny = py + sin(curAng) * stepLen;
     if (prevT < progress) {
-      const frac = Math.min(1, (progress - prevT) * segs);
-      ctx.globalAlpha = Math.max(0, Math.min(1, alpha * (1 - t * 0.68)));
-      ctx.lineWidth = Math.max(0.45, (1.05 - depth * 0.28) * (1 - t * 0.42));
+      const frac = min(1, (progress - prevT) * segs);
+      ctx.globalAlpha = max(0, min(1, alpha * (1 - t * 0.68)));
+      ctx.lineWidth = max(0.45, (1.05 - depth * 0.28) * (1 - t * 0.42));
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.lineTo(px + (nx - px) * frac, py + (ny - py) * frac);
       ctx.stroke();
       if ((depth < 1 || (depth < 2 && len > 12)) && i < segs && frac >= 1) {
         const subLen = len * 0.36 * (1 - t * 0.78) * (0.7 + r1 * 0.6);
-        const subProg = Math.min(1, ((progress - t) / (1 - t + 0.001)) * 1.15);
+        const subProg = min(1, ((progress - t) / (1 - t + 0.001)) * 1.15);
         const subSeed = (seed * 31 + i * 7) % 2147483000;
         drawFractalFern(ctx, subSeed + 1, nx, ny, curAng + 0.94, subLen, depth + 1, alpha * 0.8, subProg);
         drawFractalFern(
@@ -825,7 +827,7 @@ export function mountAmbient(
         for (const ang of [-0.58, -0.28, 0, 0.28, 0.58]) {
           ctx.beginPath();
           ctx.moveTo(0, -1);
-          ctx.lineTo(Math.sin(ang) * 10, -Math.cos(ang) * 11);
+          ctx.lineTo(sin(ang) * 10, -cos(ang) * 11);
           ctx.stroke();
         }
       })
@@ -838,7 +840,7 @@ export function mountAmbient(
       ctx.lineCap = 'round';
       for (let i = 0; i < 6; i += 1) {
         ctx.save();
-        ctx.rotate((i * Math.PI) / 3);
+        ctx.rotate((i * PI) / 3);
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(0, 0);
@@ -859,7 +861,7 @@ export function mountAmbient(
       }
       ctx.fillStyle = snowCol;
       ctx.beginPath();
-      ctx.arc(0, 0, 1.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, 1.2, 0, PI * 2);
       ctx.fill();
     });
 
@@ -874,17 +876,17 @@ export function mountAmbient(
       rim.addColorStop(1, light ? 'rgba(14,165,233,0.48)' : 'rgba(186,230,253,0.52)');
       ctx.fillStyle = rim;
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r, 0, PI * 2);
       ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,0.88)';
       ctx.lineWidth = 1.4;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.arc(cx, cy, r - 2.2, Math.PI * 1.12, Math.PI * 1.45);
+      ctx.arc(cx, cy, r - 2.2, PI * 1.12, PI * 1.45);
       ctx.stroke();
       ctx.fillStyle = 'rgba(255,255,255,0.82)';
       ctx.beginPath();
-      ctx.arc(cx - 3.6, cy - 4.8, 1.1, 0, Math.PI * 2);
+      ctx.arc(cx - 3.6, cy - 4.8, 1.1, 0, PI * 2);
       ctx.fill();
     });
 
@@ -893,15 +895,15 @@ export function mountAmbient(
       ctx.fillStyle = light ? '#d98a14' : '#fcd34d';
       for (let i = 0; i < 4; i += 1) {
         ctx.save();
-        ctx.rotate((i * Math.PI) / 2);
+        ctx.rotate((i * PI) / 2);
         ctx.beginPath();
-        ctx.ellipse(0, -3.2, 2.0, 3.0, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, -3.2, 2.0, 3.0, 0, 0, PI * 2);
         ctx.fill();
         ctx.restore();
       }
       ctx.fillStyle = light ? '#f59e0b' : '#fef9c3';
       ctx.beginPath();
-      ctx.arc(0, 0, 1.3, 0, Math.PI * 2);
+      ctx.arc(0, 0, 1.3, 0, PI * 2);
       ctx.fill();
     });
 
@@ -909,11 +911,11 @@ export function mountAmbient(
       const c = s / 2;
       ctx.fillStyle = light ? 'rgba(217,138,20,0.88)' : 'rgba(254,249,195,0.96)';
       ctx.beginPath();
-      ctx.arc(c, c, 12.5, 0, Math.PI * 2);
+      ctx.arc(c, c, 12.5, 0, PI * 2);
       ctx.fill();
       ctx.globalCompositeOperation = 'destination-out';
       ctx.beginPath();
-      ctx.arc(c + 5.2, c - 3.6, 11, 0, Math.PI * 2);
+      ctx.arc(c + 5.2, c - 3.6, 11, 0, PI * 2);
       ctx.fill();
     });
 
@@ -1008,7 +1010,7 @@ export function mountAmbient(
           hg.addColorStop(1, 'rgba(251,146,60,0)');
           ctx.fillStyle = hg;
           ctx.beginPath();
-          ctx.arc(0, 12, 18, 0, Math.PI * 2);
+          ctx.arc(0, 12, 18, 0, PI * 2);
           ctx.fill();
 
           ctx.strokeStyle = light ? '#b45309' : '#fcd34d';
@@ -1028,13 +1030,13 @@ export function mountAmbient(
           bg.addColorStop(1, '#b91c1c');
           ctx.fillStyle = bg;
           ctx.beginPath();
-          ctx.ellipse(0, 10.8, 5.6, 5.2, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 10.8, 5.6, 5.2, 0, 0, PI * 2);
           ctx.fill();
 
           ctx.strokeStyle = 'rgba(254,240,138,0.55)';
           ctx.lineWidth = 0.65;
           ctx.beginPath();
-          ctx.ellipse(0, 10.8, 2.5, 5.1, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 10.8, 2.5, 5.1, 0, 0, PI * 2);
           ctx.stroke();
         });
       } catch {
@@ -1064,7 +1066,7 @@ export function mountAmbient(
           const rRgb = light ? '36,138,198' : '196,228,255';
           ctx.fillStyle = light ? 'rgba(15,23,42,0.14)' : 'rgba(0,0,0,0.32)';
           ctx.beginPath();
-          ctx.ellipse(cx + 0.5, cy + r * 0.45, r * 0.95, r * 0.85, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx + 0.5, cy + r * 0.45, r * 0.95, r * 0.85, 0, 0, PI * 2);
           ctx.fill();
           const dg = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, 0.4, cx, cy, r * 1.3);
           dg.addColorStop(0, 'rgba(255,255,255,0.45)');
@@ -1072,16 +1074,16 @@ export function mountAmbient(
           dg.addColorStop(1, `rgba(${rRgb},0.42)`);
           ctx.fillStyle = dg;
           ctx.beginPath();
-          ctx.ellipse(cx, cy, r, r * 1.24, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, cy, r, r * 1.24, 0, 0, PI * 2);
           ctx.fill();
           ctx.strokeStyle = 'rgba(255,255,255,0.55)';
           ctx.lineWidth = 0.85;
           ctx.beginPath();
-          ctx.arc(cx, cy + r * 0.15, r * 0.78, 0.35, Math.PI - 0.35);
+          ctx.arc(cx, cy + r * 0.15, r * 0.78, 0.35, PI - 0.35);
           ctx.stroke();
           ctx.fillStyle = 'rgba(255,255,255,0.92)';
           ctx.beginPath();
-          ctx.arc(cx - r * 0.32, cy - r * 0.4, r * 0.34, 0, Math.PI * 2);
+          ctx.arc(cx - r * 0.32, cy - r * 0.4, r * 0.34, 0, PI * 2);
           ctx.fill();
         });
       } catch {
@@ -1119,11 +1121,11 @@ export function mountAmbient(
       const rand = mulberry32(42);
       const list: FrostSpeck[] = [];
       for (let i = 0; i < 1100; i += 1) {
-        const dist = Math.pow(rand(), 1.72) * 175;
-        const ang = rand() * Math.PI * 0.5;
+        const dist = pow(rand(), 1.72) * 175;
+        const ang = rand() * PI * 0.5;
         list.push({
-          x: Math.cos(ang) * dist,
-          y: Math.sin(ang) * dist,
+          x: cos(ang) * dist,
+          y: sin(ang) * dist,
           d: dist,
           a: 0.06 + rand() * 0.3,
           sz: rand() < 0.09 ? 1.4 : 0.85,
@@ -1135,42 +1137,42 @@ export function mountAmbient(
 
   const initSculptures = () => {
     const rand = mulberry32(99);
-    const snowSpan = Math.max(2, cw);
+    const snowSpan = max(2, cw);
     snowHeight = new Float32Array(snowSpan);
     snowCornerDrop = new Float32Array(snowSpan);
     snowEdgeMask = new Float32Array(snowSpan);
-    const rWrap = Math.max(12, Math.min(26, lastRadius));
-    snowInset = Math.min(14, Math.max(6, Math.round(rWrap * 0.42)));
+    const rWrap = max(12, min(26, lastRadius));
+    snowInset = min(14, max(6, rn(rWrap * 0.42)));
     footprints = [];
     snowPathDirty = true;
     winterSnowPath = null;
     winterIcicleCacheKey = '';
     for (let i = 0; i < snowSpan; i += 1) {
-      const distEdge = Math.min(i, snowSpan - 1 - i);
-      const edgeFactor = Math.max(0, Math.min(1, (distEdge - snowInset) / 22));
+      const distEdge = min(i, snowSpan - 1 - i);
+      const edgeFactor = max(0, min(1, (distEdge - snowInset) / 22));
       snowEdgeMask[i] = edgeFactor;
       const wave =
         1.8 +
-        Math.sin(i * 0.045 + 1) * 1.1 +
-        Math.sin(i * 0.13 + 4) * 0.7 +
-        Math.sin(i * 0.31) * 0.4;
-      snowHeight[i] = Math.max(0.35, wave) * edgeFactor;
+        sin(i * 0.045 + 1) * 1.1 +
+        sin(i * 0.13 + 4) * 0.7 +
+        sin(i * 0.31) * 0.4;
+      snowHeight[i] = max(0.35, wave) * edgeFactor;
       if (distEdge >= rWrap) {
         snowCornerDrop[i] = 0;
       } else {
         const dx = rWrap - distEdge;
-        snowCornerDrop[i] = rWrap - Math.sqrt(Math.max(0, rWrap * rWrap - dx * dx));
+        snowCornerDrop[i] = rWrap - Math.sqrt(max(0, rWrap * rWrap - dx * dx));
       }
     }
 
     icicles = [];
     const iciclePad = TOP_BLEED_X + rWrap + 6;
-    for (let x = iciclePad; x < pw - iciclePad; x += 64 + Math.round(rand() * 48)) {
+    for (let x = iciclePad; x < pw - iciclePad; x += 64 + rn(rand() * 48)) {
       icicles.push({ x, w: 2.8 + rand() * 2.0, len: 5 + rand() * 6.5 });
     }
 
     eaveDrops = [];
-    const eaveSpan = Math.max(80, pw - TOP_BLEED_X * 2 - 96);
+    const eaveSpan = max(80, pw - TOP_BLEED_X * 2 - 96);
     for (let i = 0; i < 5; i += 1) {
       eaveDrops.push({
         x: TOP_BLEED_X + 48 + i * (eaveSpan / 4) + (rand() - 0.5) * 28,
@@ -1183,7 +1185,7 @@ export function mountAmbient(
     }
 
     glassDrops = [];
-    const maxDropY = Math.max(40, ch - 16);
+    const maxDropY = max(40, ch - 16);
     for (const group of [0, 1] as const) {
       const cnt = group === 0 ? 10 : 5;
       for (let i = 0; i < cnt; i += 1) {
@@ -1201,13 +1203,13 @@ export function mountAmbient(
     }
 
     leafBed = [];
-    for (let x = TOP_BLEED_X + 18; x < pw - TOP_BLEED_X - 18; x += 15 + Math.round(rand() * 11)) {
+    for (let x = TOP_BLEED_X + 18; x < pw - TOP_BLEED_X - 18; x += 15 + rn(rand() * 11)) {
       leafBed.push({
         x: x + (rand() - 0.5) * 6,
         y: RIDGE_Y + (rand() - 0.5) * 2.2,
         scale: 0.62 + rand() * 0.36,
         rot: (rand() - 0.5) * 1.4,
-        shade: Math.floor(rand() * 3),
+        shade: floor(rand() * 3),
         kickedCooldown: 0,
       });
     }
@@ -1215,21 +1217,21 @@ export function mountAmbient(
     petalBed = [];
     for (let i = 0; i < 12; i += 1) {
       petalBed.push({
-        x: TOP_BLEED_X + 20 + rand() * Math.max(80, pw - TOP_BLEED_X * 2 - 40),
+        x: TOP_BLEED_X + 20 + rand() * max(80, pw - TOP_BLEED_X * 2 - 40),
         y: RIDGE_Y - 0.5 + (rand() - 0.5) * 1.8,
         scale: 0.62 + rand() * 0.3,
         rot: (rand() - 0.5) * 1.6,
-        shade: Math.floor(rand() * 3),
+        shade: floor(rand() * 3),
       });
     }
 
     grassBlades = [];
-    for (let x = TOP_BLEED_X + 16; x < pw - TOP_BLEED_X - 16; x += 10 + Math.round(rand() * 14)) {
+    for (let x = TOP_BLEED_X + 16; x < pw - TOP_BLEED_X - 16; x += 10 + rn(rand() * 14)) {
       grassBlades.push({
         x,
         h: 7 + rand() * 14,
         lean: (rand() - 0.5) * 8,
-        ph: rand() * Math.PI * 2,
+        ph: rand() * PI * 2,
         hasDew: rand() < 0.28,
       });
     }
@@ -1237,24 +1239,24 @@ export function mountAmbient(
 
   const spawnMote = (randomY = false): LivingMote => {
     const pad = TOP_BLEED_X + 10;
-    const x = pad + Math.random() * Math.max(60, pw - pad * 2);
-    const depth: 0 | 1 = Math.random() < 0.38 ? 0 : 1;
+    const x = pad + rnd() * max(60, pw - pad * 2);
+    const depth: 0 | 1 = rnd() < 0.38 ? 0 : 1;
     const ds = depth === 0 ? 0.68 : 1;
     const base: LivingMote = {
       x,
-      y: randomY ? Math.random() * RIDGE_Y : -8,
+      y: randomY ? rnd() * RIDGE_Y : -8,
       vx: 0,
       vy: 10 * ds,
       scale: 0.7 * ds,
-      rot: Math.random() * Math.PI * 2,
+      rot: rnd() * PI * 2,
       vrot: 0,
-      flip: Math.random() * Math.PI * 2,
+      flip: rnd() * PI * 2,
       vflip: 1.2,
       r: 1.4 * ds,
       len: 10 * ds,
-      shade: Math.floor(Math.random() * 3),
+      shade: floor(rnd() * 3),
       depth,
-      ph: Math.random() * Math.PI * 2,
+      ph: rnd() * PI * 2,
       alpha: 0.6,
       crystal: false,
       sparkle: false,
@@ -1271,117 +1273,117 @@ export function mountAmbient(
       case 'winter':
         return {
           ...base,
-          vx: (Math.random() - 0.5) * 8,
-          vy: (11 + Math.random() * 13) * ds,
-          scale: (0.45 + Math.random() * 0.55) * ds,
-          vrot: (Math.random() - 0.5) * 1.1,
-          crystal: depth === 1 && Math.random() < 0.58,
+          vx: (rnd() - 0.5) * 8,
+          vy: (11 + rnd() * 13) * ds,
+          scale: (0.45 + rnd() * 0.55) * ds,
+          vrot: (rnd() - 0.5) * 1.1,
+          crystal: depth === 1 && rnd() < 0.58,
         };
       case 'rain':
         return {
           ...base,
-          y: randomY ? Math.random() * RIDGE_Y : -16 - Math.random() * 26,
+          y: randomY ? rnd() * RIDGE_Y : -16 - rnd() * 26,
           vx: -20 * ds,
-          vy: (155 + Math.random() * 65) * ds,
-          len: (9 + Math.random() * 9) * ds,
+          vy: (155 + rnd() * 65) * ds,
+          len: (9 + rnd() * 9) * ds,
         };
       case 'sakura':
         return {
           ...base,
-          y: randomY ? Math.random() * RIDGE_Y : -10,
-          vx: (8 + Math.random() * 8) * ds,
-          vy: (10 + Math.random() * 10) * ds,
-          scale: (0.7 + Math.random() * 0.38) * ds,
-          vrot: (Math.random() - 0.5) * 1.6,
-          vflip: 1.4 + Math.random() * 1.6,
+          y: randomY ? rnd() * RIDGE_Y : -10,
+          vx: (8 + rnd() * 8) * ds,
+          vy: (10 + rnd() * 10) * ds,
+          scale: (0.7 + rnd() * 0.38) * ds,
+          vrot: (rnd() - 0.5) * 1.6,
+          vflip: 1.4 + rnd() * 1.6,
         };
       case 'ginkgo':
         return {
           ...base,
-          y: randomY ? Math.random() * RIDGE_Y : -12,
-          vx: (4 + Math.random() * 6) * ds,
-          vy: (10 + Math.random() * 9) * ds,
-          scale: (0.72 + Math.random() * 0.34) * ds,
-          vflip: 1.1 + Math.random() * 1.3,
+          y: randomY ? rnd() * RIDGE_Y : -12,
+          vx: (4 + rnd() * 6) * ds,
+          vy: (10 + rnd() * 9) * ds,
+          scale: (0.72 + rnd() * 0.34) * ds,
+          vflip: 1.1 + rnd() * 1.3,
         };
       case 'fireflies':
         return {
           ...base,
-          y: 26 + Math.random() * (RIDGE_Y - 36),
-          vx: (Math.random() - 0.5) * 11,
-          vy: (Math.random() - 0.5) * 6,
-          r: (1.6 + Math.random() * 1.1) * ds,
-          warm: Math.random() < 0.45,
+          y: 26 + rnd() * (RIDGE_Y - 36),
+          vx: (rnd() - 0.5) * 11,
+          vy: (rnd() - 0.5) * 6,
+          r: (1.6 + rnd() * 1.1) * ds,
+          warm: rnd() < 0.45,
         };
       case 'lantern':
         return {
           ...base,
-          y: randomY ? 18 + Math.random() * (RIDGE_Y - 20) : RIDGE_Y,
-          vx: (Math.random() - 0.5) * 7,
-          vy: -(8 + Math.random() * 12) * ds,
-          r: (1.1 + Math.random() * 1.4) * ds,
-          gold: Math.random() < 0.78,
+          y: randomY ? 18 + rnd() * (RIDGE_Y - 20) : RIDGE_Y,
+          vx: (rnd() - 0.5) * 7,
+          vy: -(8 + rnd() * 12) * ds,
+          r: (1.1 + rnd() * 1.4) * ds,
+          gold: rnd() < 0.78,
         };
       case 'cyber':
         return {
           ...base,
-          y: randomY ? 20 + Math.random() * (RIDGE_Y - 22) : RIDGE_Y,
-          vy: -(8 + Math.random() * 10) * ds,
-          r: 1.1 + Math.random() * 0.8,
+          y: randomY ? 20 + rnd() * (RIDGE_Y - 22) : RIDGE_Y,
+          vy: -(8 + rnd() * 10) * ds,
+          r: 1.1 + rnd() * 0.8,
         };
       case 'stardust':
         return {
           ...base,
-          y: randomY ? 16 + Math.random() * (RIDGE_Y - 16) : RIDGE_Y,
-          vx: (Math.random() - 0.5) * 5,
-          vy: -(8 + Math.random() * 12) * ds,
-          r: (0.95 + Math.random() * 1.4) * ds,
-          sparkle: depth === 1 && Math.random() < 0.35,
-          alpha: 0.45 + Math.random() * 0.45,
+          y: randomY ? 16 + rnd() * (RIDGE_Y - 16) : RIDGE_Y,
+          vx: (rnd() - 0.5) * 5,
+          vy: -(8 + rnd() * 12) * ds,
+          r: (0.95 + rnd() * 1.4) * ds,
+          sparkle: depth === 1 && rnd() < 0.35,
+          alpha: 0.45 + rnd() * 0.45,
         };
       case 'aurora':
         return {
           ...base,
-          y: 12 + Math.random() * (RIDGE_Y - 26),
-          vy: -(1.5 + Math.random() * 2.5),
-          r: 0.75 + Math.random() * 1.0,
+          y: 12 + rnd() * (RIDGE_Y - 26),
+          vy: -(1.5 + rnd() * 2.5),
+          r: 0.75 + rnd() * 1.0,
         };
       case 'coffee':
         return {
           ...base,
-          x: TOP_BLEED_X + 46 + Math.random() * Math.max(80, pw - TOP_BLEED_X * 2 - 92),
-          age: randomY ? Math.random() * 5.5 : 0,
-          maxAge: 5.2 + Math.random() * 2.8,
-          amp: 10 + Math.random() * 10,
-          freq: 1.4 + Math.random() * 0.7,
+          x: TOP_BLEED_X + 46 + rnd() * max(80, pw - TOP_BLEED_X * 2 - 92),
+          age: randomY ? rnd() * 5.5 : 0,
+          maxAge: 5.2 + rnd() * 2.8,
+          amp: 10 + rnd() * 10,
+          freq: 1.4 + rnd() * 0.7,
         };
       case 'bubbles':
         return {
           ...base,
-          y: randomY ? 24 + Math.random() * (RIDGE_Y - 26) : RIDGE_Y - 2,
-          vx: (Math.random() - 0.5) * 6,
-          vy: -(10 + Math.random() * 11) * ds,
-          r: (4.2 + Math.random() * 4.8) * ds,
+          y: randomY ? 24 + rnd() * (RIDGE_Y - 26) : RIDGE_Y - 2,
+          vx: (rnd() - 0.5) * 6,
+          vy: -(10 + rnd() * 11) * ds,
+          r: (4.2 + rnd() * 4.8) * ds,
         };
       case 'christmas':
         return {
           ...base,
-          vx: (Math.random() - 0.5) * 7,
-          vy: (9 + Math.random() * 11) * ds,
-          scale: (0.45 + Math.random() * 0.5) * ds,
-          vrot: (Math.random() - 0.5) * 1.0,
-          crystal: depth === 1 && Math.random() < 0.42,
-          gold: Math.random() < 0.45,
-          r: (1.0 + Math.random() * 1.1) * ds,
+          vx: (rnd() - 0.5) * 7,
+          vy: (9 + rnd() * 11) * ds,
+          scale: (0.45 + rnd() * 0.5) * ds,
+          vrot: (rnd() - 0.5) * 1.0,
+          crystal: depth === 1 && rnd() < 0.42,
+          gold: rnd() < 0.45,
+          r: (1.0 + rnd() * 1.1) * ds,
         };
       case 'osmanthus':
         return {
           ...base,
-          y: randomY ? Math.random() * RIDGE_Y : -8,
-          vx: (7 + Math.random() * 7) * ds,
-          vy: (9 + Math.random() * 8) * ds,
-          scale: (0.6 + Math.random() * 0.35) * ds,
-          vrot: (Math.random() - 0.5) * 1.6,
+          y: randomY ? rnd() * RIDGE_Y : -8,
+          vx: (7 + rnd() * 7) * ds,
+          vy: (9 + rnd() * 8) * ds,
+          scale: (0.6 + rnd() * 0.35) * ds,
+          vrot: (rnd() - 0.5) * 1.6,
         };
     }
   };
@@ -1398,7 +1400,7 @@ export function mountAmbient(
     pass: 'all' | 'static' | 'dynamic' = 'all'
   ) => {
     const light = lightMode;
-    const radius = Math.min(cw * 0.42, 175) * scale;
+    const radius = min(cw * 0.42, 175) * scale;
     if (radius <= 2) return;
     const drawStatic = pass !== 'dynamic';
     const drawDynamic = pass !== 'static';
@@ -1429,27 +1431,27 @@ export function mountAmbient(
 
     const phaseOff = scale > 0.7 ? 0 : 1.5;
     const rand = mulberry32(scale > 0.7 ? 137 : 419);
-    const rCorner = Math.min(Math.max(8, cornerRadius), radius);
+    const rCorner = min(max(8, cornerRadius), radius);
 
     if (resolvedTheme === 'winter') {
       if (drawStatic) {
         ctx.fillStyle = `rgb(${palD})`;
         for (const sp of frostSpecksCache) {
           if (sp.d * scale > radius) continue;
-          ctx.globalAlpha = Math.min(0.42, (1 - (sp.d * scale) / radius) * sp.a * 1.15);
+          ctx.globalAlpha = min(0.42, (1 - (sp.d * scale) / radius) * sp.a * 1.15);
           ctx.fillRect(sp.x * scale, sp.y * scale, sp.sz, sp.sz);
         }
         ctx.strokeStyle = `rgb(${palD})`;
-        const startEdge = Math.max(12, Math.round(rCorner - 2));
+        const startEdge = max(12, rn(rCorner - 2));
         for (let x = startEdge; x < radius * 0.86; x += 11) {
           const near = 1 - x / (radius * 0.9);
           drawFractalFern(
             ctx,
-            Math.round(x * 17),
+            rn(x * 17),
             x,
             0,
-            Math.PI / 2 + (rand() - 0.5) * 0.8,
-            (6 + 24 * Math.pow(near, 1.25)) * scale,
+            PI / 2 + (rand() - 0.5) * 0.8,
+            (6 + 24 * pow(near, 1.25)) * scale,
             0,
             0.14 + 0.34 * near,
             1
@@ -1459,26 +1461,26 @@ export function mountAmbient(
           const near = 1 - y / (radius * 0.62);
           drawFractalFern(
             ctx,
-            Math.round(y * 29 + 7),
+            rn(y * 29 + 7),
             0,
             y,
             (rand() - 0.5) * 0.8,
-            (6 + 19 * Math.pow(near, 1.25)) * scale,
+            (6 + 19 * pow(near, 1.25)) * scale,
             0,
             0.14 + 0.32 * near,
             1
           );
         }
         for (let k = 0; k < 2; k += 1) {
-          const arcAng = Math.PI + ((k + 0.5) / 2) * (Math.PI / 2);
-          const fx = rCorner + Math.cos(arcAng) * rCorner;
-          const fy = rCorner + Math.sin(arcAng) * rCorner;
+          const arcAng = PI + ((k + 0.5) / 2) * (PI / 2);
+          const fx = rCorner + cos(arcAng) * rCorner;
+          const fy = rCorner + sin(arcAng) * rCorner;
           drawFractalFern(
             ctx,
             701 + k * 53 + (scale > 0.7 ? 0 : 19),
             fx,
             fy,
-            arcAng + Math.PI + (rand() - 0.5) * 0.4,
+            arcAng + PI + (rand() - 0.5) * 0.4,
             (14 + 10 * rand()) * scale,
             0,
             0.38,
@@ -1498,13 +1500,13 @@ export function mountAmbient(
           const dx = d.x * scale;
           const dy = d.y * scale;
           if (dx > radius * 0.94 || dy > radius * 0.84) continue;
-          const a = Math.min(1, d.alpha * 1.15);
+          const a = min(1, d.alpha * 1.15);
           if (d.trail > 2) {
             ctx.strokeStyle = rgba(palD, 0.22 * a);
             ctx.lineWidth = d.r * 0.72;
             ctx.lineCap = 'round';
             ctx.beginPath();
-            ctx.moveTo(dx, Math.max(4, dy - d.trail));
+            ctx.moveTo(dx, max(4, dy - d.trail));
             ctx.lineTo(dx, dy);
             ctx.stroke();
           }
@@ -1519,7 +1521,7 @@ export function mountAmbient(
       }
     } else if (resolvedTheme === 'sakura') {
       if (drawDynamic) {
-        const sway = Math.sin(t * 0.95 + phaseOff) * 0.024;
+        const sway = sin(t * 0.95 + phaseOff) * 0.024;
         ctx.save();
         ctx.translate(-2, 10);
         ctx.rotate(sway);
@@ -1553,20 +1555,20 @@ export function mountAmbient(
           fillDot(ctx, bx, by, br * 1.18);
           ctx.fillStyle = rgba(palD, 0.58);
           for (let k = 0; k < 5; k += 1) {
-            const a = (k / 5) * Math.PI * 2 + 0.15;
+            const a = (k / 5) * PI * 2 + 0.15;
             ctx.beginPath();
             ctx.ellipse(
-              bx + Math.cos(a) * br * 0.52,
-              by + Math.sin(a) * br * 0.52,
+              bx + cos(a) * br * 0.52,
+              by + sin(a) * br * 0.52,
               br * 0.54,
               br * 0.34,
               a,
               0,
-              Math.PI * 2
+              PI * 2
             );
             ctx.fill();
           }
-          const glow = 0.65 + 0.35 * Math.sin(t * 1.9 + fi * 1.3 + phaseOff);
+          const glow = 0.65 + 0.35 * sin(t * 1.9 + fi * 1.3 + phaseOff);
           ctx.fillStyle = rgba('253,224,71', 0.88 * glow);
           fillDot(ctx, bx, by, 1.45);
         });
@@ -1574,9 +1576,9 @@ export function mountAmbient(
         drawCornerTwinkles(
           ctx,
           [
-            [36 + Math.sin(t * 0.8 + phaseOff) * 3, 28 + Math.cos(t * 0.7) * 2.5, 1.1],
-            [72 + Math.cos(t * 0.75 + phaseOff) * 3, 20 + Math.sin(t * 0.85) * 2.5, 1.0],
-            [24 + Math.sin(t * 0.9 + 1) * 2.5, 48 + Math.cos(t * 0.75) * 2, 0.95],
+            [36 + sin(t * 0.8 + phaseOff) * 3, 28 + cos(t * 0.7) * 2.5, 1.1],
+            [72 + cos(t * 0.75 + phaseOff) * 3, 20 + sin(t * 0.85) * 2.5, 1.0],
+            [24 + sin(t * 0.9 + 1) * 2.5, 48 + cos(t * 0.75) * 2, 0.95],
           ],
           t + phaseOff,
           scale,
@@ -1598,7 +1600,7 @@ export function mountAmbient(
           const rr = fr * scale;
           ctx.save();
           ctx.translate(fx * scale, fy * scale);
-          ctx.rotate(frot + Math.sin(t * 1.15 + fi * 1.35 + phaseOff) * 0.065);
+          ctx.rotate(frot + sin(t * 1.15 + fi * 1.35 + phaseOff) * 0.065);
           ctx.fillStyle = rgba(palD, fa);
           ctx.strokeStyle = rgba(palR, fa + 0.22);
           ctx.lineWidth = 0.95;
@@ -1612,7 +1614,7 @@ export function mountAmbient(
           for (const va of [-0.55, -0.28, 0, 0.28, 0.55]) {
             ctx.beginPath();
             ctx.moveTo(0, 0);
-            ctx.lineTo(Math.cos(va) * rr * 0.92, Math.sin(va) * rr * 0.92);
+            ctx.lineTo(cos(va) * rr * 0.92, sin(va) * rr * 0.92);
             ctx.stroke();
           }
           ctx.restore();
@@ -1639,7 +1641,7 @@ export function mountAmbient(
           ctx.strokeStyle = rgba(palR, 0.58);
           ctx.lineWidth = 0.95;
           ctx.beginPath();
-          ctx.arc(vx, vy, 2.4 * scale, 0, Math.PI * 2);
+          ctx.arc(vx, vy, 2.4 * scale, 0, PI * 2);
           ctx.stroke();
           ctx.fillStyle = rgba(palH, 0.44);
           fillDot(ctx, vx, vy, 0.95 * scale);
@@ -1649,13 +1651,13 @@ export function mountAmbient(
           const rp = (t / period + ti * 0.24) % 1;
           if (rp < 0.45 && sprites.cyberPulseGlow) {
             const p = rp / 0.45;
-            const si = Math.min(tr.length - 2, Math.floor(p * (tr.length - 1)));
+            const si = min(tr.length - 2, floor(p * (tr.length - 1)));
             const st = p * (tr.length - 1) - si;
             const aPt = tr[si];
             const bPt = tr[si + 1];
             const gx = (aPt[0] + (bPt[0] - aPt[0]) * st) * scale;
             const gy = (aPt[1] + (bPt[1] - aPt[1]) * st) * scale;
-            drawGlow(ctx, sprites.cyberPulseGlow, gx, gy, 6, Math.sin(p * Math.PI));
+            drawGlow(ctx, sprites.cyberPulseGlow, gx, gy, 6, sin(p * PI));
           }
         }
       });
@@ -1675,16 +1677,16 @@ export function mountAmbient(
         ctx.lineWidth = 0.8;
         for (const rr of [34, 68, 104]) {
           ctx.beginPath();
-          ctx.arc(0, 0, rr * scale, 0.04, Math.PI * 0.48);
+          ctx.arc(0, 0, rr * scale, 0.04, PI * 0.48);
           ctx.stroke();
         }
         for (let deg = 6; deg <= 84; deg += 6) {
-          const rad = (deg * Math.PI) / 180;
+          const rad = (deg * PI) / 180;
           const r0 = 65 * scale;
           const r1 = (deg % 18 === 0 ? 72 : 69) * scale;
           ctx.beginPath();
-          ctx.moveTo(Math.cos(rad) * r0, Math.sin(rad) * r0);
-          ctx.lineTo(Math.cos(rad) * r1, Math.sin(rad) * r1);
+          ctx.moveTo(cos(rad) * r0, sin(rad) * r0);
+          ctx.lineTo(cos(rad) * r1, sin(rad) * r1);
           ctx.stroke();
         }
         ctx.strokeStyle = rgba(palD, 0.3);
@@ -1734,7 +1736,7 @@ export function mountAmbient(
           ctx.fillStyle = rgba(palH, 0.92);
           fillDot(ctx, bx * scale, by * scale, r);
           ctx.fillStyle = rgba('255,255,255', 0.78);
-          fillDot(ctx, bx * scale - r * 0.32, by * scale - r * 0.32, Math.max(0.6, r * 0.28));
+          fillDot(ctx, bx * scale - r * 0.32, by * scale - r * 0.32, max(0.6, r * 0.28));
         }
       }
       if (drawDynamic) {
@@ -1758,13 +1760,13 @@ export function mountAmbient(
         ctx.stroke();
       }
       if (drawDynamic) {
-        const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.5 + phaseOff));
+        const pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 1.5 + phaseOff));
         drawGlow(ctx, sprites.lanternGoldGlow, u * 2.1, u * 2.1, 24 * scale, (light ? 0.22 : 0.34) * pulse);
         drawCornerTwinkles(ctx, CORNER_PTS.lantern, t + phaseOff, scale, palR, 0.78, 2.0, true);
       }
     } else if (resolvedTheme === 'osmanthus') {
       if (drawDynamic) {
-        const sway = Math.sin(t * 1.05 + phaseOff) * 0.022;
+        const sway = sin(t * 1.05 + phaseOff) * 0.022;
         ctx.save();
         ctx.translate(-2, 12);
         ctx.rotate(sway);
@@ -1791,7 +1793,7 @@ export function mountAmbient(
           for (let k = 0; k < 5; k += 1) {
             const ox2 = cx2 + (rand() - 0.5) * 14;
             const oy2 = cy2 + (rand() - 0.5) * 10;
-            const tw = 0.62 + 0.38 * Math.sin(t * 2.0 + ci * 1.6 + k * 0.95 + phaseOff);
+            const tw = 0.62 + 0.38 * sin(t * 2.0 + ci * 1.6 + k * 0.95 + phaseOff);
             ctx.fillStyle = rgba(palR, 0.72 * tw);
             fillDot(ctx, ox2, oy2, 2.0);
           }
@@ -1803,19 +1805,19 @@ export function mountAmbient(
       if (drawDynamic) {
         ctx.lineWidth = 0.95;
         for (let i = 0; i < 5; i += 1) {
-          const cx2 = (18 + i * 20 + Math.sin(t * 0.95 + i * 1.3 + phaseOff) * 2.6) * scale;
-          const cy2 = (14 + ((i * 19) % 28) + Math.cos(t * 0.8 + i * 1.7 + phaseOff) * 2.0) * scale;
+          const cx2 = (18 + i * 20 + sin(t * 0.95 + i * 1.3 + phaseOff) * 2.6) * scale;
+          const cy2 = (14 + ((i * 19) % 28) + cos(t * 0.8 + i * 1.7 + phaseOff) * 2.0) * scale;
           const rx = (11 + (i % 3) * 4) * scale;
           const ry = (6 + (i % 2) * 3) * scale;
-          const rot = 0.3 + i * 0.4 + Math.sin(t * 0.7 + i) * 0.08;
-          const pulse = 0.72 + 0.28 * Math.sin(t * 1.5 + i * 1.4);
+          const rot = 0.3 + i * 0.4 + sin(t * 0.7 + i) * 0.08;
+          const pulse = 0.72 + 0.28 * sin(t * 1.5 + i * 1.4);
           ctx.strokeStyle = rgba(palD, 0.38 * pulse);
           ctx.beginPath();
-          ctx.ellipse(cx2, cy2, rx, ry, rot, 0, Math.PI * 2);
+          ctx.ellipse(cx2, cy2, rx, ry, rot, 0, PI * 2);
           ctx.stroke();
           ctx.strokeStyle = rgba('255,255,255', 0.46 * pulse);
           ctx.beginPath();
-          ctx.ellipse(cx2, cy2, rx * 0.76, ry * 0.76, rot, Math.PI * 1.05, Math.PI * 1.52);
+          ctx.ellipse(cx2, cy2, rx * 0.76, ry * 0.76, rot, PI * 1.05, PI * 1.52);
           ctx.stroke();
         }
       }
@@ -1825,16 +1827,16 @@ export function mountAmbient(
         ctx.lineWidth = 1.1;
         for (let i = 0; i < 6; i += 1) {
           const bx = 6 + i * 13 * scale;
-          const sw = Math.sin(t * 1.0 + i + phaseOff) * 3.0;
+          const sw = sin(t * 1.0 + i + phaseOff) * 3.0;
           ctx.beginPath();
           ctx.moveTo(bx, 0);
           ctx.quadraticCurveTo(bx + 7 + sw, 26 * scale, bx - 4 + i * 3.5 + sw, 56 * scale);
           ctx.stroke();
         }
         CORNER_PTS.fireflies.forEach(([fx, fy, fr], fi) => {
-          const glow = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(t * 1.8 + fi * 1.5 + phaseOff));
-          const px = (fx + Math.sin(t * 0.9 + fi) * 2.2) * scale;
-          const py = (fy + Math.cos(t * 0.8 + fi * 1.3) * 1.8) * scale;
+          const glow = 0.32 + 0.68 * (0.5 + 0.5 * sin(t * 1.8 + fi * 1.5 + phaseOff));
+          const px = (fx + sin(t * 0.9 + fi) * 2.2) * scale;
+          const py = (fy + cos(t * 0.8 + fi * 1.3) * 1.8) * scale;
           const spr = fi % 2 === 0 ? sprites.fireflyWarmGlow : sprites.fireflyCoolGlow;
           drawGlow(ctx, spr, px, py, fr * 5.2 * scale, glow * 0.78);
           ctx.fillStyle = rgba(palD, 0.88 * glow);
@@ -1847,17 +1849,17 @@ export function mountAmbient(
         ctx.lineWidth = 0.95;
         for (const rr of [20, 34, 52]) {
           ctx.beginPath();
-          ctx.arc(6, 6, rr * scale, 0.05, Math.PI * 0.47);
+          ctx.arc(6, 6, rr * scale, 0.05, PI * 0.47);
           ctx.stroke();
         }
       }
       if (drawDynamic) {
         [20, 34, 52].forEach((rr, ri) => {
-          const pulse = 0.5 + 0.5 * Math.sin(t * 1.35 - ri * 1.05 + phaseOff);
+          const pulse = 0.5 + 0.5 * sin(t * 1.35 - ri * 1.05 + phaseOff);
           ctx.strokeStyle = rgba(palD, 0.32 * pulse);
           ctx.lineWidth = 1.3;
           ctx.beginPath();
-          ctx.arc(6, 6, rr * scale, 0.06, Math.PI * 0.46);
+          ctx.arc(6, 6, rr * scale, 0.06, PI * 0.46);
           ctx.stroke();
         });
         ctx.lineCap = 'round';
@@ -1865,12 +1867,12 @@ export function mountAmbient(
           const p = (t * 0.22 + w * 0.5 + phaseOff * 0.1) % 1;
           const bx = (22 + w * 22) * scale;
           const by = (14 + w * 10 + p * 18) * scale;
-          ctx.strokeStyle = rgba(palD, Math.sin(p * Math.PI) * 0.26);
+          ctx.strokeStyle = rgba(palD, sin(p * PI) * 0.26);
           ctx.lineWidth = 1.8 * scale;
           ctx.beginPath();
           ctx.moveTo(bx, by);
           ctx.quadraticCurveTo(
-            bx + Math.sin(t * 1.5 + w) * 6 * scale,
+            bx + sin(t * 1.5 + w) * 6 * scale,
             by + 11 * scale,
             bx + (w === 0 ? 4 : -4) * scale,
             by + 22 * scale
@@ -1881,7 +1883,7 @@ export function mountAmbient(
     } else if (resolvedTheme === 'aurora') {
       if (drawDynamic) {
         for (let r = 0; r < 2; r += 1) {
-          const wave = Math.sin(t * 1.1 + r * 2.0 + phaseOff);
+          const wave = sin(t * 1.1 + r * 2.0 + phaseOff);
           ctx.strokeStyle = rgba(r === 0 ? palH : palR, 0.22 + 0.12 * (0.5 + 0.5 * wave));
           ctx.lineWidth = (5.5 - r * 1.8) * scale;
           ctx.lineCap = 'round';
@@ -1909,7 +1911,7 @@ export function mountAmbient(
       ctx.beginPath();
       ctx.moveTo(radius * 0.9, 0.5);
       ctx.lineTo(rCorner, 0.5);
-      ctx.arc(rCorner, rCorner, Math.max(0.5, rCorner - 0.5), -Math.PI / 2, Math.PI, true);
+      ctx.arc(rCorner, rCorner, max(0.5, rCorner - 0.5), -PI / 2, PI, true);
       ctx.lineTo(0.5, radius * 0.9);
       ctx.stroke();
     }
@@ -1964,22 +1966,22 @@ export function mountAmbient(
     for (let i = 0; i < count; i += 1) {
       const x =
         originX !== null
-          ? originX + (Math.random() - 0.5) * 42
-          : TOP_BLEED_X + 20 + Math.random() * Math.max(60, pw - TOP_BLEED_X * 2 - 40);
-      const ang = -Math.PI * (0.18 + Math.random() * 0.64);
-      const spd = (28 + Math.random() * 48) * strength;
+          ? originX + (rnd() - 0.5) * 42
+          : TOP_BLEED_X + 20 + rnd() * max(60, pw - TOP_BLEED_X * 2 - 40);
+      const ang = -PI * (0.18 + rnd() * 0.64);
+      const spd = (28 + rnd() * 48) * strength;
       puffs.push({
         kind: resolvedTheme,
         x,
         y: originY,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        r: 2 + Math.random() * 1.6,
-        rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * 4.5,
+        vx: cos(ang) * spd,
+        vy: sin(ang) * spd,
+        r: 2 + rnd() * 1.6,
+        rot: rnd() * PI * 2,
+        vrot: (rnd() - 0.5) * 4.5,
         life: 0,
-        maxLife: 0.72 + Math.random() * 0.55,
-        shade: Math.floor(Math.random() * 3),
+        maxLife: 0.72 + rnd() * 0.55,
+        shade: floor(rnd() * 3),
         fw: false,
       });
     }
@@ -1996,24 +1998,24 @@ export function mountAmbient(
       snowPathDirty = true;
     }
     if (isReducedMotion()) return;
-    const margin = Math.min(20, Math.floor(snowHeight.length * 0.12));
-    const usable = Math.max(1, snowHeight.length - margin * 2);
+    const margin = min(20, floor(snowHeight.length * 0.12));
+    const usable = max(1, snowHeight.length - margin * 2);
     for (let i = 0; i < puffCount; i += 1) {
-      const col = margin + Math.floor(Math.random() * usable);
+      const col = margin + floor(rnd() * usable);
       const dropY = col < snowCornerDrop.length ? snowCornerDrop[col] : 0;
-      const ang = -Math.PI * (0.16 + Math.random() * 0.68);
-      const spd = (18 + Math.random() * 44) * strength;
+      const ang = -PI * (0.16 + rnd() * 0.68);
+      const spd = (18 + rnd() * 44) * strength;
       puffs.push({
         kind: 'winter',
         x: TOP_BLEED_X + col,
         y: RIDGE_Y + dropY - 2,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        r: 0.9 + Math.random() * 1.4,
-        rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * 3.5,
+        vx: cos(ang) * spd,
+        vy: sin(ang) * spd,
+        r: 0.9 + rnd() * 1.4,
+        rot: rnd() * PI * 2,
+        vrot: (rnd() - 0.5) * 3.5,
         life: 0,
-        maxLife: 0.68 + Math.random() * 0.55,
+        maxLife: 0.68 + rnd() * 0.55,
         shade: i % 3,
         fw: false,
       });
@@ -2025,7 +2027,7 @@ export function mountAmbient(
 
   const triggerCelebration = (anchorX?: number) => {
     if (isReducedMotion()) return;
-    const cx = anchorX !== undefined ? Math.max(84, Math.min(pw - 84, anchorX)) : pw * 0.5;
+    const cx = anchorX !== undefined ? max(84, min(pw - 84, anchorX)) : pw * 0.5;
     if (
       resolvedTheme === 'lantern' ||
       resolvedTheme === 'christmas' ||
@@ -2038,19 +2040,19 @@ export function mountAmbient(
       const count = resolvedTheme === 'christmas' ? 26 : 24;
       const shadeMod = resolvedTheme === 'christmas' ? 3 : 2;
       for (let i = 0; i < count; i += 1) {
-        const a = (i / count) * Math.PI * 2;
-        const spd = 32 + Math.random() * 46;
+        const a = (i / count) * PI * 2;
+        const spd = 32 + rnd() * 46;
         puffs.push({
           kind: resolvedTheme,
           x: cx,
           y: RIDGE_Y - 76,
-          vx: Math.cos(a) * spd,
-          vy: Math.sin(a) * spd,
-          r: 1.8 + Math.random() * 1.4,
+          vx: cos(a) * spd,
+          vy: sin(a) * spd,
+          r: 1.8 + rnd() * 1.4,
           rot: 0,
-          vrot: (Math.random() - 0.5) * 3,
+          vrot: (rnd() - 0.5) * 3,
           life: 0,
-          maxLife: 1 + Math.random() * 0.4,
+          maxLife: 1 + rnd() * 0.4,
           shade: i % shadeMod,
           fw: true,
         });
@@ -2058,19 +2060,19 @@ export function mountAmbient(
     } else if (resolvedTheme === 'winter') {
       shakeWinterSnow(14, 0.82, 1);
       for (let i = 0; i < 18; i += 1) {
-        const a = (i / 18) * Math.PI * 2;
-        const spd = 30 + Math.random() * 38;
+        const a = (i / 18) * PI * 2;
+        const spd = 30 + rnd() * 38;
         puffs.push({
           kind: 'winter',
           x: cx,
           y: RIDGE_Y - 72,
-          vx: Math.cos(a) * spd,
-          vy: Math.sin(a) * spd,
-          r: 1.5 + Math.random() * 1.0,
-          rot: Math.random() * Math.PI * 2,
-          vrot: (Math.random() - 0.5) * 2.5,
+          vx: cos(a) * spd,
+          vy: sin(a) * spd,
+          r: 1.5 + rnd() * 1.0,
+          rot: rnd() * PI * 2,
+          vrot: (rnd() - 0.5) * 2.5,
           life: 0,
-          maxLife: 0.95 + Math.random() * 0.3,
+          maxLife: 0.95 + rnd() * 0.3,
           shade: i % 3,
           fw: true,
         });
@@ -2079,22 +2081,22 @@ export function mountAmbient(
       for (let i = 0; i < 16; i += 1) {
         puffs.push({
           kind: 'bubbles',
-          x: cx + (Math.random() - 0.5) * 110,
+          x: cx + (rnd() - 0.5) * 110,
           y: RIDGE_Y - 4,
-          vx: (Math.random() - 0.5) * 24,
-          vy: -(34 + Math.random() * 36),
-          r: 4.5 + Math.random() * 4.5,
+          vx: (rnd() - 0.5) * 24,
+          vy: -(34 + rnd() * 36),
+          r: 4.5 + rnd() * 4.5,
           rot: 0,
           vrot: 0,
           life: 0,
-          maxLife: 1.05 + Math.random() * 0.35,
+          maxLife: 1.05 + rnd() * 0.35,
           shade: i % 3,
           fw: true,
         });
       }
       for (let k = -1; k <= 1; k += 1) {
         ripples.push({
-          x: Math.max(TOP_BLEED_X + 20, Math.min(pw - TOP_BLEED_X - 20, cx + k * 34)),
+          x: max(TOP_BLEED_X + 20, min(pw - TOP_BLEED_X - 20, cx + k * 34)),
           y: RIDGE_Y - 1,
           r: 2,
           maxR: 13,
@@ -2107,7 +2109,7 @@ export function mountAmbient(
       triggerPuff(20, 1.15, cx);
       for (let k = -2; k <= 2; k += 1) {
         ripples.push({
-          x: Math.max(TOP_BLEED_X + 20, Math.min(pw - TOP_BLEED_X - 20, cx + k * 28)),
+          x: max(TOP_BLEED_X + 20, min(pw - TOP_BLEED_X - 20, cx + k * 28)),
           y: RIDGE_Y - 0.5,
           r: 1.4,
           maxR: 10.5,
@@ -2127,27 +2129,27 @@ export function mountAmbient(
   // Procedural branching lightning arc on agent error or tool failure, plus radial gust on nearby motes
   const triggerLightning = (anchorX: number, mini = false) => {
     if (isReducedMotion()) return;
-    const x = Math.max(TOP_BLEED_X + 36, Math.min(pw - TOP_BLEED_X - 36, anchorX));
-    const topY = Math.max(6, RIDGE_Y - (mini ? 108 : 156));
+    const x = max(TOP_BLEED_X + 36, min(pw - TOP_BLEED_X - 36, anchorX));
+    const topY = max(6, RIDGE_Y - (mini ? 108 : 156));
     const segs = mini ? 8 : 11;
-    const pts: Array<readonly [number, number]> = [[x + (Math.random() - 0.5) * 34, topY]];
+    const pts: Array<readonly [number, number]> = [[x + (rnd() - 0.5) * 34, topY]];
     const forks: Array<readonly [number, number, number, number]> = [];
     for (let i = 1; i < segs; i += 1) {
       const u = i / segs;
-      const jitter = (1 - Math.abs(u - 0.5) * 1.4) * (mini ? 22 : 34);
-      const px = pts[0][0] + (x - pts[0][0]) * u + (Math.random() - 0.5) * jitter;
+      const jitter = (1 - abs(u - 0.5) * 1.4) * (mini ? 22 : 34);
+      const px = pts[0][0] + (x - pts[0][0]) * u + (rnd() - 0.5) * jitter;
       const py = topY + (RIDGE_Y - 2 - topY) * u;
       pts.push([px, py]);
       if (i === 3 || (!mini && (i === 5 || i === 7))) {
         const dir = i % 2 === 0 ? 1 : -1;
-        forks.push([px, py, px + dir * (14 + Math.random() * 18), py + 12 + Math.random() * 14]);
+        forks.push([px, py, px + dir * (14 + rnd() * 18), py + 12 + rnd() * 14]);
       }
     }
     pts.push([x, RIDGE_Y - 2]);
     lightning = { x, pts, forks, life: 0, maxLife: mini ? 0.42 : 0.56 };
     for (const m of motes) {
       const dx = m.x - x;
-      const d = Math.abs(dx);
+      const d = abs(dx);
       if (d < 170) {
         const dir = dx >= 0 ? 1 : -1;
         m.x += dir * (1 - d / 170) * (mini ? 14 : 24);
@@ -2157,7 +2159,7 @@ export function mountAmbient(
 
   const triggerSunbeam = (anchorX: number) => {
     if (isReducedMotion()) return;
-    const x = Math.max(TOP_BLEED_X + 48, Math.min(pw - TOP_BLEED_X - 48, anchorX));
+    const x = max(TOP_BLEED_X + 48, min(pw - TOP_BLEED_X - 48, anchorX));
     sunbeam = { x, life: 0, maxLife: 1.9 };
   };
 
@@ -2165,7 +2167,7 @@ export function mountAmbient(
   const pokeRidge = (x: number) => {
     if (isReducedMotion()) return;
     const now = performance.now();
-    const isBig = now - lastRidgeClickMs < 380 && Math.abs(x - lastRidgeClickX) < 84;
+    const isBig = now - lastRidgeClickMs < 380 && abs(x - lastRidgeClickX) < 84;
     lastRidgeClickMs = isBig ? 0 : now;
     lastRidgeClickX = x;
     if (isBig) {
@@ -2173,10 +2175,10 @@ export function mountAmbient(
       triggerSunbeam(x);
       for (const m of motes) {
         const dx = m.x - x;
-        const d = Math.abs(dx);
+        const d = abs(dx);
         if (d < 220) {
           m.x += (dx >= 0 ? 1 : -1) * (1 - d / 220) * 28;
-          m.y = Math.max(12, m.y - (1 - d / 220) * 22);
+          m.y = max(12, m.y - (1 - d / 220) * 22);
         }
       }
     } else {
@@ -2194,19 +2196,19 @@ export function mountAmbient(
       }
       const bubbles = resolvedTheme === 'bubbles';
       for (let i = 0; i < 12; i += 1) {
-        const ang = -Math.PI * (0.15 + Math.random() * 0.7);
-        const spd = 36 + Math.random() * 54;
+        const ang = -PI * (0.15 + rnd() * 0.7);
+        const spd = 36 + rnd() * 54;
         puffs.push({
           kind: resolvedTheme,
-          x: x + (Math.random() - 0.5) * 16,
+          x: x + (rnd() - 0.5) * 16,
           y: RIDGE_Y - 3,
-          vx: Math.cos(ang) * spd,
-          vy: Math.sin(ang) * spd,
-          r: bubbles ? 3.5 + Math.random() * 3.5 : 1.8 + Math.random() * 1.4,
-          rot: Math.random() * Math.PI * 2,
-          vrot: (Math.random() - 0.5) * 4,
+          vx: cos(ang) * spd,
+          vy: sin(ang) * spd,
+          r: bubbles ? 3.5 + rnd() * 3.5 : 1.8 + rnd() * 1.4,
+          rot: rnd() * PI * 2,
+          vrot: (rnd() - 0.5) * 4,
           life: 0,
-          maxLife: 0.8 + Math.random() * 0.5,
+          maxLife: 0.8 + rnd() * 0.5,
           shade: i % 3,
           fw: resolvedTheme !== 'rain',
         });
@@ -2336,12 +2338,12 @@ export function mountAmbient(
     // Smooth turn-duration weather intensity ramp (rises over ~20s while agent works, eases back on idle)
     const isWorking = activity === 'streaming' || activity === 'thinking';
     if (isWorking) {
-      localWorkSec = petSnap?.turnElapsedSec ? Math.max(localWorkSec, petSnap.turnElapsedSec) : localWorkSec + dt;
+      localWorkSec = petSnap?.turnElapsedSec ? max(localWorkSec, petSnap.turnElapsedSec) : localWorkSec + dt;
     } else {
       localWorkSec = 0;
     }
-    const targetIntensity = isWorking ? Math.min(1, 0.28 + localWorkSec / 20) : 0;
-    workIntensity += (targetIntensity - workIntensity) * Math.min(1, dt * (targetIntensity > workIntensity ? 0.9 : 1.8));
+    const targetIntensity = isWorking ? min(1, 0.28 + localWorkSec / 20) : 0;
+    workIntensity += (targetIntensity - workIntensity) * min(1, dt * (targetIntensity > workIntensity ? 0.9 : 1.8));
 
     const pace =
       activity === 'streaming'
@@ -2368,7 +2370,7 @@ export function mountAmbient(
           ctx.clip();
         }
         const u = sunbeam.life / sunbeam.maxLife;
-        const env = u < 0.22 ? u / 0.22 : Math.pow(1 - (u - 0.22) / 0.78, 1.35);
+        const env = u < 0.22 ? u / 0.22 : pow(1 - (u - 0.22) / 0.78, 1.35);
         const sbAlpha = env * (light ? 0.12 : 0.16);
         const sbRgb = light ? '217,158,52' : '253,230,138';
         ctx.save();
@@ -2401,10 +2403,10 @@ export function mountAmbient(
       if (resolvedTheme === 'winter' && nowPerf - lastFootprintSampleMs > 360) {
         lastFootprintSampleMs = nowPerf;
         for (const a of linkedActors) {
-          if (a.y <= 1 && (Math.abs(a.vx) > 4 || Math.random() < 0.35)) {
+          if (a.y <= 1 && (abs(a.vx) > 4 || rnd() < 0.35)) {
             const ax = a.x + trackOffset;
             footprints.push({ x: ax, depth: 2.5, age: 0 });
-            if (Math.abs(a.vx) > 45 && Math.random() < 0.4) {
+            if (abs(a.vx) > 45 && rnd() < 0.4) {
               triggerPuff(3, 0.45, ax, RIDGE_Y - 2);
             }
           }
@@ -2416,23 +2418,23 @@ export function mountAmbient(
       if (resolvedTheme === 'ginkgo') {
         for (const leaf of leafBed) {
           if (leaf.kickedCooldown > 0) {
-            leaf.kickedCooldown = Math.max(0, leaf.kickedCooldown - dt);
+            leaf.kickedCooldown = max(0, leaf.kickedCooldown - dt);
             continue;
           }
           for (const a of linkedActors) {
-            if (a.y > 4 || Math.abs(a.vx) < 2) continue;
+            if (a.y > 4 || abs(a.vx) < 2) continue;
             const ax = a.x + trackOffset;
-            if (Math.abs(leaf.x - ax) < 8 && Math.random() < 0.35) {
+            if (abs(leaf.x - ax) < 8 && rnd() < 0.35) {
               leaf.kickedCooldown = 4.5;
               puffs.push({
                 kind: 'ginkgo',
                 x: leaf.x,
                 y: RIDGE_Y - 2,
-                vx: a.facing * (18 + Math.random() * 18),
-                vy: -(22 + Math.random() * 18),
+                vx: a.facing * (18 + rnd() * 18),
+                vy: -(22 + rnd() * 18),
                 r: leaf.scale,
                 rot: leaf.rot,
-                vrot: (Math.random() - 0.5) * 4.5,
+                vrot: (rnd() - 0.5) * 4.5,
                 life: 0,
                 maxLife: 0.85,
                 shade: leaf.shade,
@@ -2478,6 +2480,8 @@ export function mountAmbient(
           triggerPuff(2, 0.42, ax, RIDGE_Y - 2);
         } else if (resolvedTheme === 'ginkgo') {
           triggerPuff(3, 0.55, ax, RIDGE_Y - 2);
+        } else if (resolvedTheme === 'christmas') {
+          triggerPuff(3, 0.48, ax, RIDGE_Y - 2);
         }
       }
 
@@ -2493,10 +2497,10 @@ export function mountAmbient(
         let bestTarget: { x: number; y: number } | null = null;
         for (const m of motes) {
           if (resolvedTheme === 'bubbles' && m.y < RIDGE_Y - 56) continue;
-          const d = Math.hypot(m.x - hunterCanvasX, m.y - (RIDGE_Y - 20));
+          const d = hypot(m.x - hunterCanvasX, m.y - (RIDGE_Y - 20));
           if (d < bestDist) {
             bestDist = d;
-            bestTarget = { x: m.x - trackOffset, y: Math.max(0, RIDGE_Y - m.y) };
+            bestTarget = { x: m.x - trackOffset, y: max(0, RIDGE_Y - m.y) };
           }
         }
         if (resolvedTheme === 'fireflies') {
@@ -2513,18 +2517,18 @@ export function mountAmbient(
     // A. AURORA: Volumetric vertical silk light curtains
     if (resolvedTheme === 'aurora' && sprites.auroraStrip) {
       const cols = 28;
-      const span = Math.max(80, pw - TOP_BLEED_X * 2);
+      const span = max(80, pw - TOP_BLEED_X * 2);
       const colW = span / cols + 16;
       const prevAlpha = ctx.globalAlpha;
       for (let i = 0; i < cols; i += 1) {
         const f = i / (cols - 1);
         const x = TOP_BLEED_X + f * span;
-        const edge = Math.sin(f * Math.PI);
-        const wave1 = Math.sin(f * 5.2 + t * 0.45) * 14;
-        const wave2 = Math.cos(f * 8.4 - t * 0.35) * 7;
+        const edge = sin(f * PI);
+        const wave1 = sin(f * 5.2 + t * 0.45) * 14;
+        const wave2 = cos(f * 8.4 - t * 0.35) * 7;
         const topY = RIDGE_Y - 122 + wave1 + wave2;
-        const curtainH = (74 + Math.sin(f * 11 + t * 0.7) * 18) * edge * (1 + workIntensity * 0.35);
-        const shimmer = 0.55 + 0.45 * Math.sin(f * 17 + t * 0.9);
+        const curtainH = (74 + sin(f * 11 + t * 0.7) * 18) * edge * (1 + workIntensity * 0.35);
+        const shimmer = 0.55 + 0.45 * sin(f * 17 + t * 0.9);
         ctx.globalAlpha = (light ? 0.16 : 0.24) * edge * shimmer * (1 + workIntensity * 0.25);
         ctx.drawImage(sprites.auroraStrip, x - 8, topY, colW, curtainH);
       }
@@ -2602,10 +2606,10 @@ export function mountAmbient(
             if (hasFootprints) {
               for (const fp of footprints) {
                 const dx = worldX - fp.x;
-                if (Math.abs(dx) < 6) {
-                  h = Math.max(
+                if (abs(dx) < 6) {
+                  h = max(
                     0.35,
-                    h - fp.depth * Math.max(0, 1 - fp.age / 6.0) * (1 - Math.abs(dx) / 6)
+                    h - fp.depth * max(0, 1 - fp.age / 6.0) * (1 - abs(dx) / 6)
                   );
                 }
               }
@@ -2644,13 +2648,13 @@ export function mountAmbient(
         }
       }
       for (const fp of footprints) {
-        const fpCol = Math.max(0, Math.min(snowCornerDrop.length - 1, Math.round(fp.x - TOP_BLEED_X)));
-        const fa = Math.max(0, 1 - fp.age / 6.0) * 0.35;
+        const fpCol = max(0, min(snowCornerDrop.length - 1, rn(fp.x - TOP_BLEED_X)));
+        const fa = max(0, 1 - fp.age / 6.0) * 0.35;
         ctx.fillStyle = light
           ? `rgba(82,136,196,${fa.toFixed(3)})`
           : `rgba(130,174,224,${fa.toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(fp.x, RIDGE_Y + snowCornerDrop[fpCol] - 1.2, 4.2, 1.3, 0, 0, Math.PI * 2);
+        ctx.ellipse(fp.x, RIDGE_Y + snowCornerDrop[fpCol] - 1.2, 4.2, 1.3, 0, 0, PI * 2);
         ctx.fill();
       }
     }
@@ -2672,7 +2676,7 @@ export function mountAmbient(
       g.addColorStop(1 - stop, mid);
       g.addColorStop(1, `rgba(${rgb}, 0)`);
       ctx.fillStyle = g;
-      ctx.fillRect(x0, RIDGE_Y + yOff, Math.max(10, x1 - x0), h);
+      ctx.fillRect(x0, RIDGE_Y + yOff, max(10, x1 - x0), h);
     };
 
     // C. RAIN: Thin glossy water film + 5 swelling hanging eave raindrops
@@ -2693,7 +2697,7 @@ export function mountAmbient(
           ctx.fill();
           ctx.fillStyle = 'rgba(255,255,255,0.88)';
           ctx.beginPath();
-          ctx.arc(ed.x - r * 0.25, hangY - r * 0.1, Math.max(0.6, r * 0.28), 0, Math.PI * 2);
+          ctx.arc(ed.x - r * 0.25, hangY - r * 0.1, max(0.6, r * 0.28), 0, PI * 2);
           ctx.fill();
           if (ed.swelling >= 1) {
             ed.falling = true;
@@ -2703,12 +2707,12 @@ export function mountAmbient(
         } else {
           ed.vy += 260 * dt;
           ed.y += ed.vy * dt;
-          const dropA = Math.max(0, 1 - (ed.y - RIDGE_Y) / 16);
+          const dropA = max(0, 1 - (ed.y - RIDGE_Y) / 16);
           ctx.fillStyle = light
             ? `rgba(56,158,218,${(0.55 * dropA).toFixed(3)})`
             : `rgba(214,238,255,${(0.68 * dropA).toFixed(3)})`;
           ctx.beginPath();
-          ctx.ellipse(ed.x, ed.y, 1.3, 2.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(ed.x, ed.y, 1.3, 2.5, 0, 0, PI * 2);
           ctx.fill();
           if (ed.y > RIDGE_Y + 16) {
             ed.falling = false;
@@ -2783,7 +2787,7 @@ export function mountAmbient(
     // F. FIREFLIES: Delicate nocturnal grass blades + glistening dew pearls
     if (resolvedTheme === 'fireflies') {
       for (const gb of grassBlades) {
-        const sw = Math.sin(t * 1.1 + gb.ph) * 2.4;
+        const sw = sin(t * 1.1 + gb.ph) * 2.4;
         const tipX = gb.x + gb.lean + sw;
         const tipY = RIDGE_Y - gb.h;
         ctx.strokeStyle = light ? 'rgba(20,130,96,0.34)' : 'rgba(104,194,148,0.34)';
@@ -2796,7 +2800,7 @@ export function mountAmbient(
         if (gb.hasDew) {
           ctx.fillStyle = light ? 'rgba(255,255,255,0.85)' : 'rgba(218,248,236,0.8)';
           ctx.beginPath();
-          ctx.arc(tipX, tipY, 1.35, 0, Math.PI * 2);
+          ctx.arc(tipX, tipY, 1.35, 0, PI * 2);
           ctx.fill();
         }
       }
@@ -2822,7 +2826,7 @@ export function mountAmbient(
     if (resolvedTheme === 'bubbles') {
       const x0 = TOP_BLEED_X + 4;
       const x1 = pw - TOP_BLEED_X - 4;
-      const span = Math.max(20, x1 - x0);
+      const span = max(20, x1 - x0);
       const layers = light
         ? [
             { rgb: '56,189,248', a: 0.22, amp: 2.8, sp: 1.0, off: 0 },
@@ -2837,8 +2841,8 @@ export function mountAmbient(
         ctx.beginPath();
         ctx.moveTo(x0, RIDGE_Y + 1);
         for (let x = x0; x <= x1; x += 8) {
-          const ef = Math.sin(((x - x0) / span) * Math.PI);
-          const yy = RIDGE_Y - (2.4 + Math.sin(x * 0.032 + t * l.sp + l.off) * l.amp) * ef;
+          const ef = sin(((x - x0) / span) * PI);
+          const yy = RIDGE_Y - (2.4 + sin(x * 0.032 + t * l.sp + l.off) * l.amp) * ef;
           ctx.lineTo(x, yy);
         }
         ctx.lineTo(x1, RIDGE_Y + 1);
@@ -2849,8 +2853,8 @@ export function mountAmbient(
       ctx.lineWidth = 0.9;
       ctx.beginPath();
       for (let x = x0 + 6; x <= x1 - 6; x += 8) {
-        const ef = Math.sin(((x - x0) / span) * Math.PI);
-        const yy = RIDGE_Y - (2.6 + Math.sin(x * 0.032 + t) * 2.8) * ef;
+        const ef = sin(((x - x0) / span) * PI);
+        const yy = RIDGE_Y - (2.6 + sin(x * 0.032 + t) * 2.8) * ef;
         if (x === x0 + 6) ctx.moveTo(x, yy);
         else ctx.lineTo(x, yy);
       }
@@ -2874,7 +2878,7 @@ export function mountAmbient(
       if (sprites.crescentMoon) {
         ctx.drawImage(sprites.crescentMoon, mx - 16, my - 16, 32, 32);
       }
-      const cx2 = mx - 14 + Math.sin(t * 0.28) * 14;
+      const cx2 = mx - 14 + sin(t * 0.28) * 14;
       const clg = ctx.createLinearGradient(cx2 - 34, my + 10, cx2 + 34, my + 10);
       const clRgb = light ? '148,163,184' : '226,232,240';
       clg.addColorStop(0, `rgba(${clRgb}, 0)`);
@@ -2882,22 +2886,22 @@ export function mountAmbient(
       clg.addColorStop(1, `rgba(${clRgb}, 0)`);
       ctx.fillStyle = clg;
       ctx.beginPath();
-      ctx.ellipse(cx2, my + 10, 34, 4.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx2, my + 10, 34, 4.5, 0, 0, PI * 2);
       ctx.fill();
     }
 
     // K. LANTERN: Two swaying outer-shoulder micro-lanterns (main pet ground light pool lives on pet canvas)
     if (resolvedTheme === 'lantern') {
-      drawMicroLantern(ctx, 18, RIDGE_Y + 1, Math.sin(t * 1.4) * 0.065, sprites.microLantern);
-      drawMicroLantern(ctx, pw - 18, RIDGE_Y + 1, Math.sin(t * 1.4 + 1.1) * 0.065, sprites.microLantern);
+      drawMicroLantern(ctx, 18, RIDGE_Y + 1, sin(t * 1.4) * 0.065, sprites.microLantern);
+      drawMicroLantern(ctx, pw - 18, RIDGE_Y + 1, sin(t * 1.4 + 1.1) * 0.065, sprites.microLantern);
     }
 
     // K2. CHRISTMAS: Evergreen pine garland wire + gently pulsing warm fairy lights
     if (resolvedTheme === 'christmas') {
       const x0 = TOP_BLEED_X + 18;
       const x1 = pw - TOP_BLEED_X - 18;
-      const span = Math.max(40, x1 - x0);
-      const swags = Math.max(3, Math.round(span / 135));
+      const span = max(40, x1 - x0);
+      const swags = max(3, rn(span / 135));
       const swagW = span / swags;
       const bulbColors = light
         ? ['#dc2626', '#d97706', '#16a34a', '#2563eb']
@@ -2922,13 +2926,13 @@ export function mountAmbient(
           const u = k / 4;
           const bx = sx + u * swagW;
           const by = RIDGE_Y + 0.5 + 4 * u * (1 - u) * 8;
-          const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2.1 + bulbIdx * 1.35));
+          const pulse = 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 2.1 + bulbIdx * 1.35));
           const cIdx = bulbIdx % bulbColors.length;
           drawGlow(ctx, sprites.christmasLightGlows[cIdx], bx, by, 9, pulse * (light ? 0.45 : 0.72));
           ctx.fillStyle = bulbColors[cIdx];
           ctx.globalAlpha = 0.65 + 0.35 * pulse;
           ctx.beginPath();
-          ctx.ellipse(bx, by + 1.2, 1.7, 2.3, 0, 0, Math.PI * 2);
+          ctx.ellipse(bx, by + 1.2, 1.7, 2.3, 0, 0, PI * 2);
           ctx.fill();
           ctx.globalAlpha = 1;
           bulbIdx += 1;
@@ -2940,7 +2944,7 @@ export function mountAmbient(
     if (resolvedTheme === 'stardust' || (activity === 'waiting' && !rimGlowEnabled)) {
       const lc = activity === 'waiting' ? (light ? '217,119,6' : '251,191,36') : accentRgb;
       const pa =
-        activity === 'waiting' ? 0.24 + 0.14 * Math.sin(t * 3.2) : 0.22 + 0.06 * Math.sin(t * 1.8);
+        activity === 'waiting' ? 0.24 + 0.14 * sin(t * 3.2) : 0.22 + 0.06 * sin(t * 1.8);
       drawHorizonFade(12, lc, pa, 0.25, -0.8, 1.5);
     }
 
@@ -2953,9 +2957,9 @@ export function mountAmbient(
       const rim = getComposerRimMotion();
       if (rim && rim.active && rim.env > 0.14) {
         lastRimSparkleMs = nowPerf;
-        const crestX = Math.max(
+        const crestX = max(
           TOP_BLEED_X + 26,
-          Math.min(pw - TOP_BLEED_X - 26, TOP_BLEED_X + rim.cx)
+          min(pw - TOP_BLEED_X - 26, TOP_BLEED_X + rim.cx)
         );
         triggerPuff(1, 0.34, crestX, RIDGE_Y - 2);
       }
@@ -2964,15 +2968,15 @@ export function mountAmbient(
     // Deep-work rising micro-embers along the ridge when agent intensity builds up
     if (workIntensity > 0.38 && dt > 0 && puffs.length < 30 && nowPerf - lastEmberMs >= 420) {
       lastEmberMs = nowPerf;
-      const ex = TOP_BLEED_X + 24 + Math.random() * Math.max(60, pw - TOP_BLEED_X * 2 - 48);
+      const ex = TOP_BLEED_X + 24 + rnd() * max(60, pw - TOP_BLEED_X * 2 - 48);
       triggerPuff(1, 0.52 + workIntensity * 0.25, ex, RIDGE_Y - 2);
     }
 
     const tryCatchHeadPetal = (m: LivingMote, idx: number): boolean => {
       for (const a of linkedActors) {
-        const ax = a.x + trackOffset;
-        const headY = RIDGE_Y - 28 - a.y;
-        if (nowPerf >= headPetalUntil[a.id] && Math.abs(m.x - ax) < 11 && Math.abs(m.y - headY) < 6) {
+        const ax = a.x + trackOffset + (a.headDx ?? 0);
+        const headY = RIDGE_Y - (a.headH ?? (a.id === 0 ? 41 : 33)) - a.y;
+        if (nowPerf >= headPetalUntil[a.id] && abs(m.x - ax) < 12 && abs(m.y - headY) < 7) {
           headPetalUntil[a.id] = nowPerf + 5_500;
           syncPetLink();
           motes[idx] = spawnMote(false);
@@ -2983,11 +2987,11 @@ export function mountAmbient(
     };
 
     // Mote field: cursor wind (harder when it sweeps fast) and brief error shiver (never pulls falling motes toward pets)
-    pointerSpeed *= Math.exp(-dt * 4);
-    const gust = pointerActive ? Math.min(1.2, 0.4 + pointerSpeed / 700) : 0;
+    pointerSpeed *= exp(-dt * 4);
+    const gust = pointerActive ? min(1.2, 0.4 + pointerSpeed / 700) : 0;
     const shiver = nowPerf < errorShiverUntil;
     const nudgeMote = (m: LivingMote, k: number): number => {
-      if (shiver) m.x += Math.sin(t * 55 + m.ph * 7) * 0.9;
+      if (shiver) m.x += sin(t * 55 + m.ph * 7) * 0.9;
       if (gust === 0) return 0;
       const dx = m.x - pointerLocalX;
       const dy = m.y - pointerLocalY;
@@ -3008,14 +3012,14 @@ export function mountAmbient(
 
       if (resolvedTheme === 'winter') {
         const prevY = m.y;
-        m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 6) * dt * pace;
+        m.x += (m.vx + sin(t * 1.1 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         nudgeMote(m, 220);
         if (m.x < TOP_BLEED_X - 8) m.x = pw - TOP_BLEED_X + 8;
         if (m.x > pw - TOP_BLEED_X + 8) m.x = TOP_BLEED_X - 8;
 
-        const col = Math.round(m.x - TOP_BLEED_X);
+        const col = rn(m.x - TOP_BLEED_X);
         if (col > snowInset && col < snowHeight.length - snowInset) {
           const surfaceY = RIDGE_Y + snowCornerDrop[col] - snowHeight[col];
           if (prevY < surfaceY && m.y >= surfaceY) {
@@ -3024,7 +3028,7 @@ export function mountAmbient(
               const idx = col + d;
               if (idx >= 0 && idx < snowHeight.length) {
                 const cap = SNOW_MAX_DEPTH * snowEdgeMask[idx];
-                const nextH = Math.min(cap, snowHeight[idx] + weight * Math.exp(-(d * d) / 8));
+                const nextH = min(cap, snowHeight[idx] + weight * exp(-(d * d) / 8));
                 if (nextH > snowHeight[idx]) {
                   snowHeight[idx] = nextH;
                   snowPathDirty = true;
@@ -3039,10 +3043,10 @@ export function mountAmbient(
           motes[i] = spawnMote(false);
           continue;
         }
-        const bottomFade = m.y > RIDGE_Y + 4 ? Math.max(0, 1 - (m.y - (RIDGE_Y + 4)) / 18) : 1;
+        const bottomFade = m.y > RIDGE_Y + 4 ? max(0, 1 - (m.y - (RIDGE_Y + 4)) / 18) : 1;
         ctx.save();
         ctx.translate(m.x, m.y);
-        ctx.globalAlpha = da * Math.min(1, (m.y + 10) / 22) * bottomFade;
+        ctx.globalAlpha = da * min(1, (m.y + 10) / 22) * bottomFade;
         if (m.crystal && sprites.snowCrystal) {
           ctx.rotate(m.rot);
           const sz = 13 * m.scale;
@@ -3056,15 +3060,15 @@ export function mountAmbient(
         m.x += m.vx * dt * pace;
         m.y += m.vy * dt * pace;
         nudgeMote(m, 120);
-        // Bounce off main pet's transparent dome umbrella!
+        // Bounce off main pet's umbrella canopy using live head height & facing offset
         if (linkedActors.length > 0) {
           const lead = linkedActors[0];
-          const ux = lead.x + trackOffset + lead.facing * 4;
-          const uy = RIDGE_Y - 36 - lead.y;
-          if (Math.abs(m.x - ux) < 16 && m.y >= uy - 14 && m.y <= uy) {
+          const ux = lead.x + trackOffset + (lead.headDx ?? lead.facing * 3) + lead.facing * 3;
+          const uy = RIDGE_Y - (lead.headH ?? 41) - 10 - lead.y;
+          if (abs(m.x - ux) < 17 && m.y >= uy - 12 && m.y <= uy + 2) {
             ripples.push({
               x: m.x,
-              y: uy - 12,
+              y: uy - 7,
               r: 1,
               maxR: 5.5,
               life: 0,
@@ -3080,7 +3084,7 @@ export function mountAmbient(
             m.depth === 1 &&
             m.x > TOP_BLEED_X + 8 &&
             m.x < pw - TOP_BLEED_X - 8 &&
-            Math.random() < 0.52
+            rnd() < 0.52
           ) {
             ripples.push({
               x: m.x,
@@ -3103,7 +3107,7 @@ export function mountAmbient(
         ctx.lineTo(m.x - m.vx * 0.042, m.y - m.len);
         ctx.stroke();
       } else if (resolvedTheme === 'sakura') {
-        m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 10) * dt * pace;
+        m.x += (m.vx + sin(t * 1.2 + m.ph) * 10) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         m.flip += m.vflip * dt;
@@ -3118,13 +3122,13 @@ export function mountAmbient(
           ctx.save();
           ctx.translate(m.x, m.y);
           ctx.rotate(m.rot);
-          ctx.scale(Math.max(0.22, Math.abs(Math.cos(m.flip))) * m.scale, m.scale);
-          ctx.globalAlpha = da * Math.min(1, (m.y + 12) / 28);
+          ctx.scale(max(0.22, abs(cos(m.flip))) * m.scale, m.scale);
+          ctx.globalAlpha = da * min(1, (m.y + 12) / 28);
           ctx.drawImage(sprites.sakura[m.shade % sprites.sakura.length], -8, -8, 16, 16);
           ctx.restore();
         }
       } else if (resolvedTheme === 'ginkgo') {
-        const sw = Math.sin(t * 1.5 + m.ph);
+        const sw = sin(t * 1.5 + m.ph);
         m.x += (m.vx + sw * 17) * dt * pace;
         m.y += m.vy * dt * pace;
         m.flip += m.vflip * dt;
@@ -3138,18 +3142,18 @@ export function mountAmbient(
           ctx.save();
           ctx.translate(m.x, m.y);
           ctx.rotate(sw * 0.6);
-          ctx.scale(Math.max(0.32, Math.abs(Math.cos(m.flip))) * m.scale, m.scale);
-          ctx.globalAlpha = da * Math.min(1, (m.y + 12) / 28);
+          ctx.scale(max(0.32, abs(cos(m.flip))) * m.scale, m.scale);
+          ctx.globalAlpha = da * min(1, (m.y + 12) / 28);
           ctx.drawImage(sprites.ginkgo[m.shade % sprites.ginkgo.length], -9.5, -9.5, 19, 19);
           ctx.restore();
         }
       } else if (resolvedTheme === 'fireflies') {
-        m.vx += Math.sin(t * 0.8 + m.ph) * 6 * dt;
-        m.vy += Math.cos(t * 0.9 + m.ph * 1.2) * 4.2 * dt;
+        m.vx += sin(t * 0.8 + m.ph) * 6 * dt;
+        m.vy += cos(t * 0.9 + m.ph * 1.2) * 4.2 * dt;
         if (pointerActive) {
           const dx = pointerLocalX - m.x;
           const dy = pointerLocalY - m.y;
-          const d = Math.hypot(dx, dy);
+          const d = hypot(dx, dy);
           if (d > 14 && d < 130) {
             m.vx += (dx / d) * 38 * dt;
             m.vy += (dy / d) * 28 * dt;
@@ -3160,10 +3164,10 @@ export function mountAmbient(
           if (a.y <= 3) continue;
           const ax = a.x + trackOffset;
           const ay = RIDGE_Y - 20 - a.y;
-          const pd = Math.hypot(m.x - ax, m.y - ay);
+          const pd = hypot(m.x - ax, m.y - ay);
           if (pd < 20) {
             m.vx += (m.x >= ax ? 1 : -1) * 42;
-            m.vy = Math.min(m.vy, -46);
+            m.vy = min(m.vy, -46);
             triggerPuff(2, 0.45, m.x, m.y);
             break;
           }
@@ -3174,19 +3178,19 @@ export function mountAmbient(
         m.y += m.vy * dt;
         if (m.x < TOP_BLEED_X + 8) {
           m.x = TOP_BLEED_X + 8;
-          m.vx = Math.abs(m.vx);
+          m.vx = abs(m.vx);
         }
         if (m.x > pw - TOP_BLEED_X - 8) {
           m.x = pw - TOP_BLEED_X - 8;
-          m.vx = -Math.abs(m.vx);
+          m.vx = -abs(m.vx);
         }
         if (m.y < 22) {
           m.y = 22;
-          m.vy = Math.abs(m.vy);
+          m.vy = abs(m.vy);
         }
         if (m.y > RIDGE_Y - 14) {
           m.y = RIDGE_Y - 14;
-          m.vy = -Math.abs(m.vy);
+          m.vy = -abs(m.vy);
         }
         m.trail.push({ x: m.x, y: m.y });
         if (m.trail.length > 6) m.trail.shift();
@@ -3194,8 +3198,8 @@ export function mountAmbient(
         const glow =
           0.25 +
           0.75 *
-            Math.pow(
-              0.5 + 0.5 * Math.sin(t * (activity === 'thinking' ? 2.6 : 1.5) + m.ph),
+            pow(
+              0.5 + 0.5 * sin(t * (activity === 'thinking' ? 2.6 : 1.5) + m.ph),
               1.4
             );
         const rgb = m.warm
@@ -3227,16 +3231,16 @@ export function mountAmbient(
         ctx.fillStyle = rgba('255,255,244', 0.95 * glow * da);
         fillDot(ctx, m.x, m.y, m.r * 0.62);
       } else if (resolvedTheme === 'stardust' || resolvedTheme === 'cyber') {
-        m.x += (m.vx + Math.sin(t * 1.1 + m.ph) * 4.5) * dt * pace;
+        m.x += (m.vx + sin(t * 1.1 + m.ph) * 4.5) * dt * pace;
         m.y += m.vy * dt * pace;
         nudgeMote(m, 160);
         if (m.y < 14 || m.x < TOP_BLEED_X || m.x > pw - TOP_BLEED_X) {
           motes[i] = spawnMote(false);
           continue;
         }
-        const lifeA = Math.sin(Math.min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 14)) * Math.PI);
-        const tw = 0.55 + 0.45 * Math.sin(t * 2.2 + m.ph);
-        const a = Math.max(0, Math.min(1, m.alpha * lifeA * tw * da));
+        const lifeA = sin(min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 14)) * PI);
+        const tw = 0.55 + 0.45 * sin(t * 2.2 + m.ph);
+        const a = max(0, min(1, m.alpha * lifeA * tw * da));
         const rgb =
           resolvedTheme === 'cyber' ? (light ? '14,138,166' : '103,232,249') : accentRgb;
         if (m.sparkle) {
@@ -3248,7 +3252,7 @@ export function mountAmbient(
       } else if (resolvedTheme === 'aurora') {
         m.y += m.vy * dt;
         if (m.y < 12) m.y = RIDGE_Y - 24;
-        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.8 + m.ph));
+        const tw = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.8 + m.ph));
         ctx.fillStyle = rgba(light ? '79,70,229' : '224,242,254', (light ? 0.52 : 0.78) * tw);
         fillDot(ctx, m.x, m.y, m.r);
       } else if (resolvedTheme === 'coffee') {
@@ -3259,7 +3263,7 @@ export function mountAmbient(
         }
         const p = m.age / m.maxAge;
         nudgeMote(m, 90);
-        const alpha = Math.sin(p * Math.PI);
+        const alpha = sin(p * PI);
         const rgb = light ? '146,78,34' : '254,240,218';
         const topY = RIDGE_Y - 18 - p * 105;
         const passes: ReadonlyArray<readonly [number, number]> = [
@@ -3275,26 +3279,26 @@ export function mountAmbient(
           for (let k = 0; k <= 10; k += 1) {
             const f = k / 10;
             const yy = RIDGE_Y - 4 - f * (RIDGE_Y - 4 - topY);
-            const xx = m.x + Math.sin(f * 3.6 + t * m.freq + m.ph) * m.amp * f;
+            const xx = m.x + sin(f * 3.6 + t * m.freq + m.ph) * m.amp * f;
             if (k === 0) ctx.moveTo(xx, yy);
             else ctx.lineTo(xx, yy);
           }
           ctx.stroke();
         }
       } else if (resolvedTheme === 'bubbles') {
-        m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 6) * dt * pace;
+        m.x += (m.vx + sin(t * 1.2 + m.ph) * 6) * dt * pace;
         m.y += m.vy * dt * pace;
         nudgeMote(m, 0);
         // Pop gently into an iridescent ripple when brushing past a linked desk pet
         let poppedByPet = false;
         for (const a of linkedActors) {
-          const ax = a.x + trackOffset;
-          const ay = RIDGE_Y - 18 - a.y;
-          if (Math.abs(m.x - ax) < 15 && Math.abs(m.y - ay) < 14) {
+          const ax = a.x + trackOffset + (a.headDx ?? 0) * 0.5;
+          const ay = RIDGE_Y - (a.headH ?? 36) * 0.55 - a.y;
+          if (abs(m.x - ax) < 15 && abs(m.y - ay) < 15) {
             ripples.push({
               x: m.x,
               y: m.y,
-              r: Math.max(2, m.r * 0.7),
+              r: max(2, m.r * 0.7),
               maxR: m.r * 2.1,
               life: 0,
               maxLife: 0.32,
@@ -3308,11 +3312,11 @@ export function mountAmbient(
         }
         if (poppedByPet) continue;
         // A cursor brushing a bubble pops it
-        if (pointerActive && Math.hypot(m.x - pointerLocalX, m.y - pointerLocalY) < m.r + 7) {
+        if (pointerActive && hypot(m.x - pointerLocalX, m.y - pointerLocalY) < m.r + 7) {
           ripples.push({
             x: m.x,
             y: m.y,
-            r: Math.max(2, m.r * 0.7),
+            r: max(2, m.r * 0.7),
             maxR: m.r * 2.4,
             life: 0,
             maxLife: 0.34,
@@ -3327,14 +3331,14 @@ export function mountAmbient(
           continue;
         }
         if (sprites.bubble) {
-          const fade = Math.sin(Math.min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 18)) * Math.PI);
+          const fade = sin(min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 18)) * PI);
           ctx.save();
           ctx.globalAlpha = da * fade;
           ctx.drawImage(sprites.bubble, m.x - m.r, m.y - m.r, m.r * 2, m.r * 2);
           ctx.restore();
         }
       } else if (resolvedTheme === 'christmas') {
-        m.x += (m.vx + Math.sin(t * 1.0 + m.ph) * 5) * dt * pace;
+        m.x += (m.vx + sin(t * 1.0 + m.ph) * 5) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         nudgeMote(m, 220);
@@ -3344,9 +3348,9 @@ export function mountAmbient(
         }
         if (m.x < TOP_BLEED_X) m.x = pw - TOP_BLEED_X;
         if (m.x > pw - TOP_BLEED_X) m.x = TOP_BLEED_X;
-        const fade = Math.min(1, (m.y + 10) / 22);
+        const fade = min(1, (m.y + 10) / 22);
         if (m.gold) {
-          const tw = 0.55 + 0.45 * Math.sin(t * 2.4 + m.ph);
+          const tw = 0.55 + 0.45 * sin(t * 2.4 + m.ph);
           drawFourPointStar(ctx, m.x, m.y, m.r, rgba(light ? '217,119,6' : '253,224,71', da * fade * tw));
         } else {
           ctx.save();
@@ -3363,17 +3367,17 @@ export function mountAmbient(
           ctx.restore();
         }
       } else if (resolvedTheme === 'lantern') {
-        m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 5) * dt * pace;
+        m.x += (m.vx + sin(t * 1.2 + m.ph) * 5) * dt * pace;
         m.y += m.vy * dt * pace;
         nudgeMote(m, 160);
         if (m.y < 12 || m.x < TOP_BLEED_X || m.x > pw - TOP_BLEED_X) {
           motes[i] = spawnMote(false);
           continue;
         }
-        const lifeA = Math.sin(Math.min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 12)) * Math.PI);
+        const lifeA = sin(min(1, (RIDGE_Y - m.y) / (RIDGE_Y - 12)) * PI);
         drawGlow(ctx, m.gold ? sprites.lanternGoldGlow : sprites.lanternRedGlow, m.x, m.y, m.r * 3.0, lifeA * da);
       } else if (resolvedTheme === 'osmanthus') {
-        m.x += (m.vx + Math.sin(t * 1.2 + m.ph) * 7) * dt * pace;
+        m.x += (m.vx + sin(t * 1.2 + m.ph) * 7) * dt * pace;
         m.y += m.vy * dt * pace;
         m.rot += m.vrot * dt;
         if (nudgeMote(m, 220) > 0) m.rot += 3 * gust * dt;
@@ -3387,7 +3391,7 @@ export function mountAmbient(
           ctx.save();
           ctx.translate(m.x, m.y);
           ctx.rotate(m.rot);
-          ctx.globalAlpha = da * Math.min(1, (m.y + 10) / 22);
+          ctx.globalAlpha = da * min(1, (m.y + 10) / 22);
           const sz = 11 * m.scale;
           ctx.drawImage(sprites.osmanthus, -sz / 2, -sz / 2, sz, sz);
           ctx.restore();
@@ -3408,7 +3412,7 @@ export function mountAmbient(
       ctx.strokeStyle = `rgba(${rp.color}, ${(0.5 * (1 - p)).toFixed(3)})`;
       ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.ellipse(rp.x, rp.y, curR, curR * 0.34, 0, 0, Math.PI * 2);
+      ctx.ellipse(rp.x, rp.y, curR, curR * 0.34, 0, 0, PI * 2);
       ctx.stroke();
     }
 
@@ -3425,7 +3429,7 @@ export function mountAmbient(
       p.vy += (p.kind === 'bubbles' && p.fw ? -14 : p.fw ? 34 : 52) * dt;
       p.vx *= 0.975;
       p.rot += p.vrot * dt;
-      const a = Math.max(0, 1 - p.life / p.maxLife);
+      const a = max(0, 1 - p.life / p.maxLife);
       ctx.save();
       ctx.globalAlpha = a;
       if (p.kind === 'sakura' && sprites.sakura.length > 0) {
@@ -3485,7 +3489,7 @@ export function mountAmbient(
               : `rgb(${accentRgb})`;
         ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, p.r, 0, PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -3504,7 +3508,7 @@ export function mountAmbient(
         for (let i = 1; i < wakeTrail.length; i += 1) {
           const prev = wakeTrail[i - 1];
           const curr = wakeTrail[i];
-          const fade = Math.max(0, 1 - curr.life / 0.36) * (i / wakeTrail.length);
+          const fade = max(0, 1 - curr.life / 0.36) * (i / wakeTrail.length);
           ctx.strokeStyle = rgba(canopyRgb, fade * (light ? 0.34 : 0.44));
           ctx.lineWidth = 0.8 + fade * 2.8;
           ctx.beginPath();
@@ -3523,7 +3527,7 @@ export function mountAmbient(
         lightning = null;
       } else {
         const u = lightning.life / lightning.maxLife;
-        const flick = u < 0.25 ? 1 : u < 0.38 ? 0.48 : Math.max(0, 1 - (u - 0.38) / 0.62);
+        const flick = u < 0.25 ? 1 : u < 0.38 ? 0.48 : max(0, 1 - (u - 0.38) / 0.62);
         const boltRgb = light ? '220,38,38' : '251,146,160';
         ctx.save();
         if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
@@ -3532,7 +3536,7 @@ export function mountAmbient(
           ctx.clip();
         }
         if (!light) ctx.globalCompositeOperation = 'lighter';
-        const flashR = Math.min(125, Math.max(48, Math.min(lightning.x - 2, pw - lightning.x - 2)));
+        const flashR = min(125, max(48, min(lightning.x - 2, pw - lightning.x - 2)));
         const fg = ctx.createRadialGradient(lightning.x, RIDGE_Y - 12, 3, lightning.x, RIDGE_Y - 12, flashR);
         fg.addColorStop(0, rgba('254,226,226', 0.36 * flick));
         fg.addColorStop(0.4, rgba(boltRgb, 0.22 * flick));
@@ -3603,7 +3607,7 @@ export function mountAmbient(
             return;
           }
           rafId = window.requestAnimationFrame(step);
-        }, Math.max(8, waitMs - 6));
+        }, max(8, waitMs - 6));
       }
       return;
     }
@@ -3638,7 +3642,7 @@ export function mountAmbient(
     }
 
     const dt =
-      lastFrameMs > 0 ? Math.max(0, Math.min(0.06, (nowMs - lastFrameMs) / 1000)) : 0.032;
+      lastFrameMs > 0 ? max(0, min(0.06, (nowMs - lastFrameMs) / 1000)) : 0.032;
     lastFrameMs = nowMs;
     lastDrawMs = nowMs;
     const t = nowMs / 1000;
@@ -3647,24 +3651,24 @@ export function mountAmbient(
     if (ambientConfig.corners) {
       const cornerInterval = resolvedTheme === 'rain' ? 32 : 80;
       if (resolvedTheme === 'rain') {
-        const dropLimitY = Math.max(52, ch - 6);
+        const dropLimitY = max(52, ch - 6);
         for (const d of glassDrops) {
           if (d.slide > 0) {
             d.slide -= dt;
             d.y += 11 * dt;
-            d.trail = Math.min(18, d.trail + 9 * dt);
+            d.trail = min(18, d.trail + 9 * dt);
             if (d.y > dropLimitY) {
               d.y = 8;
-              d.x = 12 + Math.random() * 116;
+              d.x = 12 + rnd() * 116;
               d.trail = 1.5;
               d.slide = 0;
-              d.pause = 2.5 + Math.random() * 5;
+              d.pause = 2.5 + rnd() * 5;
             }
           } else {
             d.pause -= dt;
             if (d.pause <= 0) {
-              d.slide = 0.7 + Math.random() * 1.1;
-              d.pause = 3 + Math.random() * 5;
+              d.slide = 0.7 + rnd() * 1.1;
+              d.pause = 3 + rnd() * 5;
             }
           }
         }
@@ -3753,13 +3757,13 @@ export function mountAmbient(
       return;
     }
 
-    const nextLeft = Math.round(r.left);
-    const nextTop = Math.round(r.top);
-    const nextW = Math.round(r.width);
-    const nextH = Math.round(r.height);
+    const nextLeft = rn(r.left);
+    const nextTop = rn(r.top);
+    const nextW = rn(r.width);
+    const nextH = rn(r.height);
     const parseCorner = (raw: string | undefined, fallback: number): number => {
       const p = parseFloat(raw || '');
-      return Number.isFinite(p) && p >= 0 ? Math.min(28, Math.round(p)) : fallback;
+      return Number.isFinite(p) && p >= 0 ? min(28, rn(p)) : fallback;
     };
     const nextRadius = parseCorner(measured.computedStyle?.borderTopLeftRadius, lastRadius);
     const nextTopRightRadius = parseCorner(
@@ -3776,11 +3780,11 @@ export function mountAmbient(
       nextTopRightRadius !== lastTopRightRadius ||
       nextBottomLeftRadius !== lastBottomLeftRadius;
     const posChanged =
-      Math.abs(nextLeft - lastLeft) > 0.5 ||
-      Math.abs(nextTop - lastTop) > 0.5 ||
+      abs(nextLeft - lastLeft) > 0.5 ||
+      abs(nextTop - lastTop) > 0.5 ||
       radiusChanged;
-    const widthChanged = Math.abs(nextW - lastW) > 0.5;
-    const heightChanged = Math.abs(nextH - lastH) > 0.5;
+    const widthChanged = abs(nextW - lastW) > 0.5;
+    const heightChanged = abs(nextH - lastH) > 0.5;
     const sizeChanged = widthChanged || heightChanged;
 
     if (posChanged || sizeChanged) {
@@ -3800,8 +3804,8 @@ export function mountAmbient(
 
     if (sizeChanged || radiusChanged || !cornerCtx || !topCtx) {
       const needTopInit = widthChanged || radiusChanged || !topCtx;
-      cw = Math.max(120, nextW);
-      ch = Math.max(40, nextH);
+      cw = max(120, nextW);
+      ch = max(40, nextH);
       if (sizeChanged || radiusChanged || !cornerCtx) {
         cornerStaticCacheKey = '';
         if (sizeChanged || !cornerCtx) {
@@ -3956,8 +3960,8 @@ export function mountAmbient(
     const viewH = window.innerHeight || 800;
     const estW = 196;
     const estH = 114;
-    const left = Math.max(8, Math.min(viewW - estW - 8, Math.round(clientX)));
-    const top = Math.max(8, Math.min(viewH - estH - 8, Math.round(clientY)));
+    const left = max(8, min(viewW - estW - 8, rn(clientX)));
+    const top = max(8, min(viewH - estH - 8, rn(clientY)));
     menuEl.style.left = `${left}px`;
     menuEl.style.top = `${top}px`;
     menuOpen = true;
@@ -4012,7 +4016,7 @@ export function mountAmbient(
     const sinceMs = now - lastPointerMs;
     pointerSpeed =
       pointerActive && sinceMs > 0 && sinceMs < 200
-        ? pointerSpeed * 0.6 + (Math.hypot(lx - pointerLocalX, ly - pointerLocalY) / sinceMs) * 400
+        ? pointerSpeed * 0.6 + (hypot(lx - pointerLocalX, ly - pointerLocalY) / sinceMs) * 400
         : 0;
     lastPointerMs = now;
     pointerLocalX = lx;
@@ -4020,7 +4024,7 @@ export function mountAmbient(
     pointerActive = lx >= 0 && lx <= pw && ly >= 0 && ly <= ph;
     if (pointerActive && !isReducedMotion()) {
       const last = wakeTrail[wakeTrail.length - 1];
-      if (!last || Math.hypot(lx - last.x, ly - last.y) >= 6) {
+      if (!last || hypot(lx - last.x, ly - last.y) >= 6) {
         wakeTrail.push({ x: lx, y: ly, life: 0 });
         if (wakeTrail.length > 14) wakeTrail.shift();
       }

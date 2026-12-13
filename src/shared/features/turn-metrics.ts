@@ -26,6 +26,14 @@ export interface TurnMetricsItem {
   errorCount: number;
   modelLabel: string;
   models?: string[];
+  /** 'compaction' when the turn only executed context compaction (no normal assistant replies). */
+  turnKind?: 'compaction';
+  /** Number of completed context compaction checkpoints in this turn (standalone or mid-turn). */
+  compactionCount?: number;
+  /** Prompt context tokens fed into compaction before compression. */
+  compactionBeforeTokens?: number | null;
+  /** Measured post-compaction prompt context tokens from the first subsequent model call. */
+  compactionAfterTokens?: number | null;
   /** Internal weighting metadata omitted or optional over wire; used when merging coalesced turns. */
   rateOutputTokens?: number;
   rateStreamSec?: number;
@@ -83,6 +91,31 @@ export interface TurnMetricsStrings {
   modelsUsedPrefix: string;
   tpsUnitShort: string;
   tpsUnit: string;
+  compactionTitle: string;
+  compactionTriggerAriaLabel: string;
+  compactionInlineLabel: string;
+  compactionBeforeInline: (val: string) => string;
+  compactionSummaryBadge: string;
+  compactionFreedBadge: (pct: number) => string;
+  midTurnCompactedBadge: (count: number) => string;
+  kpiCompactionBefore: string;
+  kpiCompactionAfter: string;
+  kpiCompactionDuration: string;
+  compactionSummaryOutSub: (out: string) => string;
+  compactionFreedSub: (saved: string) => string;
+  compactionPendingVal: string;
+  compactionTotalSub: (total: string) => string;
+  compactionCacheHitSub: (pct: string) => string;
+  compactionCostSub: string;
+  compactionFootFreed: (saved: string, pct: number) => string;
+  compactionFootPending: string;
+  compactionFootTotal: (total: string) => string;
+  midTurnCompactionNote: (
+    count: number,
+    before: string | null,
+    after: string | null,
+    savedPct: number | null
+  ) => string;
 }
 
 const ZH_STRINGS: TurnMetricsStrings = {
@@ -119,6 +152,34 @@ const ZH_STRINGS: TurnMetricsStrings = {
   modelsUsedPrefix: '涉及模型：',
   tpsUnitShort: 't/s',
   tpsUnit: 'tok/s',
+  compactionTitle: '上下文压缩',
+  compactionTriggerAriaLabel: '查看本次上下文压缩详情',
+  compactionInlineLabel: '上下文压缩',
+  compactionBeforeInline: (val) => `压缩前 ${val}`,
+  compactionSummaryBadge: '上下文摘要',
+  compactionFreedBadge: (pct) => `释放 ${pct}%`,
+  midTurnCompactedBadge: (count) => (count > 1 ? `含 ${count} 次压缩` : '含上下文压缩'),
+  kpiCompactionBefore: '压缩前',
+  kpiCompactionAfter: '压缩后',
+  kpiCompactionDuration: '压缩耗时',
+  compactionSummaryOutSub: (out) => `摘要输出 ${out}`,
+  compactionFreedSub: (saved) => `释放 ${saved}`,
+  compactionPendingVal: '下轮统计',
+  compactionTotalSub: (total) => `总消耗 ${total}`,
+  compactionCacheHitSub: (pct) => `缓存 ${pct}`,
+  compactionCostSub: '本次压缩估算',
+  compactionFootFreed: (saved, pct) => `已释放 ${saved} 上下文（${pct}%），后续基于摘要继续`,
+  compactionFootPending: '发送下一条消息后，更新压缩后的实际上下文大小',
+  compactionFootTotal: (total) => `总消耗 ${total}`,
+  midTurnCompactionNote: (count, before, after, savedPct) => {
+    if (before && after && savedPct !== null && savedPct > 0) {
+      return `本轮触发上下文压缩：${before} → ${after}（释放 ${savedPct}%）`;
+    }
+    if (before && after) {
+      return `本轮触发上下文压缩：${before} → ${after}`;
+    }
+    return `本轮触发 ${count} 次上下文压缩`;
+  },
 };
 
 const EN_STRINGS: TurnMetricsStrings = {
@@ -156,6 +217,34 @@ const EN_STRINGS: TurnMetricsStrings = {
   modelsUsedPrefix: 'Models: ',
   tpsUnitShort: 't/s',
   tpsUnit: 'tok/s',
+  compactionTitle: 'Context Compaction',
+  compactionTriggerAriaLabel: 'View context compaction details',
+  compactionInlineLabel: 'Context compacted',
+  compactionBeforeInline: (val) => `${val} before`,
+  compactionSummaryBadge: 'Summary',
+  compactionFreedBadge: (pct) => `Freed ${pct}%`,
+  midTurnCompactedBadge: (count) => (count > 1 ? `Compacted ${count}x` : 'Compacted'),
+  kpiCompactionBefore: 'Before',
+  kpiCompactionAfter: 'After',
+  kpiCompactionDuration: 'Duration',
+  compactionSummaryOutSub: (out) => `Summary ${out}`,
+  compactionFreedSub: (saved) => `Freed ${saved}`,
+  compactionPendingVal: 'Next turn',
+  compactionTotalSub: (total) => `Total ${total}`,
+  compactionCacheHitSub: (pct) => `Cache ${pct}`,
+  compactionCostSub: 'Compaction est.',
+  compactionFootFreed: (saved, pct) => `Freed ${saved} context (${pct}%); continuing from summary`,
+  compactionFootPending: 'Post-compaction size updates after the next message',
+  compactionFootTotal: (total) => `Total ${total}`,
+  midTurnCompactionNote: (count, before, after, savedPct) => {
+    if (before && after && savedPct !== null && savedPct > 0) {
+      return `Compacted mid-turn: ${before} → ${after} (freed ${savedPct}%)`;
+    }
+    if (before && after) {
+      return `Compacted mid-turn: ${before} → ${after}`;
+    }
+    return `Compacted ${count} ${count === 1 ? 'time' : 'times'} mid-turn`;
+  },
 };
 
 export function getTurnMetricsStrings(locale: UiLocale): TurnMetricsStrings {
@@ -322,9 +411,29 @@ export function mergeTurnMetricsItems(items: readonly TurnMetricsItem[]): TurnMe
   let errorCount = 0;
   let modelLabel = '';
   const modelSet = new Set<string>();
+  let allCompaction = true;
+  let compactionCount = 0;
+  let compactionBeforeTokens: number | null = null;
+  let compactionAfterTokens: number | null = null;
 
   for (let i = 0; i < items.length; i += 1) {
     const it = items[i]!;
+    if (it.turnKind !== 'compaction') allCompaction = false;
+    if (it.compactionCount && it.compactionCount > 0) {
+      compactionCount += it.compactionCount;
+    } else if (it.turnKind === 'compaction') {
+      compactionCount += 1;
+    }
+    if (
+      compactionBeforeTokens === null &&
+      typeof it.compactionBeforeTokens === 'number' &&
+      it.compactionBeforeTokens > 0
+    ) {
+      compactionBeforeTokens = it.compactionBeforeTokens;
+    }
+    if (typeof it.compactionAfterTokens === 'number' && it.compactionAfterTokens > 0) {
+      compactionAfterTokens = it.compactionAfterTokens;
+    }
     if (it.startStepIdx < startStepIdx) startStepIdx = it.startStepIdx;
     if (it.endStepIdx > endStepIdx) endStepIdx = it.endStepIdx;
     requestCount += it.requestCount;
@@ -407,6 +516,14 @@ export function mergeTurnMetricsItems(items: readonly TurnMetricsItem[]): TurnMe
     errorCount,
     modelLabel,
     ...(models ? { models } : {}),
+    ...(allCompaction ? { turnKind: 'compaction' as const } : {}),
+    ...(compactionCount > 0
+      ? {
+          compactionCount,
+          compactionBeforeTokens,
+          compactionAfterTokens,
+        }
+      : {}),
   };
 }
 
@@ -511,14 +628,84 @@ export function buildTurnMetricsFromMemorySteps(
   const modelSet = new Set<string>();
   const toolIntervals: Array<[number, number]> = [];
 
+  // Track compaction checkpoints separately so they never pollute normal chat metrics,
+  // and so standalone `/compact` turns render dedicated compaction info immediately.
+  const cpSeenKeys = new Set<string>();
+  let cpCount = 0;
+  let cpInputTokens = 0;
+  let cpOutputTokens = 0;
+  let cpResponseTokens = 0;
+  let cpThinkingTokens = 0;
+  let cpCacheReadTokens = 0;
+  let cpCacheWriteTokens = 0;
+  let cpDurSec = 0;
+  let cpBeforeTokens: number | null = null;
+  let cpModelLabel = modelLabelFallback;
+
   for (let i = 0; i < rawSteps.length; i += 1) {
     const step = rawSteps[i];
     if (!isRecord(step)) continue;
-    const stepCase = isRecord(step.step) && typeof step.step.case === 'string' ? step.step.case : '';
+    const stepInner = isRecord(step.step) ? step.step : null;
+    const stepCase = stepInner && typeof stepInner.case === 'string' ? stepInner.case : '';
     const meta = isRecord(step.metadata) ? step.metadata : null;
     if (!meta) continue;
 
     const createSec = parseStepTsSec(meta.createdAt);
+    if (stepCase === 'checkpoint') {
+      if (isRecord(stepInner?.value) && stepInner.value.intentOnly === true) continue;
+      const compSec = parseStepTsSec(meta.completedAt);
+      const durSec =
+        createSec !== null &&
+        compSec !== null &&
+        compSec > createSec &&
+        (compSec - createSec) * 1000 <= MAX_TOOL_INTERVAL_MS
+          ? compSec - createSec
+          : 0;
+      const usage = isRecord(meta.modelUsage) ? meta.modelUsage : null;
+      let countedUsage = false;
+      if (usage) {
+        const provider =
+          usage.apiProvider !== undefined && usage.apiProvider !== null ? String(usage.apiProvider) : '';
+        const responseId = typeof usage.responseId === 'string' ? usage.responseId.trim() : '';
+        const messageId = typeof usage.messageId === 'string' ? usage.messageId.trim() : '';
+        const dedupKey = responseId
+          ? `r:${provider}:${responseId}`
+          : messageId
+            ? `m:${provider}:${messageId}`
+            : '';
+        if (!dedupKey || !cpSeenKeys.has(dedupKey)) {
+          if (dedupKey) cpSeenKeys.add(dedupKey);
+          const inTok = parseNonNegInt(usage.inputTokens) ?? 0;
+          const rawOut = parseNonNegInt(usage.outputTokens);
+          const respOut = parseNonNegInt(usage.responseOutputTokens) ?? 0;
+          const thinkOut = parseNonNegInt(usage.thinkingOutputTokens) ?? 0;
+          const outTok = rawOut ?? respOut + thinkOut;
+          const crTok = parseNonNegInt(usage.cacheReadTokens) ?? 0;
+          const cwTok = parseNonNegInt(usage.cacheWriteTokens) ?? 0;
+          if (inTok + outTok + crTok + cwTok > 0) {
+            countedUsage = true;
+            cpInputTokens += inTok;
+            cpOutputTokens += outTok;
+            cpResponseTokens += respOut > 0 ? respOut : Math.max(0, outTok - thinkOut);
+            cpThinkingTokens += thinkOut;
+            cpCacheReadTokens += crTok;
+            cpCacheWriteTokens += cwTok;
+            const promptTok = inTok + crTok + cwTok;
+            if (cpBeforeTokens === null && promptTok > 0) {
+              cpBeforeTokens = promptTok;
+            }
+          }
+        }
+      }
+      if (countedUsage || durSec > 0) {
+        cpCount += 1;
+        cpDurSec += durSec;
+        const lbl = typeof meta.modelLabel === 'string' && meta.modelLabel.trim() ? meta.modelLabel.trim() : '';
+        if (lbl) cpModelLabel = lbl;
+      }
+      continue;
+    }
+
     if (stepCase === 'errorMessage') {
       errorCount += 1;
     } else if (stepCase && !NON_TOOL_CASES.has(stepCase)) {
@@ -602,6 +789,39 @@ export function buildTurnMetricsFromMemorySteps(
     }
   }
 
+  if (requestCount === 0 && cpCount > 0) {
+    const cpPromptTokens = cpInputTokens + cpCacheReadTokens + cpCacheWriteTokens;
+    return {
+      startStepIdx: bounds.userStepIdx ?? bounds.minStepIdx ?? 0,
+      endStepIdx: bounds.maxStepIdx ?? bounds.userStepIdx ?? 0,
+      requestCount: cpCount,
+      inputTokens: cpInputTokens,
+      outputTokens: cpOutputTokens,
+      responseOutputTokens: cpResponseTokens,
+      thinkingOutputTokens: cpThinkingTokens,
+      cacheReadTokens: cpCacheReadTokens,
+      cacheWriteTokens: cpCacheWriteTokens,
+      totalTokens: cpPromptTokens + cpOutputTokens,
+      cacheHitRate: cpPromptTokens > 0 ? cpCacheReadTokens / cpPromptTokens : null,
+      cacheDrop: false,
+      cacheDropInputTokens: 0,
+      avgTps: null,
+      peakTps: null,
+      avgTtftSec: null,
+      modelTimeSec: Math.round(cpDurSec * 10) / 10,
+      toolTimeSec: 0,
+      estimatedCostUsd: null,
+      costEstimated: false,
+      longContext: false,
+      errorCount,
+      modelLabel: cpModelLabel,
+      turnKind: 'compaction',
+      compactionCount: cpCount,
+      compactionBeforeTokens: cpBeforeTokens,
+      compactionAfterTokens: null,
+    };
+  }
+
   if (requestCount === 0) return null;
 
   let toolTimeSec = 0;
@@ -649,5 +869,12 @@ export function buildTurnMetricsFromMemorySteps(
     errorCount,
     modelLabel,
     ...(models ? { models } : {}),
+    ...(cpCount > 0
+      ? {
+          compactionCount: cpCount,
+          compactionBeforeTokens: cpBeforeTokens,
+          compactionAfterTokens: null,
+        }
+      : {}),
   };
 }
