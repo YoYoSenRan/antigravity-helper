@@ -251,385 +251,295 @@ function createPixelGrid(w: number, h: number): PixelGridBuilder {
   return { g, set, rect, ellipse, roundRect, tri, outline, paste, rows: () => g.map((r) => r.join('')) };
 }
 
-function buildHdOatCat(f = 0, sleep = false): readonly string[] {
-  const p = createPixelGrid(36, 32);
-  if (sleep) {
-    p.ellipse(7.5, 25.5, 4.0, 2.2, 'M');
-    p.ellipse(6.5, 24.5, 2.8, 1.3, 'H');
-    p.set(5, 25, 'S');
-    p.set(7, 26, 'S');
-    p.set(9, 25, 'S');
-    p.ellipse(17, 24, 10.2, 5.0, 'M', (_x, _y, _dx, dy) => dy < 0.85);
-    p.ellipse(16, 21.5, 8.2, 2.7, 'H');
-    p.ellipse(15, 20.5, 5.5, 1.3, 'L');
-    for (const sx of [11, 14, 17]) {
-      p.rect(sx, 20, 2, 3, 'S');
-      p.set(sx, 23, 'D');
-    }
-    p.ellipse(24, 27.8, 2.8, 1.5, 'W');
-    p.ellipse(18, 27.8, 2.6, 1.5, 'W');
-    p.outline();
-    const h = createPixelGrid(36, 32);
-    h.tri(13.5, 15, 15, 8.5, 19.8, 13, 'M');
-    h.tri(14.8, 14, 15.6, 10.2, 18.4, 13, 'P');
-    h.tri(24.5, 13, 28.8, 8.5, 30.2, 15, 'M');
-    h.tri(25.8, 13, 28.2, 10.2, 29, 14, 'P');
-    h.ellipse(22, 19, 9.2, 6.6, 'M');
-    h.ellipse(21.5, 16.6, 7.6, 4.0, 'H');
-    h.ellipse(21, 14.6, 5.0, 1.8, 'L');
-    h.ellipse(22.5, 22.4, 6.8, 2.8, 'W');
-    h.rect(19, 13, 1, 3, 'S');
-    h.rect(21, 13, 2, 3, 'S');
-    h.rect(24, 13, 1, 3, 'S');
-    h.rect(13, 19, 2, 1, 'S');
-    h.rect(13, 21, 2, 1, 'S');
-    h.rect(29, 19, 2, 1, 'S');
-    h.rect(29, 21, 2, 1, 'S');
-    h.rect(15, 20, 3, 2, 'B');
-    h.rect(26, 20, 3, 2, 'B');
-    h.rect(21, 21, 2, 1, 'P');
-    h.set(20, 22, 'D');
-    h.set(21, 23, 'D');
-    h.set(22, 22, 'D');
-    h.set(23, 23, 'D');
-    h.set(24, 22, 'D');
-    h.outline();
-    p.paste(h);
-    p.rect(18, 26, 8, 1, 'S');
-    return p.rows();
-  }
-  const tailDx = f === 1 ? -1 : f === 3 ? 1 : 0;
-  const earDip = f === 2 ? 1 : 0;
-  for (let i = 0; i < 10; i += 1) {
-    const t = i / 9;
-    p.ellipse(
-      10 - t * 6.2 + Math.sin(t * 2.5) * 1.4 + tailDx * t,
-      22 - t * 10.5,
-      1.9,
-      1.7,
-      i % 3 === 1 ? 'S' : i > 6 ? 'W' : 'M'
-    );
-  }
-  p.outline();
-  const b = createPixelGrid(36, 32);
-  const lf = f === 1 ? -2 : f === 3 ? 2 : 0;
-  const rf = -lf;
-  const lLift = f === 1 ? -1 : 0;
-  const rLift = f === 3 ? -1 : 0;
-  b.roundRect(10 + rf, 24 + rLift, 4, 6, 1.2, 'S');
-  b.rect(10 + rf, 28 + rLift, 4, 2, 'H');
-  b.roundRect(21 + lf, 24 + lLift, 4, 6, 1.2, 'S');
-  b.rect(21 + lf, 28 + lLift, 4, 2, 'H');
-  b.ellipse(16.5, 22, 7.6, 5.2, 'M');
-  b.ellipse(16, 20, 6.2, 3.0, 'H');
-  b.rect(11, 18, 2, 3, 'S');
-  b.rect(14, 18, 2, 3, 'S');
-  b.ellipse(21.5, 23, 3.4, 3.4, 'W');
-  b.roundRect(12 + lf, 24 + lLift, 4, 6, 1.2, 'M');
-  b.rect(12 + lf, 28 + lLift, 4, 2, 'W');
-  b.roundRect(19 + rf, 24 + rLift, 4, 6, 1.2, 'H');
-  b.rect(19 + rf, 28 + rLift, 4, 2, 'W');
-  b.outline();
-  p.paste(b);
-  p.rect(13 + lf, 24 + lLift, 2, 1, 'M');
-  p.rect(20 + rf, 24 + rLift, 2, 1, 'H');
-  if (f === 0 || f === 2) {
-    p.rect(16, 27, 1, 3, 'O');
-    p.rect(18, 27, 1, 3, 'O');
-  }
-  const h = createPixelGrid(36, 32);
-  h.tri(13, 11, 14.5, 3.5 + earDip, 19.8, 8.2, 'M');
-  h.tri(14.5, 10, 15.3, 5.5 + earDip, 18.2, 8.5, 'P');
-  h.set(14, 6 + earDip, 'H');
-  h.tri(24, 8.2, 28.5, 3.5 + earDip, 30, 11, 'M');
-  h.tri(25.2, 8.5, 27.8, 5.5 + earDip, 28.5, 10, 'P');
-  h.ellipse(21.5, 14, 9.6, 7.0, 'M');
-  h.ellipse(21, 11.6, 8.0, 4.3, 'H');
-  h.ellipse(20.5, 9.2, 5.4, 2.0, 'L');
-  h.ellipse(22.2, 17.6, 6.8, 2.8, 'W');
-  h.rect(19, 8, 1, 3, 'S');
-  h.rect(21, 7, 2, 4, 'S');
-  h.rect(24, 8, 1, 3, 'S');
-  h.rect(13, 14, 2, 1, 'S');
-  h.rect(13, 16, 2, 1, 'S');
-  h.rect(29, 14, 2, 1, 'S');
-  h.rect(29, 16, 2, 1, 'S');
-  h.rect(14, 15, 3, 2, 'B');
-  h.rect(26, 15, 3, 2, 'B');
-  h.rect(21, 16, 2, 1, 'P');
-  h.set(19, 17, 'D');
-  h.set(20, 18, 'D');
-  h.set(21, 17, 'D');
-  h.set(22, 17, 'D');
-  h.set(23, 18, 'D');
-  h.set(24, 17, 'D');
-  h.outline();
-  p.paste(h);
-  p.rect(18, 22, 7, 1, 'S');
-  return p.rows();
+/** 2x2 crisp retro block helper on the 36x32 / 32x28 integer sprite grids. */
+function makePx2(p: PixelGridBuilder) {
+  const b = (x: number, y: number, w: number, h: number, ch: string) => p.rect(x * 2, y * 2, w * 2, h * 2, ch);
+  /** Sculpted 16-bit chamfered torso: crisp 1px dark rim, top bevel highlight, 3-step depth ramp. */
+  const box = (x: number, y: number, w: number, h: number, hi = 'H', base = 'M', mid = 'S', lo = 'D') => {
+    b(x + 1, y, w - 2, 1, 'O');
+    b(x, y + 1, 1, h - 2, 'O');
+    b(x + w - 1, y + 1, 1, h - 2, 'O');
+    b(x + 1, y + h - 1, w - 2, 1, 'O');
+    b(x + 1, y + 1, w - 2, h - 2, base);
+    b(x + 1, y + 1, w - 2, 1, hi);
+    if (w >= 8) b(x + 2, y + 1, 3, 1, 'L');
+    if (h >= 6) b(x + 1, y + h - 3, w - 2, 1, mid);
+    b(x + 1, y + h - 2, w - 2, 1, lo);
+  };
+  return { b, box };
 }
 
+/** Lead preset 1 (clay_base): Terracotta Clawd — iconic Claude-style sculpted geometric pixel crab. */
 function buildHdClayBase(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const glow = f === 1 ? 'G' : 'A';
+  const { b, box } = makePx2(p);
   if (sleep) {
-    p.rect(17, 10, 2, 4, 'D');
-    p.ellipse(18, 9, 2.2, 2.0, glow);
-    p.set(17, 8, 'L');
-    p.roundRect(7, 14, 22, 15, 6, 'M');
-    p.roundRect(8, 15, 20, 7, 4, 'H');
-    p.rect(11, 15, 14, 2, 'L');
-    p.rect(8, 26, 20, 2, 'S');
-    p.rect(10, 28, 16, 1, 'D');
-    p.rect(10, 22, 3, 2, 'B');
-    p.rect(23, 22, 3, 2, 'B');
-    p.rect(16, 23, 4, 1, 'U');
-    p.outline();
+    box(2, 7, 14, 8);
+    b(4, 11, 1, 1, 'B');
+    b(13, 11, 1, 1, 'B');
     return p.rows();
   }
-  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
-  p.rect(17, 5, 2, 4, 'D');
-  p.ellipse(18, 3.5, 2.4, 2.1, glow);
-  p.set(17, 2, 'L');
-  p.roundRect(11, 26 + (f === 1 ? -1 : 0), 5, 4, 1.5, 'S');
-  p.roundRect(20, 26 + (f === 3 ? -1 : 0), 5, 4, 1.5, 'S');
-  p.ellipse(7, 18 + lf, 2.6, 2.2, 'M');
-  p.set(6, 17 + lf, 'H');
-  p.ellipse(29, 18 - lf, 2.6, 2.2, 'M');
-  p.set(29, 17 - lf, 'H');
-  p.roundRect(8, 8, 20, 19, 5, 'M');
-  p.roundRect(9, 9, 18, 10, 4, 'H');
-  p.rect(12, 9, 12, 2, 'L');
-  p.rect(9, 24, 18, 2, 'S');
-  p.rect(11, 26, 14, 1, 'D');
-  p.rect(10, 11, 2, 2, 'L');
-  p.rect(10, 18, 3, 2, 'B');
-  p.rect(23, 18, 3, 2, 'B');
-  p.set(16, 19, 'U');
-  p.rect(17, 20, 2, 1, 'U');
-  p.set(19, 19, 'U');
-  p.outline();
+  const sA = f === 1 ? 1 : 0;
+  const sB = f === 3 ? 1 : 0;
+  // Iconic 2+2 paired pixel legs (▘▘  ▝▝)
+  for (const [lx, lift] of [
+    [3, sA],
+    [5, sB],
+    [11, sA],
+    [13, sB],
+  ] as const) {
+    const lh = 2 - lift;
+    p.rect(lx * 2, 26, 4, lh * 2, 'O');
+    p.rect(lx * 2 + 1, 26, 2, Math.max(1, lh * 2 - 1), 'D');
+  }
+  const dy = f === 2 ? 1 : 0;
+  const lArm = 7 + (f === 1 ? -1 : 0) + dy;
+  const rArm = 7 + (f === 3 ? -1 : 0) + dy;
+  // Sculpted articulated side claws
+  p.rect(0, lArm * 2, 6, 6, 'O');
+  p.rect(2, lArm * 2 + 2, 3, 2, 'M');
+  p.rect(2, lArm * 2 + 2, 1, 1, 'H');
+  p.rect(30, rArm * 2, 6, 6, 'O');
+  p.rect(31, rArm * 2 + 2, 3, 2, 'M');
+  p.rect(33, rArm * 2 + 2, 1, 1, 'H');
+  box(2, 4 + dy, 14, 9);
+  b(4, 9 + dy, 1, 1, 'B');
+  b(13, 9 + dy, 1, 1, 'B');
   return p.rows();
 }
 
+/** Lead preset 2 (oat_cat): Studio Pixel Cat — compact geometric oat cat with swaying tail & ears. */
+function buildHdOatCat(f = 0, sleep = false): readonly string[] {
+  const p = createPixelGrid(36, 32);
+  const { b, box } = makePx2(p);
+  if (sleep) {
+    // Curled tail tucked on left
+    b(1, 11, 2, 3, 'O');
+    b(2, 12, 1, 1, 'S');
+    box(3, 7, 14, 8);
+    // Pointed ears
+    b(4, 5, 2, 2, 'O');
+    p.rect(9, 11, 2, 3, 'P');
+    b(14, 5, 2, 2, 'O');
+    p.rect(29, 11, 2, 3, 'P');
+    b(9, 8, 2, 1, 'S');
+    b(7, 12, 6, 2, 'W');
+    b(5, 11, 1, 1, 'B');
+    b(14, 11, 1, 1, 'B');
+    b(9, 11, 2, 1, 'P');
+    return p.rows();
+  }
+  const dy = f === 2 ? 1 : 0;
+  const tailY = 8 + (f === 1 || f === 2 ? -1 : 0) + dy;
+  // Trailing curved tail on left (authored facing right)
+  b(1, 10 + dy, 3, 2, 'O');
+  p.rect(4, (10 + dy) * 2 + 1, 4, 2, 'M');
+  b(0, tailY, 2, 3, 'O');
+  p.rect(2, tailY * 2 + 1, 2, 4, 'S');
+  // Neat white-tipped paws with stride cycle
+  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
+  p.rect(10 + lf * 2, 26, 6, 4, 'O');
+  p.rect(12 + lf * 2, 26, 2, 3, 'W');
+  p.rect(24 - lf * 2, 26, 6, 4, 'O');
+  p.rect(26 - lf * 2, 26, 2, 3, 'W');
+  box(3, 4 + dy, 14, 9);
+  // Crisp triangular pixel ears with warm inner ear
+  b(4, 2 + dy, 3, 2, 'O');
+  p.rect(10, (2 + dy) * 2 + 1, 3, 4, 'M');
+  p.rect(10, (3 + dy) * 2, 2, 2, 'P');
+  b(13, 2 + dy, 3, 2, 'O');
+  p.rect(27, (2 + dy) * 2 + 1, 3, 4, 'M');
+  p.rect(28, (3 + dy) * 2, 2, 2, 'P');
+  // Forehead stripe, cream belly, rosy cheeks, tiny pink nose
+  b(9, 5 + dy, 2, 1, 'S');
+  b(7, 10 + dy, 6, 2, 'W');
+  b(5, 9 + dy, 1, 1, 'B');
+  b(14, 9 + dy, 1, 1, 'B');
+  p.rect(19, (9 + dy) * 2, 2, 2, 'P');
+  return p.rows();
+}
+
+/** Lead preset 3 (mist_wisp): Mist Spirit — sculpted floating slate-blue wisp with star crest. */
 function buildHdMistWisp(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
+  const { b, box } = makePx2(p);
   if (sleep) {
-    p.ellipse(18, 22, 11.5, 7, 'M', (_x, _y, _dx, dy) => dy < 0.85);
-    p.tri(15, 16, 18, 11, 21, 16, 'H');
-    p.ellipse(17.5, 19.5, 8.8, 3.8, 'H');
-    p.ellipse(16.5, 17.5, 5.2, 1.6, 'L');
-    p.ellipse(18, 25, 7, 2.6, 'W');
-    p.set(18, 17, 'A');
-    p.set(17, 18, 'A');
-    p.set(19, 18, 'A');
-    p.set(18, 19, 'A');
-    p.set(18, 18, 'L');
-    p.rect(10, 23, 3, 2, 'B');
-    p.rect(23, 23, 3, 2, 'B');
-    p.outline();
+    box(2, 7, 14, 8);
+    b(8, 8, 2, 1, 'A');
+    b(6, 12, 6, 2, 'W');
+    b(4, 11, 1, 1, 'B');
+    b(13, 11, 1, 1, 'B');
     return p.rows();
   }
-  const tipDx = f === 1 ? -1 : f === 3 ? 1 : 0;
-  const wave = f === 1 ? 1 : f === 3 ? -1 : 0;
-  p.ellipse(7.2, 18 + wave, 2.6, 2.0, 'H');
-  p.ellipse(28.8, 18 - wave, 2.6, 2.0, 'H');
-  p.tri(13, 10, 18 + tipDx, 2.5, 23, 10, 'H');
-  p.ellipse(18, 17, 10.2, 9.0, 'M');
-  p.ellipse(17.5, 13.5, 8.2, 5.2, 'H');
-  p.ellipse(17, 10, 4.6, 2.2, 'L');
-  p.ellipse(12, 26 + (f === 1 ? -1 : 0), 3.0, 2.6, 'S');
-  p.ellipse(18, 27 + (f === 2 ? -1 : 0), 3.6, 2.6, 'M');
-  p.ellipse(24, 26 + (f === 3 ? -1 : 0), 3.0, 2.6, 'S');
-  p.ellipse(18, 22, 6.2, 3.8, 'W');
-  p.set(18, 8, 'A');
-  p.set(17, 9, 'A');
-  p.set(19, 9, 'A');
-  p.set(18, 10, 'A');
-  p.set(18, 9, 'L');
-  p.rect(10, 17, 3, 2, 'B');
-  p.rect(23, 17, 3, 2, 'B');
-  p.set(17, 18, 'D');
-  p.set(18, 19, 'D');
-  p.set(19, 18, 'D');
-  p.outline();
+  const hover = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const by = 4 + hover;
+  // Floating stubby arms
+  b(0, 8 + hover, 2, 2, 'O');
+  p.rect(2, (8 + hover) * 2 + 1, 2, 2, 'H');
+  b(16, 8 - hover, 2, 2, 'O');
+  p.rect(32, (8 - hover) * 2 + 1, 2, 2, 'H');
+  // Undulating 3-lobe wispy hem
+  const w1 = f === 1 ? 1 : 0;
+  const w2 = f === 2 ? 1 : 0;
+  const w3 = f === 3 ? 1 : 0;
+  b(3, 12 + hover, 3, 2 - w1, 'O');
+  p.rect(8, (12 + hover) * 2, 2, Math.max(2, (2 - w1) * 2 - 1), 'S');
+  b(7, 12 + hover, 4, 2 - w2, 'O');
+  p.rect(16, (12 + hover) * 2, 4, Math.max(2, (2 - w2) * 2 - 1), 'M');
+  b(12, 12 + hover, 3, 2 - w3, 'O');
+  p.rect(26, (12 + hover) * 2, 2, Math.max(2, (2 - w3) * 2 - 1), 'S');
+  box(2, by, 14, 9);
+  // Top star crest
+  b(8, by - 2, 2, 2, 'O');
+  p.rect(17, (by - 1) * 2 - 1, 2, 3, 'H');
+  b(8, by + 1, 2, 1, 'A');
+  p.rect(17, (by + 1) * 2, 2, 1, 'L');
+  b(6, by + 6, 6, 2, 'W');
+  b(4, by + 5, 1, 1, 'B');
+  b(13, by + 5, 1, 1, 'B');
   return p.rows();
 }
 
+/** Lead preset 4 (slate_bot): Gravity Bot — zero-G visor droid with floating diamond star core. */
 function buildHdSlateBot(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const led = f === 2 ? 'A' : 'C';
+  const { b, box } = makePx2(p);
   if (sleep) {
-    p.rect(17, 9, 2, 3, 'D');
-    p.ellipse(18, 8, 2, 1.8, 'S');
-    p.roundRect(8, 12, 20, 15, 4, 'M');
-    p.roundRect(9, 13, 18, 5, 3, 'H');
-    p.rect(12, 13, 12, 1, 'L');
-    p.roundRect(10, 15, 16, 8, 2.5, 'V');
-    p.rect(11, 16, 4, 1, 'G');
-    p.rect(11, 17, 2, 1, 'G');
-    p.rect(15, 24, 6, 2, 'D');
-    p.roundRect(10, 26, 6, 3, 1, 'S');
-    p.roundRect(20, 26, 6, 3, 1, 'S');
-    p.outline();
+    box(2, 7, 14, 8);
+    // Dimmed docked star core
+    b(8, 5, 2, 2, 'O');
+    p.rect(17, 11, 2, 2, 'S');
+    // Glossy recessed visor
+    b(4, 9, 10, 5, 'V');
+    p.rect(9, 19, 4, 2, 'G');
     return p.rows();
   }
-  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
-  p.rect(17, 4, 2, 4, 'D');
-  p.ellipse(18, 3, 2.2, 2.0, led);
-  p.set(17, 2, 'L');
-  p.roundRect(11, 25 + (f === 1 ? -1 : 0), 5, 5, 1.2, 'S');
-  p.rect(12, 28 + (f === 1 ? -1 : 0), 3, 1, 'C');
-  p.roundRect(20, 25 + (f === 3 ? -1 : 0), 5, 5, 1.2, 'S');
-  p.rect(21, 28 + (f === 3 ? -1 : 0), 3, 1, 'C');
-  p.roundRect(11, 19, 14, 7, 2, 'S');
-  p.rect(12, 20, 12, 4, 'M');
-  p.rect(16, 21, 4, 2, led);
-  p.roundRect(7, 19 + lf, 4, 6, 1.2, 'M');
-  p.rect(8, 23 + lf, 2, 2, 'D');
-  p.roundRect(25, 19 - lf, 4, 6, 1.2, 'M');
-  p.rect(26, 23 - lf, 2, 2, 'D');
-  p.roundRect(8, 7, 20, 13, 4, 'M');
-  p.roundRect(9, 8, 18, 4, 3, 'H');
-  p.rect(12, 8, 12, 1, 'L');
-  p.rect(6, 11, 2, 5, 'D');
-  p.rect(28, 11, 2, 5, 'D');
-  p.roundRect(10, 10, 16, 8, 2.4, 'V');
-  p.rect(11, 11, 4, 1, 'G');
-  p.rect(11, 12, 2, 1, 'G');
-  p.set(23, 16, 'G');
-  p.outline();
+  const bob = f === 1 ? -1 : f === 3 ? 0 : 0;
+  const by = 4 + bob;
+  // Floating diamond star-core above head
+  const coreY = by - 3 + (f === 2 ? 1 : 0);
+  const coreCol = f === 2 ? 'A' : 'C';
+  p.rect(15, coreY * 2 + 1, 6, 4, 'O');
+  p.rect(16, coreY * 2, 4, 6, 'O');
+  p.rect(16, coreY * 2 + 1, 4, 4, coreCol);
+  p.rect(16, coreY * 2 + 1, 2, 2, 'L');
+  // Zero-G ion thruster glow below body
+  p.rect(12, 28, 12, 2, 'C');
+  if (f % 2 === 0) p.rect(14, 30, 8, 1, 'G');
+  // Floating side mittens
+  const lM = 8 + (f === 1 ? -1 : 0);
+  const rM = 8 + (f === 3 ? -1 : 0);
+  p.rect(0, lM * 2, 5, 6, 'O');
+  p.rect(1, lM * 2 + 2, 3, 2, 'M');
+  p.rect(31, rM * 2, 5, 6, 'O');
+  p.rect(32, rM * 2 + 2, 3, 2, 'M');
+  box(2, by, 14, 9);
+  // Side ear sensor pods
+  p.rect(2, (by + 2) * 2, 3, 6, 'O');
+  p.rect(3, (by + 3) * 2, 2, 3, 'S');
+  p.rect(31, (by + 2) * 2, 3, 6, 'O');
+  p.rect(31, (by + 3) * 2, 2, 3, 'S');
+  // Recessed glossy obsidian visor
+  b(4, by + 1, 10, 6, 'V');
+  p.rect(9, (by + 2) * 2, 4, 2, 'G');
+  p.rect(9, (by + 3) * 2, 2, 1, 'G');
   return p.rows();
 }
 
+/** Sidekick 1 (mini_cat): Mochi — 16-bit lavender-gray tuxedo pixel kitten (32x28). */
 function buildHdMiniCat(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(32, 28);
+  const { b, box } = makePx2(p);
   if (sleep) {
-    p.ellipse(6.5, 22, 3.2, 1.8, 'M');
-    p.set(5, 21, 'W');
-    p.set(6, 21, 'W');
-    p.ellipse(15, 21, 9.0, 4.5, 'M', (_x, _y, _dx, dy) => dy < 0.85);
-    p.ellipse(14.5, 19, 7.0, 2.1, 'H');
-    p.ellipse(20, 24.5, 2.8, 1.4, 'W');
-    p.ellipse(15, 24.5, 2.4, 1.4, 'W');
-    p.outline();
-    const h = createPixelGrid(32, 28);
-    h.tri(12.5, 13.5, 13.8, 8, 18, 12, 'M');
-    h.tri(13.6, 12.6, 14.3, 9.6, 16.8, 12, 'P');
-    h.tri(21.8, 12, 25.4, 8, 26.8, 13.5, 'M');
-    h.tri(22.8, 12, 24.8, 9.6, 25.6, 12.6, 'P');
-    h.ellipse(19.5, 17, 8.0, 5.7, 'M');
-    h.ellipse(19, 15, 6.5, 3.3, 'H');
-    h.ellipse(19.5, 20, 6.0, 2.5, 'W');
-    h.tri(17, 18.5, 19.5, 14.5, 22, 18.5, 'W');
-    h.rect(13, 18, 2, 2, 'B');
-    h.rect(24, 18, 2, 2, 'B');
-    h.rect(19, 19, 2, 1, 'P');
-    h.set(18, 20, 'D');
-    h.set(19, 21, 'D');
-    h.set(20, 21, 'D');
-    h.set(21, 20, 'D');
-    h.outline();
-    p.paste(h);
+    b(1, 10, 2, 2, 'O');
+    b(2, 11, 1, 1, 'D');
+    box(3, 6, 12, 7, 'H', 'M', 'D', 'D');
+    b(4, 4, 2, 2, 'O');
+    p.rect(9, 9, 2, 2, 'P');
+    b(12, 4, 2, 2, 'O');
+    p.rect(25, 9, 2, 2, 'P');
+    b(6, 10, 6, 2, 'W');
+    b(5, 10, 1, 1, 'B');
+    b(12, 10, 1, 1, 'B');
     return p.rows();
   }
-  const tailDx = f === 1 ? -1 : f === 3 ? 1 : 0;
-  const earDip = f === 2 ? 1 : 0;
-  for (let i = 0; i < 9; i += 1) {
-    const t = i / 8;
-    p.ellipse(
-      9 - t * 5.4 + Math.sin(t * 2.5) * 1.1 + tailDx * t,
-      19 - t * 9,
-      1.6,
-      1.5,
-      i > 5 ? 'W' : i % 3 === 1 ? 'D' : 'M'
-    );
-  }
-  p.outline();
-  const b = createPixelGrid(32, 28);
-  const lf = f === 1 ? -2 : f === 3 ? 2 : 0;
-  const rf = -lf;
-  const lLift = f === 1 ? -1 : 0;
-  const rLift = f === 3 ? -1 : 0;
-  b.roundRect(9 + rf, 21 + rLift, 3.5, 5, 1, 'D');
-  b.rect(9 + rf, 24 + rLift, 3.5, 2, 'W');
-  b.roundRect(18 + lf, 21 + lLift, 3.5, 5, 1, 'D');
-  b.rect(18 + lf, 24 + lLift, 3.5, 2, 'W');
-  b.ellipse(14.5, 19, 6.4, 4.4, 'M');
-  b.ellipse(14, 17.4, 5.2, 2.2, 'H');
-  b.ellipse(18.5, 20, 3.0, 3.0, 'W');
-  b.roundRect(11 + lf, 21 + lLift, 3.5, 5, 1, 'M');
-  b.rect(11 + lf, 24 + lLift, 3.5, 2, 'W');
-  b.roundRect(17 + rf, 21 + rLift, 3.5, 5, 1, 'H');
-  b.rect(17 + rf, 24 + rLift, 3.5, 2, 'W');
-  b.outline();
-  p.paste(b);
-  const h = createPixelGrid(32, 28);
-  h.tri(11.8, 9.5, 13, 3 + earDip, 17.4, 7.5, 'M');
-  h.tri(13, 8.8, 13.5, 4.8 + earDip, 16.2, 7.5, 'P');
-  h.tri(21.2, 7.5, 25.2, 3 + earDip, 26.4, 9.5, 'M');
-  h.tri(22.2, 7.5, 24.6, 4.8 + earDip, 25.3, 8.8, 'P');
-  h.ellipse(19.2, 12.5, 8.2, 5.9, 'M');
-  h.ellipse(18.8, 10.6, 6.8, 3.5, 'H');
-  h.ellipse(19.5, 15.6, 6.0, 2.5, 'W');
-  h.tri(17, 14.5, 19.5, 10.5, 22, 14.5, 'W');
-  h.rect(13, 14, 2, 2, 'B');
-  h.rect(24, 14, 2, 2, 'B');
-  h.rect(19, 14, 2, 1, 'P');
-  h.set(18, 15, 'D');
-  h.set(19, 16, 'D');
-  h.set(20, 16, 'D');
-  h.set(21, 15, 'D');
-  h.outline();
-  p.paste(h);
+  const dy = f === 2 ? 1 : 0;
+  const tailY = 7 + (f === 1 || f === 2 ? -1 : 0) + dy;
+  // Trailing curled swaying tail on left (authored facing right)
+  b(1, 9 + dy, 3, 2, 'O');
+  p.rect(4, (9 + dy) * 2 + 1, 4, 2, 'M');
+  b(0, tailY, 2, 3, 'O');
+  p.rect(2, tailY * 2 + 1, 2, 3, 'H');
+  // White-tipped stride paws
+  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
+  p.rect(10 + lf * 2, 23, 5, 3, 'O');
+  p.rect(11 + lf * 2, 23, 3, 2, 'W');
+  p.rect(21 - lf * 2, 23, 5, 3, 'O');
+  p.rect(22 - lf * 2, 23, 3, 2, 'W');
+  box(3, 4 + dy, 12, 8, 'H', 'M', 'D', 'D');
+  // Pointed ears with pink inner ear
+  b(4, 2 + dy, 2, 2, 'O');
+  p.rect(9, (3 + dy) * 2 - 1, 2, 3, 'P');
+  b(12, 2 + dy, 2, 2, 'O');
+  p.rect(25, (3 + dy) * 2 - 1, 2, 3, 'P');
+  // Tuxedo chest, rosy cheeks, tiny pink nose
+  b(6, 9 + dy, 6, 2, 'W');
+  b(5, 8 + dy, 1, 1, 'B');
+  b(12, 8 + dy, 1, 1, 'B');
+  p.rect(17, (8 + dy) * 2, 2, 2, 'P');
   return p.rows();
 }
 
+/** Sidekick 2 (mini_wisp): Pip — 16-bit coral-beanie pixel penguin (32x28, supports hatless skit). */
 function buildHdMiniPenguin(f = 0, sleep = false, hatless = false): readonly string[] {
   const p = createPixelGrid(32, 28);
+  const { b, box } = makePx2(p);
   if (sleep) {
-    p.ellipse(16, 20.5, 9.2, 5.5, 'M', (_x, _y, _dx, dy) => dy < 0.85);
-    p.ellipse(16, 22, 6.6, 3.5, 'W');
-    p.ellipse(16, 15.5, 7.4, 5.0, 'M');
-    p.ellipse(16, 16.8, 5.6, 3.5, 'W');
-    p.rect(10, 17, 2, 2, 'B');
-    p.rect(20, 17, 2, 2, 'B');
-    p.rect(14, 17, 4, 1, 'K');
-    p.rect(15, 18, 2, 1, 'K');
-    p.ellipse(16, 10.2, 7.0, 3.6, 'R', (_x, _y, _dx, dy) => dy < 0.35);
-    for (let x = 11; x <= 21; x += 2) p.rect(x, 8, 1, 2, 'T');
-    p.roundRect(9, 10, 14, 2, 0.8, 'T');
-    p.ellipse(16, 6, 2.2, 1.9, 'W');
-    p.outline();
+    box(2, 6, 12, 7, 'H', 'M', 'D', 'D');
+    b(4, 8, 8, 4, 'W');
+    b(7, 9, 2, 1, 'K');
+    b(4, 10, 1, 1, 'B');
+    b(11, 10, 1, 1, 'B');
+    if (!hatless) {
+      b(3, 4, 10, 2, 'O');
+      b(4, 4, 8, 1, 'R');
+      b(2, 5, 12, 1, 'O');
+      p.rect(6, 10, 20, 2, 'T');
+      b(7, 3, 2, 1, 'O');
+      p.rect(15, 6, 2, 2, 'W');
+    }
     return p.rows();
   }
-  const pomDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const dy = f === 2 ? 1 : 0;
   const flap = f === 1 ? -1 : f === 3 ? 1 : 0;
-  p.roundRect(10, 24 + (f === 1 ? -1 : 0), 5, 3, 1, 'K');
-  p.roundRect(17, 24 + (f === 3 ? -1 : 0), 5, 3, 1, 'K');
-  p.ellipse(7.2, 18 + flap, 2.0, 3.4, 'M');
-  p.set(6, 19 + flap, 'D');
-  p.set(6, 20 + flap, 'D');
-  p.ellipse(24.8, 18 - flap, 2.0, 3.4, 'M');
-  p.set(26, 19 - flap, 'D');
-  p.set(26, 20 - flap, 'D');
-  p.ellipse(16, 18.8, 8.2, 7.0, 'M');
-  p.ellipse(15.5, hatless ? 13.5 : 14.5, 7.2, hatless ? 5.6 : 5.0, 'H');
-  p.ellipse(16, 20, 6.0, 5.0, 'W');
-  p.ellipse(13.5, 15, 3.3, 3.2, 'W');
-  p.ellipse(18.5, 15, 3.3, 3.2, 'W');
-  p.rect(10, 16, 2, 2, 'B');
-  p.rect(20, 16, 2, 2, 'B');
-  p.rect(14, 16, 4, 1, 'K');
-  p.rect(15, 17, 2, 1, 'K');
+  // Orange waddling feet
+  p.rect(8, 23 - (f === 1 ? 1 : 0), 5, 3, 'O');
+  p.rect(9, 23 - (f === 1 ? 1 : 0), 3, 2, 'K');
+  p.rect(19, 23 - (f === 3 ? 1 : 0), 5, 3, 'O');
+  p.rect(20, 23 - (f === 3 ? 1 : 0), 3, 2, 'K');
+  // Flapping side flippers
+  p.rect(1, (7 + dy + flap) * 2, 4, 6, 'O');
+  p.rect(2, (7 + dy + flap) * 2 + 2, 2, 2, 'H');
+  p.rect(27, (7 + dy - flap) * 2, 4, 6, 'O');
+  p.rect(28, (7 + dy - flap) * 2 + 2, 2, 2, 'H');
+  box(2, 4 + dy, 12, 8, 'H', 'M', 'D', 'D');
+  // Crisp white penguin belly, cheeks & orange beak
+  b(4, 6 + dy, 8, 5, 'W');
+  b(7, 7 + dy, 2, 1, 'K');
+  b(4, 8 + dy, 1, 1, 'B');
+  b(11, 8 + dy, 1, 1, 'B');
+  // Iconic coral knit beanie with full rounded dome & fluffy pompom
   if (!hatless) {
-    p.ellipse(16, 8.2, 7.4, 4.0, 'R', (_x, _y, _dx, dy) => dy < 0.35);
-    for (let x = 10; x <= 22; x += 2) p.rect(x, 6, 1, 2, 'T');
-    p.roundRect(8, 8, 16, 2.6, 1.0, 'T');
-    for (let x = 9; x <= 23; x += 2) p.set(x, 9, 'R');
-    p.ellipse(16 + pomDx, 3.4, 2.3, 2.0, 'W');
+    const pomDx = f === 1 ? -1 : f === 3 ? 1 : 0;
+    p.rect(6, (1 + dy) * 2 + 1, 20, 5, 'O');
+    p.rect(8, (1 + dy) * 2 + 2, 16, 4, 'R');
+    p.rect(10, (1 + dy) * 2 + 2, 4, 2, 'T');
+    p.rect(16, (1 + dy) * 2 + 2, 2, 3, 'T');
+    p.rect(4, (3 + dy) * 2, 24, 4, 'O');
+    p.rect(6, (3 + dy) * 2 + 1, 20, 2, 'T');
+    p.rect(14 + pomDx * 2, dy * 2, 4, 3, 'O');
+    p.rect(15 + pomDx * 2, dy * 2 + 1, 2, 2, 'W');
   }
-  p.outline();
   return p.rows();
 }
 
@@ -671,51 +581,51 @@ const PET_PRESET_SPRITE_BASES: Readonly<
     h: 32,
     seatDrop: 2,
     headX: 18,
-    headY: 7,
+    headY: 8,
     eyePos: [
-      [12, 14],
-      [21, 14],
+      [10, 13],
+      [22, 13],
     ],
-    eyeWidth: 3,
-    eyeHeight: 4,
+    eyeWidth: 4,
+    eyeHeight: 5,
     sleepEyeOffsetY: 6,
     buildFrame: buildHdClayBase,
-    darkPalette: pal('O3e2621 Lf0cdb9 Hdfa892 Mca8b73 Sad6f59 D8a5240 Be595a0 U6e4033 Ae5c378 Gfaebb8'),
-    lightPalette: pal('O4b2e28 Lebc4ae Hd89e87 Mc28168 Sa3654e D824b3a Bdd8994 U6e4033 Ad4aa54 Gf5df9c'),
+    darkPalette: pal('O351c16 Lf9cbb8 Hf6b69c Mde7b57 Sc15e3c D8f3e25 Bffa6a6'),
+    lightPalette: pal('O3d211a Lf5bfa8 Hf0a88b Md6714d Sb85535 D853720 Bf59696'),
   },
   oat_cat: {
     w: 36,
     h: 32,
     seatDrop: 2,
-    headX: 21,
-    headY: 7,
+    headX: 20,
+    headY: 6,
     eyePos: [
-      [16, 11],
-      [24, 11],
+      [12, 13],
+      [24, 13],
     ],
-    eyeWidth: 3,
-    eyeHeight: 4,
+    eyeWidth: 4,
+    eyeHeight: 5,
     sleepEyeOffsetY: 6,
     buildFrame: buildHdOatCat,
-    darkPalette: pal('O3d302a Lf7f1e6 Hede3d3 Mddd0bc Sbfa990 D8e735a Wfbf8f3 Pe49aa6 Bebaab2'),
-    lightPalette: pal('O4a3b34 Lf5efe4 He9dfd0 Md8cab6 Sb59e85 D856a52 Wfdfaf5 Pdc8c9a Be39ca6'),
+    darkPalette: pal('O362b23 Lfffaf2 Hfcf4e8 Me2ceb5 Sc4a889 D967b5e Wfffbf4 Pf59e9e Bffa8a8'),
+    lightPalette: pal('O3e3128 Lfcf5ea Hf5eadb Md9c3a8 Sba9d7d D8c7054 Wfffcf6 Pe88f8f Bf09a9a'),
   },
   mist_wisp: {
     w: 36,
     h: 32,
     seatDrop: 2,
     headX: 18,
-    headY: 7,
+    headY: 6,
     eyePos: [
-      [12, 13],
-      [21, 13],
+      [10, 13],
+      [22, 13],
     ],
-    eyeWidth: 3,
-    eyeHeight: 4,
-    sleepEyeOffsetY: 7,
+    eyeWidth: 4,
+    eyeHeight: 5,
+    sleepEyeOffsetY: 6,
     buildFrame: buildHdMistWisp,
-    darkPalette: pal('O283447 Le6f1fc Hc2d6eb M9ab5d4 S7895b8 D587498 Wedf5fd Ae6b74c Bd9a2bc'),
-    lightPalette: pal('O324157 Ldfecfa Hb4cbe3 M89a7ca S6786ac D4b678a Wf4f9fe Ad9a438 Bcf94b1'),
+    darkPalette: pal('O223044 Ledf6ff Hc2daf2 M92b4d9 S6e92bd D4e6f96 Wf0f8ff Af5c451 Bf2a6c2'),
+    lightPalette: pal('O2b3b54 Le4f1fc Hb3cfe8 M82a6ce S5f83ad D44648a Wf5faff Ae3af39 Be698b6'),
   },
   slate_bot: {
     w: 36,
@@ -724,16 +634,16 @@ const PET_PRESET_SPRITE_BASES: Readonly<
     headX: 18,
     headY: 6,
     eyePos: [
-      [12, 12],
-      [21, 12],
+      [10, 13],
+      [22, 13],
     ],
-    eyeWidth: 3,
-    eyeHeight: 4,
+    eyeWidth: 4,
+    eyeHeight: 5,
     sleepEyeOffsetY: 5,
     buildFrame: buildHdSlateBot,
-    darkPalette: pal('O1e2636 Ldde6f0 Hb5c2d3 M8d9bb0 S68768c D48556a V161e2c G3c5270 C6ed2e2 Af0cb78'),
-    lightPalette: pal('O273247 Ld2dce8 Ha7b6c9 M7f8fa6 S5c6b82 D3f4c61 V1a2436 G435c7d C45b5c8 Ad8ae58'),
-    visorEyeColor: '#7ce2f2',
+    darkPalette: pal('O18213a Le8f2ff Hb8d4ff M5c8ef2 S3f6fd4 D284c9e V121722 G3c5270 C5eead4 Afbbf24'),
+    lightPalette: pal('O1f2a47 Ldce9ff Ha5c5f7 M4e80e6 S3662c2 D23438f V151c2b G465e80 C38d4be Ae5a71a'),
+    visorEyeColor: '#5eead4',
   },
 }))();
 
@@ -769,39 +679,39 @@ export const PET_SPRITES: Readonly<Record<PetSpriteKey, PixelSpriteDef>> = /* @_
     w: 32,
     h: 28,
     seatDrop: 2,
-    headX: 19,
-    headY: 7,
+    headX: 18,
+    headY: 6,
     eyePos: [
-      [15, 10],
-      [21, 10],
+      [10, 12],
+      [22, 12],
     ],
-    eyeWidth: 3,
-    eyeHeight: 3,
-    sleepEyeOffsetY: 5,
+    eyeWidth: 4,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 4,
     frames: [0, 1, 2, 3].map((f) => buildHdMiniCat(f, false)),
     sleepFrame: buildHdMiniCat(0, true),
-    darkPalette: pal('O2a2938 Hbbb3cf M9990b2 D665c80 Wf5f3fa Pe29fb0 Be8a5b4'),
-    lightPalette: pal('O343347 Haea5c4 M8c82a6 D5e5478 Wf9f8fc Pd88fa2 Bdf95a6'),
+    darkPalette: pal('O2b253a Le4dcff Hc4b5fd M8b7ec8 D5c4f94 Wf8f7fc Pf5b0cb Bf9a8d4'),
+    lightPalette: pal('O332c45 Ldcd2fa Hb5a5f0 M7e70bd D504385 Wfaf9fd Pe89fbc Bf099ca'),
   },
   mini_wisp: {
     w: 32,
     h: 28,
     seatDrop: 2,
     headX: 16,
-    headY: 5,
+    headY: 4,
     eyePos: [
-      [11, 12],
-      [18, 12],
+      [8, 12],
+      [20, 12],
     ],
-    eyeWidth: 3,
-    eyeHeight: 3,
-    sleepEyeOffsetY: 2,
+    eyeWidth: 4,
+    eyeHeight: 4,
+    sleepEyeOffsetY: 4,
     builtInHat: true,
     frames: [0, 1, 2, 3].map((f) => buildHdMiniPenguin(f, false, false)),
     hatlessFrames: [0, 1, 2, 3].map((f) => buildHdMiniPenguin(f, false, true)),
     sleepFrame: buildHdMiniPenguin(0, true, false),
-    darkPalette: pal('O212f40 Wf4f7fb Rc76c6e Te6a49d H8fb3c4 M6c92a6 D4c6f82 Kf0a648 Be39ea9'),
-    lightPalette: pal('O2a3b50 Wf9fbfd Rbd5f61 Tde968f H7ea5b8 M5d8499 D416375 Ke29638 Bd98f9b'),
+    darkPalette: pal('O1e293b Lcbd5e1 H94a3b8 M5b708b D334155 Wf8fafc Re06055 Tfca5a5 Kf59e0b Bfda4af'),
+    lightPalette: pal('O25334a Lc2cedb H8294ad M4f6480 D2c3a4f Wfbfdff Rd65449 Tf59898 Ke89008 Bf595a2'),
   },
 }))();
 
@@ -831,34 +741,34 @@ export const PET_PRESETS: readonly PetPresetMeta[] = [
   {
     id: 'clay',
     sprite: 'clay_base',
-    labelZh: '哑光陶土',
-    subZh: '柔和珊瑚方块',
-    labelEn: 'Matte Clay',
-    subEn: 'Soft terracotta buddy',
+    labelZh: '赤陶 Clawd',
+    subZh: '经典几何像素小蟹',
+    labelEn: 'Terracotta Clawd',
+    subEn: 'Classic pixel buddy',
   },
   {
     id: 'oat',
     sprite: 'oat_cat',
-    labelZh: '燕麦小猫',
-    subZh: '温润米白奶猫',
-    labelEn: 'Oat Cat',
-    subEn: 'Warm cream kitten',
+    labelZh: '极简猫机',
+    subZh: '温润燕麦像素猫',
+    labelEn: 'Studio Cat',
+    subEn: 'Warm oat pixel cat',
   },
   {
     id: 'mist',
     sprite: 'mist_wisp',
-    labelZh: '雾霭小灵',
-    subZh: '低饱和雾蓝灵',
-    labelEn: 'Mist Wisp',
+    labelZh: '雾蓝星灵',
+    subZh: '低饱和悬浮小灵',
+    labelEn: 'Mist Spirit',
     subEn: 'Quiet slate spirit',
   },
   {
     id: 'slate',
     sprite: 'slate_bot',
-    labelZh: '钛灰机甲',
-    subZh: '冷静极客面罩',
-    labelEn: 'Slate Bot',
-    subEn: 'Matte visor droid',
+    labelZh: '星灵 Gravity',
+    subZh: '暗面罩悬浮机甲',
+    labelEn: 'Gravity Bot',
+    subEn: 'Zero-G visor droid',
   },
 ];
 
@@ -2019,21 +1929,14 @@ export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boole
   }
 
   if (base.eyePos) {
-    const eyeFill = base.visorEyeColor ?? '#241c1a';
+    const eyeFill = base.visorEyeColor ?? '#1c1514';
     const ew = base.eyeWidth;
     const eh = base.eyeHeight;
     const shineFill = base.visorEyeColor ? '#e8fbff' : '#ffffff';
+    const sh = ew >= 4 ? 2 : 1;
     for (const [ex, ey] of base.eyePos) {
       rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" fill="${eyeFill}"/>`);
-      if (!base.visorEyeColor) {
-        rects.push(`<rect x="${ex}" y="${ey + eh - 1}" width="${ew}" height="1" fill="#5c4030"/>`);
-      }
-      rects.push(`<rect x="${ex}" y="${ey}" width="1" height="1" fill="${shineFill}"/>`);
-      if (eh >= 4) {
-        rects.push(
-          `<rect x="${ex + ew - 1}" y="${ey + eh - 2}" width="1" height="1" fill="rgba(255,255,255,0.68)"/>`
-        );
-      }
+      rects.push(`<rect x="${ex}" y="${ey}" width="${sh}" height="${sh}" fill="${shineFill}"/>`);
     }
   }
 

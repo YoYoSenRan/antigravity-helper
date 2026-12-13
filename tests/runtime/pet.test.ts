@@ -2617,8 +2617,16 @@ test('createPetRenderer renders crisp pure-pixel companions, aligned hats, smoot
     // Cats publish directional headDx so hats & petals stay centered between ears; penguin stays centered
     const standActors = renderer.getLiveActors();
     assert.equal(standActors.length, 3);
-    assert.equal(standActors[0].headDx, standActors[0].facing * 3, 'oat_cat headDx must follow facing toward skull');
-    assert.equal(standActors[1].headDx, standActors[1].facing * 3, 'mini_cat headDx must follow facing toward skull');
+    assert.equal(
+      standActors[0].headDx,
+      standActors[0].facing * (PET_SPRITES.oat_cat.headX - PET_SPRITES.oat_cat.w / 2),
+      'oat_cat headDx must follow facing toward skull'
+    );
+    assert.equal(
+      standActors[1].headDx,
+      standActors[1].facing * (PET_SPRITES.mini_cat.headX - PET_SPRITES.mini_cat.w / 2),
+      'mini_cat headDx must follow facing toward skull'
+    );
     assert.equal(standActors[2].headDx, 0, 'penguin headDx stays centered');
 
     // Sleeping pose lowers headH so hats and petals drop with the loaf body
@@ -2712,6 +2720,25 @@ test('createPetRenderer renders crisp pure-pixel companions, aligned hats, smoot
         }
       }
     }
+
+    // All 8 coordinated 16-bit squad workflow micro-scenes render strictly with crisp pixel fillRect
+    renderer.setAmbientLink(null);
+    const prevArcs = arcCalls;
+    for (const moodInput of [
+      { isComposerRunning: true },
+      { isComposerRunning: true, agentSignals: { activeToolMood: 'tool_read' as const, activeToolName: 'read_file', plannerStreamingText: false, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 } },
+      { isComposerRunning: true, agentSignals: { activeToolMood: 'tool_edit' as const, activeToolName: 'edit_file', plannerStreamingText: false, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 } },
+      { isComposerRunning: true, agentSignals: { activeToolMood: 'tool_cmd' as const, activeToolName: 'run_command', plannerStreamingText: false, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 } },
+      { msSinceLastError: 200 },
+      { progressPhase: 'waiting' as const, isComposerRunning: true },
+      { msSinceLastComplete: 200 },
+      { msSinceLastActivity: PET_SLEEP_IDLE_MS + 1_000 },
+    ]) {
+      const before = fillRectCalls;
+      renderer.setDerivedState(derivePetState(baseSignalInput({ config: cfg, ...moodInput })), null);
+      assert.ok(fillRectCalls > before, 'each squad workflow micro-scene must draw pixel primitives');
+    }
+    assert.equal(arcCalls, prevArcs, '16-bit squad micro-scenes must stay pure-pixel without smooth arcs');
 
     renderer.dispose();
   } finally {
