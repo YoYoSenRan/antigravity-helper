@@ -230,6 +230,8 @@ interface UiLabels {
   elapsedPrefix: string;
   completedDurationPrefix: string;
   startedAtPrefix: string;
+  turnStartedPrefix: string;
+  lastPromptPrefix: string;
   stepsCount: (n: number) => string;
   turnsStepsCount: (turns: number, steps: number) => string;
   emptyHint: string;
@@ -238,103 +240,62 @@ interface UiLabels {
   memorySliceHint: string;
 }
 
-const ZH_LABELS: UiLabels = {
-  cardTitle: '会话统计',
-  totalTokens: '总 Token',
-  inputShort: '输入',
-  outputShort: '输出',
-  cacheHit: '缓存命中',
-  cacheReadShort: '缓存',
-  cacheWriteShort: '写入',
-  estCost: '估算费用',
-  requestsSuffix: '次请求',
-  recentOnlyShort: '仅近期',
-  avgSpeed: '平均速度',
-  latestSpeed: '最近速度',
-  genSpeed: '生成速度',
-  latestShort: '最近',
-  avgShort: '平均',
-  peakShort: '峰值',
-  baseShort: '基准',
-  speedCompareLabel: '对比',
-  dimLabels: {
-    '24h': '近24小时',
-    '7d': '近7天',
-    '30d': '近30天',
-    all: '全部',
-  },
-  speedFlat: '持平',
-  hideModelSplit: '收起分拆',
-  modelTime: '模型用时',
-  toolTime: '工具用时',
-  ttftLabel: '首字延迟',
-  thinkShort: '思考',
-  replyShort: '回答',
-  outputLabel: '输出',
-  statusRunning: '运行中',
-  statusWaiting: (n) => (n > 0 ? `待确认 (${n})` : '待确认'),
-  statusBackground: (n) => (n > 0 ? `后台任务 (${n})` : '后台任务'),
-  statusCompleted: '已完成',
-  statusIdle: '空闲',
-  elapsedPrefix: '已执行 ',
-  completedDurationPrefix: '本次耗时 ',
-  startedAtPrefix: '开始于 ',
-  stepsCount: (n) => `共 ${n} 步`,
-  turnsStepsCount: (turns, steps) => `${turns} 轮 / ${steps} 步`,
-  emptyHint: '暂无模型生成记录',
-  loadingHint: '正在统计会话数据…',
-  costEstimateTitle: '按模型参考单价估算，非官方账单',
-  memorySliceHint: '仅统计当前内存切片（重启后台服务后可读取整场完整记录）',
-};
+function getUiLabels(isZh: boolean): UiLabels {
+  const t = (zh: string, en: string) => (isZh ? zh : en);
+  return {
+    cardTitle: t('会话统计', 'Session Stats'),
+    totalTokens: t('总 Token', 'Total Tokens'),
+    inputShort: t('未缓存', 'Uncached'),
+    outputShort: t('输出', 'Out'),
+    cacheHit: t('缓存命中', 'Cache Hit'),
+    cacheReadShort: t('命中', 'Hit'),
+    cacheWriteShort: t('写入', 'Write'),
+    estCost: t('估算费用', 'Est. Cost'),
+    requestsSuffix: t('次请求', 'reqs'),
+    recentOnlyShort: t('近期记录', 'recent'),
+    avgSpeed: t('平均速度', 'Avg Speed'),
+    latestSpeed: t('最近速度', 'Latest Speed'),
+    genSpeed: t('生成速度', 'Gen Speed'),
+    latestShort: t('最近速度', 'Latest'),
+    avgShort: t('平均', 'Avg'),
+    peakShort: t('峰值', 'Peak'),
+    baseShort: t('历史', 'History'),
+    speedCompareLabel: t('历史对比', 'History'),
+    dimLabels: {
+      '24h': t('近24小时', '24h'),
+      '7d': t('近7天', '7d'),
+      '30d': t('近30天', '30d'),
+      all: t('全部', 'All'),
+    },
+    speedFlat: t('持平', 'Flat'),
+    hideModelSplit: t('收起', 'Hide'),
+    modelTime: t('模型用时', 'Model'),
+    toolTime: t('工具用时', 'Tools'),
+    ttftLabel: t('首字延迟', 'TTFT'),
+    thinkShort: t('思考', 'Think'),
+    replyShort: t('回答', 'Reply'),
+    outputLabel: t('输出', 'Output'),
+    statusRunning: t('运行中', 'Running'),
+    statusWaiting: (n) => (isZh ? (n > 0 ? `待确认 ${n} 项` : '待确认') : n > 0 ? `Waiting (${n})` : 'Waiting'),
+    statusBackground: (n) => (isZh ? (n > 0 ? `后台 ${n} 项` : '后台任务') : n > 0 ? `Background (${n})` : 'Background'),
+    statusCompleted: t('已完成', 'Done'),
+    statusIdle: t('空闲', 'Idle'),
+    elapsedPrefix: t('已运行 ', 'Elapsed '),
+    completedDurationPrefix: t('上轮耗时 ', 'Last run '),
+    startedAtPrefix: t('开始于 ', 'Started '),
+    turnStartedPrefix: t('本轮开始 ', 'Turn '),
+    lastPromptPrefix: t('最近提问 ', 'Last prompt '),
+    stepsCount: (n) => (isZh ? `共 ${n} 步` : `${n} steps`),
+    turnsStepsCount: (turns, steps) => (isZh ? `${turns} 轮 / ${steps} 步` : `${turns}t / ${steps} steps`),
+    emptyHint: t('暂无会话统计', 'No session stats yet'),
+    loadingHint: t('加载会话统计…', 'Loading session stats…'),
+    costEstimateTitle: t('按模型参考单价估算，非官方账单', 'Estimated from reference model rates, not an official bill'),
+    memorySliceHint: t('仅含近期内存记录，重启后台服务后可读取完整统计', 'In-memory slice only; restart daemon for full totals'),
+  };
+}
 
-const EN_LABELS: UiLabels = {
-  cardTitle: 'Session Stats',
-  totalTokens: 'Total Tokens',
-  inputShort: 'In',
-  outputShort: 'Out',
-  cacheHit: 'Cache Hit',
-  cacheReadShort: 'Cached',
-  cacheWriteShort: 'Write',
-  estCost: 'Est. Cost',
-  requestsSuffix: 'reqs',
-  recentOnlyShort: 'recent',
-  avgSpeed: 'Avg Speed',
-  latestSpeed: 'Latest Speed',
-  genSpeed: 'Gen Speed',
-  latestShort: 'Latest',
-  avgShort: 'Avg',
-  peakShort: 'Peak',
-  baseShort: 'Base',
-  speedCompareLabel: 'Compare',
-  dimLabels: {
-    '24h': '24h',
-    '7d': '7d',
-    '30d': '30d',
-    all: 'All',
-  },
-  speedFlat: 'Flat',
-  hideModelSplit: 'Hide split',
-  modelTime: 'Model',
-  toolTime: 'Tools',
-  ttftLabel: 'TTFT',
-  thinkShort: 'Think',
-  replyShort: 'Reply',
-  outputLabel: 'Output',
-  statusRunning: 'Running',
-  statusWaiting: (n) => (n > 0 ? `Waiting (${n})` : 'Waiting'),
-  statusBackground: (n) => (n > 0 ? `Background (${n})` : 'Background'),
-  statusCompleted: 'Done',
-  statusIdle: 'Idle',
-  elapsedPrefix: 'Elapsed ',
-  completedDurationPrefix: 'Last run ',
-  startedAtPrefix: 'Started ',
-  stepsCount: (n) => `${n} steps`,
-  turnsStepsCount: (turns, steps) => `${turns}t / ${steps} steps`,
-  emptyHint: 'No generation metrics yet',
-  loadingHint: 'Loading session stats…',
-  costEstimateTitle: 'Estimated from reference model rates, not an official bill',
-  memorySliceHint: 'Showing in-memory slice only (restart daemon for full session totals)',
-};
+const ZH_LABELS = getUiLabels(true);
+const EN_LABELS = getUiLabels(false);
 
 function escHtml(value: string): string {
   return String(value || '')
@@ -540,56 +501,66 @@ function getActiveModelSpeed(snap: ConversationTelemetrySnapshot): ModelSpeedCom
   return snap.modelSpeeds[0] ?? null;
 }
 
+type CompareTone = 'ok' | 'ok-soft' | 'warn-soft' | 'warn' | 'muted';
+
+function resolveCompareTone(better: boolean, strong: boolean): CompareTone {
+  return better ? (strong ? 'ok' : 'ok-soft') : strong ? 'warn' : 'warn-soft';
+}
+
 function formatSpeedCompareBadge(
   pct: number | null,
   isZh: boolean,
   labels: UiLabels
-): { text: string; tone: 'ok' | 'warn' | 'muted' } | null {
+): { text: string; tone: CompareTone } | null {
   if (pct === null) return null;
-  if (pct >= SPEED_DELTA_DEADBAND_PCT) {
-    return { text: isZh ? `快 ${pct}%` : `+${pct}%`, tone: 'ok' };
-  }
-  if (pct <= -SPEED_DELTA_DEADBAND_PCT) {
-    const abs = Math.abs(pct);
-    return { text: isZh ? `慢 ${abs}%` : `-${abs}%`, tone: 'warn' };
-  }
-  return { text: labels.speedFlat, tone: 'muted' };
+  if (pct === 0) return { text: labels.speedFlat, tone: 'muted' };
+  const abs = Math.abs(pct);
+  return {
+    text: pct > 0 ? (isZh ? `快 ${pct}%` : `+${pct}%`) : isZh ? `慢 ${abs}%` : `-${abs}%`,
+    tone: resolveCompareTone(pct > 0, abs >= SPEED_DELTA_DEADBAND_PCT),
+  };
 }
 
 function formatCacheCompareBadge(
   deltaPp: number | null,
   isZh: boolean,
   labels: UiLabels
-): { text: string; tone: 'ok' | 'warn' | 'muted' } | null {
+): { text: string; tone: CompareTone } | null {
   if (deltaPp === null) return null;
-  if (Math.abs(deltaPp) < CACHE_HIT_DEADBAND_PP) {
-    return { text: labels.speedFlat, tone: 'muted' };
-  }
   const abs = Math.abs(deltaPp);
+  if (abs < 0.05) return { text: labels.speedFlat, tone: 'muted' };
   const absText = abs >= 10 ? `${Math.round(abs)}%` : `${abs.toFixed(1)}%`;
-  if (deltaPp > 0) {
-    return { text: isZh ? `高 ${absText}` : `+${absText}`, tone: 'ok' };
-  }
-  return { text: isZh ? `低 ${absText}` : `-${absText}`, tone: 'warn' };
+  return {
+    text:
+      deltaPp > 0
+        ? isZh
+          ? `高 ${absText}`
+          : `+${absText}`
+        : isZh
+          ? `低 ${absText}`
+          : `-${absText}`,
+    tone: resolveCompareTone(deltaPp > 0, abs >= CACHE_HIT_DEADBAND_PP),
+  };
 }
 
 function formatTtftCompareBadge(
   pct: number | null,
   isZh: boolean
-): { text: string; tone: 'ok' | 'warn' } | null {
-  if (pct === null) return null;
-  if (pct <= TTFT_FASTER_THRESHOLD_PCT) {
-    const abs = Math.abs(pct);
-    return { text: isZh ? `快${abs}%` : `-${abs}%`, tone: 'ok' };
-  }
-  if (pct >= TTFT_SLOWER_THRESHOLD_PCT) {
-    return { text: isZh ? `慢${pct}%` : `+${pct}%`, tone: 'warn' };
-  }
-  return null;
+): { text: string; tone: CompareTone } | null {
+  if (pct === null || pct === 0) return null;
+  const faster = pct < 0;
+  const abs = Math.abs(pct);
+  return {
+    text: faster ? (isZh ? `快 ${abs}%` : `-${abs}%`) : isZh ? `慢 ${abs}%` : `+${abs}%`,
+    tone: resolveCompareTone(
+      faster,
+      faster ? pct <= TTFT_FASTER_THRESHOLD_PCT : pct >= TTFT_SLOWER_THRESHOLD_PCT
+    ),
+  };
 }
 
 function formatDimInsufficient(dimLabel: string, isZh: boolean): string {
-  return isZh ? `${dimLabel}不足` : `No ${dimLabel} data`;
+  return isZh ? `暂无${dimLabel}历史` : `No ${dimLabel} history`;
 }
 
 function formatCompactSubTokens(tokens: number): string {
@@ -601,7 +572,7 @@ function formatCompactSubTokens(tokens: number): string {
   if (n >= 100_000_000) {
     return `${Math.round(n / 1_000_000)}M`;
   }
-  if (n >= 10_000_000) {
+  if (n >= 1_000_000) {
     return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   }
   return formatTelemetryTokens(n);
@@ -617,8 +588,8 @@ const r10 = (v: number | null | undefined): number => (v != null ? Math.round(v 
 function dimDesc(key: SpeedCompareDim, labels: UiLabels, isZh: boolean): string {
   const lbl = labels.dimLabels[key];
   return isZh
-    ? `对比同模型${lbl}历史均值与趋势（基线不含本场）`
-    : `Same-model ${key === 'all' ? 'all-time' : `trailing ${lbl}`} avg & trend (baseline excl. current)`;
+    ? `对比同模型${lbl}历史均值与速度走势，不含当前会话`
+    : `Same-model ${key === 'all' ? 'all-time' : `trailing ${lbl}`} avg & speed trend, excl. current`;
 }
 
 function buildCompareSparklineHtml(
@@ -650,10 +621,10 @@ function buildCompareSparklineHtml(
         rollKeyPrefix: 'stats:spark',
         className: underDimBar ? 'agt-stats-spark-under-dim' : undefined,
         referenceTps: curTps,
-        defaultValText: `${dimLabel} ${valNum} tok/s`,
+        defaultValText: isZh ? `${dimLabel}速度 ${valNum} tok/s` : `${dimLabel} ${valNum} tok/s`,
         summaryMeta:
           slowText ||
-          (curTps !== null ? `${multiPrefix}${isZh ? '本场' : 'Curr'} ${Math.round(curTps)}` : undefined),
+          (curTps !== null ? `${multiPrefix}${isZh ? '当前' : 'Curr'} ${Math.round(curTps)}` : undefined),
         summaryMetaTone: slowPct ? 'warn' : '',
         formatPointVal: (s) => `${s.tps.toFixed(1)} tok/s`,
         formatPointMeta: (s) => {
@@ -685,9 +656,7 @@ function buildCompareSparklineHtml(
     : baseTps !== null
       ? `${multiPrefix}${dimLabel} ${Math.round(baseTps)}`
       : !compact && activeModel
-        ? isZh
-          ? `暂无${dimLabel}基线`
-          : `No ${dimLabel} baseline`
+        ? formatDimInsufficient(dimLabel, isZh)
         : undefined;
   return buildSpeedSparklineHtml(sessionSamples, {
     compact,
@@ -704,11 +673,11 @@ function buildCompareSparklineHtml(
             const cmp =
               pct === null
                 ? ''
-                : pct >= SPEED_DELTA_DEADBAND_PCT
+                : pct > 0
                   ? isZh
                     ? `比${dimLabel}快 ${pct}%`
                     : `vs ${dimLabel} +${pct}%`
-                  : pct <= -SPEED_DELTA_DEADBAND_PCT
+                  : pct < 0
                     ? isZh
                       ? `比${dimLabel}慢 ${Math.abs(pct)}%`
                       : `vs ${dimLabel} -${Math.abs(pct)}%`
@@ -770,7 +739,23 @@ function buildGridHtml(
     : null
 ): string {
   const totalTok = formatTelemetryTokens(snap.totalTokens);
-  const tokSub = `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)}${METRIC_GAP}${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`;
+  const tokSub = `${labels.inputShort} ${formatCompactSubTokens(snap.inputTokens)}${METRIC_GAP}${labels.outputShort} ${formatCompactSubTokens(snap.outputTokens)}`;
+  const tokTipParts: string[] = [];
+  if (snap.cacheReadTokens > 0) {
+    tokTipParts.push(`${isZh ? '缓存读取' : 'Cache read'} ${formatTelemetryTokens(snap.cacheReadTokens)}`);
+  }
+  tokTipParts.push(
+    `${labels.inputShort} ${formatTelemetryTokens(snap.inputTokens)}`,
+    `${labels.outputShort} ${formatTelemetryTokens(snap.outputTokens)}`
+  );
+  if (snap.cacheWriteTokens > 0) {
+    tokTipParts.push(`${isZh ? '缓存写入' : 'Cache write'} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+  }
+  const tokTitleAttr = ` title="${escHtml(
+    isZh
+      ? `${labels.totalTokens} ${totalTok}：${tokTipParts.join('，')}`
+      : `${labels.totalTokens} ${totalTok}: ${tokTipParts.join(', ')}`
+  )}"`;
 
   const dimLabel = labels.dimLabels[dim];
   const cacheBadge = resolvedSpeed
@@ -806,24 +791,27 @@ function buildGridHtml(
     const deltaPp = resolvedSpeed!.cacheDeltaPp!;
     cacheSub = `${labels.baseShort} ${baseSubPct}${METRIC_GAP}${labels.cacheReadShort} ${formatCompactSubTokens(snap.cacheReadTokens)}`;
     const dirText =
-      Math.abs(deltaPp) < CACHE_HIT_DEADBAND_PP
+      Math.abs(deltaPp) < 0.05
         ? isZh
           ? '与历史持平'
           : 'on par with history'
         : deltaPp > 0
           ? isZh
-            ? `高于基准 ${deltaPp.toFixed(1)} 个百分点`
-            : `+${deltaPp.toFixed(1)} pp vs baseline`
+            ? `高 ${deltaPp.toFixed(1)} 个百分点`
+            : `+${deltaPp.toFixed(1)} pp`
           : isZh
-            ? `低于基准 ${Math.abs(deltaPp).toFixed(1)} 个百分点`
-            : `-${Math.abs(deltaPp).toFixed(1)} pp vs baseline`;
+            ? `低 ${Math.abs(deltaPp).toFixed(1)} 个百分点`
+            : `-${Math.abs(deltaPp).toFixed(1)} pp`;
     cacheTipParts.push(
-      `${activeModel!.model}: ${labels.cacheHit} ${cacheVal}`,
-      isZh ? `${dimLabel} ${baseTipPct}（${dirText}）` : `${dimLabel} ${baseTipPct} (${dirText})`,
-      `${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`
+      isZh
+        ? `${activeModel!.model} ${labels.cacheHit} ${cacheVal}`
+        : `${activeModel!.model}: ${labels.cacheHit} ${cacheVal}`,
+      isZh ? `${dimLabel}历史 ${baseTipPct}` : `${dimLabel} ${baseTipPct}`,
+      dirText,
+      `${isZh ? '缓存读取' : 'Cache read'} ${formatTelemetryTokens(snap.cacheReadTokens)}`
     );
     if (snap.cacheWriteTokens > 0) {
-      cacheTipParts.push(`${labels.cacheWriteShort} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
+      cacheTipParts.push(`${isZh ? '缓存写入' : 'Cache write'} ${formatTelemetryTokens(snap.cacheWriteTokens)}`);
     }
   } else {
     const cacheSubParts = [`${labels.cacheReadShort} ${formatTelemetryTokens(snap.cacheReadTokens)}`];
@@ -833,14 +821,18 @@ function buildGridHtml(
     cacheSub = cacheSubParts.join(METRIC_GAP);
     if (primaryCacheRate !== null) {
       if (activeModel) {
-        cacheTipParts.push(`${activeModel.model}: ${labels.cacheHit} ${cacheVal}`);
+        cacheTipParts.push(
+          isZh
+            ? `${activeModel.model} ${labels.cacheHit} ${cacheVal}`
+            : `${activeModel.model}: ${labels.cacheHit} ${cacheVal}`
+        );
       }
       cacheTipParts.push(cacheSub);
       const cacheSamples = activeModel?.cacheSamples ?? activeModel?.calls ?? snap.requestCount;
       if (activeModel && cacheSamples < MIN_CACHE_COMPARE_SAMPLES) {
         cacheTipParts.push(
           isZh
-            ? `当前 ${cacheSamples} 次请求，达到 ${MIN_CACHE_COMPARE_SAMPLES} 次后参与同模型历史对比`
+            ? `当前 ${cacheSamples} 次请求，满 ${MIN_CACHE_COMPARE_SAMPLES} 次后参与历史对比`
             : `${cacheSamples} reqs so far; compares at ${MIN_CACHE_COMPARE_SAMPLES}+ reqs`
         );
       }
@@ -877,7 +869,7 @@ function buildGridHtml(
           ? `${basePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
           : basePart;
     } else {
-      const noBasePart = isZh ? '暂无基准' : 'No base';
+      const noBasePart = isZh ? '暂无历史' : 'No history';
       speedSub =
         peakTps !== null
           ? `${noBasePart}${METRIC_GAP}${labels.peakShort} ${formatTps(peakTps)}`
@@ -885,11 +877,17 @@ function buildGridHtml(
     }
     if (primarySpeed !== null) {
       speedTipParts.push(
-        `${activeModel.model}: ${speedLbl} ${primarySpeed.toFixed(1)} tok/s`
+        isZh
+          ? `${activeModel.model} ${speedLbl} ${primarySpeed.toFixed(1)} tok/s`
+          : `${activeModel.model}: ${speedLbl} ${primarySpeed.toFixed(1)} tok/s`
       );
     }
     if (resolvedSpeed.baseTps !== null) {
-      speedTipParts.push(`${dimLabel} ${resolvedSpeed.baseTps.toFixed(1)} tok/s`);
+      speedTipParts.push(
+        isZh
+          ? `${dimLabel}历史 ${resolvedSpeed.baseTps.toFixed(1)} tok/s`
+          : `${dimLabel} ${resolvedSpeed.baseTps.toFixed(1)} tok/s`
+      );
     } else {
       speedTipParts.push(dimDesc(dim, labels, isZh));
     }
@@ -945,28 +943,56 @@ function buildGridHtml(
   const costTitleAttr =
     rawCost !== '--' ? ` title="${escHtml(buildCostTileTooltip(snap, isZh, currency))}"` : '';
 
+  const renderTile = (
+    titleAttr: string,
+    lbl: string,
+    val: string,
+    sub: string,
+    rollKey: string,
+    rollVal: string | number,
+    opts?: { badgeHtml?: string; level?: string; subRollVal?: number }
+  ): string => {
+    const lvl = opts?.level ? ` data-level="${opts.level}"` : '';
+    const subRoll = opts?.subRollVal !== undefined ? ` data-agt-roll-val="${opts.subRollVal}"` : '';
+    return (
+      `<div class="agt-stats-tile"${titleAttr}>` +
+      `<div class="agt-stats-tile-top"><span class="agt-stats-tile-lbl">${escHtml(lbl)}</span>${opts?.badgeHtml ?? ''}</div>` +
+      `<div class="agt-stats-tile-val"${lvl} data-agt-roll-key="stats:${rollKey}" data-agt-roll-val="${rollVal}">${escHtml(val)}</div>` +
+      `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-${rollKey}"${subRoll} title="${escHtml(sub)}">${escHtml(sub)}</div>` +
+      `</div>`
+    );
+  };
+
   return (
     `<div class="${gridClass}">` +
-    `<div class="agt-stats-tile">` +
-    `<div class="agt-stats-tile-lbl">${escHtml(labels.totalTokens)}</div>` +
-    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:tokens" data-agt-roll-val="${snap.totalTokens}">${escHtml(totalTok)}</div>` +
-    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-tokens" title="${escHtml(tokSub)}">${escHtml(tokSub)}</div>` +
-    `</div>` +
-    `<div class="agt-stats-tile"${cacheTitleAttr}>` +
-    `<div class="agt-stats-tile-top"><span class="agt-stats-tile-lbl">${escHtml(labels.cacheHit)}</span>${cacheBadgeHtml}</div>` +
-    `<div class="agt-stats-tile-val" data-level="${cacheLevel}" data-agt-roll-key="stats:cache" data-agt-roll-val="${primaryCacheRate !== null ? primaryCacheRate : ''}">${escHtml(cacheVal)}</div>` +
-    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cache" title="${escHtml(cacheSub)}">${escHtml(cacheSub)}</div>` +
-    `</div>` +
-    `<div class="agt-stats-tile"${costTitleAttr}>` +
-    `<div class="agt-stats-tile-lbl">${escHtml(labels.estCost)}</div>` +
-    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:cost" data-agt-roll-val="${snap.estimatedCostUsd !== null ? snap.estimatedCostUsd : ''}">${escHtml(costVal)}</div>` +
-    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-cost" data-agt-roll-val="${snap.requestCount}" title="${escHtml(costSub)}">${escHtml(costSub)}</div>` +
-    `</div>` +
-    `<div class="agt-stats-tile"${speedTitleAttr}>` +
-    `<div class="agt-stats-tile-top"><span class="agt-stats-tile-lbl">${escHtml(speedLbl)}</span>${speedBadgeHtml}</div>` +
-    `<div class="agt-stats-tile-val" data-agt-roll-key="stats:speed" data-agt-roll-val="${primarySpeed !== null ? primarySpeed : ''}">${escHtml(speedVal)}</div>` +
-    `<div class="agt-stats-tile-sub" data-agt-roll-key="stats:sub-speed" title="${escHtml(speedSub)}">${escHtml(speedSub)}</div>` +
-    `</div>` +
+    renderTile(tokTitleAttr, labels.totalTokens, totalTok, tokSub, 'tokens', snap.totalTokens) +
+    renderTile(
+      cacheTitleAttr,
+      labels.cacheHit,
+      cacheVal,
+      cacheSub,
+      'cache',
+      primaryCacheRate !== null ? primaryCacheRate : '',
+      { badgeHtml: cacheBadgeHtml, level: cacheLevel }
+    ) +
+    renderTile(
+      costTitleAttr,
+      labels.estCost,
+      costVal,
+      costSub,
+      'cost',
+      snap.estimatedCostUsd !== null ? snap.estimatedCostUsd : '',
+      { subRollVal: snap.requestCount }
+    ) +
+    renderTile(
+      speedTitleAttr,
+      speedLbl,
+      speedVal,
+      speedSub,
+      'speed',
+      primarySpeed !== null ? primarySpeed : '',
+      { badgeHtml: speedBadgeHtml }
+    ) +
     `</div>`
   );
 }
@@ -999,7 +1025,7 @@ export function buildDurationStripHtml(
       ? resolved.baseTtftSec !== null
         ? ` title="${escHtml(
             isZh
-              ? `${labels.ttftLabel} ${ttftText}，对比${labels.dimLabels[dim]} ${formatCompactDurationSec(resolved.baseTtftSec, true)}`
+              ? `${labels.ttftLabel} ${ttftText}，${labels.dimLabels[dim]}历史 ${formatCompactDurationSec(resolved.baseTtftSec, true)}`
               : `${labels.ttftLabel} ${ttftText}, vs ${labels.dimLabels[dim]} ${formatCompactDurationSec(resolved.baseTtftSec, false)}`
           )}"`
         : ` title="${escHtml(formatDimInsufficient(labels.dimLabels[dim], isZh))}"`
@@ -1046,13 +1072,19 @@ export function buildStatsMetaHtml(input: {
   const dim = input.dim ?? '7d';
   const splitOpen = Boolean(input.splitOpen);
   const labels = isZh ? ZH_LABELS : EN_LABELS;
+  const lastPromptMs = snap.lastUserInputMs ?? live.lastUserInputMs;
+  const startPrefix =
+    live.isRunning && live.runningStartMs !== null
+      ? labels.turnStartedPrefix
+      : lastPromptMs !== null
+        ? labels.lastPromptPrefix
+        : labels.startedAtPrefix;
   const startMs =
-    live.runningStartMs ??
-    snap.lastUserInputMs ??
-    live.lastUserInputMs ??
+    (live.isRunning ? live.runningStartMs : null) ??
+    lastPromptMs ??
     snap.startedAtMs ??
     live.createdAtMs;
-  const startClock = startMs ? `${labels.startedAtPrefix}${formatClockHms(startMs)}` : '';
+  const startClock = startMs ? `${startPrefix}${formatClockHms(startMs)}` : '';
   const outputSplit = buildOutputBreakdownText(snap, labels);
   const modelDisplay = snap.activeModel || snap.modelLabel || snap.modelId || '';
   const extraModelCount =
@@ -1151,9 +1183,8 @@ export function buildStatsMetaHtml(input: {
             const sb = formatSpeedCompareBadge(resolved.tpsDeltaPct, isZh, labels);
             const tb = formatTtftCompareBadge(resolved.ttftDeltaPct, isZh);
             const tpsStr = resolved.curTps !== null ? formatTps(resolved.curTps) : '--';
-            const sbText = sb ? (isZh ? sb.text.replace(/\s+/g, '') : sb.text) : '';
             const sbHtml = sb
-              ? ` <span class="agt-stats-split-cmp" data-tone="${sb.tone}">${escHtml(sbText)}</span>`
+              ? ` <span class="agt-stats-split-cmp" data-tone="${sb.tone}">${escHtml(sb.text)}</span>`
               : '';
             const ttftStr =
               resolved.curTtftSec !== null
