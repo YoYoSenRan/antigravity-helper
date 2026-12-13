@@ -393,10 +393,21 @@ test(
   }
 );
 
+function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+    void promise.finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 test(
   'Windows integration: runtimeDir swaps succeed while daemon runs with cwd=configDir, and doctor/probe execute cleanly',
   { skip: process.platform !== 'win32' },
-  () => {
+  async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-win-swap-'));
     const paths = resolvePaths(undefined, {
       homeDir: root,
@@ -412,9 +423,19 @@ test(
       stdio: 'ignore',
       windowsHide: true,
     });
+    let childClosedFlag = false;
+    const childClosed = new Promise<void>((resolve) => {
+      const done = () => {
+        childClosedFlag = true;
+        resolve();
+      };
+      child.once('close', done);
+      child.once('error', done);
+    });
     try {
       assert.ok(child.pid && child.pid > 0);
-      sleepSync(200);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(childClosedFlag, false);
 
       const v2 = makeDummyBundleBuffers('2.0.0');
       const upgraded = deployFromMemoryBuffers(
@@ -482,12 +503,19 @@ test(
       }
     } finally {
       try {
-        if (child.pid && isPidAlive(child.pid)) {
+        if (!childClosedFlag && child.exitCode === null && child.signalCode === null) {
           child.kill('SIGKILL');
-          for (let i = 0; i < 40 && isPidAlive(child.pid); i += 1) sleepSync(50);
         }
       } catch {}
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await waitWithTimeout(childClosed, 5_000);
+      if (process.platform === 'win32' && child.pid && isPidAlive(child.pid)) {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          timeout: 10_000,
+        });
+        await waitWithTimeout(childClosed, 3_000);
+      }
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
     }
   }
 );
