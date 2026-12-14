@@ -288,6 +288,7 @@
   user-select: none;
   transition: background-color 120ms, border-color 120ms;
 }
+.agt-act-row + .agt-act-row { margin-top: 4px; }
 .agt-act-row:hover {
   background: color-mix(in srgb, var(--_fg) 5%, transparent);
   border-color: color-mix(in srgb, var(--_bd) 72%, transparent);
