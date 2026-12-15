@@ -686,11 +686,13 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   const setOpen = (next: boolean) => {
     if (disposed) return;
     isOpen = next;
+    let didRender = false;
     if (next) {
       notifyOverlayOpen('toolbar-card');
       const ctxChanged = syncContextFromHost(currentComposerBox);
       if (cardDirty || ctxChanged || config.toolbar.actions) {
         render();
+        didRender = true;
       }
       refreshQuotaUsage(false);
       poller?.requestFreshIfDue(120_000);
@@ -700,7 +702,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }
     const triggerEl = document.getElementById(TOOLBAR_BTN_ID);
     const cardEl = document.getElementById(TOOLBAR_CARD_ID) as HTMLDivElement | null;
-    if (next) positionCard();
+    if (next && !didRender) positionCard();
     triggerEl?.setAttribute('aria-expanded', String(next));
     triggerEl?.setAttribute('data-open', String(next));
     if (cardEl) {
@@ -991,8 +993,10 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     }
   };
 
-  const ensureElements = (): { triggerEl: HTMLButtonElement; cardEl: HTMLDivElement } | null => {
-    const mount = findToolbarMount();
+  const ensureElements = (
+    knownMount?: ReturnType<typeof findToolbarMount>
+  ): { triggerEl: HTMLButtonElement; cardEl: HTMLDivElement } | null => {
+    const mount = knownMount !== undefined ? knownMount : findToolbarMount();
     if (!mount) {
       observeComposerBox(null);
       isPinned = false;
@@ -1168,7 +1172,7 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const activeIdx = hasGroups ? Math.max(0, matchActiveQuotaGroupIndex(groups!, modelLabel)) : -1;
     const activeGroup = hasGroups && activeIdx >= 0 ? (groups![activeIdx] ?? null) : null;
 
-    const els = ensureElements();
+    const els = ensureElements(mount);
     if (!els) return;
 
     const nowMs = Date.now();
@@ -1410,12 +1414,25 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
   };
 
   let viewportRafId: number | null = null;
-  const onViewportChange = () => {
+  const onViewportChange = (ev?: Event) => {
     if (isStaleGeneration()) {
       dispose();
       return;
     }
     if (disposed || !isOpen || viewportRafId !== null) return;
+    if (ev && ev.type === 'scroll') {
+      const target = ev.target;
+      if (
+        target instanceof Node &&
+        target !== document &&
+        target !== document.documentElement &&
+        target !== document.body &&
+        currentComposerBox &&
+        !target.contains(currentComposerBox)
+      ) {
+        return;
+      }
+    }
     viewportRafId = window.requestAnimationFrame(() => {
       viewportRafId = null;
       if (!disposed && !isStaleGeneration() && isOpen) {

@@ -1706,12 +1706,21 @@ test('createPetRenderer draws lantern ground glow on the pet canvas following th
       `moved glow x (${movedGlow.x}) must follow lead pet (${movedLead.x + movedLead.facing * 16})`
     );
 
-    // Switching through newly linked themes (christmas, cyber, stardust, aurora, bubbles) renders props cleanly
-    for (const nextTheme of ['christmas', 'cyber', 'stardust', 'aurora', 'bubbles'] as const) {
+    // Switching through all linked themes renders props cleanly without leaking lantern ground glow
+    for (const nextTheme of [
+      'christmas',
+      'fireworks',
+      'halloween',
+      'dragonboat',
+      'valentine',
+      'hearth',
+      'jellyfish',
+    ] as const) {
       renderer.setAmbientLink({
         theme: nextTheme,
-        headPetalUntil: [0, 0, 0],
+        headPetalUntil: nextTheme === 'valentine' ? [simNow + 4_000, 0, 0] : [0, 0, 0],
         fireflyTarget: null,
+        bubbleTarget: nextTheme === 'jellyfish' ? { x: 240, y: 36 } : null,
       });
       stepFrames(1, 50);
       assert.equal(
@@ -1902,25 +1911,25 @@ test('createPetRenderer avoids prop overlap during work, renders pure-pixel part
     // 1. All 13 ambient themes render pure-pixel accessories with zero smooth arc/fillText calls
     const allThemes = [
       'winter',
-      'rain',
       'sakura',
       'ginkgo',
       'fireflies',
+      'hearth',
+      'jellyfish',
       'christmas',
       'lantern',
-      'cyber',
-      'stardust',
-      'aurora',
-      'coffee',
-      'bubbles',
       'osmanthus',
+      'fireworks',
+      'dragonboat',
+      'valentine',
+      'halloween',
     ] as const;
     for (const theme of allThemes) {
       renderer.setAmbientLink({
         theme,
         headPetalUntil: [simNow + 4_000, simNow + 4_000, simNow + 4_000],
         fireflyTarget: theme === 'fireflies' ? { x: 420, y: 24 } : null,
-        bubbleTarget: theme === 'bubbles' ? { x: 420, y: 24 } : null,
+        bubbleTarget: theme === 'jellyfish' ? { x: 420, y: 24 } : null,
       });
       stepFrames(2, 35);
     }
@@ -2696,15 +2705,15 @@ test('createPetRenderer renders crisp pure-pixel companions, aligned hats, smoot
       'sakura',
       'fireflies',
       'ginkgo',
-      'rain',
-      'cyber',
-      'stardust',
-      'aurora',
-      'coffee',
-      'bubbles',
+      'hearth',
+      'jellyfish',
       'christmas',
       'lantern',
       'osmanthus',
+      'fireworks',
+      'dragonboat',
+      'valentine',
+      'halloween',
     ] as const;
     for (const preset of ['clay', 'oat', 'mist', 'slate'] as const) {
       renderer.setConfig({ ...cfg, preset });
@@ -2715,7 +2724,7 @@ test('createPetRenderer renders crisp pure-pixel companions, aligned hats, smoot
             theme,
             headPetalUntil: [simNow + 5_000, simNow + 5_000, simNow + 5_000],
             fireflyTarget: theme === 'fireflies' ? { x: 320, y: 24 } : null,
-            bubbleTarget: theme === 'bubbles' ? { x: 320, y: 24 } : null,
+            bubbleTarget: theme === 'jellyfish' ? { x: 320, y: 24 } : null,
           });
         }
       }

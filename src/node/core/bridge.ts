@@ -409,16 +409,28 @@ interface AttachedTarget {
   cleanupAndClose: (options?: { preserveDom?: boolean }) => Promise<void>;
 }
 
+let cachedArgvPort: { file: string; sig: string; port: number | null } | null = null;
+
 function parseArgvDebugPort(argvFile: string): number | null {
   try {
-    if (!fs.existsSync(argvFile)) return null;
+    const st = fs.statSync(argvFile, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) {
+      if (cachedArgvPort?.file === argvFile) cachedArgvPort = null;
+      return null;
+    }
+    const sig = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+    if (cachedArgvPort && cachedArgvPort.file === argvFile && cachedArgvPort.sig === sig) {
+      return cachedArgvPort.port;
+    }
     const raw = fs.readFileSync(argvFile, 'utf8');
     // Match "remote-debugging-port": 9222 ignoring line comments in Electron's JSONC argv.json
     const stripped = raw.replace(/^\s*\/\/.*$/gm, '');
     const match = stripped.match(/"remote-debugging-port"\s*:\s*(\d+)/);
-    if (!match) return null;
-    const port = Number(match[1]);
-    return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+    const port = match ? Number(match[1]) : null;
+    const valid =
+      port !== null && Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+    cachedArgvPort = { file: argvFile, sig, port: valid };
+    return valid;
   } catch {
     return null;
   }
@@ -983,7 +995,17 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
 
       ws.addEventListener('message', (event) => {
         try {
-          const msg = JSON.parse(String(event.data)) as {
+          const rawData = typeof event.data === 'string' ? event.data : String(event.data);
+          // Skip JSON.parse for unsolicited high-volume CDP events (e.g. Runtime.consoleAPICalled).
+          if (
+            rawData.startsWith('{"method":"') &&
+            !rawData.startsWith('{"method":"Runtime.bindingCalled"') &&
+            !rawData.startsWith('{"method":"Runtime.executionContext') &&
+            !rawData.startsWith('{"method":"Page.frameNavigated"')
+          ) {
+            return;
+          }
+          const msg = JSON.parse(rawData) as {
             id?: number;
             method?: string;
             params?: {
@@ -1244,16 +1266,18 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
       if (!payload.runtimeJs) return;
       const activeSlices = getActiveRuntimeSlices(payload.boot.config);
       const quotedByUrl = new Map<string, string>();
-      for (const entry of openTargets) {
-        let quotedSource = quotedByUrl.get(entry.url);
-        if (quotedSource === undefined) {
-          quotedSource = jsonQuoteStringChunked(buildEffectiveScript(payload, entry.url));
-          quotedByUrl.set(entry.url, quotedSource);
-        }
-        await entry.inject({ quotedSource, activeSlices }).catch((err) => {
-          log(`Reload failed on ${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
-        });
-      }
+      await Promise.all(
+        openTargets.map((entry) => {
+          let quotedSource = quotedByUrl.get(entry.url);
+          if (quotedSource === undefined) {
+            quotedSource = jsonQuoteStringChunked(buildEffectiveScript(payload, entry.url));
+            quotedByUrl.set(entry.url, quotedSource);
+          }
+          return entry.inject({ quotedSource, activeSlices }).catch((err) => {
+            log(`Reload failed on ${entry.id}: ${err instanceof Error ? err.message : String(err)}`);
+          });
+        })
+      );
     },
     async syncSlices(nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null) {
       const openTargets = Array.from(attached.values()).filter(
@@ -1313,11 +1337,31 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         return { ok: false, loaded: false, error: 'Target not attached' };
       }
 
-      const payload = options.getPayload();
-      const parsed = getParsedRuntime(payload.runtimeJs);
       const mountCall = `try { globalThis.__AGT_SHELL__?.mountSlice?.(${JSON.stringify(name)}); } catch {}`;
 
-      if (!parsed.indexed || entry.loadedSlices.has(name)) {
+      if (entry.loadedSlices.has(name)) {
+        try {
+          const res = (await entry.send('Runtime.evaluate', {
+            expression: mountCall,
+            awaitPromise: false,
+          })) as { result?: { exceptionDetails?: unknown } } | null;
+          const hasException = Boolean(res?.result?.exceptionDetails);
+          return hasException
+            ? { ok: false, loaded: false, error: 'Slice mount failed' }
+            : { ok: true, loaded: true };
+        } catch (err) {
+          return {
+            ok: false,
+            loaded: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+
+      const payload = options.getPayload();
+      const parsed = getParsedRuntime(payload.runtimeJs);
+
+      if (!parsed.indexed) {
         try {
           const res = (await entry.send('Runtime.evaluate', {
             expression: mountCall,
@@ -1458,10 +1502,11 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         if (enabledOk) entry.perfEnabled = true;
       }
 
-      const [domRes, heapRes, metricsRes] = await Promise.all([
+      const [domRes, heapRes, metricsRes, allTargets] = await Promise.all([
         entry.send('Memory.getDOMCounters', {}, 3000).catch(() => null),
         entry.send('Runtime.getHeapUsage', {}, 3000).catch(() => null),
         entry.perfEnabled ? entry.send('Performance.getMetrics', {}, 3000).catch(() => null) : Promise.resolve(null),
+        lastWorkingPort !== null ? listAllCdpTargets(lastWorkingPort).catch(() => []) : Promise.resolve([]),
       ]);
 
       const domRaw = (domRes as { result?: Record<string, unknown> } | null)?.result;
@@ -1501,13 +1546,8 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         }
       }
 
-      let closableWebviews: PerfClosableWebviewsSummary | null = null;
-      if (lastWorkingPort !== null) {
-        const allTargets = await listAllCdpTargets(lastWorkingPort).catch(() => []);
-        if (allTargets.length > 0) {
-          closableWebviews = summarizeClosableWebviews(allTargets);
-        }
-      }
+      const closableWebviews: PerfClosableWebviewsSummary | null =
+        allTargets.length > 0 ? summarizeClosableWebviews(allTargets) : null;
 
       return {
         targetId: entry.id,

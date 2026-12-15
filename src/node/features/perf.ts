@@ -103,7 +103,12 @@ async function sampleDarwinFdCounts(
     return { fdByPid: null, fdLimit: null };
   }
   const [lsofResult, fdLimit] = await Promise.all([
-    runExecFile('lsof', ['-nP', '-p', pids.join(','), '-F', 'pft'], FD_TIMEOUT_MS, 16 * 1024 * 1024)
+    runExecFile(
+      'lsof',
+      ['-nP', '-a', '-d', '0-2147483647', '-p', pids.join(','), '-F', 'pft'],
+      FD_TIMEOUT_MS,
+      16 * 1024 * 1024
+    )
       .then((out) => parseLsofFdOutput(out))
       .catch(() => null),
     readDarwinFdLimit(),

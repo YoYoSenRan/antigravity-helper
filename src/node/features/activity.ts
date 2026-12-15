@@ -23,7 +23,6 @@ const STEP_TYPE_PLANNER_RESPONSE = 15;
 const STEP_TYPE_ERROR = 17;
 const STEP_STATUS_ERROR = 7;
 const MAX_RESPONSE_ROWS_SCAN = 40;
-const MAX_TAIL_ROWS_SCAN = 4;
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -48,18 +47,22 @@ function toUint8Array(raw: unknown): Uint8Array | null {
 }
 
 function readVarint(buf: Uint8Array, pos: number): { value: number; nextPos: number } | null {
-  let result = 0n;
-  let shift = 0n;
+  let result = 0;
+  let mult = 1;
+  let shift = 0;
   let i = pos;
-  while (i < buf.length && shift < 64n) {
+  while (i < buf.length && shift < 64) {
     const b = buf[i++]!;
-    result |= BigInt(b & 0x7f) << shift;
-    if ((b & 0x80) === 0) {
-      const clamped =
-        result > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(result);
-      return { value: clamped, nextPos: i };
+    if (shift < 49) {
+      result += (b & 0x7f) * mult;
+      mult *= 128;
+    } else if ((b & 0x7f) !== 0) {
+      result = Number.MAX_SAFE_INTEGER;
     }
-    shift += 7n;
+    if ((b & 0x80) === 0) {
+      return { value: result, nextPos: i };
+    }
+    shift += 7;
   }
   return null;
 }
@@ -174,7 +177,10 @@ function readPreviewFromOpenDb(db: SqliteDatabaseLike): { text: string; hasError
   try {
     const tailRows = db
       .prepare(
-        `SELECT step_type, status, error_details, step_payload FROM steps ORDER BY idx DESC LIMIT ${MAX_TAIL_ROWS_SCAN}`
+        `SELECT step_type, status,
+                CASE WHEN step_type = ${STEP_TYPE_ERROR} OR status = ${STEP_STATUS_ERROR} THEN SUBSTR(error_details, 1, 512) ELSE NULL END AS error_details,
+                CASE WHEN step_type = ${STEP_TYPE_ERROR} OR status = ${STEP_STATUS_ERROR} THEN SUBSTR(step_payload, 1, 512) ELSE NULL END AS step_payload
+         FROM steps ORDER BY idx DESC LIMIT 2`
       )
       .all() as Array<{
       step_type?: unknown;
@@ -248,20 +254,26 @@ export function createActivityPreviewReader(): ActivityPreviewReader {
       const previews: Record<string, ActivityPreviewItem> = {};
       const toRead: Array<{ cid: string; dbPath: string; sig: string }> = [];
 
-      for (let i = 0; i < uniqueIds.length; i += 1) {
-        const cid = uniqueIds[i]!;
-        const dbPath = path.join(conversationsDir, `${cid}.db`);
-        const info = await getSqliteFileStatInfoAsync(dbPath);
-        if (!info) continue;
-        const sig = info.signature;
-        const hit = cache.get(cid);
-        if (hit && hit.sig === sig) {
-          // Touch LRU order.
-          cache.delete(cid);
-          cache.set(cid, hit);
-          previews[cid] = hit.item;
-        } else {
-          toRead.push({ cid, dbPath, sig });
+      const statBatchSize = 16;
+      for (let i = 0; i < uniqueIds.length; i += statBatchSize) {
+        const chunk = uniqueIds.slice(i, i + statBatchSize);
+        const infos = await Promise.all(
+          chunk.map((cid) => getSqliteFileStatInfoAsync(path.join(conversationsDir, `${cid}.db`)))
+        );
+        for (let j = 0; j < chunk.length; j += 1) {
+          const cid = chunk[j]!;
+          const info = infos[j];
+          if (!info) continue;
+          const dbPath = path.join(conversationsDir, `${cid}.db`);
+          const sig = info.signature;
+          const hit = cache.get(cid);
+          if (hit && hit.sig === sig) {
+            cache.delete(cid);
+            cache.set(cid, hit);
+            previews[cid] = hit.item;
+          } else {
+            toRead.push({ cid, dbPath, sig });
+          }
         }
       }
 

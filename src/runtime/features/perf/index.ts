@@ -39,6 +39,8 @@ import {
   type PerfStrings,
   type PerfTrendMode,
 } from '../../../shared/features/perf.ts';
+import { escapeHtml as _escapeHtml } from '../../host/adapter.ts';
+const escapeHtml = _escapeHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import {
@@ -183,14 +185,6 @@ interface RawEventTimingEntry {
   processingStart?: unknown;
   processingEnd?: unknown;
   interactionId?: unknown;
-}
-
-function escapeHtml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function readVisibleDomNodeCount(): number {
@@ -434,9 +428,11 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
   const interactionIndex = new Map<number, number>();
 
   let events: PerfJankEvent[] = [];
+  let eventsVersion = 0;
+  let lastRenderedEventsKey = '';
   let samples: PerfSamplePoint[] = [];
   let latestBackend: PerfBackendSnapshot | null = null;
-  let latestVisibleDomNodes = readVisibleDomNodeCount();
+  let latestVisibleDomNodes = 0;
   let lastRpcError = false;
 
   let navBtn: HTMLButtonElement | null = null;
@@ -514,6 +510,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     }
 
     events.unshift(ev);
+    eventsVersion += 1;
     if (events.length > PERF_MAX_EVENTS) {
       events.length = PERF_MAX_EVENTS;
     }
@@ -1343,6 +1340,10 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     const stateEl = getEl('table-state');
     if (!tbody || !stateEl) return;
 
+    const tableKey = `${eventsVersion}|${activeFilter}|${selectedEventId ?? ''}`;
+    if (tableKey === lastRenderedEventsKey) return;
+    lastRenderedEventsKey = tableKey;
+
     const filtered = filterPerfEvents(events, activeFilter);
     if (filtered.length === 0) {
       tbody.innerHTML = '';
@@ -1376,10 +1377,21 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       .join('');
   };
 
+  const syncSelectedEventRow = (nextId: number | null): void => {
+    const tbody = getEl('tbody');
+    if (tbody) {
+      tbody.querySelector<HTMLElement>('tr[data-selected="true"]')?.setAttribute('data-selected', 'false');
+      if (nextId !== null) {
+        tbody.querySelector<HTMLElement>(`tr[data-perf-event-id="${nextId}"]`)?.setAttribute('data-selected', 'true');
+      }
+    }
+    lastRenderedEventsKey = `${eventsVersion}|${activeFilter}|${selectedEventId ?? ''}`;
+  };
+
   const openDrawer = (ev: PerfJankEvent): void => {
     notifyOverlayOpen('perf-drawer');
     selectedEventId = ev.id;
-    renderEventsTable();
+    syncSelectedEventRow(ev.id);
 
     const mask = getEl('drawer-mask');
     const drawer = getEl('drawer');
@@ -1470,7 +1482,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     if (mask) mask.hidden = true;
     drawer?.setAttribute('data-open', 'false');
     if (hadSelection && isOpen) {
-      renderEventsTable();
+      syncSelectedEventRow(null);
     }
   };
 
@@ -1628,6 +1640,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
           }
         } else if (action === 'clear') {
           events = [];
+          eventsVersion += 1;
           samples = [];
           interactionIndex.clear();
           closeDrawer();
@@ -1868,10 +1881,12 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     });
 
     const trendWrap = pane.querySelector<HTMLElement>('[data-perf-el="trend-wrap"]');
+    let lastTrendHit: SVGElement | null = null;
     trendWrap?.addEventListener('mousemove', (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
-      const hit = target?.closest<SVGElement>('.agt-perf-trend-hit');
-      if (!hit) return;
+      const hit = target?.closest<SVGElement>('.agt-perf-trend-hit') ?? null;
+      if (!hit || hit === lastTrendHit) return;
+      lastTrendHit = hit;
       const px = hit.getAttribute('data-px');
       const py = hit.getAttribute('data-py');
       const tip = hit.getAttribute('data-tip');
@@ -1893,6 +1908,7 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
       }
     });
     trendWrap?.addEventListener('mouseleave', () => {
+      lastTrendHit = null;
       const guide = trendWrap.querySelector<SVGLineElement>('.agt-perf-trend-guide');
       const dot = trendWrap.querySelector<SVGCircleElement>('.agt-perf-trend-dot');
       const summaryEl = getEl('trend-summary');
@@ -2024,6 +2040,8 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
 
     paneEl.hidden = false;
     isOpen = true;
+    lastRenderedEventsKey = '';
+    latestVisibleDomNodes = readVisibleDomNodeCount();
     updateNavVisualState();
     renderAll();
     if (!isPaused) {
@@ -2042,7 +2060,12 @@ export function mountAppPerf(config: ThemeConfig, opts: MountPerfOptions = {}): 
     closeDrawer();
     if (paneEl) {
       paneEl.hidden = true;
+      for (const k of ['tbody', 'proc-list', 'trend-wrap', 'drawer-body']) {
+        const el = getEl(k);
+        if (el) el.innerHTML = '';
+      }
     }
+    lastRenderedEventsKey = '';
     if (activeBodyHost) {
       activeBodyHost.removeAttribute(PERF_ACTIVE_ATTR);
       activeBodyHost = null;

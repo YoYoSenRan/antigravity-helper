@@ -18,11 +18,14 @@ import {
 import type { UiLocale } from '../../../shared/features/i18n.ts';
 import { formatElapsedClock } from '../../../shared/features/sidebar.ts';
 import {
+  escapeHtml as _escHtml,
   findHostReduxStore,
   getActiveConversationId,
+  getReactFiber,
   SELECTORS,
   type HostReduxStore,
 } from '../../host/adapter.ts';
+const escHtml = _escHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
@@ -127,15 +130,6 @@ const SVG_ICONS: Readonly<Record<ActivityStatus | 'radar' | 'close' | 'chevronRi
     '<path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>',
 };
 
-function escHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function readNumMapStorage(key: string): Record<string, number> {
   try {
     const raw = Storage.prototype.getItem.call(localStorage, key);
@@ -198,12 +192,8 @@ function findHostExtras(): {
   for (let s = 0; s < seeds.length; s += 1) {
     const el = seeds[s];
     if (!el) continue;
-    const rec = el as unknown as Record<string, unknown>;
-    const fk = Object.keys(rec).find(
-      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-    );
-    if (!fk) continue;
-    let f = rec[fk] as FiberLike | null;
+    let f = getReactFiber(el) as FiberLike | null;
+    if (!f) continue;
     for (let i = 0; f && i < MAX_FIBER_DEPTH; i += 1, f = f.return ?? null) {
       const v = f.memoizedProps?.value;
       if (!v || typeof v !== 'object') continue;
@@ -1127,6 +1117,9 @@ export function mountActivity(
 
   const syncNavGeometryFromSibling = (navContainer: HTMLElement, btn: HTMLButtonElement): void => {
     try {
+      if (btn === lastSyncedNavBtn && lastSyncedNavSibling && lastSyncedNavSibling.isConnected) {
+        return;
+      }
       const sibling =
         navContainer.querySelector<HTMLElement>('[data-testid="automations-button"]') ??
         navContainer.querySelector<HTMLElement>('a[href*="/customizations"]') ??
@@ -1296,20 +1289,28 @@ export function mountActivity(
       }
       prevServerUnread.set(cid, curSrvUnread);
     }
+    if (prevServerUnread.size > snapshot.size + 16) {
+      for (const cid of prevServerUnread.keys()) {
+        if (!snapshot.has(cid)) prevServerUnread.delete(cid);
+      }
+    }
     if (readDirty) writeNumMapStorage(READ_TIMES_KEY, localReadTimes);
     if (manualDirty) writeNumMapStorage(MANUAL_UNREAD_KEY, manualUnreadMap);
   };
 
+  let lastExtrasMissAt = 0;
+
   const collectAndRender = (): void => {
-    if (isStale()) return;
+    if (isStale() || document.hidden) return;
     ensureNavBtn();
 
     if (!store) {
       tryBootstrapStore();
     }
-    if (!pms) {
+    if (!pms && Date.now() - lastExtrasMissAt >= 2_000) {
       const extras = findHostExtras();
       if (extras.pms) pms = extras.pms;
+      else lastExtrasMissAt = Date.now();
       if (!router && extras.router) router = extras.router;
     }
 
@@ -1341,7 +1342,6 @@ export function mountActivity(
 
     renderNavBtn(lastItems);
     if (flyoutOpen) {
-      positionFlyout();
       renderFlyoutContent(false);
     }
     if (overlayOpen) {
@@ -1432,8 +1432,8 @@ export function mountActivity(
       }
       return;
     }
-    if (isModalBlocking()) return;
     if (isToggleActivityShortcut(ev, isMac)) {
+      if (isModalBlocking()) return;
       ev.preventDefault();
       ev.stopPropagation();
       setOverlayOpen(overlayOpen && isSidebarCollapsed() ? true : !overlayOpen);
@@ -1455,8 +1455,7 @@ export function mountActivity(
       stopTick();
       closeFlyout();
     } else {
-      syncLiveTimersInPlace();
-      syncTickLifecycle();
+      scheduleRender();
     }
   };
 

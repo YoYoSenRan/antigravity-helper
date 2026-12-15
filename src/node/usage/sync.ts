@@ -193,6 +193,75 @@ export function recomputeResolvedProjectAndSessionKeys(db: LocalSqliteDb): void 
   }
 }
 
+interface PreparedSyncStmts {
+  selectSpans: ReturnType<LocalSqliteDb['prepare']>;
+  insertEvent: ReturnType<LocalSqliteDb['prepare']>;
+  insertSpan: ReturnType<LocalSqliteDb['prepare']>;
+  upsertCursor: ReturnType<LocalSqliteDb['prepare']>;
+  delAllEvents: ReturnType<LocalSqliteDb['prepare']>;
+  delTailEvents: ReturnType<LocalSqliteDb['prepare']>;
+  delSpans: ReturnType<LocalSqliteDb['prepare']>;
+}
+
+const syncStmtCache = new WeakMap<LocalSqliteDb, PreparedSyncStmts>();
+
+function getPreparedSyncStmts(storeDb: LocalSqliteDb): PreparedSyncStmts {
+  let cached = syncStmtCache.get(storeDb);
+  if (cached) return cached;
+  cached = {
+    selectSpans: storeDb.prepare(
+      'SELECT start_sec, end_sec FROM conv_active_spans WHERE cascade_id = ? ORDER BY start_sec ASC'
+    ),
+    insertEvent: storeDb.prepare(`
+      INSERT OR REPLACE INTO usage_events (
+        cascade_id, gen_idx, step_idx, ts_ms, day_key, hour_local, dow_local,
+        dedup_key, model_id, model_monitor, model_monitor_lower, model_id_lower, model_home,
+        input_tokens, output_tokens, response_output_tokens, thinking_output_tokens,
+        cache_read_tokens, cache_write_tokens, total_tokens,
+        hit_rate, prev_hit_rate, cache_drop, tps, ttft_sec, stream_sec,
+        monitor_dur_sec, home_dur_sec, cost_usd, cost_estimated, long_context, has_error,
+        in_monitor, in_home
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?
+      )
+    `),
+    insertSpan: storeDb.prepare(
+      'INSERT OR REPLACE INTO conv_active_spans (cascade_id, start_sec, end_sec) VALUES (?, ?, ?)'
+    ),
+    upsertCursor: storeDb.prepare(`
+      INSERT OR REPLACE INTO file_cursors (
+        cascade_id, signature, dedup_cutoff_step_idx, parent_refs_json,
+        last_gen_idx, last_step_idx, last_step_ts_ms, project_id,
+        resolved_project_id, session_group_key, is_subagent,
+        parent_cascade_id, root_cascade_id, fallback_title, fallback_title_lower,
+        created_at_ms, last_active_ms, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    delAllEvents: storeDb.prepare('DELETE FROM usage_events WHERE cascade_id = ?'),
+    delTailEvents: storeDb.prepare('DELETE FROM usage_events WHERE cascade_id = ? AND gen_idx >= ?'),
+    delSpans: storeDb.prepare('DELETE FROM conv_active_spans WHERE cascade_id = ?'),
+  };
+  syncStmtCache.set(storeDb, cached);
+  return cached;
+}
+
+function spansEqual(
+  a: readonly (readonly [number, number])[],
+  b: readonly (readonly [number, number])[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]![0] !== b[i]![0] || a[i]![1] !== b[i]![1]) return false;
+  }
+  return true;
+}
+
 export function syncSingleConversationDb(
   storeDb: LocalSqliteDb,
   DatabaseSync: DatabaseSyncCtor,
@@ -559,51 +628,21 @@ export function syncSingleConversationDb(
       }
     }
 
+    const stmts = getPreparedSyncStmts(storeDb);
     let mergedSpans: Array<[number, number]> | null = null;
     if (!canIncremental) {
       mergedSpans = mergeActiveSpans(rawSpans);
     } else if (rawSpans.length > 0) {
       const prevSpans: Array<[number, number]> = [];
-      for (const sRow of storeDb
-        .prepare('SELECT start_sec, end_sec FROM conv_active_spans WHERE cascade_id = ?')
-        .iterate(cascadeId)) {
+      for (const sRow of stmts.selectSpans.iterate(cascadeId)) {
         prevSpans.push([Number(sRow.start_sec), Number(sRow.end_sec)]);
       }
-      for (const sp of rawSpans) prevSpans.push(sp);
-      mergedSpans = mergeActiveSpans(prevSpans);
+      const combined = prevSpans.concat(rawSpans);
+      const nextMerged = mergeActiveSpans(combined);
+      if (!spansEqual(prevSpans, nextMerged)) {
+        mergedSpans = nextMerged;
+      }
     }
-
-    const insertEventStmt = storeDb.prepare(`
-      INSERT OR REPLACE INTO usage_events (
-        cascade_id, gen_idx, step_idx, ts_ms, day_key, hour_local, dow_local,
-        dedup_key, model_id, model_monitor, model_monitor_lower, model_id_lower, model_home,
-        input_tokens, output_tokens, response_output_tokens, thinking_output_tokens,
-        cache_read_tokens, cache_write_tokens, total_tokens,
-        hit_rate, prev_hit_rate, cache_drop, tps, ttft_sec, stream_sec,
-        monitor_dur_sec, home_dur_sec, cost_usd, cost_estimated, long_context, has_error,
-        in_monitor, in_home
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?
-      )
-    `);
-    const insertSpanStmt = storeDb.prepare(
-      'INSERT OR REPLACE INTO conv_active_spans (cascade_id, start_sec, end_sec) VALUES (?, ?, ?)'
-    );
-    const upsertCursorStmt = storeDb.prepare(`
-      INSERT OR REPLACE INTO file_cursors (
-        cascade_id, signature, dedup_cutoff_step_idx, parent_refs_json,
-        last_gen_idx, last_step_idx, last_step_ts_ms, project_id,
-        resolved_project_id, session_group_key, is_subagent,
-        parent_cascade_id, root_cascade_id, fallback_title, fallback_title_lower,
-        created_at_ms, last_active_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
 
     const finalLastActiveMs = lastActiveMs || createdAtMs;
     const parentRefsJson = parentRefs.length > 0 ? JSON.stringify(parentRefs) : '';
@@ -611,15 +650,13 @@ export function syncSingleConversationDb(
     storeDb.exec('BEGIN');
     try {
       if (!canIncremental) {
-        storeDb.prepare('DELETE FROM usage_events WHERE cascade_id = ?').run(cascadeId);
+        stmts.delAllEvents.run(cascadeId);
       } else {
-        storeDb
-          .prepare('DELETE FROM usage_events WHERE cascade_id = ? AND gen_idx >= ?')
-          .run(cascadeId, incrementalStartGenIdx);
+        stmts.delTailEvents.run(cascadeId, incrementalStartGenIdx);
       }
 
       for (const ev of newEvents) {
-        insertEventStmt.run(
+        stmts.insertEvent.run(
           cascadeId,
           ev.genIdx,
           ev.stepIdx,
@@ -658,13 +695,13 @@ export function syncSingleConversationDb(
       }
 
       if (mergedSpans !== null) {
-        storeDb.prepare('DELETE FROM conv_active_spans WHERE cascade_id = ?').run(cascadeId);
+        stmts.delSpans.run(cascadeId);
         for (const [sSec, eSec] of mergedSpans) {
-          insertSpanStmt.run(cascadeId, sSec, eSec);
+          stmts.insertSpan.run(cascadeId, sSec, eSec);
         }
       }
 
-      upsertCursorStmt.run(
+      stmts.upsertCursor.run(
         cascadeId,
         signature,
         dedupCutoffStepIdx,

@@ -88,82 +88,82 @@ const RAIL_SCALE = 0.82;
 
 const AMBIENT_RIM_PALETTES: Readonly<Record<AmbientThemeId, AmbientRimColors>> = {
   winter: {
-    dark1: [137, 180, 223],
-    dark2: [220, 235, 250],
-    light1: [77, 130, 184],
-    light2: [111, 160, 207],
+    dark1: [110, 185, 250],
+    dark2: [224, 242, 255],
+    light1: [56, 132, 212],
+    light2: [104, 172, 232],
   },
   sakura: {
-    dark1: [216, 146, 176],
-    dark2: [243, 216, 228],
-    light1: [184, 98, 136],
-    light2: [207, 132, 165],
+    dark1: [244, 124, 184],
+    dark2: [255, 210, 234],
+    light1: [212, 74, 144],
+    light2: [238, 126, 182],
   },
   fireflies: {
-    dark1: [135, 187, 130],
-    dark2: [223, 215, 136],
-    light1: [79, 140, 74],
-    light2: [138, 148, 60],
+    dark1: [112, 214, 132],
+    dark2: [248, 232, 110],
+    light1: [54, 158, 86],
+    light2: [168, 174, 42],
   },
   ginkgo: {
-    dark1: [204, 152, 77],
-    dark2: [235, 213, 148],
-    light1: [166, 116, 40],
-    light2: [191, 146, 68],
+    dark1: [244, 178, 52],
+    dark2: [255, 232, 128],
+    light1: [198, 128, 24],
+    light2: [228, 166, 46],
   },
-  rain: {
-    dark1: [112, 164, 199],
-    dark2: [192, 217, 236],
-    light1: [66, 120, 158],
-    light2: [100, 149, 184],
+  hearth: {
+    dark1: [248, 118, 48],
+    dark2: [255, 212, 108],
+    light1: [204, 78, 24],
+    light2: [232, 138, 44],
   },
-  cyber: {
-    dark1: [82, 170, 184],
-    dark2: [166, 220, 229],
-    light1: [46, 132, 148],
-    light2: [77, 159, 174],
-  },
-  stardust: {
-    dark1: [149, 134, 214],
-    dark2: [208, 200, 245],
-    light1: [104, 86, 184],
-    light2: [132, 116, 204],
-  },
-  aurora: {
-    dark1: [94, 176, 159],
-    dark2: [143, 153, 219],
-    light1: [53, 136, 120],
-    light2: [95, 107, 184],
-  },
-  coffee: {
-    dark1: [184, 132, 86],
-    dark2: [228, 199, 169],
-    light1: [145, 96, 54],
-    light2: [176, 128, 86],
-  },
-  bubbles: {
-    dark1: [100, 164, 201],
-    dark2: [189, 208, 237],
-    light1: [59, 123, 163],
-    light2: [101, 149, 189],
+  jellyfish: {
+    dark1: [152, 122, 252],
+    dark2: [248, 138, 228],
+    light1: [104, 78, 214],
+    light2: [194, 74, 184],
   },
   christmas: {
-    dark1: [214, 92, 92],
-    dark2: [110, 198, 138],
-    light1: [184, 58, 58],
-    light2: [52, 138, 86],
+    dark1: [248, 82, 92],
+    dark2: [74, 224, 132],
+    light1: [206, 46, 58],
+    light2: [38, 156, 88],
   },
   lantern: {
-    dark1: [204, 104, 95],
-    dark2: [231, 190, 119],
-    light1: [176, 72, 64],
-    light2: [194, 139, 56],
+    dark1: [246, 92, 78],
+    dark2: [254, 214, 102],
+    light1: [204, 58, 48],
+    light2: [218, 148, 36],
   },
   osmanthus: {
-    dark1: [206, 161, 84],
-    dark2: [238, 224, 173],
-    light1: [166, 122, 46],
-    light2: [191, 155, 77],
+    dark1: [242, 186, 68],
+    dark2: [255, 238, 152],
+    light1: [192, 132, 28],
+    light2: [222, 168, 56],
+  },
+  fireworks: {
+    dark1: [252, 88, 136],
+    dark2: [255, 222, 102],
+    light1: [212, 48, 96],
+    light2: [224, 156, 32],
+  },
+  dragonboat: {
+    dark1: [64, 212, 132],
+    dark2: [188, 246, 156],
+    light1: [32, 152, 88],
+    light2: [96, 186, 68],
+  },
+  valentine: {
+    dark1: [246, 76, 128],
+    dark2: [255, 184, 212],
+    light1: [204, 42, 92],
+    light2: [234, 108, 148],
+  },
+  halloween: {
+    dark1: [176, 114, 252],
+    dark2: [255, 152, 52],
+    light1: [126, 64, 204],
+    light2: [218, 104, 22],
   },
 };
 
@@ -577,8 +577,21 @@ export function mountComposerRim(
   let loopRafId: number | null = null;
   let lastLoopMs = 0;
 
-  const resolveActiveAmbientTheme = (): AmbientThemeId | null =>
-    ambientConfig.enabled ? resolveAmbientTheme(ambientConfig.theme) : null;
+  let cachedResolvedAmbientTheme: AmbientThemeId | null = null;
+  let cachedAmbientThemeKey = '';
+  const resolveActiveAmbientTheme = (): AmbientThemeId | null => {
+    if (!ambientConfig.enabled) {
+      cachedResolvedAmbientTheme = null;
+      cachedAmbientThemeKey = '';
+      return null;
+    }
+    const key = ambientConfig.theme;
+    if (key !== cachedAmbientThemeKey || cachedResolvedAmbientTheme === null) {
+      cachedAmbientThemeKey = key;
+      cachedResolvedAmbientTheme = resolveAmbientTheme(key);
+    }
+    return cachedResolvedAmbientTheme;
+  };
 
   let paceTimer: number | null = null;
   let lastActiveAttr = 'false';
@@ -587,6 +600,29 @@ export function mountComposerRim(
   let lastBeamColorKey = '';
   let lastInnerBaseColorKey = '';
   let lastInnerGlowColorKey = '';
+  let lastPalKey = '';
+  let cachedPal: ReturnType<typeof resolveComposerRimPalette> | null = null;
+  const domWriteCache: string[] = [];
+  const setAttrC = (slot: number, el: Element, attr: string, val: string) => {
+    if (domWriteCache[slot] !== val) {
+      domWriteCache[slot] = val;
+      el.setAttribute(attr, val);
+    }
+  };
+  const setOpC = (slot: number, el: HTMLElement, val: string) => {
+    if (domWriteCache[slot] !== val) {
+      domWriteCache[slot] = val;
+      el.style.opacity = val;
+    }
+  };
+
+  const resetDomWriteCache = () => {
+    lastRailColorKey = '';
+    lastBeamColorKey = '';
+    lastInnerBaseColorKey = '';
+    lastInnerGlowColorKey = '';
+    domWriteCache.length = 0;
+  };
 
   const stopLoop = () => {
     if (paceTimer !== null) {
@@ -628,7 +664,13 @@ export function mountComposerRim(
       if (Math.abs(activeEnv - targetEnv) < 0.002) activeEnv = targetEnv;
     }
 
-    const pal = resolveComposerRimPalette(resolveActiveAmbientTheme(), curMood, lightMode);
+    const activeTheme = resolveActiveAmbientTheme();
+    const palKey = `${activeTheme ?? ''}|${curMood}|${lightMode ? 1 : 0}`;
+    if (!cachedPal || lastPalKey !== palKey) {
+      lastPalKey = palKey;
+      cachedPal = resolveComposerRimPalette(activeTheme, curMood, lightMode);
+    }
+    const pal = cachedPal;
     lastMode = pal.mode;
 
     if (staticReduced || activeEnv < 0.02) {
@@ -636,8 +678,24 @@ export function mountComposerRim(
       curC2 = pal.c2;
     } else {
       const colorStep = Math.min(1, dt * 5.2);
-      curC1 = mixRgb(curC1, pal.c1, colorStep);
-      curC2 = mixRgb(curC2, pal.c2, colorStep);
+      if (
+        Math.abs(curC1[0] - pal.c1[0]) > 0.25 ||
+        Math.abs(curC1[1] - pal.c1[1]) > 0.25 ||
+        Math.abs(curC1[2] - pal.c1[2]) > 0.25
+      ) {
+        curC1 = mixRgb(curC1, pal.c1, colorStep);
+      } else {
+        curC1 = pal.c1;
+      }
+      if (
+        Math.abs(curC2[0] - pal.c2[0]) > 0.25 ||
+        Math.abs(curC2[1] - pal.c2[1]) > 0.25 ||
+        Math.abs(curC2[2] - pal.c2[2]) > 0.25
+      ) {
+        curC2 = mixRgb(curC2, pal.c2, colorStep);
+      } else {
+        curC2 = pal.c2;
+      }
     }
 
     if (activeEnv <= 0.001) {
@@ -645,8 +703,8 @@ export function mountComposerRim(
         lastActiveAttr = 'false';
         refs.stageEl.setAttribute('data-active', 'false');
       }
-      refs.innerGlowEl.style.opacity = '0';
-      refs.innerBaseEl.style.opacity = '0';
+      setOpC(9, refs.innerGlowEl, '0');
+      setOpC(8, refs.innerBaseEl, '0');
       return;
     }
 
@@ -691,7 +749,7 @@ export function mountComposerRim(
       lastRailColorKey = pairColorKey;
       setStopColors(refs.railStops, curC1, curC2, 1, 0.65);
     }
-    refs.railPathEl.setAttribute('opacity', railAlpha.toFixed(3));
+    setAttrC(0, refs.railPathEl, 'opacity', railAlpha.toFixed(3));
 
     // 2. Primary / secondary moving filaments with smooth bell-curve shoulder fade.
     let cx = w * 0.5;
@@ -755,8 +813,8 @@ export function mountComposerRim(
 
     lastCx = cx;
 
-    refs.beamGradEl.setAttribute('x1', (cx - halfSpan).toFixed(1));
-    refs.beamGradEl.setAttribute('x2', (cx + halfSpan).toFixed(1));
+    setAttrC(1, refs.beamGradEl, 'x1', (cx - halfSpan).toFixed(1));
+    setAttrC(2, refs.beamGradEl, 'x2', (cx + halfSpan).toFixed(1));
 
     const corePeak = Math.min(0.92, env * beamFade * 0.78 * LINE_SCALE * sceneScale);
 
@@ -767,16 +825,16 @@ export function mountComposerRim(
     }
     // Alert keeps both shoulders balanced: no halo on the left beam, inner wash centered across the full edge
     const alert = pal.mode === 'alert';
-    refs.haloPathEl.setAttribute('opacity', alert ? '0' : Math.min(0.3, corePeak * 0.36 * HALO_SCALE).toFixed(3));
-    refs.corePathEl.setAttribute('opacity', corePeak.toFixed(3));
+    setAttrC(3, refs.haloPathEl, 'opacity', alert ? '0' : Math.min(0.3, corePeak * 0.36 * HALO_SCALE).toFixed(3));
+    setAttrC(4, refs.corePathEl, 'opacity', corePeak.toFixed(3));
 
     if (showSecond) {
-      refs.beam2GradEl.setAttribute('x1', (cx2 - halfSpan * 0.92).toFixed(1));
-      refs.beam2GradEl.setAttribute('x2', (cx2 + halfSpan * 0.92).toFixed(1));
+      setAttrC(5, refs.beam2GradEl, 'x1', (cx2 - halfSpan * 0.92).toFixed(1));
+      setAttrC(6, refs.beam2GradEl, 'x2', (cx2 + halfSpan * 0.92).toFixed(1));
       const core2Peak = Math.min(0.84, env * beamFade2 * (alert ? 0.78 : 0.72) * LINE_SCALE * sceneScale);
-      refs.core2PathEl.setAttribute('opacity', core2Peak.toFixed(3));
+      setAttrC(7, refs.core2PathEl, 'opacity', core2Peak.toFixed(3));
     } else {
-      refs.core2PathEl.setAttribute('opacity', '0');
+      setAttrC(7, refs.core2PathEl, 'opacity', '0');
     }
 
     // 3. Inner glass rim refraction clipped strictly by composer's rounded corners.
@@ -786,18 +844,22 @@ export function mountComposerRim(
       lastInnerBaseColorKey = c1Key;
       refs.innerBaseEl.style.background = `linear-gradient(180deg, ${rgba(curC1, 1)} 0%, ${rgba(curC1, 0)} 100%)`;
     }
-    refs.innerBaseEl.style.opacity = baseInnerOp.toFixed(3);
+    setOpC(8, refs.innerBaseEl, baseInnerOp.toFixed(3));
 
     const innerPeak = env * beamFade * (lightMode ? 0.15 : 0.2) * INNER_SCALE;
     const glowCx = alert ? w * 0.5 : cx;
     const innerW = Math.max(80, Math.round((alert ? w * 0.46 : halfSpan) * 2.15));
     const scaleX = innerW / INNER_GLOW_BASE_PX;
-    refs.innerGlowEl.style.transform = `translate3d(${Math.round(glowCx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
+    const glowTx = `translate3d(${Math.round(glowCx - innerW / 2)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
+    if (domWriteCache[10] !== glowTx) {
+      domWriteCache[10] = glowTx;
+      refs.innerGlowEl.style.transform = glowTx;
+    }
     if (lastInnerGlowColorKey !== pairColorKey) {
       lastInnerGlowColorKey = pairColorKey;
       refs.innerGlowEl.style.background = `radial-gradient(ellipse 50% 62% at 50% 42%, ${rgba(curC2, 1)} 0%, ${rgba(curC1, 0.42)} 48%, transparent 74%)`;
     }
-    refs.innerGlowEl.style.opacity = innerPeak.toFixed(3);
+    setOpC(9, refs.innerGlowEl, innerPeak.toFixed(3));
   };
 
   const shouldAnimate = (): boolean =>
@@ -1125,6 +1187,7 @@ export function mountComposerRim(
     if (document.hidden) {
       stopLoop();
     } else {
+      cachedAmbientThemeKey = '';
       scheduleRectSync();
       ensureLoop();
     }
@@ -1212,10 +1275,8 @@ export function mountComposerRim(
     });
 
     lastActiveAttr = 'false';
-    lastRailColorKey = '';
-    lastBeamColorKey = '';
-    lastInnerBaseColorKey = '';
-    lastInnerGlowColorKey = '';
+    cachedAmbientThemeKey = '';
+    resetDomWriteCache();
     window.addEventListener('resize', onWindowResize);
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1297,6 +1358,7 @@ export function mountComposerRim(
 
     glowEnabled = nextGlow;
     ambientConfig = nextAmbient;
+    cachedAmbientThemeKey = '';
 
     if (!glowEnabled) {
       teardownActive();

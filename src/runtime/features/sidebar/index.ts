@@ -176,6 +176,20 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     listEl = null;
   };
 
+  const activeTimerNodes = new Map<string, HTMLSpanElement>();
+  let mountedTimerCount = 0;
+
+  const tickActiveTimersFast = (): boolean => {
+    if (!store || activeTimerNodes.size !== activeStarts.size) return false;
+    const nowMs = Date.now();
+    for (const [cid, startMs] of activeStarts) {
+      const el = activeTimerNodes.get(cid);
+      if (!el || !el.isConnected) return false;
+      setTimerText(el, formatElapsedClock(nowMs - startMs));
+    }
+    return true;
+  };
+
   const syncTickLifecycle = () => {
     if (isStale() || document.hidden || activeStarts.size === 0) {
       stopTickTimer();
@@ -193,6 +207,8 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
         }
         if (!store) {
           syncFromDomFallback();
+        } else if (tickActiveTimersFast()) {
+          return;
         }
         syncAllRows();
       }, TICK_INTERVAL_MS);
@@ -365,6 +381,8 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
       }
       setTimerText(timerEl, formatElapsedClock(nowMs - startMs));
       mountTimerAfterAnchor(statusEl, timerEl, spinner);
+      activeTimerNodes.set(cid, timerEl);
+      mountedTimerCount += 1;
       return false;
     }
 
@@ -378,6 +396,7 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
         }
         setTimerText(timerEl, formatElapsedClock(completed.durationMs));
         mountTimerAfterAnchor(statusEl, timerEl, unreadDot);
+        mountedTimerCount += 1;
         return false;
       }
 
@@ -411,6 +430,8 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     let completedPruned = false;
 
     isSyncingDom = true;
+    activeTimerNodes.clear();
+    mountedTimerCount = 0;
     try {
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i];
@@ -449,6 +470,9 @@ export function mountSidebar(config: ThemeConfig, opts: MountSidebarOptions = {}
     listEl = found;
     listObserver = new MutationObserver(() => {
       if (isStale() || isSyncingDom) return;
+      if (store && activeStarts.size === 0 && completedRuns.size === 0 && mountedTimerCount === 0) {
+        return;
+      }
       scheduleDomSync();
     });
     listObserver.observe(found, { childList: true, subtree: true });

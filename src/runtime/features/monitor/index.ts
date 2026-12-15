@@ -24,7 +24,8 @@ import {
   type MonitorStrings,
   type MonitorTab,
 } from '../../../shared/features/monitor.ts';
-import { findHostReduxStore, type HostReduxStore } from '../../host/adapter.ts';
+import { escapeHtml as _escapeHtml, findHostReduxStore, type HostReduxStore } from '../../host/adapter.ts';
+const escapeHtml = _escapeHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import { countActiveHostSessions } from '../../host/perf-accelerators.ts';
@@ -179,16 +180,6 @@ export interface MonitorHandle {
   open(): void;
   close(): void;
   isOpen(): boolean;
-}
-
-function escapeHtml(raw: string): string {
-  return String(raw ?? '').replace(/[&<>"']/g, (ch) => {
-    if (ch === '&') return '&amp;';
-    if (ch === '<') return '&lt;';
-    if (ch === '>') return '&gt;';
-    if (ch === '"') return '&quot;';
-    return '&#39;';
-  });
 }
 
 function pickModelDotColor(model: string): string {
@@ -1398,10 +1389,24 @@ export function mountUsageMonitor(
     applyDigitRoll(body);
   };
 
+  const syncSelectedRowAttr = (nextId: string | null): void => {
+    const tbody = getEl('tbody');
+    if (!tbody) return;
+    tbody.querySelector<HTMLElement>('tr[data-selected="true"]')?.setAttribute('data-selected', 'false');
+    if (nextId) {
+      for (const r of Array.from(tbody.children)) {
+        if (r.getAttribute('data-mon-row-id') === nextId) {
+          r.setAttribute('data-selected', 'true');
+          break;
+        }
+      }
+    }
+  };
+
   const openDrawer = (row: MonitorRequestRow): void => {
     notifyOverlayOpen('monitor-drawer');
     selectedRow = row;
-    renderRequestsView();
+    syncSelectedRowAttr(row.id);
 
     const titleEl = getEl('drawer-title');
     const subEl = getEl('drawer-sub');
@@ -1501,9 +1506,7 @@ export function mountUsageMonitor(
     selectedRow = null;
     getEl('drawer-mask')?.setAttribute('data-open', 'false');
     getEl('drawer')?.setAttribute('data-open', 'false');
-    if (activeTab === 'requests' && requestsSnap) {
-      renderRequestsView();
-    }
+    syncSelectedRowAttr(null);
   };
 
   const loadRequests = async (force: boolean, manualRefresh = false): Promise<void> => {
@@ -1714,7 +1717,14 @@ export function mountUsageMonitor(
     closeDrawer();
     if (paneEl) {
       paneEl.hidden = true;
+      for (const k of ['tbody', 'overview-body', 'drawer-body', 'dd-menu-model', 'dd-menu-session', 'req-kpi-band']) {
+        const el = getEl(k);
+        if (el) el.innerHTML = '';
+      }
     }
+    requestsSnap = null;
+    overviewSnap = null;
+    sessionTitles = {};
     if (activeBodyHost) {
       activeBodyHost.removeAttribute(MONITOR_ACTIVE_ATTR);
       activeBodyHost = null;

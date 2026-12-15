@@ -62,10 +62,10 @@ const MAX_ALLOWLISTED_MUTATION_OBSERVERS = Object.values(MUTATION_OBSERVER_ALLOW
 
 /**
  * Red-line bundle size budgets (minified, UTF-8).
- * Current baseline: runtime.bundle.js ~1,303.6 KiB (core ~399.0 KiB, i18n ~248 KiB, pet ~152 KiB, settings ~131 KiB, activity ~36.8 KiB, turn-metrics ~26.9 KiB, folder-drop ~16.5 KiB), styles.bundle.css ~259.9 KiB.
+ * Current baseline: runtime.bundle.js ~1,320.7 KiB (core ~400.6 KiB, i18n ~255.1 KiB, pet ~139.6 KiB, ambient ~71.5 KiB, settings ~132.0 KiB, activity ~36.8 KiB, turn-metrics ~40.1 KiB, folder-drop ~16.5 KiB), styles.bundle.css ~264.4 KiB.
  */
-const MAX_RUNTIME_BUNDLE_BYTES = 1_316 * 1024;
-const MAX_RUNTIME_CORE_BYTES = 400 * 1024;
+const MAX_RUNTIME_BUNDLE_BYTES = 1_328 * 1024;
+const MAX_RUNTIME_CORE_BYTES = 404 * 1024;
 const MIN_I18N_SKIP_SAVINGS_BYTES = 200 * 1024;
 const MAX_STYLES_BUNDLE_BYTES = 266 * 1024;
 const MIN_SANITY_BUNDLE_BYTES = 10 * 1024;

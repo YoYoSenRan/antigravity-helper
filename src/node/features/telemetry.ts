@@ -25,7 +25,7 @@ import {
 } from '../../shared/features/telemetry.ts';
 import {
   closeReadOnlyHostDb,
-  getSqliteFileStatInfo,
+  getSqliteFileStatInfoAsync,
   loadDatabaseSync,
   openReadOnlyHostDb,
   type SqliteDatabaseLike,
@@ -77,10 +77,6 @@ interface CachedConversationEntry {
   lastUserInputMs: number | null;
   lastUserMessage: string;
   snapshot: ConversationTelemetrySnapshot;
-}
-
-function getFileSignature(dbPath: string): string | null {
-  return getSqliteFileStatInfo(dbPath)?.signature ?? null;
 }
 
 function resolveStepTimestampMs(
@@ -346,7 +342,8 @@ export function createConversationTelemetryReader(
     }
 
     const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
-    const signature = getFileSignature(dbPath);
+    const statInfo = await getSqliteFileStatInfoAsync(dbPath);
+    const signature = statInfo?.signature ?? null;
     if (!signature) {
       return { ok: true, snapshot: null };
     }
@@ -376,6 +373,7 @@ export function createConversationTelemetryReader(
       let stepTsCloned = !existing;
       let turnCount = existing ? existing.turnCount : 0;
       let stepCount = existing ? existing.stepCount : 0;
+      let latestNewUserStepIdx = -1;
       const newToolIntervals: TimeIntervalMs[] = [];
       let pendingToolStepIdxs = existing ? existing.pendingToolStepIdxs : new Set<number>();
       let pendingToolsCloned = !existing;
@@ -442,6 +440,7 @@ export function createConversationTelemetryReader(
           }
           if (sType === USER_INPUT_STEP_TYPE) {
             turnCount += 1;
+            if (sIdx > latestNewUserStepIdx) latestNewUserStepIdx = sIdx;
           } else if (sType === TOOL_STEP_TYPE) {
             const iv = resolveToolExecutionInterval(timing);
             if (iv) {
@@ -546,25 +545,32 @@ export function createConversationTelemetryReader(
       let lastUserStepIdx = existing?.lastUserStepIdx ?? -1;
       let lastUserInputMs = existing?.lastUserInputMs ?? null;
       let lastUserMessage = existing?.lastUserMessage ?? '';
-      try {
-        const userStep = db
-          .prepare(
-            'SELECT idx, metadata, step_payload FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 1'
-          )
-          .get(USER_INPUT_STEP_TYPE);
-        if (userStep) {
-          const uIdx = typeof userStep.idx === 'number' ? userStep.idx : Number(userStep.idx);
-          if (Number.isFinite(uIdx) && uIdx !== lastUserStepIdx) {
-            lastUserStepIdx = uIdx;
-            const metaBytes = toUint8Array(userStep.metadata);
-            const payloadBytes = toUint8Array(userStep.step_payload);
-            lastUserInputMs = metaBytes ? parseStepMetadataTimestampMs(metaBytes) : lastUserInputMs;
-            const parsedMsg = payloadBytes ? parseUserStepPayload(payloadBytes) : '';
-            if (parsedMsg) lastUserMessage = parsedMsg;
+      if (!existing || latestNewUserStepIdx > lastUserStepIdx) {
+        try {
+          const userStep =
+            latestNewUserStepIdx >= 0
+              ? db
+                  .prepare('SELECT idx, metadata, step_payload FROM steps WHERE idx = ?')
+                  .get(latestNewUserStepIdx)
+              : db
+                  .prepare(
+                    'SELECT idx, metadata, step_payload FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 1'
+                  )
+                  .get(USER_INPUT_STEP_TYPE);
+          if (userStep) {
+            const uIdx = typeof userStep.idx === 'number' ? userStep.idx : Number(userStep.idx);
+            if (Number.isFinite(uIdx) && uIdx !== lastUserStepIdx) {
+              lastUserStepIdx = uIdx;
+              const metaBytes = toUint8Array(userStep.metadata);
+              const payloadBytes = toUint8Array(userStep.step_payload);
+              lastUserInputMs = metaBytes ? parseStepMetadataTimestampMs(metaBytes) : lastUserInputMs;
+              const parsedMsg = payloadBytes ? parseUserStepPayload(payloadBytes) : '';
+              if (parsedMsg) lastUserMessage = parsedMsg;
+            }
           }
+        } catch {
+          // Ignore missing steps table on partial/corrupted DBs.
         }
-      } catch {
-        // Ignore missing steps table on partial/corrupted DBs.
       }
 
       const snapshot = finalizeTelemetrySnapshot(workingAcc, {

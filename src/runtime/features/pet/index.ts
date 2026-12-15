@@ -35,6 +35,7 @@ import {
 } from '../../../shared/features/pet.ts';
 import {
   extractTurnProgressSnapshot,
+  getContextSummaryHookRemainingMs,
   type ProgressStepState,
   type TurnProgressSnapshot,
 } from '../../../shared/features/progress.ts';
@@ -331,8 +332,6 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   let lastCtxHeavyShoutAt = 0;
   let prevCtxNeedsCompact = false;
   let lastAmbientPetalShoutAt = 0;
-  let lastAmbientRainShoutAt = 0;
-  let prevAmbientTheme: string | null = null;
   let prevHeadPetals: [number, number, number] = [0, 0, 0];
   let wasTurnActive = false;
   let lastOtherRunning = 0;
@@ -1081,10 +1080,21 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
   };
 
+  let cachedConvViewEl: HTMLElement | null = null;
+  let cachedModelTriggerEl: HTMLElement | null = null;
+  let lastSummariesRef: unknown = Symbol('uninitialized');
+  let lastOtherRunningCid: string | null = null;
+  let lastOtherRunningCached = 0;
+
   const onDocWheel = (e: WheelEvent) => {
     if (isStale() || !activeRunning || obstructed || activeDrag !== null) return;
     const target = e.target instanceof Element ? e.target : null;
-    if (!target || !target.closest(SELECTORS.conversationView)) return;
+    if (!target) return;
+    const inConv =
+      cachedConvViewEl && cachedConvViewEl.isConnected
+        ? cachedConvViewEl.contains(target)
+        : Boolean(target.closest(SELECTORS.conversationView));
+    if (!inConv) return;
     const now = Date.now();
     if (now - wheelBurstWindowStart > 800) {
       wheelBurstWindowStart = now;
@@ -1175,7 +1185,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     scheduleRectSync();
   };
 
-  const scheduleBoundaryCheck = (nowMs: number, mood: PetMood) => {
+  const scheduleBoundaryCheck = (
+    nowMs: number,
+    mood: PetMood,
+    compactHookRemainingMs: number | null = null
+  ) => {
     windowBoundaryTimer = clearTimer(windowBoundaryTimer);
     if (!activeRunning || document.hidden) return;
 
@@ -1189,6 +1203,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     } else if (mood === 'idle') {
       const rem = PET_SLEEP_IDLE_MS - (nowMs - lastActivityAt);
       if (rem > 0) nextDelay = rem + 120;
+    }
+
+    if (compactHookRemainingMs !== null && compactHookRemainingMs > 0) {
+      const hookDelay = Math.max(80, compactHookRemainingMs + 40);
+      nextDelay = nextDelay === null ? hookDelay : Math.min(nextDelay, hookDelay);
     }
 
     if (nextDelay !== null) {
@@ -1205,7 +1224,15 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       if (hostStore) {
         try {
           unsubStore = hostStore.subscribe(() => {
-            if (!isStale() && activeRunning) scheduleStateSync();
+            if (isStale() || !activeRunning) return;
+            try {
+              const st = hostStore?.getState() as { trajectorySummaries?: unknown } | undefined;
+              const sum = st?.trajectorySummaries;
+              if (sum !== undefined && sum === lastSummariesRef) return;
+            } catch {
+              // Fall through to sync.
+            }
+            scheduleStateSync();
           });
         } catch {
           unsubStore = () => {};
@@ -1214,12 +1241,20 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
     if (!hostStore) return 0;
     try {
-      const running = extractRunningFromStoreState(hostStore.getState());
+      const state = hostStore.getState();
+      const sum = (state as { trajectorySummaries?: unknown } | undefined)?.trajectorySummaries;
+      if (sum !== undefined && sum === lastSummariesRef && activeCid === lastOtherRunningCid) {
+        return lastOtherRunningCached;
+      }
+      const running = extractRunningFromStoreState(state);
       let count = 0;
       const normActive = activeCid ? activeCid.toLowerCase() : '';
       for (const cid of running.keys()) {
         if (cid.toLowerCase() !== normActive) count += 1;
       }
+      lastSummariesRef = sum;
+      lastOtherRunningCid = activeCid;
+      lastOtherRunningCached = count;
       return count;
     } catch {
       return 0;
@@ -1227,6 +1262,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
   };
 
   let lastParsedRawState: unknown = Symbol('uninitialized');
+  let lastParsedCompactHookPending = false;
   let lastParsedProgress: ReturnType<typeof extractTurnProgressSnapshot> = null;
   let lastParsedSignals: ReturnType<typeof extractAgentPetSignals> | null = null;
 
@@ -1247,7 +1283,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
 
     // Detect model switch via composer model trigger label (only within the same session)
-    const modelTrigger = currentComposerBox?.querySelector<HTMLElement>(SELECTORS.modelTrigger);
+    if (!cachedModelTriggerEl || !cachedModelTriggerEl.isConnected) {
+      cachedModelTriggerEl =
+        currentComposerBox?.querySelector<HTMLElement>(SELECTORS.modelTrigger) ?? null;
+    }
+    const modelTrigger = cachedModelTriggerEl;
     const modelText = modelTrigger?.textContent?.trim() ?? '';
     if (modelText) {
       if (lastModelLabel && modelText !== lastModelLabel) {
@@ -1279,8 +1319,11 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     }
 
     const rawState = subscribedProvider?.getState?.() ?? null;
-    if (rawState !== lastParsedRawState) {
+    const compactHookRemainingMs = getContextSummaryHookRemainingMs(rawState, nowMs);
+    const compactHookPending = compactHookRemainingMs !== null && compactHookRemainingMs > 0;
+    if (rawState !== lastParsedRawState || (lastParsedCompactHookPending && !compactHookPending)) {
       lastParsedRawState = rawState;
+      lastParsedCompactHookPending = compactHookPending;
       lastParsedProgress = extractTurnProgressSnapshot(rawState, nowMs, { includeTrace: false });
       lastParsedSignals = extractAgentPetSignals(rawState);
     }
@@ -1288,7 +1331,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     const agentSignals = lastParsedSignals ?? extractAgentPetSignals(rawState);
     const ctxSnap = subscribedProvider ? readContextFromProvider(subscribedProvider, locale) : null;
     const composerRunning = isComposerRunning(currentComposerBox);
-    const compacting = isComposerCompacting(currentComposerBox, subscribedProvider);
+    const compacting = isComposerCompacting(currentComposerBox, subscribedProvider, nowMs);
 
     const turnNowActive =
       composerRunning ||
@@ -1508,7 +1551,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       workBanterTimer = clearTimer(workBanterTimer);
     }
 
-    scheduleBoundaryCheck(nowMs, derived.mood);
+    scheduleBoundaryCheck(nowMs, derived.mood, compactHookRemainingMs);
   };
 
   const holdTaskChip = (chip: PetTaskChip, ms: number) => {
@@ -1740,10 +1783,18 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
 
     if (surfaceChanged) {
       currentSurfaceEl = surfaceEl;
+      cachedAgentMgr = null;
+      cachedModelTriggerEl = null;
       surfaceInViewport = true;
       lastStageLeft = -999;
       lastStageTop = -999;
       lastStageW = -999;
+
+      const convView =
+        typeof surfaceEl.closest === 'function'
+          ? surfaceEl.closest<HTMLElement>(SELECTORS.conversationView)
+          : null;
+      cachedConvViewEl = convView;
 
       surfaceResizeObserver?.disconnect();
       if (typeof ResizeObserver === 'function') {
@@ -1753,7 +1804,6 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
           }
         });
         surfaceResizeObserver.observe(surfaceEl);
-        const convView = surfaceEl.closest<HTMLElement>(SELECTORS.conversationView);
         if (convView && convView !== surfaceEl) surfaceResizeObserver.observe(convView);
         if (document.body) surfaceResizeObserver.observe(document.body);
       }
@@ -2201,8 +2251,8 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     document.addEventListener('transitionend', onDocTransitionEnd, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onWindowResize);
-    window.addEventListener('dragover', onWindowDragOver);
-    window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('dragover', onWindowDragOver, { passive: true });
+    window.addEventListener('drop', onWindowDrop, { passive: true });
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('focus', onWindowFocus);
     lastThemeMode = resolveThemeMode();
@@ -2291,6 +2341,7 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       pointerRafId = null;
     }
     lastParsedRawState = Symbol('uninitialized');
+    lastParsedCompactHookPending = false;
     lastParsedProgress = null;
     lastParsedSignals = null;
     fileDragActive = false;
@@ -2349,6 +2400,13 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
     currentComposerBox = null;
     currentSurfaceEl = null;
     currentUpperSlotEl = null;
+    cachedAgentMgr = null;
+    cachedConvViewEl = null;
+    cachedModelTriggerEl = null;
+    chipStepStates.clear();
+    lastSummariesRef = Symbol('uninitialized');
+    lastOtherRunningCid = null;
+    lastOtherRunningCached = 0;
     currentCid = null;
     obstructed = false;
     hoveringActor = null;
@@ -2449,21 +2507,9 @@ export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): 
       if (!activeRunning || !petConfig.toast || obstructed || document.hidden || !link) return;
       const now = Date.now();
       const theme = link.theme ?? null;
-      if (
-        theme === 'rain' &&
-        prevAmbientTheme !== null &&
-        prevAmbientTheme !== 'rain' &&
-        now - lastAmbientRainShoutAt > 120_000
-      ) {
-        lastAmbientRainShoutAt = now;
-        const cnt = 1 + (lastDerived?.sidekickCount ?? 0);
-        const speaker: PetActorId = cnt >= 2 && Math.random() < 0.5 ? 1 : 0;
-        showSlang(speaker, 'ambient_rain', 3_200, 'status');
-      }
-      prevAmbientTheme = theme;
 
       if (
-        (theme === 'sakura' || theme === 'osmanthus') &&
+        (theme === 'sakura' || theme === 'osmanthus' || theme === 'valentine') &&
         (lastMood === 'idle' || lastMood === 'typing') &&
         now - lastAmbientPetalShoutAt > 90_000
       ) {

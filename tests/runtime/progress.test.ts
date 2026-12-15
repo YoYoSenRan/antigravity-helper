@@ -234,7 +234,58 @@ test('extractTurnProgressSnapshot handles running, waiting, compacting, recovere
   assert.equal(waitingSnap.statusTitle, 'Awaiting approval');
   assert.equal(waitingSnap.steps[0].state, 'waiting');
 
-  // Compacting hook active
+  // Pre-invocation context_summary hook (< 5s on normal message send) stays 'running', not 'compacting'
+  const preInvokeHookSnap = extractTurnProgressSnapshot(
+    {
+      status: 2,
+      activeHook: { hookName: 'context_summary', startedAt: ts(300) },
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(300) } },
+        ],
+      },
+    },
+    300_350
+  );
+  assert.ok(preInvokeHookSnap);
+  assert.equal(preInvokeHookSnap.phase, 'running');
+  assert.equal(preInvokeHookSnap.isActive, true);
+
+  // Sustained context_summary hook (>= 5s without a checkpoint step yet) transitions to 'compacting'
+  const sustainedHookSnap = extractTurnProgressSnapshot(
+    {
+      status: 2,
+      activeHook: { hookName: 'context_summary', startedAt: ts(300) },
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(300) } },
+        ],
+      },
+    },
+    305_000
+  );
+  assert.ok(sustainedHookSnap);
+  assert.equal(sustainedHookSnap.phase, 'compacting');
+  assert.equal(sustainedHookSnap.statusTitle, 'Compacting');
+  assert.equal(sustainedHookSnap.isActive, true);
+
+  // Active intentOnly checkpoint is not a context compaction
+  const intentOnlyCpSnap = extractTurnProgressSnapshot(
+    {
+      status: 2,
+      trajectorySlice: {
+        stepsInSlice: [
+          { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(300) } },
+          { step: { case: 'checkpoint', value: { intentOnly: true } }, status: 2, metadata: { createdAt: ts(300) } },
+        ],
+      },
+    },
+    301_000
+  );
+  assert.ok(intentOnlyCpSnap);
+  assert.equal(intentOnlyCpSnap.phase, 'running');
+
+  // Active non-intentOnly checkpoint step immediately reports compacting
   const compactSnap = extractTurnProgressSnapshot(
     {
       activeHook: { hookName: 'context_summary' },

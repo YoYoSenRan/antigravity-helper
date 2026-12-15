@@ -408,11 +408,10 @@ const EN_STRINGS: SettingsStrings = {
   ambientAutoDesc: (resolvedName) =>
     resolvedName
       ? `Updates with the calendar (Current: ${resolvedName})`
-      : 'Switch automatically for seasons, Christmas, New Year, and Mid-Autumn.',
+      : 'Switch automatically for seasons and major festivals.',
   ambientGroupAll: 'All',
   ambientGroups: {
     season: 'Seasons',
-    minimal: 'Minimal',
     cozy: 'Cozy',
     festival: 'Festivals',
   },
@@ -769,12 +768,11 @@ const ZH_STRINGS: SettingsStrings = {
   ambientAutoLabel: '按季节与节日自动切换',
   ambientAutoDesc: (resolvedName) =>
     resolvedName
-      ? `随季节与圣诞、春节、中秋自动切换，当前：${resolvedName}`
-      : '随季节与圣诞、春节、中秋自动切换。',
+      ? `随季节与各大节日自动切换，当前：${resolvedName}`
+      : '随季节与各大节日自动切换。',
   ambientGroupAll: '全部',
   ambientGroups: {
     season: '四季',
-    minimal: '极简',
     cozy: '日常',
     festival: '节日',
   },

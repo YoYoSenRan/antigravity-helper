@@ -40,6 +40,7 @@ import {
   type SpeedCompareDim,
 } from '../../../shared/features/telemetry.ts';
 import {
+  escapeHtml as escHtml,
   findCascadeIdFromElement,
   findHostReduxStore,
   findOverviewScrollContainer,
@@ -296,14 +297,6 @@ function getUiLabels(isZh: boolean): UiLabels {
 
 const ZH_LABELS = getUiLabels(true);
 const EN_LABELS = getUiLabels(false);
-
-function escHtml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function formatLiveText(mode: 'clock' | 'verbose', elapsedMs: number, isZh: boolean): string {
   if (mode === 'verbose' && isZh) return formatElapsedVerbose(elapsedMs);
@@ -1482,16 +1475,38 @@ export function mountSessionStats(
           live.runningStartMs ?? 0,
           live.completedDurationMs ?? 0,
           live.lastUserInputMs ?? 0,
-          live.stepCount,
         ].join('|');
 
-    const renderKey = `${binding.collapsed ? 1 : 0}|${badgeKey}|${bodyKey}`;
+    const totalStepsNow = Math.max(live.stepCount || 0, snap?.stepCount || 0);
+    const renderKey = `${binding.collapsed ? 1 : 0}|${badgeKey}|${bodyKey}|${totalStepsNow}`;
 
     if (renderKey === binding.lastRenderKey) {
       syncTickLifecycle();
       return;
     }
+    const onlyStepsChanged =
+      !binding.collapsed &&
+      badgeKey === binding.lastBadgeKey &&
+      bodyKey === binding.lastBodyKey &&
+      Boolean(snap && snap.requestCount > 0);
     binding.lastRenderKey = renderKey;
+
+    if (onlyStepsChanged && snap) {
+      const stepsEl = bodyEl.querySelector<HTMLElement>('[data-agt-roll-key="stats:meta-steps"]');
+      if (stepsEl && totalStepsNow > 0) {
+        const t = snap.turnCount ?? 0;
+        stepsEl.setAttribute('data-agt-roll-val', String(totalStepsNow));
+        stepsEl.textContent = t > 0 ? labels.turnsStepsCount(t, totalStepsNow) : labels.stepsCount(totalStepsNow);
+        applyDigitRoll(stepsEl, { scopeKey: cid });
+        syncTickLifecycle();
+        return;
+      }
+      if (!stepsEl && buildOutputBreakdownText(snap, labels) && live.isRunning) {
+        syncTickLifecycle();
+        return;
+      }
+      binding.lastBodyKey = '';
+    }
 
     const collapsedStr = binding.collapsed ? 'true' : 'false';
     if (sectionEl.getAttribute('data-collapsed') !== collapsedStr) {
@@ -2312,10 +2327,24 @@ export function mountSessionStats(
     ) {
       return;
     }
+    const onlyTrajChanged =
+      trajRef !== lastTrajectoryRef &&
+      spRef === lastSidePanelRef &&
+      convRef === lastConversationRef &&
+      layoutRef === lastLayoutRef;
+    const prevTraj = lastTrajectoryRef as Record<string, unknown> | null | undefined;
     lastTrajectoryRef = trajRef;
     lastSidePanelRef = spRef;
     lastConversationRef = convRef;
     lastLayoutRef = layoutRef;
+    if (onlyTrajChanged && prevTraj && trajRef && typeof trajRef === 'object' && overviewPanels.size > 0) {
+      const nextTraj = trajRef as Record<string, unknown>;
+      const touched = (iter: Iterable<{ cascadeId: string | null }>) => {
+        for (const b of iter) if (b.cascadeId && prevTraj[b.cascadeId] !== nextTraj[b.cascadeId]) return true;
+        return false;
+      };
+      if (!touched(overviewPanels.values()) && !touched(hoverPopups.values())) return;
+    }
     scheduleFullSync();
   };
 
@@ -2584,7 +2613,7 @@ export function mountSessionStats(
   }
   if (overviewEnabled || enableHover) {
     tryBootstrap();
-    if (!store || (overviewEnabled && overviewPanels.size === 0)) {
+    if (!store || (!unsubBodyDom && overviewEnabled && overviewPanels.size === 0)) {
       discoverTimer = window.setInterval(tryBootstrap, DISCOVER_INTERVAL_MS);
     }
   }

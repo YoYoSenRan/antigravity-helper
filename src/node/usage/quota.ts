@@ -243,10 +243,11 @@ function updateQuotaLedger(
     `SELECT 1 FROM quota_segments
      WHERE closed = 2
        AND seg_end_ms > ?
-       AND NOT (bucket_key = ? AND ABS(reset_ms - ?) <= ? AND (account_key = '' OR ? = '' OR account_key = ?))
+       AND NOT (bucket_key = ? AND reset_ms >= ? AND reset_ms <= ? AND (account_key = '' OR ? = '' OR account_key = ?))
      LIMIT 1`
   );
 
+  let insertedNewSeg = false;
   db.exec('BEGIN');
   try {
     if (batchSwitched) {
@@ -301,23 +302,42 @@ function updateQuotaLedger(
           }
         }
 
-        updateSeg.run(
-          nextAccount,
-          nextSegEnd,
-          anchorTs,
-          anchorRem,
-          lastFreshTs,
-          lastFreshRem,
-          activeSeg.id
-        );
-        upsertState.run(
-          w.key,
-          nextAccount,
-          activeSeg.resetMs,
-          Math.max(prev?.lastSeenMs ?? 0, obsMs),
-          w.remainingFraction,
-          activeSeg.id
-        );
+        if (
+          nextAccount !== activeSeg.accountKey ||
+          nextSegEnd !== activeSeg.segEndMs ||
+          anchorTs !== activeSeg.anchorTsMs ||
+          anchorRem !== activeSeg.anchorRem ||
+          lastFreshTs !== activeSeg.lastFreshTsMs ||
+          lastFreshRem !== activeSeg.lastFreshRem
+        ) {
+          updateSeg.run(
+            nextAccount,
+            nextSegEnd,
+            anchorTs,
+            anchorRem,
+            lastFreshTs,
+            lastFreshRem,
+            activeSeg.id
+          );
+        }
+        const nextLastSeen = Math.max(prev?.lastSeenMs ?? 0, obsMs);
+        if (
+          !prev ||
+          prev.accountKey !== nextAccount ||
+          prev.resetMs !== activeSeg.resetMs ||
+          prev.lastSeenMs !== nextLastSeen ||
+          prev.lastRem !== w.remainingFraction ||
+          prev.activeSegId !== activeSeg.id
+        ) {
+          upsertState.run(
+            w.key,
+            nextAccount,
+            activeSeg.resetMs,
+            nextLastSeen,
+            w.remainingFraction,
+            activeSeg.id
+          );
+        }
         activeSegIds.set(w.key, activeSeg.id);
       } else {
         // Close any naturally expired previous active segment for this bucket key.
@@ -332,8 +352,8 @@ function updateQuotaLedger(
           hasForeignSwitchOverlapStmt.get(
             w.startMs + MID_WINDOW_SWITCH_GRACE_MS,
             w.key,
-            w.resetMs,
-            RESET_TOLERANCE_MS,
+            w.resetMs - RESET_TOLERANCE_MS,
+            w.resetMs + RESET_TOLERANCE_MS,
             accountKey,
             accountKey
           )
@@ -359,13 +379,16 @@ function updateQuotaLedger(
         const segId = Number(info?.lastInsertRowid) || 0;
         upsertState.run(w.key, accountKey, Math.round(w.resetMs), obsMs, w.remainingFraction, segId);
         activeSegIds.set(w.key, segId);
+        insertedNewSeg = true;
       }
     }
 
-    // Prune closed segments older than 14 days to keep the ledger bounded.
-    db.prepare('DELETE FROM quota_segments WHERE closed != 0 AND seg_end_ms < ?').run(
-      obsMs - SEGMENT_RETENTION_MS
-    );
+    // Prune closed segments older than 14 days when creating a new segment or switched account.
+    if (insertedNewSeg || batchSwitched) {
+      db.prepare('DELETE FROM quota_segments WHERE closed != 0 AND seg_end_ms < ?').run(
+        obsMs - SEGMENT_RETENTION_MS
+      );
+    }
 
     db.exec('COMMIT');
   } catch (err) {
@@ -411,7 +434,7 @@ export function queryQuotaUsageSql(
             seg_start_ms, seg_end_ms, anchor_ts_ms, anchor_rem, last_fresh_ts_ms, last_fresh_rem, closed
      FROM quota_segments
      WHERE bucket_key = ?
-       AND ABS(reset_ms - ?) <= ?
+       AND reset_ms >= ? AND reset_ms <= ?
        AND (account_key = '' OR ? = '' OR account_key = ?)
      ORDER BY id ASC`
   );
@@ -419,7 +442,7 @@ export function queryQuotaUsageSql(
     `SELECT 1 FROM quota_segments
      WHERE closed = 2
        AND seg_end_ms > ?
-       AND NOT (bucket_key = ? AND ABS(reset_ms - ?) <= ? AND (account_key = '' OR ? = '' OR account_key = ?))
+       AND NOT (bucket_key = ? AND reset_ms >= ? AND reset_ms <= ? AND (account_key = '' OR ? = '' OR account_key = ?))
      LIMIT 1`
   );
 
@@ -458,15 +481,15 @@ export function queryQuotaUsageSql(
     }
 
     const ownSegs = selectOwnSegs
-      .all(w.key, w.resetMs, RESET_TOLERANCE_MS, accountKey, accountKey)
+      .all(w.key, w.resetMs - RESET_TOLERANCE_MS, w.resetMs + RESET_TOLERANCE_MS, accountKey, accountKey)
       .map(mapSegmentRow);
     const activeSegId = activeSegIds.get(w.key) ?? 0;
     const foreignOverlap = Boolean(
       hasForeignSwitchOverlapStmt.get(
         w.startMs + MID_WINDOW_SWITCH_GRACE_MS,
         w.key,
-        w.resetMs,
-        RESET_TOLERANCE_MS,
+        w.resetMs - RESET_TOLERANCE_MS,
+        w.resetMs + RESET_TOLERANCE_MS,
         accountKey,
         accountKey
       )
@@ -569,11 +592,14 @@ export function queryQuotaUsageSql(
     WHERE in_monitor = 1 AND ts_ms >= ? AND ts_ms <= ?
   `);
 
+  const poolMatchCache = new Map<string, boolean>();
+
   for (const row of stmt.iterate(minStartMs, maxEndMs)) {
     const tsMs = Number(row.ts_ms);
     if (!Number.isFinite(tsMs)) continue;
     const modelId = String(row.model_id || '');
     const modelMonitor = String(row.model_monitor || '');
+    const modelPairKey = `${modelId}\0${modelMonitor}\0`;
     const inputTokens = Number(row.input_tokens) || 0;
     const outputTokens = Number(row.output_tokens) || 0;
     const cacheReadTokens = Number(row.cache_read_tokens) || 0;
@@ -588,7 +614,13 @@ export function queryQuotaUsageSql(
       const p = plans[k];
       const w = p.window;
       if (tsMs < w.startMs || tsMs > w.endMs) continue;
-      if (!doesModelMatchQuotaPool(modelId, modelMonitor, w.pool)) continue;
+      const pk = `${modelPairKey}${w.pool}`;
+      let matched = poolMatchCache.get(pk);
+      if (matched === undefined) {
+        matched = doesModelMatchQuotaPool(modelId, modelMonitor, w.pool);
+        poolMatchCache.set(pk, matched);
+      }
+      if (!matched) continue;
 
       if (p.hasLedger && p.localIntervals.length > 0 && inIntervals(tsMs, p.localIntervals)) {
         p.ownRequests += 1;

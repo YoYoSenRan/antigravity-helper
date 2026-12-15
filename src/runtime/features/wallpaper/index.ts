@@ -493,7 +493,7 @@ export function mountWallpaper(
   const syncHiddenGifState = () => {
     if (!rootEl) return;
     const shouldHideGif = Boolean(document.hidden && media?.ext === '.gif');
-    rootEl.style.visibility = shouldHideGif ? 'hidden' : '';
+    rootEl.style.display = shouldHideGif ? 'none' : '';
   };
 
   const isProtectedChromeEl = (el: Element): boolean =>
@@ -775,13 +775,22 @@ export function mountWallpaper(
         return;
       }
 
-      const bytes = decodeBase64ToUint8Array(res.base64);
-      const blob = new Blob([bytes], { type: res.mimeType });
-      const blobUrl = URL.createObjectURL(blob);
-      const dataUrl =
-        bytes.byteLength <= MAX_DATA_URL_FALLBACK_BYTES
-          ? `data:${res.mimeType};base64,${res.base64}`
+      const b64 = res.base64;
+      const dataUrlCandidate =
+        b64.length <= Math.ceil((MAX_DATA_URL_FALLBACK_BYTES * 4) / 3) + 4
+          ? `data:${res.mimeType};base64,${b64}`
           : undefined;
+      let blob: Blob | null = null;
+      if (typeof fetch === 'function') {
+        try {
+          blob = await (await fetch(dataUrlCandidate ?? `data:${res.mimeType};base64,${b64}`)).blob();
+        } catch {
+          blob = null;
+        }
+      }
+      if (!blob) blob = new Blob([decodeBase64ToUint8Array(b64)], { type: res.mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+      const dataUrl = blob.size <= MAX_DATA_URL_FALLBACK_BYTES ? dataUrlCandidate : undefined;
 
       seedWallpaperBlobCache(res.hash, blobUrl, res.mimeType, dataUrl);
       fetchedHash = res.hash;
@@ -837,8 +846,10 @@ export function mountWallpaper(
       return;
     }
 
-    // Resolve chat host container before writing html attributes/CSS vars to avoid read-after-write style recalc.
+    // Resolve chat host container and backdrop probe BEFORE writing html attributes/CSS vars to avoid forced style recalc.
     const chatHost = config.scope === 'chat' ? findChatHostElement() : null;
+    effectiveScope = config.scope === 'chat' && chatHost ? 'chat' : 'window';
+    syncDynamicBackdropProbe(true);
 
     syncTone();
     applyCssVars();
@@ -850,43 +861,36 @@ export function mountWallpaper(
     }
 
     let targetParent: HTMLElement = document.body;
-    if (config.scope === 'chat') {
-      if (chatHost) {
-        effectiveScope = 'chat';
-        targetParent = chatHost;
-        if (currentHostEl && currentHostEl !== chatHost) {
-          removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
-        }
-        currentHostEl = chatHost;
-        setAttrIfChanged(chatHost, WALLPAPER_HOST_ATTR, '1');
-      } else {
-        // Graceful fallback when host changed its content-body container structure.
-        effectiveScope = 'window';
-        if (currentHostEl) {
-          removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
-          currentHostEl = null;
-        }
-      }
-    } else {
-      effectiveScope = 'window';
-      if (currentHostEl) {
+    if (effectiveScope === 'chat' && chatHost) {
+      targetParent = chatHost;
+      if (currentHostEl && currentHostEl !== chatHost) {
         removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
-        currentHostEl = null;
       }
+      currentHostEl = chatHost;
+      setAttrIfChanged(chatHost, WALLPAPER_HOST_ATTR, '1');
+    } else if (currentHostEl) {
+      removeAttrIfPresent(currentHostEl, WALLPAPER_HOST_ATTR);
+      currentHostEl = null;
     }
 
     setAttrIfChanged(html, WALLPAPER_HTML_ATTR, 'on');
     setAttrIfChanged(html, WALLPAPER_SCOPE_ATTR, effectiveScope);
 
     ensureLayerMounted(targetParent);
-    if (imgEl && activeImgSrc !== previewUrl) {
-      activeImgSrc = previewUrl;
-      dataFallbackTriedHash = '';
-      imgEl.src = previewUrl;
+    if (imgEl) {
+      if (config.fit === 'tile') {
+        if (activeImgSrc) {
+          activeImgSrc = '';
+          imgEl.removeAttribute('src');
+        }
+      } else if (activeImgSrc !== previewUrl) {
+        activeImgSrc = previewUrl;
+        dataFallbackTriedHash = '';
+        imgEl.src = previewUrl;
+      }
     }
     syncTileLayer();
     syncHiddenGifState();
-    syncDynamicBackdropProbe(true);
     syncObservers(true);
   };
 
@@ -956,7 +960,17 @@ export function mountWallpaper(
           notify();
         }
       });
-      bodyObserver.observe(document.body, { attributes: true });
+      bodyObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: [
+          'class',
+          'style',
+          'data-agy-theme',
+          'data-has-browser-hole',
+          'data-has-drawer-browser-hole',
+          'data-has-three-layer-browser-hole',
+        ],
+      });
     }
 
     if (!htmlObserver && document.documentElement && typeof MutationObserver === 'function') {

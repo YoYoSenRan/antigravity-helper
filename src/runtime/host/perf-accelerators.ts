@@ -101,6 +101,10 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
   const onUserActivity = () => {
     lastUserActivityMs = Date.now();
   };
+  const onWheelActivity = () => {
+    const now = Date.now();
+    if (now - lastUserActivityMs >= 5_000) lastUserActivityMs = now;
+  };
 
   const stopIdleGcWatcher = () => {
     if (idleTimer !== null) {
@@ -112,6 +116,7 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
       try {
         document.removeEventListener('pointerdown', onUserActivity, true);
         document.removeEventListener('keydown', onUserActivity, true);
+        document.removeEventListener('wheel', onWheelActivity, true);
       } catch {
         // Ignore teardown failures in mocked environments.
       }
@@ -119,18 +124,21 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
   };
 
   const runIdleGcCheck = () => {
-    if (disposed || gcInFlight || !current.idleAutoGc) return;
+    if (disposed || gcInFlight || !current.idleAutoGc || !isDaemonRpcAvailable()) return;
     const nowMs = Date.now();
-    const heap = readLocalJsHeap();
+    if (nowMs - lastUserActivityMs < PERF_AUTO_GC_IDLE_MS) return;
     const lastAutoGcMs = Math.max(lastLocalAutoGcMs, readCrossTabAutoGcTs());
+    if (lastAutoGcMs > 0 && nowMs - lastAutoGcMs < PERF_AUTO_GC_COOLDOWN_MS) return;
+    const heap = readLocalJsHeap();
+    if (!heap || heap.usedBytes < PERF_AUTO_GC_HEAP_THRESHOLD_BYTES) return;
     if (
       !shouldTriggerIdleAutoGc({
         enabled: current.idleAutoGc,
-        rpcAvailable: isDaemonRpcAvailable(),
+        rpcAvailable: true,
         nowMs,
         lastUserActivityMs,
         lastAutoGcMs,
-        usedJsHeapBytes: heap?.usedBytes ?? null,
+        usedJsHeapBytes: heap.usedBytes,
         activeHostSessions: countActiveHostSessions(),
         idleMs: PERF_AUTO_GC_IDLE_MS,
         heapThresholdBytes: PERF_AUTO_GC_HEAP_THRESHOLD_BYTES,
@@ -160,6 +168,7 @@ export function mountPerfAccelerators(initial: PerfReliefOptions): () => void {
       try {
         document.addEventListener('pointerdown', onUserActivity, { capture: true, passive: true });
         document.addEventListener('keydown', onUserActivity, { capture: true, passive: true });
+        document.addEventListener('wheel', onWheelActivity, { capture: true, passive: true });
       } catch {
         // Ignore in mocked test environments.
       }

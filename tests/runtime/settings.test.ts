@@ -929,8 +929,8 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
     }
 
     querySelectorAll(sel: string): FakeEl[] {
-      if (sel === '[data-agt-amb-theme]') return [winterCard, cyberCard];
-      if (sel === '[data-agt-amb-group]') return [allTab, minimalTab];
+      if (sel === '[data-agt-amb-theme]') return [winterCard, fireworksCard];
+      if (sel === '[data-agt-amb-group]') return [allTab, festivalTab];
       return [];
     }
 
@@ -968,9 +968,9 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
   const allTab = new FakeEl('BUTTON');
   allTab.setAttribute('data-agt-amb-group', 'all');
   allTab.setAttribute('data-active', 'true');
-  const minimalTab = new FakeEl('BUTTON');
-  minimalTab.setAttribute('data-agt-amb-group', 'minimal');
-  minimalTab.setAttribute('data-active', 'false');
+  const festivalTab = new FakeEl('BUTTON');
+  festivalTab.setAttribute('data-agt-amb-group', 'festival');
+  festivalTab.setAttribute('data-active', 'false');
   const autoSwitch = new FakeEl('BUTTON');
   autoSwitch.setAttribute('data-agt-toggle', 'ambient.auto');
   autoSwitch.setAttribute('aria-checked', 'true');
@@ -978,9 +978,9 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
   winterCard.setAttribute('data-agt-amb-theme', 'winter');
   winterCard.setAttribute('aria-checked', 'false');
   winterCard.setAttribute('data-auto-active', 'true');
-  const cyberCard = new FakeEl('BUTTON');
-  cyberCard.setAttribute('data-agt-amb-theme', 'cyber');
-  cyberCard.setAttribute('aria-checked', 'false');
+  const fireworksCard = new FakeEl('BUTTON');
+  fireworksCard.setAttribute('data-agt-amb-theme', 'fireworks');
+  fireworksCard.setAttribute('aria-checked', 'false');
   const cornersSwitch = new FakeEl('BUTTON');
   cornersSwitch.setAttribute('data-agt-toggle', 'ambient.corners');
   cornersSwitch.setAttribute('aria-checked', 'true');
@@ -1083,32 +1083,32 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
 
     // 1. Switching ambient category tab updates tab active state & grid only (0 full pane rebuilds)
     for (const fn of pane.listeners.get('click') ?? []) {
-      fn({ target: minimalTab, preventDefault() {}, stopPropagation() {} });
+      fn({ target: festivalTab, preventDefault() {}, stopPropagation() {} });
     }
     assert.equal(pane.innerHtmlWrites, writesAfterOpen);
-    assert.equal(minimalTab.getAttribute('data-active'), 'true');
+    assert.equal(festivalTab.getAttribute('data-active'), 'true');
     assert.equal(allTab.getAttribute('data-active'), 'false');
     assert.equal(ambGrid.innerHtmlWrites, 1);
     const savedUiState = (globalThis as { __AGT_SETTINGS_UI_STATE__?: { ambientGroupFilter?: string } })
       .__AGT_SETTINGS_UI_STATE__;
-    assert.equal(savedUiState?.ambientGroupFilter, 'minimal');
+    assert.equal(savedUiState?.ambientGroupFilter, 'festival');
 
     // 2. Rapid back-to-back ambient theme clicks stay non-blocking, update in place (0 pane rebuilds), and resolve cleanly
     for (const fn of pane.listeners.get('click') ?? []) {
       fn({ target: winterCard, preventDefault() {}, stopPropagation() {} });
     }
     for (const fn of pane.listeners.get('click') ?? []) {
-      fn({ target: cyberCard, preventDefault() {}, stopPropagation() {} });
+      fn({ target: fireworksCard, preventDefault() {}, stopPropagation() {} });
     }
     assert.equal(pane.innerHtmlWrites, writesAfterOpen, 'theme card clicks must not rebuild pane innerHTML');
-    assert.equal(cyberCard.getAttribute('aria-checked'), 'true');
+    assert.equal(fireworksCard.getAttribute('aria-checked'), 'true');
     assert.equal(winterCard.getAttribute('aria-checked'), 'false');
     assert.equal(autoSwitch.getAttribute('aria-checked'), 'false');
     assert.equal(winterCard.getAttribute('data-auto-active'), null);
     assert.equal(savePill.getAttribute('data-state'), 'saving');
     assert.deepEqual(
       ambientConfigs.map((c) => c.theme),
-      ['winter', 'cyber']
+      ['winter', 'fireworks']
     );
 
     const updateReqs = sentReqs.filter((r) => r.method === 'config.update');
@@ -1126,12 +1126,12 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
     recv({
       id: updateReqs[1].id,
       ok: true,
-      data: { config: normalizeConfig({ ambient: { theme: 'cyber' } }) },
+      data: { config: normalizeConfig({ ambient: { theme: 'fireworks' } }) },
     });
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(pane.innerHtmlWrites, writesAfterOpen, 'matching server response must not rebuild pane');
     assert.equal(savePill.getAttribute('data-state'), 'saved');
-    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'cyber');
+    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'fireworks');
 
     // 2b. Toggling ambient.auto switch ON and back OFF restores last manual theme in place (0 pane rebuilds)
     for (const fn of pane.listeners.get('click') ?? []) {
@@ -1139,7 +1139,7 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
     }
     assert.equal(pane.innerHtmlWrites, writesAfterOpen);
     assert.equal(autoSwitch.getAttribute('aria-checked'), 'true');
-    assert.equal(cyberCard.getAttribute('aria-checked'), 'false');
+    assert.equal(fireworksCard.getAttribute('aria-checked'), 'false');
     assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'auto');
 
     for (const fn of pane.listeners.get('click') ?? []) {
@@ -1147,8 +1147,8 @@ test('mountSettings updates ambient switches, theme cards, and group filter in p
     }
     assert.equal(pane.innerHtmlWrites, writesAfterOpen);
     assert.equal(autoSwitch.getAttribute('aria-checked'), 'false');
-    assert.equal(cyberCard.getAttribute('aria-checked'), 'true');
-    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'cyber');
+    assert.equal(fireworksCard.getAttribute('aria-checked'), 'true');
+    assert.equal(ambientConfigs[ambientConfigs.length - 1]?.theme, 'fireworks');
 
     // 3. Toggling ambient.corners updates switch aria-checked in place (0 pane rebuilds)
     for (const fn of pane.listeners.get('click') ?? []) {

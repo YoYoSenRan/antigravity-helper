@@ -1358,17 +1358,42 @@ function isPlannerStreamingReply(
   return false;
 }
 
+/**
+ * Host pre-invocation `context_summary` hook runs briefly at the start of every turn even when
+ * no compaction occurs; mirror Antigravity's own 5s `startedAt` gate before treating it as compacting.
+ */
+export const CONTEXT_SUMMARY_COMPACTING_MIN_MS = 5_000;
+
+/**
+ * Returns milliseconds remaining before an active `context_summary` hook qualifies as compacting:
+ * `0` once elapsed >= 5s (actively compacting), `> 0` during the pre-invocation grace window,
+ * or `null` when no timed `context_summary` hook is active.
+ */
+export function getContextSummaryHookRemainingMs(
+  state: Record<string, unknown> | null | undefined,
+  nowMs = Date.now()
+): number | null {
+  if (!isRecord(state)) return null;
+  const activeHook = isRecord(state.activeHook) ? state.activeHook : null;
+  if (activeHook?.hookName !== 'context_summary') return null;
+  const startedAtMs = parseProtobufTimestampMs(activeHook.startedAt);
+  if (startedAtMs === null) return null;
+  return Math.max(0, startedAtMs + CONTEXT_SUMMARY_COMPACTING_MIN_MS - nowMs);
+}
+
 function isStateCompacting(
   state: Record<string, unknown>,
   turnSteps: readonly Record<string, unknown>[],
-  allowStepFallback = true
+  allowStepFallback = true,
+  nowMs = Date.now()
 ): boolean {
-  const activeHook = isRecord(state.activeHook) ? state.activeHook : null;
-  if (activeHook?.hookName === 'context_summary') return true;
+  if (getContextSummaryHookRemainingMs(state, nowMs) === 0) return true;
   if (!allowStepFallback) return false;
   const last = turnSteps[turnSteps.length - 1];
   if (!last) return false;
   if (getStepCase(last) === 'checkpoint') {
+    const val = getStepValue(last);
+    if (val?.intentOnly === true) return false;
     const kind = normalizeStatusCode(last.status);
     if (kind === 'active' || kind === 'waiting') return true;
   }
@@ -2300,7 +2325,7 @@ export function extractTurnProgressSnapshot(
 
   const { lastUserStep, turnSteps } = sliceCurrentTurnSteps(rawState);
 
-  const compacting = isStateCompacting(rawState, turnSteps, !isExplicitlyFullyIdle);
+  const compacting = isStateCompacting(rawState, turnSteps, !isExplicitlyFullyIdle, nowMs);
   const steps: ProgressStepItem[] = [];
   const timeline: ProgressTraceEntry[] = [];
   const llmIntervals: [number, number][] = [];

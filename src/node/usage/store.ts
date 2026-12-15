@@ -117,9 +117,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryMonitorRequestsSql(refresh.db, query, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
 
@@ -138,9 +135,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryMonitorOverviewSql(refresh.db, req?.range, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
 
@@ -159,9 +153,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryHomeAnalyticsSql(refresh.db, req, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
 
@@ -181,9 +172,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryQuotaUsageSql(refresh.db, windows, nowMs, options);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
 
@@ -206,9 +194,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
 
       if (fast.hasData) {
         const baselines = queryModelSpeedBaselinesSql(fast.db, models, excludeCascadeId, nowMs);
-        try {
-          fast.db.exec('PRAGMA shrink_memory;');
-        } catch {}
         if (fast.stale) {
           scheduleBgRefresh(conversationsDir, cacheFile, epoch);
         }
@@ -238,9 +223,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
           return { ok: false, baselines: {}, error: raced.res.error };
         }
         const baselines = queryModelSpeedBaselinesSql(raced.res.db, models, excludeCascadeId, nowMs);
-        try {
-          raced.res.db.exec('PRAGMA shrink_memory;');
-        } catch {}
         return { ok: true, baselines };
       }
 
@@ -252,9 +234,6 @@ export function createUsageStore(options?: UsageStoreOptions): UsageStore {
         return { ok: false, baselines: {}, error: refresh.error };
       }
       const baselines = queryModelSpeedBaselinesSql(refresh.db, models, excludeCascadeId, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, baselines };
     },
 

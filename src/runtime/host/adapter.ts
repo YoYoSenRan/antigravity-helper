@@ -11,6 +11,7 @@ import {
   type ParsedLocalFile,
 } from '../../shared/features/file-menu.ts';
 import type { UiLocale } from '../../shared/features/i18n.ts';
+import { getContextSummaryHookRemainingMs } from '../../shared/features/progress.ts';
 import { cleanModelLabel } from '../../shared/features/quota.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -190,14 +191,55 @@ interface ReactFiberNode {
   };
 }
 
-function getReactFiber(el: Element): ReactFiberNode | null {
+export function escapeHtml(raw: string): string {
+  return String(raw ?? '').replace(/[&<>"']/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+  );
+}
+
+let cachedFiberKey = '';
+
+export function getReactFiber(el: Element): ReactFiberNode | null {
   const rec = el as unknown as Record<string, unknown>;
+  if (cachedFiberKey && cachedFiberKey in rec) {
+    const node = rec[cachedFiberKey];
+    return node && typeof node === 'object' ? (node as ReactFiberNode) : null;
+  }
   const key = Object.keys(rec).find(
     (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
   );
   if (!key) return null;
+  cachedFiberKey = key;
   const node = rec[key];
   return node && typeof node === 'object' ? (node as ReactFiberNode) : null;
+}
+
+interface HostLookupCache<T> {
+  doc: Document | null;
+  ref: T | null;
+  missAt: number;
+}
+const coreCache: HostLookupCache<HostCore> = { doc: null, ref: null, missAt: 0 };
+const reduxCache: HostLookupCache<HostReduxStore> = { doc: null, ref: null, missAt: 0 };
+const mgrCache: HostLookupCache<AgentStateManager> = { doc: null, ref: null, missAt: 0 };
+
+function cachedHostLookup<T>(
+  slot: HostLookupCache<T>,
+  allowMissCooldown: boolean,
+  isValid: (v: T) => boolean,
+  scan: () => T | null
+): T | null {
+  try {
+    if (slot.doc === document && slot.ref && isValid(slot.ref)) return slot.ref;
+    if (allowMissCooldown && slot.doc === document && Date.now() - slot.missAt < 1500) return null;
+    const hit = scan();
+    slot.doc = document;
+    slot.ref = hit;
+    if (!hit) slot.missAt = Date.now();
+    return hit;
+  } catch {
+    return null;
+  }
 }
 
 function collectBodySample(limit = 300): Element[] {
@@ -220,7 +262,7 @@ function collectBodySample(limit = 300): Element[] {
 }
 
 function findHostCore(): HostCore | null {
-  try {
+  return cachedHostLookup(coreCache, true, () => true, () => {
     const priority: Element[] = [];
     for (const sel of [
       SELECTORS.conversationView,
@@ -231,29 +273,18 @@ function findHostCore(): HostCore | null {
       const hit = document.querySelector(sel);
       if (hit) priority.push(hit);
     }
-
     const scanList = (els: readonly Element[]): HostCore | null => {
-      for (let n = 0; n < els.length; n++) {
-        const el = els[n];
-        if (!el) continue;
+      for (const el of els) {
         let fiber = getReactFiber(el);
         for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
           const core = fiber.memoizedProps?.value?.core;
-          if (core && typeof core === 'object') {
-            return core;
-          }
+          if (core && typeof core === 'object') return core;
         }
       }
       return null;
     };
-
-    const fastHit = scanList(priority);
-    if (fastHit) return fastHit;
-    return scanList(collectBodySample(300));
-  } catch {
-    // Host DOM may still be mounting during startup.
-  }
-  return null;
+    return scanList(priority) ?? scanList(collectBodySample(300));
+  });
 }
 
 /**
@@ -350,14 +381,16 @@ export function isComposerRunning(composerBox?: HTMLElement | null): boolean {
 /**
  * Detects whether the host AgentStateProvider is actively compacting the conversation.
  */
-export function isProviderCompacting(provider: AgentStateProvider | null | undefined): boolean {
+export function isProviderCompacting(
+  provider: AgentStateProvider | null | undefined,
+  nowMs = Date.now()
+): boolean {
   if (!provider) return false;
   try {
     const state = provider.getState();
     if (!state || typeof state !== 'object') return false;
 
-    const activeHook = state.activeHook as { hookName?: unknown } | null | undefined;
-    if (activeHook && activeHook.hookName === 'context_summary') {
+    if (getContextSummaryHookRemainingMs(state, nowMs) === 0) {
       return true;
     }
 
@@ -365,10 +398,14 @@ export function isProviderCompacting(provider: AgentStateProvider | null | undef
     const steps = Array.isArray(trajSlice?.stepsInSlice) ? trajSlice.stepsInSlice : null;
     if (steps && steps.length > 0) {
       const last = steps[steps.length - 1] as
-        | { step?: { case?: unknown }; status?: unknown }
+        | { step?: { case?: unknown; value?: { intentOnly?: unknown } }; status?: unknown }
         | null
         | undefined;
-      if (last?.step?.case === 'checkpoint' && ACTIVE_STEP_STATUSES.has(last.status)) {
+      if (
+        last?.step?.case === 'checkpoint' &&
+        last.step.value?.intentOnly !== true &&
+        ACTIVE_STEP_STATUSES.has(last.status)
+      ) {
         return true;
       }
     }
@@ -383,9 +420,10 @@ export function isProviderCompacting(provider: AgentStateProvider | null | undef
  */
 export function isComposerCompacting(
   composerBox?: HTMLElement | null,
-  provider?: AgentStateProvider | null
+  provider?: AgentStateProvider | null,
+  nowMs = Date.now()
 ): boolean {
-  if (isProviderCompacting(provider)) return true;
+  if (isProviderCompacting(provider, nowMs)) return true;
   if (!composerBox || !composerBox.isConnected) return false;
   try {
     const scope =
@@ -548,7 +586,7 @@ export function readSelectedModelLabel(composerBox?: HTMLElement | null): string
       if (cleaned) return cleaned;
     }
 
-    return cleanModelLabel((el as HTMLElement).innerText || el.textContent || '');
+    return cleanModelLabel(el.textContent || (el as HTMLElement).innerText || '');
   } catch {
     return '';
   }
@@ -585,57 +623,46 @@ function isHostReduxStore(value: unknown): value is HostReduxStore {
  * Locates Antigravity's in-memory Redux store containing trajectorySummaries via React Fiber contexts.
  */
 export function findHostReduxStore(anchor?: Element | null): HostReduxStore | null {
-  try {
+  return cachedHostLookup(reduxCache, !anchor, isHostReduxStore, () => {
     const priority: Element[] = [];
     if (anchor) priority.push(anchor);
-    const row = document.querySelector(SELECTORS.sidebarRow);
-    if (row && row !== anchor) priority.push(row);
-    const list = document.querySelector(SELECTORS.sidebarList);
-    if (list && list !== anchor) priority.push(list);
-    const conv = document.querySelector(SELECTORS.conversationView);
-    if (conv && conv !== anchor) priority.push(conv);
-
+    for (const sel of [SELECTORS.sidebarRow, SELECTORS.sidebarList, SELECTORS.conversationView]) {
+      const el = document.querySelector(sel);
+      if (el && el !== anchor) priority.push(el);
+    }
     const seen = new Set<unknown>();
-    const checkCandidate = (val: unknown): HostReduxStore | null => {
+    const check = (val: unknown): HostReduxStore | null => {
       if (!val || typeof val !== 'object' || seen.has(val)) return null;
       seen.add(val);
       if (isHostReduxStore(val)) return val;
-      const storeField = (val as { store?: unknown }).store;
-      if (storeField && !seen.has(storeField)) {
-        seen.add(storeField);
-        if (isHostReduxStore(storeField)) return storeField;
+      const s = (val as { store?: unknown }).store;
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        if (isHostReduxStore(s)) return s;
       }
       return null;
     };
-
     const scanList = (els: readonly Element[]): HostReduxStore | null => {
       for (const el of els) {
         let fiber = getReactFiber(el);
         for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-          const propHit = checkCandidate(fiber.memoizedProps?.value);
-          if (propHit) return propHit;
-
+          const hit = check(fiber.memoizedProps?.value);
+          if (hit) return hit;
           let dep = fiber.dependencies?.firstContext as
             | { memoizedValue?: unknown; next?: unknown }
             | null
             | undefined;
           for (let d = 0; dep && d < 20; d++) {
-            const depHit = checkCandidate(dep.memoizedValue);
-            if (depHit) return depHit;
+            const dh = check(dep.memoizedValue);
+            if (dh) return dh;
             dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
           }
         }
       }
       return null;
     };
-
-    const fastHit = scanList(priority);
-    if (fastHit) return fastHit;
-    return scanList(collectBodySample(300));
-  } catch {
-    // Host DOM may still be mounting during startup.
-  }
-  return null;
+    return scanList(priority) ?? scanList(collectBodySample(300));
+  });
 }
 
 /**
@@ -781,14 +808,13 @@ export function getOverviewConversationId(panelEl?: Element | null): string | nu
  * Locates Antigravity's in-memory AgentStateManager via React Fiber contexts (zero RPC/network).
  */
 export function findAgentStateManager(composerBox?: HTMLElement | null): AgentStateManager | null {
-  try {
+  return cachedHostLookup(mgrCache, !composerBox, isAgentStateManager, () => {
     const priority: Element[] = [];
     if (composerBox) priority.push(composerBox);
     const conv = document.querySelector(SELECTORS.conversationView);
     if (conv && conv !== composerBox) priority.push(conv);
-
     const seen = new Set<unknown>();
-    const checkCandidate = (val: unknown): AgentStateManager | null => {
+    const check = (val: unknown): AgentStateManager | null => {
       if (!val || typeof val !== 'object' || seen.has(val)) return null;
       seen.add(val);
       if (isAgentStateManager(val)) return val;
@@ -797,35 +823,27 @@ export function findAgentStateManager(composerBox?: HTMLElement | null): AgentSt
       }
       return null;
     };
-
     const scanList = (els: readonly Element[]): AgentStateManager | null => {
       for (const el of els) {
         let fiber = getReactFiber(el);
         for (let i = 0; fiber && i < 120; i++, fiber = fiber.return ?? null) {
-          const hit = checkCandidate(fiber.memoizedProps?.value);
+          const hit = check(fiber.memoizedProps?.value);
           if (hit) return hit;
-
           let dep = fiber.dependencies?.firstContext as
             | { memoizedValue?: unknown; next?: unknown }
             | null
             | undefined;
           for (let d = 0; dep && d < 16; d++) {
-            const depHit = checkCandidate(dep.memoizedValue);
-            if (depHit) return depHit;
+            const dh = check(dep.memoizedValue);
+            if (dh) return dh;
             dep = dep.next as { memoizedValue?: unknown; next?: unknown } | null | undefined;
           }
         }
       }
       return null;
     };
-
-    const fastHit = scanList(priority);
-    if (fastHit) return fastHit;
-    return scanList(collectBodySample(300));
-  } catch {
-    // Host DOM may still be mounting.
-  }
-  return null;
+    return scanList(priority) ?? scanList(collectBodySample(300));
+  });
 }
 
 export interface ComposerDirectSlashSubmitter {
@@ -972,7 +990,7 @@ export function readContextFromProvider(
       ? state.compactedAtStepIndices.length
       : 0;
 
-    const cached = providerContextCache.get(state);
+    const cached = providerContextCache.get(provider);
     if (
       cached &&
       cached.stepsRef === steps &&
@@ -1007,7 +1025,7 @@ export function readContextFromProvider(
       locale,
       compactedSinceLastCall
     );
-    providerContextCache.set(state, {
+    providerContextCache.set(provider, {
       stepsRef: steps,
       stepsLen: steps.length,
       cwuRef: state.contextWindowUsage,

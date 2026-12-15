@@ -27,7 +27,7 @@ import type {
 } from '../../shared/features/turn-metrics.ts';
 import {
   closeReadOnlyHostDb,
-  getSqliteFileStatInfo,
+  getSqliteFileStatInfoAsync,
   loadDatabaseSync,
   openReadOnlyHostDb,
   type SqliteDatabaseLike,
@@ -409,7 +409,7 @@ export function createTurnMetricsReader(options?: TurnMetricsReaderOptions): Tur
     }
 
     const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
-    const stat = getSqliteFileStatInfo(dbPath);
+    const stat = await getSqliteFileStatInfoAsync(dbPath);
     if (!stat) {
       return { ok: true, snapshot: null };
     }

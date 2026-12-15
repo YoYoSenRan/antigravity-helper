@@ -142,6 +142,8 @@
   transform-origin: center;
 }
 .agt-act-wait-pulse { animation: agt-act-pulse 2.2s ease-in-out infinite; }
+#agt-activity-flyout:not(.is-open) .agt-act-arc-spin,
+#agt-activity-flyout:not(.is-open) .agt-act-wait-pulse { animation: none; }
 @keyframes agt-act-spin { to { transform: rotate(360deg); } }
 @keyframes agt-act-pulse {
   0%, 100% { opacity: 1; }

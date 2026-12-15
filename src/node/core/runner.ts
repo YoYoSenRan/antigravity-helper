@@ -299,7 +299,10 @@ export function createDaemonRpcHandlers(ctx: DaemonRpcContext): RpcHandlerMap {
     'config.get': () => {
       const paths = ctx.getPaths();
       const runtimeManifest = readManifest(paths.runtimeDir);
-      const distManifest = readManifest(ctx.distDir);
+      const distManifest =
+        path.resolve(ctx.distDir) === path.resolve(paths.runtimeDir)
+          ? runtimeManifest
+          : readManifest(ctx.distDir);
       const installed = runtimeManifest ?? distManifest;
       const backup = readManifest(paths.backupDir);
       const changelog = installed?.changelog?.length
@@ -1129,17 +1132,51 @@ export function startDaemon(options?: StartDaemonOptions): void {
     },
   });
 
+  const textCache = new Map<string, { sig: string; text: string }>();
+  let textCacheEvictTimer: ReturnType<typeof setTimeout> | null = null;
+  const readBundleTextCached = (filePath: string): string => {
+    try {
+      const st = fs.statSync(filePath, { throwIfNoEntry: false });
+      if (!st || !st.isFile()) {
+        textCache.delete(filePath);
+        return '';
+      }
+      const sig = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+      const hit = textCache.get(filePath);
+      if (hit && hit.sig === sig) {
+        if (textCacheEvictTimer) clearTimeout(textCacheEvictTimer);
+        textCacheEvictTimer = setTimeout(() => {
+          textCache.clear();
+          textCacheEvictTimer = null;
+        }, 15_000);
+        textCacheEvictTimer.unref?.();
+        return hit.text;
+      }
+      const text = fs.readFileSync(filePath, 'utf8');
+      textCache.set(filePath, { sig, text });
+      if (textCacheEvictTimer) clearTimeout(textCacheEvictTimer);
+      textCacheEvictTimer = setTimeout(() => {
+        textCache.clear();
+        textCacheEvictTimer = null;
+      }, 15_000);
+      textCacheEvictTimer.unref?.();
+      return text;
+    } catch {
+      return '';
+    }
+  };
+
   const bridge = createCdpBridge({
     getPayload: () => ({
       boot: {
         config: currentConfig,
-        cssText: readTextSafe(stylesPath),
+        cssText: readBundleTextCached(stylesPath),
         i18nOverrides,
         updateStatus: updateCoordinator.getSnapshot(),
         wallpaperMedia: wallpaperStore.readMeta(currentPaths),
         rpcAvailable: true,
       } satisfies BootPayload,
-      runtimeJs: readTextSafe(runtimePath),
+      runtimeJs: readBundleTextCached(runtimePath),
     }),
     getPaths: () => currentPaths,
     getConfig: () => currentConfig,
@@ -1172,7 +1209,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       if (!shuttingDown && !standbyMode) {
         void bridge.refreshNewDocumentScripts();
       }
-    }, 450);
+    }, 1_000);
     refreshNewDocTimer.unref?.();
   };
 
@@ -1575,7 +1612,14 @@ export function startDaemon(options?: StartDaemonOptions): void {
     } catch {
       // Fall back to periodic standby poll below.
     }
+    let lastStandbyPollAtMs = 0;
     standbyPollTimer = setInterval(() => {
+      const nowMs = Date.now();
+      // When fs.watch is healthy and daemon is active (not in standby), back off fallback polling to 15s.
+      if (!standbyMode && stateWatcher !== null && nowMs - lastStandbyPollAtMs < 15_000) {
+        return;
+      }
+      lastStandbyPollAtMs = nowMs;
       scheduleStandbyReconcile();
     }, 1000);
   }

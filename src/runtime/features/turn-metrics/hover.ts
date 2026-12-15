@@ -137,8 +137,8 @@ export function createTurnMetricsHoverController(
         return;
       }
 
-      const liveCard = opts.getCardEl()?.getBoundingClientRect() ?? cardRect;
-      const liveTrigger = opts.getActiveTrigger()?.getBoundingClientRect() ?? triggerRect;
+      const liveCard = cardRect;
+      const liveTrigger = triggerRect;
       const x = ev.clientX;
       const y = ev.clientY;
 

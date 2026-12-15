@@ -1,5 +1,5 @@
 const STREAMING_CONTENT_SELECTOR =
-  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root, #agt-input-assist-toast';
+  '[data-testid="agent-response"], [data-markdown-root], [data-testid="user-message-content"], .xterm, [data-agt-i18n-ignore="true"], #agt-toolbar-card, #agt-toolbar-btn, #agt-menu, #agt-pet-stage, #agt-ambient-stage, #agt-composer-rim, #agt-overview-progress, #agt-home-seat, #agt-home-popover, #agt-home-tip, #agt-wallpaper-root, #agt-input-assist-toast';
 const FLOATING_PORTAL_SELECTOR =
   '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="tooltip"], [role="listbox"], #a11y-live-announcer';
 const SIDEBAR_LIST_SELECTOR = '[data-testid="conversation-list-sidebar"]';
@@ -177,6 +177,8 @@ function dispatchMutations(mutations: MutationRecord[]): void {
   let nonStreaming: MutationRecord[] | null = null;
   let nonFloatingAll: MutationRecord[] | null = null;
   let nonStreamingAndLayout: MutationRecord[] | null = null;
+  const streamMemo = new Map<Node, boolean>();
+  const floatMemo = new Map<Node, boolean>();
   const entries = Array.from(subscribers);
 
   for (let i = 0; i < entries.length; i += 1) {
@@ -189,9 +191,13 @@ function dispatchMutations(mutations: MutationRecord[]): void {
         nonStreaming = [];
         for (let m = 0; m < mutations.length; m += 1) {
           const rec = mutations[m];
-          if (rec && !isInsideStreamingContent(rec.target)) {
-            nonStreaming.push(rec);
+          if (!rec) continue;
+          let hit = streamMemo.get(rec.target);
+          if (hit === undefined) {
+            hit = isInsideStreamingContent(rec.target);
+            streamMemo.set(rec.target, hit);
           }
+          if (!hit) nonStreaming.push(rec);
         }
       }
       if (nonStreaming.length === 0) continue;
@@ -200,9 +206,18 @@ function dispatchMutations(mutations: MutationRecord[]): void {
           nonStreamingAndLayout = [];
           for (let m = 0; m < nonStreaming.length; m += 1) {
             const rec = nonStreaming[m];
-            if (rec && !isFloatingOrSidebarMutation(rec, activeBody)) {
-              nonStreamingAndLayout.push(rec);
+            if (!rec) continue;
+            let hit: boolean | undefined;
+            if (activeBody && rec.target === activeBody) {
+              hit = isFloatingOrSidebarMutation(rec, activeBody);
+            } else {
+              hit = floatMemo.get(rec.target);
+              if (hit === undefined) {
+                hit = isInsideFloatingOrSidebar(rec.target);
+                floatMemo.set(rec.target, hit);
+              }
             }
+            if (!hit) nonStreamingAndLayout.push(rec);
           }
         }
         if (nonStreamingAndLayout.length === 0) continue;
@@ -215,9 +230,18 @@ function dispatchMutations(mutations: MutationRecord[]): void {
         nonFloatingAll = [];
         for (let m = 0; m < mutations.length; m += 1) {
           const rec = mutations[m];
-          if (rec && !isFloatingOrSidebarMutation(rec, activeBody)) {
-            nonFloatingAll.push(rec);
+          if (!rec) continue;
+          let hit: boolean | undefined;
+          if (activeBody && rec.target === activeBody) {
+            hit = isFloatingOrSidebarMutation(rec, activeBody);
+          } else {
+            hit = floatMemo.get(rec.target);
+            if (hit === undefined) {
+              hit = isInsideFloatingOrSidebar(rec.target);
+              floatMemo.set(rec.target, hit);
+            }
           }
+          if (!hit) nonFloatingAll.push(rec);
         }
       }
       if (nonFloatingAll.length === 0) continue;

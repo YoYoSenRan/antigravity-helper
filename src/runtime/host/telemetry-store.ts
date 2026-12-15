@@ -179,7 +179,6 @@ export function createTelemetryStore(
   };
 
   const resolveLiveMeta = (cid: string, hint?: TelemetryLiveHint): ResolvedLiveMeta => {
-    const storeLive = extractLiveConversationStatus(deps.readStoreState(), cid);
     const hintBg =
       hint?.isBackground !== undefined
         ? hint.isBackground
@@ -194,6 +193,20 @@ export function createTelemetryStore(
       typeof hint?.lastModifiedMs === 'number' && Number.isFinite(hint.lastModifiedMs)
         ? hint.lastModifiedMs
         : null;
+    if (
+      hint?.isRunning !== undefined &&
+      hintBg !== undefined &&
+      hint?.stepCount !== undefined &&
+      hint?.lastModifiedMs !== undefined
+    ) {
+      return {
+        isRunning: hint.isRunning,
+        isBackground: hintBg,
+        stepCount: hintSteps,
+        lastModifiedMs: hintMod,
+      };
+    }
+    const storeLive = extractLiveConversationStatus(deps.readStoreState(), cid);
     return {
       isRunning: hint?.isRunning ?? storeLive.isRunning,
       isBackground: hintBg ?? storeLive.kind === 'background',

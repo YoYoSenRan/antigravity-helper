@@ -1110,8 +1110,23 @@ export function createTextTranslator(
     return null;
   };
 
+  const dynCache = new Map<string, string | null>();
+  const MAX_DYN_CACHE = 512;
+
   const translateDynamicCore = (trimmed: string): string | null => {
     if (trimmed.length > MAX_DYNAMIC_TRANSLATE_LEN) return null;
+    const hit = dynCache.get(trimmed);
+    if (hit !== undefined) return hit;
+    const res = translateDynamicUncached(trimmed);
+    if (dynCache.size >= MAX_DYN_CACHE) {
+      const oldest = dynCache.keys().next().value;
+      if (oldest !== undefined) dynCache.delete(oldest);
+    }
+    dynCache.set(trimmed, res);
+    return res;
+  };
+
+  const translateDynamicUncached = (trimmed: string): string | null => {
     const c0 = trimmed.charCodeAt(0);
 
     if (trimmed.startsWith('⚠️')) {

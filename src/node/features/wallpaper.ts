@@ -216,7 +216,12 @@ function saveWallpaperUploadSync(
     };
   }
 
-  const rawBase64 = typeof input.base64 === 'string' ? input.base64.replace(/\s+/g, '') : '';
+  const rawBase64 =
+    typeof input.base64 === 'string'
+      ? /\s/.test(input.base64)
+        ? input.base64.replace(/\s+/g, '')
+        : input.base64
+      : '';
   if (!rawBase64) {
     return { ok: false, code: 'empty-file', error: 'Image payload is empty.' };
   }
@@ -410,6 +415,16 @@ async function readMediaFileBase64Async(
 export function createWallpaperStore(): WallpaperStore {
   let writeChain: Promise<unknown> = Promise.resolve();
   let inFlightRead: { key: string; promise: Promise<RpcWallpaperGetMediaResult> } | null = null;
+  let cachedRead: { key: string; result: RpcWallpaperGetMediaResult } | null = null;
+  let cachedReadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearCachedRead = () => {
+    cachedRead = null;
+    if (cachedReadTimer) {
+      clearTimeout(cachedReadTimer);
+      cachedReadTimer = null;
+    }
+  };
 
   const enqueueWrite = <T>(fn: () => T): Promise<T> => {
     const run = writeChain.then(fn, fn);
@@ -428,6 +443,7 @@ export function createWallpaperStore(): WallpaperStore {
     saveUpload(paths, input) {
       return enqueueWrite(() => {
         inFlightRead = null;
+        clearCachedRead();
         return saveWallpaperUploadSync(paths, input);
       });
     },
@@ -435,6 +451,7 @@ export function createWallpaperStore(): WallpaperStore {
     clear(paths) {
       return enqueueWrite(() => {
         inFlightRead = null;
+        clearCachedRead();
         clearWallpaperMediaSync(paths);
       });
     },
@@ -458,15 +475,31 @@ export function createWallpaperStore(): WallpaperStore {
       }
 
       const key = `${paths.wallpaperDir}:${meta.hash}`;
+      if (cachedRead && cachedRead.key === key) {
+        if (cachedReadTimer) clearTimeout(cachedReadTimer);
+        cachedReadTimer = setTimeout(clearCachedRead, 12_000);
+        cachedReadTimer.unref?.();
+        return cachedRead.result;
+      }
       if (inFlightRead && inFlightRead.key === key) {
         return inFlightRead.promise;
       }
 
-      const promise = readMediaFileBase64Async(paths, meta).finally(() => {
-        if (inFlightRead?.promise === promise) {
-          inFlightRead = null;
-        }
-      });
+      const promise = readMediaFileBase64Async(paths, meta)
+        .then((res) => {
+          if (res.ok) {
+            cachedRead = { key, result: res };
+            if (cachedReadTimer) clearTimeout(cachedReadTimer);
+            cachedReadTimer = setTimeout(clearCachedRead, 12_000);
+            cachedReadTimer.unref?.();
+          }
+          return res;
+        })
+        .finally(() => {
+          if (inFlightRead?.promise === promise) {
+            inFlightRead = null;
+          }
+        });
       inFlightRead = { key, promise };
       return promise;
     },

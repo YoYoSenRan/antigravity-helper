@@ -194,6 +194,10 @@ export function mountOverviewSubagents(
       return;
     }
 
+    const rect = row.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+
     if (!tooltipEl.isConnected && document.body) {
       document.body.appendChild(tooltipEl);
     }
@@ -203,9 +207,6 @@ export function mountOverviewSubagents(
     }
 
     hoveredRow = row;
-    const rect = row.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
 
     tooltipEl.style.left = '0px';
     tooltipEl.style.top = '0px';

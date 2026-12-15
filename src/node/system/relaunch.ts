@@ -1171,14 +1171,22 @@ export function createColdStartRelaunchController(
       }
 
       const nowMs = Date.now();
-      if (idleProbeStreak >= 3 && nowMs - lastProbeAtMs < probeBackoffMs) {
+      pruneDead();
+      if (ignoredPids.size > 0) {
+        // On macOS, any live exempted host PID blocks `osascript` relaunch unconditionally — skip spawning `ps`.
+        if (process.platform === 'darwin') {
+          return false;
+        }
+        if (nowMs - lastProbeAtMs < 60_000) {
+          return false;
+        }
+      } else if (idleProbeStreak >= 3 && nowMs - lastProbeAtMs < probeBackoffMs) {
         return false;
       }
       lastProbeAtMs = nowMs;
 
       relaunching = true;
       try {
-        pruneDead();
         const procs = await probeAntigravityHostProcessesAsync();
         if (procs.length === 0) {
           idleProbeStreak += 1;

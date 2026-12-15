@@ -24,7 +24,7 @@ import {
 } from '../../src/shared/core/rpc.ts';
 import { getSettingsStrings } from '../../src/shared/features/settings.ts';
 
-test('AMBIENT_THEMES registry matches all 13 theme IDs and 4 groups', () => {
+test('AMBIENT_THEMES registry matches all 13 theme IDs and 3 groups', () => {
   assert.equal(AMBIENT_THEMES.length, 13);
   assert.equal(AMBIENT_THEME_IDS.length, 13);
   assert.deepEqual(
@@ -33,10 +33,12 @@ test('AMBIENT_THEMES registry matches all 13 theme IDs and 4 groups', () => {
   );
 
   const groupSet = new Set(AMBIENT_GROUP_IDS);
+  const groupCounts: Record<string, number> = {};
   for (const id of AMBIENT_THEME_IDS) {
     const meta = getAmbientThemeMeta(id);
     assert.equal(meta.id, id);
     assert.ok(groupSet.has(meta.group));
+    groupCounts[meta.group] = (groupCounts[meta.group] ?? 0) + 1;
     assert.ok(meta.icon.length > 0);
     assert.ok(meta.nameZh.length > 0);
     assert.ok(meta.nameEn.length > 0);
@@ -44,16 +46,17 @@ test('AMBIENT_THEMES registry matches all 13 theme IDs and 4 groups', () => {
     assert.ok(meta.tagEn.length > 0);
     assert.equal(meta.swatch.length, 2);
   }
+  assert.deepEqual(groupCounts, { season: 4, cozy: 2, festival: 7 });
 });
 
-test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () => {
+test('normalizeAmbientConfig handles valid overrides and invalid/removed fallbacks', () => {
   assert.deepEqual(normalizeAmbientConfig(null), DEFAULT_AMBIENT_CONFIG);
   assert.deepEqual(normalizeAmbientConfig(undefined), DEFAULT_AMBIENT_CONFIG);
   assert.deepEqual(normalizeAmbientConfig('winter'), DEFAULT_AMBIENT_CONFIG);
 
   const custom = normalizeAmbientConfig({
     enabled: false,
-    theme: '  CYBER ',
+    theme: '  FIREWORKS ',
     corners: false,
     petLink: false,
     hideNativeHoliday: false,
@@ -61,7 +64,7 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
   });
   assert.deepEqual(custom, {
     enabled: false,
-    theme: 'cyber',
+    theme: 'fireworks',
     corners: false,
     petLink: false,
     hideNativeHoliday: false,
@@ -78,16 +81,30 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
   });
   assert.deepEqual(fallback, DEFAULT_AMBIENT_CONFIG);
 
+  // Removed muted themes safely fall back to 'auto'
+  for (const removed of ['coffee', 'cyber', 'stardust', 'bubbles', 'rain', 'aurora']) {
+    assert.equal(isAmbientThemeChoice(removed), false);
+    assert.equal(normalizeAmbientConfig({ theme: removed }).theme, 'auto');
+  }
+
   assert.equal(isAmbientThemeChoice('auto'), true);
   assert.equal(isAmbientThemeChoice('christmas'), true);
   assert.equal(isAmbientThemeChoice('lantern'), true);
+  assert.equal(isAmbientThemeChoice('fireworks'), true);
+  assert.equal(isAmbientThemeChoice('dragonboat'), true);
+  assert.equal(isAmbientThemeChoice('valentine'), true);
+  assert.equal(isAmbientThemeChoice('halloween'), true);
+  assert.equal(isAmbientThemeChoice('hearth'), true);
+  assert.equal(isAmbientThemeChoice('jellyfish'), true);
   assert.equal(isAmbientThemeChoice('invalid'), false);
 });
 
 test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows accurately', () => {
   // Explicit choices bypass calendar
-  assert.equal(resolveAmbientTheme('cyber', new Date(2026, 1, 17)), 'cyber');
-  assert.equal(resolveAmbientTheme('coffee', new Date(2026, 8, 25)), 'coffee');
+  assert.equal(resolveAmbientTheme('halloween', new Date(2026, 1, 17)), 'halloween');
+  assert.equal(resolveAmbientTheme('valentine', new Date(2026, 8, 25)), 'valentine');
+  assert.equal(resolveAmbientTheme('hearth', new Date(2026, 6, 15)), 'hearth');
+  assert.equal(resolveAmbientTheme('jellyfish', new Date(2026, 11, 25)), 'jellyfish');
 
   // Christmas window (Dec 22 – Dec 26)
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 21)), 'winter');
@@ -97,18 +114,35 @@ test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 26)), 'christmas');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 27)), 'winter');
 
-  // New Year solar window (Dec 31 – Jan 3)
-  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 31)), 'lantern');
-  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 1)), 'lantern');
-  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 3)), 'lantern');
-  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 4)), 'winter');
+  // New Year solar window (Dec 31 – Jan 2) -> fireworks
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 30)), 'winter');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 11, 31)), 'fireworks');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 1)), 'fireworks');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 2)), 'fireworks');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 0, 3)), 'winter');
 
-  // Lunar New Year 2026 (Feb 17) window: -3d (Feb 14) through +14d (Mar 3 Lantern Festival)
-  assert.equal(resolveAmbientTheme('auto', new Date(2026, 1, 13)), 'winter');
+  // Valentine's Day (Feb 13–15 when outside CNY); Lunar New Year 2026 (Feb 17) takes priority from Feb 14
+  assert.equal(resolveAmbientTheme('auto', new Date(2025, 1, 14)), 'valentine');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 1, 12)), 'winter');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 1, 13)), 'valentine');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 1, 14)), 'lantern');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 1, 17)), 'lantern');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 2, 3)), 'lantern');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 2, 4)), 'sakura');
+
+  // Dragon Boat 2026 (Jun 19) window: Jun 17 – Jun 21
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 5, 16)), 'fireflies');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 5, 17)), 'dragonboat');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 5, 19)), 'dragonboat');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 5, 21)), 'dragonboat');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 5, 22)), 'fireflies');
+
+  // Qixi 2026 (Aug 19) window: Aug 18 – Aug 20 -> valentine
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 7, 17)), 'fireflies');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 7, 18)), 'valentine');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 7, 19)), 'valentine');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 7, 20)), 'valentine');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 7, 21)), 'fireflies');
 
   // Mid-Autumn 2026 (Sep 25) window: Sep 23 – Sep 27
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 8, 22)), 'ginkgo');
@@ -116,6 +150,19 @@ test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 8, 25)), 'osmanthus');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 8, 27)), 'osmanthus');
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 8, 28)), 'ginkgo');
+
+  // National Day (Oct 1–3) -> fireworks, yielding to Mid-Autumn when overlapping (2031-10-01)
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 1)), 'fireworks');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 3)), 'fireworks');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 4)), 'ginkgo');
+  assert.equal(resolveAmbientTheme('auto', new Date(2031, 9, 1)), 'osmanthus');
+
+  // Halloween window (Oct 29 – Nov 1)
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 28)), 'ginkgo');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 29)), 'halloween');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 9, 31)), 'halloween');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 10, 1)), 'halloween');
+  assert.equal(resolveAmbientTheme('auto', new Date(2026, 10, 2)), 'ginkgo');
 
   // Regular seasonal cycle
   assert.equal(resolveAmbientTheme('auto', new Date(2026, 3, 15)), 'sakura');
@@ -127,20 +174,20 @@ test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows
 test('config normalization and RPC patch merging preserve ambient settings', () => {
   assert.deepEqual(DEFAULT_CONFIG.ambient, DEFAULT_AMBIENT_CONFIG);
   const patched = mergeConfigPatch(DEFAULT_CONFIG, {
-    ambient: { theme: 'aurora', corners: false, eventFx: false },
+    ambient: { theme: 'jellyfish', corners: false, eventFx: false },
   });
   assert.deepEqual(patched.ambient, {
     enabled: true,
-    theme: 'aurora',
+    theme: 'jellyfish',
     corners: false,
     petLink: true,
     hideNativeHoliday: true,
     eventFx: false,
   });
 
-  const normalized = normalizeConfig({ ambient: { enabled: false, theme: 'rain' } });
+  const normalized = normalizeConfig({ ambient: { enabled: false, theme: 'hearth' } });
   assert.equal(normalized.ambient.enabled, false);
-  assert.equal(normalized.ambient.theme, 'rain');
+  assert.equal(normalized.ambient.theme, 'hearth');
   assert.equal(normalized.ambient.petLink, true);
   assert.equal(normalized.ambient.eventFx, true);
 });
@@ -188,6 +235,8 @@ test('mountAmbient stays dormant when disabled, renders all 13 themes, syncs pet
       ellipse() {},
       quadraticCurveTo() {},
       bezierCurveTo() {},
+      rect() {},
+      clip() {},
       fill() {},
       stroke() {},
       fillRect() {},
@@ -470,7 +519,7 @@ test('mountAmbient stays dormant when disabled, renders all 13 themes, syncs pet
     handle.setConfig({
       ...DEFAULT_AMBIENT_CONFIG,
       enabled: true,
-      theme: 'rain',
+      theme: 'hearth',
       petLink: false,
       hideNativeHoliday: false,
     });
@@ -485,13 +534,13 @@ test('mountAmbient stays dormant when disabled, renders all 13 themes, syncs pet
         | undefined;
       assert.equal(typeof liveRecv, 'function');
       const liveCfg = normalizeConfig({
-        ambient: { enabled: true, theme: 'cyber', corners: false, petLink: true, hideNativeHoliday: true },
+        ambient: { enabled: true, theme: 'fireworks', corners: false, petLink: true, hideNativeHoliday: true },
       });
       const prevStage = findById(body, AMBIENT_STAGE_ID);
       const linksBefore = linkHistory.length;
       liveRecv?.(extractLiveConfigSnapshot(liveCfg));
       assert.equal(findById(body, AMBIENT_STAGE_ID), prevStage, 'live broadcast should reuse stage node');
-      assert.equal(linkHistory[linkHistory.length - 1]?.theme, 'cyber');
+      assert.equal(linkHistory[linkHistory.length - 1]?.theme, 'fireworks');
       assert.ok(linkHistory.length > linksBefore);
 
       // Identical echo should short-circuit without emitting another pet link sync
@@ -527,7 +576,7 @@ test('computeCoreReloadSignature excludes hot-synced ambient, pet, privacy, upda
   });
 
   const hotChanged = normalizeConfig({
-    ambient: { enabled: false, theme: 'cyber', corners: false, petLink: false, hideNativeHoliday: false },
+    ambient: { enabled: false, theme: 'fireworks', corners: false, petLink: false, hideNativeHoliday: false },
     pet: {
       enabled: false,
       preset: 'neko',
@@ -598,6 +647,8 @@ test('mountAmbient hides stage when chat split pane is overlaid and ignores aux-
     ellipse() {},
     quadraticCurveTo() {},
     bezierCurveTo() {},
+      rect() {},
+      clip() {},
     fill() {},
     stroke() {},
     fillRect() {},
@@ -945,6 +996,8 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
       },
       quadraticCurveTo() {},
       bezierCurveTo() {},
+      rect() {},
+      clip() {},
       fill() {
         bump();
       },
@@ -1671,7 +1724,7 @@ test('mountAmbient eventFx toggle runs all 7 stage event effects independently o
     assert.equal(findById(body, AMBIENT_STAGE_ID), null);
 
     // 3. Seasonal ambient on + eventFx off -> stage mounts, error/fail/stage pulses emit zero event radial blooms
-    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'rain', corners: false, eventFx: false }));
+    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'sakura', corners: false, eventFx: false }));
     assert.ok(findById(body, AMBIENT_STAGE_ID));
     pump(120);
     const radBefore = radialGradCount;

@@ -38,7 +38,8 @@ import {
   type HomeTrendItem,
   type HomeViewTab,
 } from '../../../shared/features/home.ts';
-import { findHostReduxStore, SELECTORS, type HostReduxStore } from '../../host/adapter.ts';
+import { escapeHtml as _escapeHtml, findHostReduxStore, SELECTORS, type HostReduxStore } from '../../host/adapter.ts';
+const escapeHtml = _escapeHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 
@@ -86,16 +87,6 @@ interface CachedClientEntry {
 
 export interface MountHomePanelOptions {
   generation?: number;
-}
-
-function escapeHtml(raw: string): string {
-  return String(raw ?? '').replace(/[&<>"']/g, (ch) => {
-    if (ch === '&') return '&amp;';
-    if (ch === '<') return '&lt;';
-    if (ch === '>') return '&gt;';
-    if (ch === '"') return '&quot;';
-    return '&#39;';
-  });
 }
 
 function loadPrefs(): PersistedHomePrefs {
@@ -1003,15 +994,22 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     tipEl.setAttribute('aria-hidden', 'true');
   };
 
+  let lastTipW = 0;
+  let lastTipH = 0;
+
   const positionTip = (ev: MouseEvent): void => {
     if (!tipEl || tipEl.getAttribute('data-visible') !== 'true') return;
     const pad = 12;
-    const rect = tipEl.getBoundingClientRect();
-    let x = ev.clientX - rect.width / 2;
-    let y = ev.clientY - rect.height - 12;
+    if (lastTipW <= 0 || lastTipH <= 0) {
+      const rect = tipEl.getBoundingClientRect();
+      lastTipW = rect.width;
+      lastTipH = rect.height;
+    }
+    let x = ev.clientX - lastTipW / 2;
+    let y = ev.clientY - lastTipH - 12;
     if (x < pad) x = pad;
-    if (x + rect.width > window.innerWidth - pad) {
-      x = Math.max(pad, window.innerWidth - rect.width - pad);
+    if (x + lastTipW > window.innerWidth - pad) {
+      x = Math.max(pad, window.innerWidth - lastTipW - pad);
     }
     if (y < pad) y = ev.clientY + 14;
     tipEl.style.left = `${Math.round(x)}px`;
@@ -1029,6 +1027,8 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
         `<div class="agt-home-tip-detail">${escapeHtml(detail)}</div>`;
       el.setAttribute('data-visible', 'true');
       el.setAttribute('aria-hidden', 'false');
+      lastTipW = 0;
+      lastTipH = 0;
     }
     positionTip(ev);
   };
@@ -1319,6 +1319,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
 
   const renderPanel = (): void => {
     if (isStale() || !panelEl || !panelEl.isConnected) return;
+    lastHoverCell = null;
     hideTip();
 
     const projectNameMap = readHostProjectNames(getStore());
@@ -1443,6 +1444,10 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
         snapshot = res.snapshot;
         errorMsg = '';
         clientCache.set(cacheKey, { snapshot: res.snapshot, fetchedAtMs: Date.now() });
+        if (clientCache.size > 16) {
+          const oldest = clientCache.keys().next().value;
+          if (oldest !== undefined) clientCache.delete(oldest);
+        }
       } else {
         errorMsg = res?.error || (locale === 'zh' ? '读取失败' : 'Failed to load');
       }
@@ -1533,17 +1538,47 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }
   };
 
+  let calIndexSnapshot: HomeAnalyticsSnapshot | null = null;
+  let calByDate = new Map<string, HomeCalendarCell>();
+  let calTodayKey = '';
+  let lastHoverCell: HTMLElement | null = null;
+
+  const ensureCalIndex = (snap: HomeAnalyticsSnapshot): void => {
+    if (calIndexSnapshot === snap) return;
+    calIndexSnapshot = snap;
+    calByDate = new Map<string, HomeCalendarCell>();
+    for (let i = 0; i < snap.calendar.length; i += 1) {
+      const c = snap.calendar[i];
+      if (c) calByDate.set(c.date, c);
+    }
+    calTodayKey = formatLocalDayKey(snap.generatedAtMs);
+  };
+
   const handlePanelMouseMove = (ev: MouseEvent): void => {
     if (!snapshot || collapsed) return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
 
-    const calCell = target.closest<HTMLElement>('[data-cal-day]');
-    if (calCell) {
-      const dayKey = calCell.getAttribute('data-cal-day') || '';
-      const rec = snapshot.calendar.find((c) => c.date === dayKey);
+    const hit = target.closest<HTMLElement>(
+      '[data-cal-day],[data-hr-row],[data-trend-idx],[data-health-model]'
+    );
+    if (!hit) {
+      lastHoverCell = null;
+      hideTip();
+      return;
+    }
+    if (hit === lastHoverCell && tipEl?.getAttribute('data-visible') === 'true') {
+      positionTip(ev);
+      return;
+    }
+    lastHoverCell = hit;
+
+    const dayKey = hit.getAttribute('data-cal-day');
+    if (dayKey !== null) {
+      ensureCalIndex(snapshot);
+      const rec = calByDate.get(dayKey);
       if (!rec) return;
-      const isToday = dayKey === formatLocalDayKey(snapshot.generatedAtMs);
+      const isToday = dayKey === calTodayKey;
       const title = `${strings.formatDayTitle(dayKey)}${
         isToday ? (locale === 'zh' ? `（${strings.todayTag}）` : ` (${strings.todayTag})`) : ''
       }`;
@@ -1561,10 +1596,10 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       return;
     }
 
-    const hrCell = target.closest<HTMLElement>('[data-hr-row]');
-    if (hrCell) {
-      const r = Number(hrCell.getAttribute('data-hr-row'));
-      const h = Number(hrCell.getAttribute('data-hr-col'));
+    const hrRow = hit.getAttribute('data-hr-row');
+    if (hrRow !== null) {
+      const r = Number(hrRow);
+      const h = Number(hit.getAttribute('data-hr-col'));
       const cell = snapshot.hourlyMatrix[r]?.[h];
       if (!cell) return;
       const title = `${strings.weekdayFull[r] ?? ''} ${pad2(h)}:00–${pad2((h + 1) % 24)}:00`;
@@ -1580,9 +1615,9 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       return;
     }
 
-    const trendCol = target.closest<HTMLElement>('[data-trend-idx]');
-    if (trendCol) {
-      const idx = Number(trendCol.getAttribute('data-trend-idx'));
+    const trendIdxAttr = hit.getAttribute('data-trend-idx');
+    if (trendIdxAttr !== null) {
+      const idx = Number(trendIdxAttr);
       const item: HomeTrendItem | undefined = snapshot.trend.items[idx];
       if (!item) return;
       const title = snapshot.trend.isHourly
@@ -1608,21 +1643,15 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
       return;
     }
 
-    const healthStrip = target.closest<HTMLElement>('[data-health-model]');
-    if (healthStrip) {
-      const name = healthStrip.getAttribute('data-health-model') || '';
-      const okPct = healthStrip.getAttribute('data-health-ok') || '100.0';
-      const errs = Number(healthStrip.getAttribute('data-health-err') || '0');
-      const calls = Number(healthStrip.getAttribute('data-health-calls') || '0');
-      showTip(
-        ev,
-        strings.formatHealthTooltipTitle(name),
-        strings.formatHealthTooltipDetail(okPct, formatHomeCount(calls, locale), errs)
-      );
-      return;
-    }
-
-    hideTip();
+    const name = hit.getAttribute('data-health-model') || '';
+    const okPct = hit.getAttribute('data-health-ok') || '100.0';
+    const errs = Number(hit.getAttribute('data-health-err') || '0');
+    const calls = Number(hit.getAttribute('data-health-calls') || '0');
+    showTip(
+      ev,
+      strings.formatHealthTooltipTitle(name),
+      strings.formatHealthTooltipDetail(okPct, formatHomeCount(calls, locale), errs)
+    );
   };
 
   const handleDocumentPointerDown = (ev: Event): void => {
@@ -1665,6 +1694,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
   };
 
   const parkSeat = (): void => {
+    lastHoverCell = null;
     hideTip();
     closePopover();
     stopLiveWatchers();
@@ -1831,6 +1861,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     ) {
       return;
     }
+    lastHoverCell = null;
     hideTip();
     if (popoverOpen) {
       if (!t || !popoverEl?.contains(t)) {
@@ -1839,6 +1870,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     }
   };
   const onWindowResize = (): void => {
+    lastHoverCell = null;
     hideTip();
     if (popoverOpen) positionPopover();
   };

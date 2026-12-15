@@ -80,27 +80,28 @@ function computeMonitorConcurrencySql(
     )
     .all(...rangeParams);
 
-  const peakRpm = topMins.length > 0 ? Number(topMins[0].cnt || 0) : 0;
+  const peakRpm = topMins.length > 0 ? Number(topMins[0]!.cnt || 0) : 0;
   let peakConcurrency = peakConcurrency1m;
-  for (const row of topMins) {
-    const minStart = Number(row.m || 0) * 60_000;
-    const minEnd = minStart + 60_000;
-    const winRows = db
-      .prepare(
-        `SELECT e.ts_ms, e.ttft_sec, e.stream_sec
-         FROM usage_events e${extraJoinSql}
-         WHERE (${rangeWhereSql}) AND e.ts_ms >= ? AND e.ts_ms <= ?`
-      )
-      .all(...rangeParams, minStart - spanLookbackMs, minEnd);
-    const spans = winRows.map((r) =>
-      toRequestIntervalSpan(
-        Number(r.ts_ms || 0),
-        r.ttft_sec === null || r.ttft_sec === undefined ? null : Number(r.ttft_sec),
-        r.stream_sec === null || r.stream_sec === undefined ? null : Number(r.stream_sec)
-      )
+  if (topMins.length > 0) {
+    const winStmt = db.prepare(
+      `SELECT e.ts_ms, e.ttft_sec, e.stream_sec
+       FROM usage_events e${extraJoinSql}
+       WHERE (${rangeWhereSql}) AND e.ts_ms >= ? AND e.ts_ms <= ?`
     );
-    const p = sweepMaxConcurrency(spans, minStart, minEnd);
-    if (p > peakConcurrency) peakConcurrency = p;
+    for (const row of topMins) {
+      const minStart = Number(row.m || 0) * 60_000;
+      const minEnd = minStart + 60_000;
+      const winRows = winStmt.all(...rangeParams, minStart - spanLookbackMs, minEnd);
+      const spans = winRows.map((r) =>
+        toRequestIntervalSpan(
+          Number(r.ts_ms || 0),
+          r.ttft_sec === null || r.ttft_sec === undefined ? null : Number(r.ttft_sec),
+          r.stream_sec === null || r.stream_sec === undefined ? null : Number(r.stream_sec)
+        )
+      );
+      const p = sweepMaxConcurrency(spans, minStart, minEnd);
+      if (p > peakConcurrency) peakConcurrency = p;
+    }
   }
 
   return {
@@ -707,9 +708,6 @@ export function createMonitorDataReader(options?: MonitorDataReaderOptions): Mon
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryMonitorRequestsSql(refresh.db, query, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
     async getOverview(req, conversationsDir, cacheFile, nowMs = Date.now()) {
@@ -718,9 +716,6 @@ export function createMonitorDataReader(options?: MonitorDataReaderOptions): Mon
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryMonitorOverviewSql(refresh.db, req?.range, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
     clear() {

@@ -442,7 +442,14 @@ export function mountI18n(options?: MountI18nOptions): () => void {
       }
       return true;
     }
-    if (batchSafeSet) batchSafeSet.add(el);
+    if (batchSafeSet) {
+      let cur: Element | null = el;
+      const body = document.body;
+      for (let d = 0; cur && cur !== body && d < 12; d += 1) {
+        batchSafeSet.add(cur);
+        cur = cur.parentElement;
+      }
+    }
     return false;
   };
 
@@ -593,11 +600,18 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     },
   };
 
-  const scanRoot = (root: Node | null = document.body): void => {
+  const scanRoot = (
+    root: Node | null = document.body,
+    batchSafeSet?: Set<Element>,
+    batchExclSet?: Set<Element>
+  ): void => {
     if (!root || disposed) return;
     if (root.nodeType === 3) {
       const textNode = root as Text;
-      if (textNode.parentElement && !isExcludedElement(textNode.parentElement)) {
+      if (
+        textNode.parentElement &&
+        !isExcludedElement(textNode.parentElement, batchSafeSet, batchExclSet)
+      ) {
         translateTextNode(textNode);
       }
       return;
@@ -605,8 +619,11 @@ export function mountI18n(options?: MountI18nOptions): () => void {
     if (root.nodeType !== 1) return;
 
     const el = root as Element;
-    if (isExcludedElement(el)) {
-      if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && canTranslateElementAttrs(el)) {
+    if (isExcludedElement(el, batchSafeSet, batchExclSet)) {
+      if (
+        (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') &&
+        canTranslateElementAttrs(el, batchSafeSet, batchExclSet)
+      ) {
         translateElementAttrs(el);
       }
       return;
@@ -700,7 +717,7 @@ export function mountI18n(options?: MountI18nOptions): () => void {
         const r = pendingRootQueue[pendingRootQueueIdx];
         pendingRootQueueIdx += 1;
         if (!r || !r.isConnected) continue;
-        scanRoot(r);
+        scanRoot(r, batchSafeSet, batchExclSet);
         processed += 1;
         if (
           pendingRootQueueIdx < pendingRootQueue.length &&
@@ -728,10 +745,11 @@ export function mountI18n(options?: MountI18nOptions): () => void {
   const scheduleFlush = (): void => {
     if (disposed || pending) return;
     pending = true;
-    if (typeof requestAnimationFrame === 'function') {
+    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
       rafId = requestAnimationFrame(flushTranslations);
+    } else {
+      fallbackTimer = setTimeout(flushTranslations, 80);
     }
-    fallbackTimer = setTimeout(flushTranslations, 80);
   };
 
   const startObserving = (): void => {

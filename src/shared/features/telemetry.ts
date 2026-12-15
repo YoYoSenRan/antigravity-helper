@@ -347,24 +347,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function decodeVarint(bytes: Uint8Array, offset: number): [bigint, number] | null {
-  let result = 0n;
-  let shift = 0n;
+function decodeVarint(bytes: Uint8Array, offset: number): [number, number] | null {
   let i = offset;
+  let result = 0;
+  let mult = 1;
+  let shift = 0;
   while (i < bytes.length) {
     const b = bytes[i++];
-    result |= BigInt(b & 0x7f) << shift;
+    if (shift < 49) {
+      result += (b & 0x7f) * mult;
+      mult *= 128;
+    } else if ((b & 0x7f) !== 0) {
+      result = Number.MAX_SAFE_INTEGER;
+    }
     if ((b & 0x80) === 0) return [result, i];
-    shift += 7n;
-    if (shift > 64n) return null;
+    shift += 7;
+    if (shift > 64) return null;
   }
   return null;
 }
 
-function toSafeNonNegInt(value: bigint): number {
-  if (value <= 0n) return 0;
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) return Number.MAX_SAFE_INTEGER;
-  return Number(value);
+function toSafeNonNegInt(value: number): number {
+  if (value <= 0) return 0;
+  if (value > Number.MAX_SAFE_INTEGER) return Number.MAX_SAFE_INTEGER;
+  return value;
 }
 
 function parseNonNegIntUnknown(value: unknown): number | null {
@@ -416,8 +422,8 @@ function parseProtoDurationSec(bytes: Uint8Array): number | null {
     const tag = decodeVarint(bytes, i);
     if (!tag) return null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 0 && (fn === 1 || fn === 2)) {
       const val = decodeVarint(bytes, i);
       if (!val) return null;
@@ -474,8 +480,8 @@ function parseUsageSubmessage(bytes: Uint8Array): ParsedUsageFields | null {
     const tag = decodeVarint(bytes, i);
     if (!tag) return null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 0) {
       const val = decodeVarint(bytes, i);
       if (!val) return null;
@@ -537,8 +543,8 @@ function parseLastStepIndexMapEntry(bytes: Uint8Array): number | null {
     const tag = decodeVarint(bytes, i);
     if (!tag) return null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 2 && (fn === 1 || fn === 2)) {
       const len = decodeVarint(bytes, i);
       if (!len) return null;
@@ -568,8 +574,8 @@ function parseChatModelStatusError(bytes: Uint8Array): { code: number; message: 
     const tag = decodeVarint(bytes, i);
     if (!tag) break;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 5 && wt === 0) {
       const val = decodeVarint(bytes, i);
       if (!val) break;
@@ -601,8 +607,8 @@ function parsePlannerModelFallback(bytes: Uint8Array): string {
     const tag = decodeVarint(bytes, i);
     if (!tag) return '';
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 28 && wt === 2) {
       const len = decodeVarint(bytes, i);
       if (!len) return '';
@@ -633,8 +639,8 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
     const tag = decodeVarint(bytes, i);
     if (!tag) return null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 1 && wt === 2) {
       const len = decodeVarint(bytes, i);
       if (!len) return null;
@@ -690,8 +696,8 @@ export function parseGenMetadataBlob(bytes: Uint8Array, idx = 0): ParsedGenMetad
     const tag = decodeVarint(chatModelSlice, j);
     if (!tag) return null;
     j = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
 
     if (fn === 3 && wt === 0) {
       const val = decodeVarint(chatModelSlice, j);
@@ -795,8 +801,8 @@ export function parseUserStepPayload(bytes: Uint8Array): string {
     const tag = decodeVarint(bytes, i);
     if (!tag) return '';
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 19 && wt === 2) {
       const len = decodeVarint(bytes, i);
       if (!len) return '';
@@ -820,8 +826,8 @@ export function parseUserStepPayload(bytes: Uint8Array): string {
     const tag = decodeVarint(f19Slice, j);
     if (!tag) break;
     j = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 2 && (fn === 2 || fn === 3)) {
       const len = decodeVarint(f19Slice, j);
       if (!len) break;
@@ -840,8 +846,8 @@ export function parseUserStepPayload(bytes: Uint8Array): string {
           const itag = decodeVarint(slice, k);
           if (!itag) break;
           k = itag[1];
-          const ifn = Number(itag[0] >> 3n);
-          const iwt = Number(itag[0] & 7n);
+          const ifn = Math.floor(itag[0] / 8);
+          const iwt = itag[0] & 7;
           if (ifn === 1 && iwt === 2) {
             const ilen = decodeVarint(slice, k);
             if (!ilen) break;
@@ -875,8 +881,8 @@ export function parseStepMetadataTimestampMs(bytes: Uint8Array): number | null {
     const tag = decodeVarint(bytes, i);
     if (!tag) return null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 1 && wt === 2) {
       const len = decodeVarint(bytes, i);
       if (!len) return null;
@@ -908,8 +914,8 @@ export function parseStepMetadataTiming(bytes: Uint8Array): StepTimingFields | n
     const tag = decodeVarint(bytes, i);
     if (!tag) return foundAny ? { createdAtMs, finishedGeneratingAtMs, startedAtMs, completedAtMs } : null;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 2 && (fn === 1 || fn === 7 || fn === 8 || fn === 32)) {
       const len = decodeVarint(bytes, i);
       if (!len) break;
@@ -960,8 +966,8 @@ export function parseStepMetadataCheckpoint(bytes: Uint8Array): ParsedCheckpoint
     const tag = decodeVarint(bytes, i);
     if (!tag) break;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (wt === 2 && (fn === 1 || fn === 8 || fn === 9)) {
       const len = decodeVarint(bytes, i);
       if (!len) break;
@@ -1075,8 +1081,8 @@ export function parseTrajectoryMetadataBlob(bytes: Uint8Array): ParsedTrajectory
     const tag = decodeVarint(bytes, i);
     if (!tag) break;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 17 && wt === 0) {
       const val = decodeVarint(bytes, i);
       if (!val) break;
@@ -1120,8 +1126,8 @@ export function parseParentReferenceBlob(bytes: Uint8Array): ParsedParentReferen
     const tag = decodeVarint(bytes, i);
     if (!tag) break;
     i = tag[1];
-    const fn = Number(tag[0] >> 3n);
-    const wt = Number(tag[0] & 7n);
+    const fn = Math.floor(tag[0] / 8);
+    const wt = tag[0] & 7;
     if (fn === 2 && wt === 0) {
       const val = decodeVarint(bytes, i);
       if (!val) break;

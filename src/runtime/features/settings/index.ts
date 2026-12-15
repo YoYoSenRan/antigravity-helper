@@ -8,6 +8,8 @@ import {
   type AmbientThemeChoice,
   type AmbientThemeId,
 } from '../../../shared/features/ambient.ts';
+import { escapeHtml as _escHtml } from '../../host/adapter.ts';
+const escHtml = _escHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import {
@@ -266,14 +268,6 @@ async function prepareWallpaperUpload(
     }
     return { ok: false, code: 'decode-failed' };
   }
-}
-
-function escHtml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function formatInlineCodeHtml(value: string): string {
@@ -577,30 +571,12 @@ const AMBIENT_ICON_PATHS: Readonly<Record<AmbientThemeId, string>> = {
     '<circle cx="11.6" cy="11.8" r="1.1"/>',
   ginkgo:
     '<path d="M8 13.6V9.6M8 9.8C5.2 9.4 3 7.3 2.8 4.4c1.6-.6 3.4-.4 4.6.8L8 6.3l.6-1.1c1.2-1.2 3-1.4 4.6-.8-.2 2.9-2.4 5-5.2 5.4z"/>',
-  rain:
-    '<path d="M4.5 9.2h7.2a2.3 2.3 0 0 0 .3-4.58A3.4 3.4 0 0 0 5.4 4a2.6 2.6 0 0 0-.9 5.2z"/>' +
-    '<path d="M5.6 11.4l-.8 2M8.4 11.4l-.8 2M11.2 11.4l-.8 2"/>',
-  cyber:
-    '<circle cx="3.6" cy="4.4" r="1.4"/>' +
-    '<path d="M5 4.4h2.5l2.3 2.3h1.3"/>' +
-    '<circle cx="12.5" cy="6.7" r="1.4"/>' +
-    '<circle cx="3.6" cy="11.6" r="1.4"/>' +
-    '<path d="M5 11.6h4.2l2.1-2.1"/>',
-  stardust:
-    '<path d="M8 2.4l.75 2.25L11 5.4l-2.25.75L8 8.4l-.75-2.25L5 5.4l2.25-.75L8 2.4z"/>' +
-    '<path d="M2.8 12.6a6.4 6.4 0 0 1 10.6-3.2"/>' +
-    '<circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>',
-  aurora:
-    '<path d="M2.6 10.8c1.7-4.8 4-6.2 6.2-3.6 1.5 1.7 2.8 1 4.2-2.6"/>' +
-    '<path d="M3.6 13c1.6-3.2 3.5-4 5.3-2 1.3 1.4 2.4 1 3.7-1.6"/>',
-  coffee:
-    '<path d="M3.2 7h7.6v3.6a2.8 2.8 0 0 1-2.8 2.8H6a2.8 2.8 0 0 1-2.8-2.8V7z"/>' +
-    '<path d="M10.8 7.8h1.3a1.5 1.5 0 0 1 0 3h-1.3"/>' +
-    '<path d="M5.6 4.8c0-.8.7-1.1.7-1.8M8.4 4.8c0-.8.7-1.1.7-1.8"/>',
-  bubbles:
-    '<path d="M2.4 11.8c1.4-1.2 2.8-1.2 4.2 0s2.8 1.2 4.2 0c.9-.8 1.8-1.1 2.8-.9"/>' +
-    '<circle cx="6.2" cy="6.4" r="2"/>' +
-    '<circle cx="11.2" cy="5" r="1.2"/>',
+  hearth:
+    '<path d="M8 2.4c1.6 1.8 3.2 3.6 3.2 6a3.2 3.2 0 1 1-6.4 0c0-1.4.7-2.6 1.4-3.6.2 1 .8 1.5 1.3 1.7-.3-1.5-.1-2.9.5-4.1z"/>' +
+    '<path d="M4.2 13.6h7.6"/>',
+  jellyfish:
+    '<path d="M3.4 8.2a4.6 4.6 0 0 1 9.2 0c-1.5.7-3.1.2-4.6.2s-3.1.5-4.6-.2z"/>' +
+    '<path d="M5.4 9.8c-.4 1.4.4 2.6 0 3.8M8 9.8c0 1.5.5 2.5 0 4M10.6 9.8c.4 1.4-.4 2.6 0 3.8"/>',
   christmas:
     '<path d="M8 2.1l2.8 3.6H9.3l2.5 3.2H9.6l2.6 3.3H3.8l2.6-3.3H4.2l2.5-3.2H5.2L8 2.1z"/>' +
     '<path d="M8 12.2v1.8"/>',
@@ -610,6 +586,19 @@ const AMBIENT_ICON_PATHS: Readonly<Record<AmbientThemeId, string>> = {
     '<path d="M11.6 10.4A4.8 4.8 0 0 1 6.2 4.2a4.8 4.8 0 1 0 5.4 6.2z"/>' +
     '<circle cx="11.8" cy="4.4" r="0.9" fill="currentColor" stroke="none"/>' +
     '<circle cx="13" cy="6.2" r="0.65" fill="currentColor" stroke="none"/>',
+  fireworks:
+    '<path d="M8 2.2v3M8 10.8v3M2.2 8h3M10.8 8h3M4 4l2.1 2.1M9.9 9.9L12 12M12 4l-2.1 2.1M6.1 9.9L4 12"/>' +
+    '<circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/>',
+  dragonboat:
+    '<path d="M7.2 2.2v11.6M5.8 6h2.8M5.8 10.4h2.8"/>' +
+    '<path d="M7.4 5.4c1.8-1.4 3.8-1.5 5.4-.5-1 1.6-2.8 2.3-5.4 1.5"/>' +
+    '<path d="M7 9.6c-1.8-1.2-3.6-1.1-4.8 0 1 1.4 2.6 1.8 4.8 1"/>',
+  valentine:
+    '<path d="M8 13.4C4.2 10.8 2.4 8.7 2.4 6.2a3.1 3.1 0 0 1 5.6-1.8 3.1 3.1 0 0 1 5.6 1.8c0 2.5-1.8 4.6-5.6 7.2z"/>',
+  halloween:
+    '<path d="M8 4.2V2.4c0-.5.6-.8 1.2-.5"/>' +
+    '<path d="M5.4 4.6C3 4.8 2.2 7 2.2 9.2c0 2.4 1.5 4.2 3.8 4.2h4c2.3 0 3.8-1.8 3.8-4.2 0-2.2-.8-4.4-3.2-4.6-.9-.1-1.7.2-2.6.2s-1.7-.3-2.6-.2z"/>' +
+    '<path d="M8 4.8v8.6"/>',
 };
 
 function renderAmbientIconSvg(id: AmbientThemeId): string {
@@ -3929,10 +3918,20 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       }
     });
 
-    el.addEventListener('scroll', () => {
-      if (openSelectMenu) closeSelectMenu();
-      if (activeSection !== null) persistUiState();
-    });
+    let scrollPersistTimer: number | null = null;
+    el.addEventListener(
+      'scroll',
+      () => {
+        if (openSelectMenu) closeSelectMenu();
+        if (activeSection !== null && scrollPersistTimer === null) {
+          scrollPersistTimer = window.setTimeout(() => {
+            scrollPersistTimer = null;
+            if (activeSection !== null) persistUiState();
+          }, 150);
+        }
+      },
+      { passive: true }
+    );
   };
 
   let isSyncingSidebar = false;

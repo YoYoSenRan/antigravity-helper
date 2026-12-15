@@ -86,8 +86,7 @@ type SocialKind =
   | 'cuddle_nap'
   | 'tag_chase'
   | 'follow_train'
-  | 'snowball_play'
-  | 'rain_huddle';
+  | 'snowball_play';
 
 interface ActorEntity {
   readonly id: 0 | 1 | 2;
@@ -934,23 +933,27 @@ function drawPaperPlanes(c: CanvasRenderingContext2D, planes: readonly PaperPlan
   }
 }
 
+const FLYING_PROP_BOXES: Readonly<Record<PetFlyingPropKind, readonly PixBox[]>> = {
+  pot: [[-6, -3, 12, 6, '#111827'], [-8, 1, 16, 2], [6, 0, 4, 2, '#4b5563'], [-4, -2, 3, 2, '#9ca3af']],
+  hat: [[-5, -3, 10, 6, '#253242'], [-4, -2, 8, 3, '#d16b6b'], [-1, -5, 3, 2, '#f1f5f9']],
+  fish: [[-5, -2, 10, 4, '#3b2e26'], [-4, -1, 7, 2, '#e8cba0'], [3, -2, 2, 4, '#b58752']],
+  snowball: [[-3, -3, 6, 6, '#93c5fd'], [-2, -2, 4, 4, '#ffffff']],
+  code_block: [[-4, -3, 8, 6, '#34d399'], [-2, -1, 4, 2, '#d1fae5']],
+  paper: [[-3, -3, 6, 6, '#e2e8f0'], [-2, -1, 4, 2, '#94a3b8']],
+};
+const FLYING_PROP_LIGHT: Readonly<Partial<Record<PetFlyingPropKind, readonly PixBox[]>>> = {
+  snowball: [[-3, -3, 6, 6, '#64748b'], [-2, -2, 4, 4, '#ffffff']],
+  code_block: [[-4, -3, 8, 6, '#0f766e'], [-2, -1, 4, 2, '#ccfbf1']],
+  paper: [[-3, -3, 6, 6, '#cbd5e1'], [-2, -1, 4, 2, '#64748b']],
+};
+
 function drawFlyingProps(
   c: CanvasRenderingContext2D,
   props: readonly FlyingProp[],
   lightMode: boolean
 ) {
   for (const fp of props) {
-    const px = rn(fp.x);
-    const py = rn(fp.y);
-    const map: Record<PetFlyingPropKind, readonly PixBox[]> = {
-      pot: [[-6, -3, 12, 6, '#111827'], [-8, 1, 16, 2], [6, 0, 4, 2, '#4b5563'], [-4, -2, 3, 2, '#9ca3af']],
-      hat: [[-5, -3, 10, 6, '#253242'], [-4, -2, 8, 3, '#d16b6b'], [-1, -5, 3, 2, '#f1f5f9']],
-      fish: [[-5, -2, 10, 4, '#3b2e26'], [-4, -1, 7, 2, '#e8cba0'], [3, -2, 2, 4, '#b58752']],
-      snowball: [[-3, -3, 6, 6, lightMode ? '#64748b' : '#93c5fd'], [-2, -2, 4, 4, '#ffffff']],
-      code_block: [[-4, -3, 8, 6, lightMode ? '#0f766e' : '#34d399'], [-2, -1, 4, 2, lightMode ? '#ccfbf1' : '#d1fae5']],
-      paper: [[-3, -3, 6, 6, lightMode ? '#cbd5e1' : '#e2e8f0'], [-2, -1, 4, 2, lightMode ? '#64748b' : '#94a3b8']],
-    };
-    fillBoxes(c, px, py, map[fp.kind]);
+    fillBoxes(c, rn(fp.x), rn(fp.y), (lightMode && FLYING_PROP_LIGHT[fp.kind]) || FLYING_PROP_BOXES[fp.kind]);
   }
 }
 
@@ -964,14 +967,14 @@ function drawAmbientActorProps(
   nowMs: number,
   lightMode: boolean,
   link: PetAmbientLinkState,
-  hasNightCoffee: boolean,
-  isIdle: boolean,
+  _hasNightCoffee: boolean,
+  _isIdle: boolean,
   handheldDir: 1 | -1 = dir,
   activeProp: PetActorProp = null
 ): void {
   const theme = link.theme;
   if (!theme) return;
-  const { topY, headX, floorY, builtInHat, eyeY, eyeSpan, sleep } = box;
+  const { topY, headX, floorY, builtInHat, sleep } = box;
   const headBusy = activeProp === 'hat' || activeProp === 'pot';
   const r = rn;
   const lm = (a: string, b: string): string => (lightMode ? a : b);
@@ -989,44 +992,6 @@ function drawAmbientActorProps(
       [tx - 1, 4 + flut, 2, 1, tip],
     ]);
   };
-
-  if (theme === 'rain') {
-    if (id === 0) {
-      const uy = r(topY - 11);
-      const poleH = max(16, r(floorY - uy - 4));
-      const rim = lm('#0284c7', '#bae6fd');
-      const fill = lm('rgba(56,189,248,0.28)', 'rgba(186,230,253,0.24)');
-      bx(headX + dir * 2, uy, [
-        [0, 2, 1, poleH, lm('#475569', '#94a3b8')],
-        [dir > 0 ? -1 : 0, poleH + 1, 2, 1, '#b45309'],
-        [-11, 1, 23, 1, rim],
-        [-9, -1, 19, 2, fill],
-        [-7, -3, 15, 2, fill],
-        [-4, -4, 9, 1, rim],
-        [-11, 0, 2, 1, rim], [10, 0, 2, 1, rim],
-        [-9, -2, 2, 1, rim], [8, -2, 2, 1, rim],
-        [-7, -3, 3, 1, rim], [5, -3, 3, 1, rim],
-        [-5, -2, 4, 1, 'rgba(255,255,255,0.85)'],
-        [0, -5, 1, 1, rim],
-      ]);
-    } else if (id === 2) {
-      if (builtInHat) {
-        bx(headX, neckY, [
-          [-7, 0, 14, 4, '#713f12'],
-          [-6, 1, 12, 2, '#facc15'],
-          [-4, 1, 8, 1, '#fef08a'],
-        ]);
-      } else {
-        bx(headX, topY - 3, [
-          [-8, 0, 16, 3, '#713f12'],
-          [-7, 1, 14, 1, '#facc15'],
-          [-5, -2, 10, 3, '#eab308'],
-          [-3, -1, 4, 1, '#fef08a'],
-        ]);
-      }
-    }
-    return;
-  }
 
   if (theme === 'lantern') {
     if (id === 0) {
@@ -1057,27 +1022,6 @@ function drawAmbientActorProps(
         [-2, 1, 2, 1, '#ef4444'],
         [1, 1, 2, 1, '#ef4444'],
         [0, 1, 1, 1, '#facc15'],
-      ]);
-    }
-    return;
-  }
-
-  if (theme === 'coffee') {
-    if (id === 0 && isIdle && !hasNightCoffee) {
-      const st = floor(tSec * 3.5) % 3;
-      bx(cx + handheldDir * 14 - (handheldDir < 0 ? 8 : 0), floorY - 9, [
-        [-1, -1, 10, 9, '#3b2c22'],
-        [0, 0, 8, 7, '#f5f0e6'],
-        [handheldDir > 0 ? 8 : -2, 2, 2, 4, '#d4cbc0'],
-        [1, 0, 6, 2, '#784421'],
-        [2 + (st === 1 ? 1 : 0), -3 - st * 2, 2, 1, lm('rgba(146,72,22,0.48)', 'rgba(254,243,199,0.68)')],
-      ]);
-    } else if (id === 1 && isIdle) {
-      bx(cx + dir * 13 - (dir < 0 ? 7 : 0), floorY - 7, [
-        [-1, -1, 8, 8, '#3d2824'],
-        [0, 0, 6, 6, '#c88d55'],
-        [1, 0, 4, 2, '#f472b6'],
-        [2, 2, 2, 2, lm('#f8fafc', '#1e293b')],
       ]);
     }
     return;
@@ -1165,88 +1109,178 @@ function drawAmbientActorProps(
     return;
   }
 
-  if (theme === 'cyber') {
-    if (activeProp === 'shades') return;
+  if (theme === 'fireworks') {
     if (id === 0) {
-      const vw = max(12, eyeSpan + 2);
-      const vx = r(headX - vw / 2);
-      const glint = r((0.5 + 0.5 * sin(tSec * 3.5)) * max(1, vw - 4));
-      bx(vx, eyeY - 1, [
-        [0, 0, vw, 6, 'rgba(15,23,42,0.88)'],
-        [1, 1, vw - 2, 4, lm('#0891b2', '#22d3ee')],
-        [1 + glint, 1, 2, 4, '#ecfeff'],
+      const d = handheldDir;
+      const sx = r(cx + d * 19);
+      const sy = r(floorY - 21);
+      bx(cx + d * 11, floorY - 12, [
+        [0, 0, 2, 1, '#94a3b8'],
+        [d * 2, -2, 2, 2, '#cbd5e1'],
+        [d * 4, -5, 2, 3, '#e2e8f0'],
+        [d * 6, -7, 2, 2, '#f8fafc'],
       ]);
-    } else {
-      bx(headX + dir * 3, eyeY - 1, [
-        [-2, 0, 5, 5, '#0f172a'],
-        [-1, 1, 3, 3, floor(tSec * 3 + id) % 2 ? '#a855f7' : '#22d3ee'],
-        [-1, 1, 1, 1, '#ecfeff'],
+      const g = typeof c.drawImage === 'function' ? getPetLanternGlowSprite() : null;
+      if (g) c.drawImage(g, sx - 10, sy - 10, 20, 20);
+      const ph = floor(tSec * 8) % 3;
+      const spCol = ph === 0 ? '#fde047' : ph === 1 ? '#fb7185' : '#ffffff';
+      bx(sx, sy, [
+        [-1, -1, 3, 3, '#ffffff'],
+        [0, -4 + (ph === 1 ? 1 : 0), 1, 2, spCol],
+        [0, 3 - (ph === 2 ? 1 : 0), 1, 2, spCol],
+        [-4 + (ph === 2 ? 1 : 0), 0, 2, 1, '#fde047'],
+        [3 - (ph === 0 ? 1 : 0), 0, 2, 1, '#fde047'],
+        [-3, -3, 1, 1, ph === 0 ? '#fb7185' : '#c084fc'],
+        [3, -3, 1, 1, ph === 1 ? '#fde047' : '#fb7185'],
+      ]);
+    } else if (!headBusy) {
+      const tw = floor(tSec * 5 + id) % 2;
+      bx(headX, topY - 4, [
+        [0, -2, 1, 5, tw ? '#fde047' : '#fb7185'],
+        [-2, 0, 5, 1],
+        [0, 0, 1, 1, '#ffffff'],
       ]);
     }
     return;
   }
 
-  if (theme === 'stardust') {
-    const sx = headX + cos(tSec * 1.4 + id) * 2;
-    const sy = topY - 7 + sin(tSec * 2.2 + id) * 1.5;
-    c.save();
-    c.globalAlpha = 0.65 + 0.35 * sin(tSec * 3.2 + id);
+  if (theme === 'halloween') {
+    if (builtInHat) {
+      pxScarf('#1e1b4b', lm('#6d28d9', '#7c3aed'), '#f97316', '#fde047', floor(tSec * 2.5) % 2);
+      return;
+    }
+    if (!headBusy) {
+      const tipX = dir > 0 ? -3 : 0;
+      bx(headX, topY, [
+        [-10, -2, 20, 3, '#1e1b4b'],
+        [-9, -1, 18, 1, lm('#5b21b6', '#6d28d9')],
+        [-7, -5, 14, 3, '#1e1b4b'],
+        [-6, -4, 12, 2, '#f97316'],
+        [-1, -4, 3, 2, '#fde047'],
+        [-5, -8, 10, 3, '#1e1b4b'],
+        [-4, -7, 8, 2, lm('#5b21b6', '#7c3aed')],
+        [-3, -10, 6, 2, '#1e1b4b'],
+        [-2, -10, 4, 2, lm('#5b21b6', '#7c3aed')],
+        [tipX, -12, 3, 2, '#1e1b4b'],
+        [tipX + 1, -11, 1, 1, '#a78bfa'],
+      ]);
+    }
+    return;
+  }
+
+  if (theme === 'dragonboat') {
+    if (builtInHat) {
+      pxScarf('#14532d', lm('#15803d', '#22c55e'), '#fde047', '#ef4444', floor(tSec * 2.4) % 2);
+      return;
+    }
+    if (!headBusy) {
+      const tasX = -dir * 10;
+      const flut = floor(tSec * 3.2 + id) % 2;
+      bx(headX, topY, [
+        [-11, -1, 22, 2, '#14532d'],
+        [-10, -1, 20, 1, lm('#16a34a', '#4ade80')],
+        [-8, -3, 16, 2, '#14532d'],
+        [-7, -3, 14, 1, lm('#22c55e', '#86efac')],
+        [-5, -5, 10, 2, '#14532d'],
+        [-4, -5, 8, 1, lm('#16a34a', '#4ade80')],
+        [-2, -7, 4, 2, '#14532d'],
+        [-1, -6, 2, 1, '#fde047'],
+        [tasX, 1, 2, 3 + flut, '#ef4444'],
+        [tasX, 1, 2, 1, '#fde047'],
+      ]);
+    }
+    return;
+  }
+
+  if (theme === 'hearth') {
     if (id === 0) {
-      bx(sx, sy, [
-        [0, -3, 1, 7, lm('#6d28d9', '#ddd6fe')],
-        [-3, 0, 7, 1],
-        [-1, -1, 3, 3, '#c4b5fd'],
-        [0, 0, 1, 1, '#ffffff'],
+      const d = handheldDir;
+      const mx = r(cx + d * 18);
+      const my = r(floorY - 17);
+      const st = floor(tSec * 3.2) % 3;
+      bx(cx + d * 11, floorY - 10, [
+        [0, 0, 2, 1, '#78350f'],
+        [d * 2, -2, 2, 2, '#92400e'],
+        [d * 4, -4, 2, 2, '#b45309'],
+      ]);
+      bx(mx, my, [
+        [-3, -2, 6, 5, '#451a03'],
+        [-2, -1, 4, 3, '#fffbeb'],
+        [d > 0 ? 1 : -2, -1, 1, 3, '#d97706'],
+        [0, -4 - st * 2, 2, 1, lm('rgba(180,83,9,0.48)', 'rgba(254,243,199,0.68)')],
       ]);
     } else {
-      bx(sx, sy, [[0, -2, 1, 5, id === 1 ? '#c4b5fd' : '#93c5fd'], [-2, 0, 5, 1], [0, 0, 1, 1, '#ffffff']]);
+      pxScarf('#431407', lm('#c2410c', '#ea580c'), '#fbbf24', '#fef3c7', floor(tSec * 2.6 + id) % 2);
+    }
+    return;
+  }
+
+  if (theme === 'jellyfish') {
+    const jx = headX + sin(tSec * 1.6 + id * 1.4) * 3;
+    const jy = topY - (id === 0 ? 11 : 9) + sin(tSec * 2.4 + id) * 2;
+    const wv = floor(tSec * 4 + id) % 2;
+    c.save();
+    c.globalAlpha = 0.88;
+    if (id === 0) {
+      bx(jx, jy, [
+        [-4, -2, 8, 3, lm('#6d28d9', '#a78bfa')],
+        [-3, -4, 6, 2, lm('#c026d3', '#f0abfc')],
+        [-2, -3, 2, 1, '#ffffff'],
+        [-3 + wv, 1, 1, 3, '#67e8f9'],
+        [0, 1, 1, 4, '#f0abfc'],
+        [2 - wv, 1, 1, 3, '#67e8f9'],
+      ]);
+    } else {
+      bx(jx, jy, [
+        [-3, -2, 6, 2, lm('#7c3aed', '#c4b5fd')],
+        [-2, -3, 4, 1, '#f0abfc'],
+        [-1, -2, 1, 1, '#ffffff'],
+        [-2 + wv, 0, 1, 2, '#67e8f9'],
+        [1 - wv, 0, 1, 2, '#67e8f9'],
+      ]);
     }
     c.restore();
     return;
   }
 
-  if (theme === 'aurora') {
-    if (id === 0) {
-      pxScarf('#1e293b', lm('#0d9488', '#2dd4bf'), lm('#6366f1', '#a78bfa'), '#c4b5fd', floor(tSec * 3 + id) % 2);
-    } else {
+  if (theme === 'valentine') {
+    if (builtInHat) {
       bx(headX, neckY + 1, [
-        [-5, 0, 10, 3, '#1e293b'],
-        [-4, 1, 8, 1, id === 1 ? '#2dd4bf' : '#a78bfa'],
-        [-1, 1, 2, 1, '#e0f2fe'],
+        [-4, 0, 9, 4, '#4c0519'],
+        [-3, 1, 3, 2, lm('#be123c', '#f43f5e')],
+        [1, 1, 3, 2, lm('#be123c', '#f43f5e')],
+        [0, 1, 1, 2, '#fde047'],
+      ]);
+    } else if (!headBusy) {
+      bx(headX + dir * 4, topY - 2, [
+        [-4, -2, 9, 4, '#4c0519'],
+        [-3, -1, 3, 2, lm('#be123c', '#f43f5e')],
+        [1, -1, 3, 2, lm('#be123c', '#f43f5e')],
+        [0, -1, 1, 2, '#fde047'],
+        [-2, -1, 1, 1, '#fda4af'],
+        [2, -1, 1, 1, '#fda4af'],
       ]);
     }
-    return;
-  }
-
-  if (theme === 'bubbles') {
-    if (id === 0 && !headBusy) {
-      bx(headX, topY - 1, [
-        [-7, 0, 14, 4, '#0c4a6e'],
-        [-6, 1, 5, 2, lm('#0284c7', '#38bdf8')],
-        [1, 1, 5, 2, lm('#0284c7', '#38bdf8')],
-        [-5, 1, 2, 1, '#e0f2fe'],
-        [2, 1, 2, 1, '#e0f2fe'],
-      ]);
+    if (id === 0) {
+      const cyc = (tSec * 0.45) % 1;
+      const al = sin(cyc * PI) * 0.85;
+      if (al > 0.14) {
+        c.save();
+        c.globalAlpha = al;
+        bx(headX - dir * 8 + sin(tSec * 2.5) * 2, topY - 6 - cyc * 10, [
+          [-2, -1, 2, 1, '#f43f5e'],
+          [1, -1, 2, 1, '#f43f5e'],
+          [-2, 0, 5, 1, '#fb7185'],
+          [-1, 1, 3, 1, '#f43f5e'],
+          [0, 2, 1, 1, '#be123c'],
+        ]);
+        c.restore();
+      }
     }
-    const cyc = (tSec * 0.55 + id * 0.37) % 1;
-    const al = sin(cyc * PI) * 0.8;
-    if (al > 0.12 && (id === 0 || cyc < 0.7)) {
-      c.save();
-      c.globalAlpha = al;
-      bx(headX + dir * 10 + sin(tSec * 3 + id) * 2, topY - 2 - cyc * 14, [
-        [-2, -2, 5, 1, lm('#0284c7', '#bae6fd')],
-        [-2, 2, 5, 1],
-        [-2, -1, 1, 3],
-        [2, -1, 1, 3],
-        [-1, -1, 1, 1, '#ffffff'],
-      ]);
-      c.restore();
-    }
-    return;
   }
 
   const until = link.headPetalUntil[id] ?? 0;
-  if ((theme === 'sakura' || theme === 'osmanthus') && nowMs < until && !headBusy) {
+  if ((theme === 'sakura' || theme === 'osmanthus' || theme === 'valentine') && nowMs < until && !headBusy) {
     c.save();
     c.globalAlpha = min(1, (until - nowMs) / 700);
     bx(
@@ -1260,12 +1294,19 @@ function drawAmbientActorProps(
             [-2, 3, 4, 1, '#f472b6'],
             [-1, 1, 2, 1, '#fef08a'],
           ]
-        : [
-            [-2, -1, 5, 5, '#92400e'],
-            [0, -2, 1, 7, lm('#d98a14', '#fcd34d')],
-            [-2, 1, 5, 1],
-            [0, 1, 1, 1, '#fef9c3'],
-          ]
+        : theme === 'valentine'
+          ? [
+              [-3, -1, 6, 4, '#881337'],
+              [-2, -1, 4, 2, lm('#e11d48', '#fb7185')],
+              [-1, 1, 2, 2, '#be123c'],
+              [-1, -1, 1, 1, '#ffe4e6'],
+            ]
+          : [
+              [-2, -1, 5, 5, '#92400e'],
+              [0, -2, 1, 7, lm('#d98a14', '#fcd34d')],
+              [-2, 1, 5, 1],
+              [0, 1, 1, 1, '#fef9c3'],
+            ]
     );
     c.restore();
   }
@@ -1808,32 +1849,6 @@ export function createPetRenderer(
     if (free.length < 2) return;
 
     const { minX, maxX } = getPlayBounds();
-    const theme = ambientLink?.theme ?? null;
-
-    // Theme-aware rain huddle: sidekicks gather cozy under the lead pet's pixel umbrella!
-    if (theme === 'rain' && free.some((x) => x.id === 0) && rnd() < 0.45) {
-      const lead = actors[0];
-      lead.b = 'social';
-      lead.sk = 'rain_huddle';
-      lead.sn = free.find((x) => x.id !== 0)!.id;
-      lead.sp = 0;
-      lead.tx = lead.x;
-      lead.bu = nowMs + 4_600;
-      let sideSlot = 1;
-      for (const buddy of free) {
-        if (buddy.id === 0) continue;
-        const offset = sideSlot === 1 ? -16 : 16;
-        buddy.b = 'social';
-        buddy.sk = 'rain_huddle';
-        buddy.sn = 0;
-        buddy.sp = 0;
-        buddy.tx = cl(lead.x + offset, minX, maxX);
-        buddy.bu = nowMs + 4_600;
-        sideSlot += 1;
-      }
-      wakeActive(4_800);
-      return;
-    }
 
     // Trio follow-the-leader parade when all 3 are free in walk mode (or expanded play)
     if (count === 3 && free.length === 3 && maxX - minX >= 140 && rnd() < 0.16) {
@@ -1869,7 +1884,7 @@ export function createPetRenderer(
       'tag_chase',
       'snowball_play',
     ];
-    if (theme === 'winter') kinds.push('snowball_play', 'snowball_play');
+    if (ambientLink?.theme === 'winter') kinds.push('snowball_play', 'snowball_play');
     const kind = kinds[floor(rnd() * kinds.length)];
 
     const mid = cl((a.x + b.x) * 0.5, minX + 24, maxX - 24);
@@ -1987,16 +2002,6 @@ export function createPetRenderer(
 
     if (stepX(a, a.tx, PET_ACTOR_PROFILES[a.id].walkSpeed * 1.15, dt, 2.5)) return;
     a.facing = partner.x >= a.x ? 1 : -1;
-
-    if (kind === 'rain_huddle') {
-      if (a.sp === 0) {
-        a.sp = 1;
-        moodA(a, 'happy', nowMs + 2_600);
-        triggerActorSquash(a, 0.14);
-        if (a.id !== 0) spawnParticles('note', 1, a.x, PET_CANVAS_H - 42);
-      }
-      return;
-    }
 
     if (abs(partner.tx - partner.x) > 3 || a.sp > 0) return;
     a.sp = partner.sp = 1;
@@ -2670,7 +2675,7 @@ export function createPetRenderer(
           setGaze(mouseLocalX - a.x, mouseLocalY - (baseFloorY - a.y - 26), 8, 12);
         } else if (ambientLink?.theme === 'fireflies' && ambientLink.fireflyTarget) {
           setGaze(ambientLink.fireflyTarget.x - a.x, -ambientLink.fireflyTarget.y + a.y + 22, 12, 14);
-        } else if (ambientLink?.theme === 'bubbles' && ambientLink.bubbleTarget) {
+        } else if (ambientLink?.theme === 'jellyfish' && ambientLink.bubbleTarget) {
           setGaze(ambientLink.bubbleTarget.x - a.x, -ambientLink.bubbleTarget.y + a.y + 22, 10, 12, -1);
         }
       }
@@ -2692,9 +2697,7 @@ export function createPetRenderer(
         !isDragged &&
         a.y <= 0.5 &&
         abs(a.vx) <= 2 &&
-        (a.b === 'sit' ||
-          (a.b === 'social' &&
-            (a.sk === 'cuddle_nap' || (a.sk === 'rain_huddle' && a.sp > 0))));
+        (a.b === 'sit' || (a.b === 'social' && a.sk === 'cuddle_nap'));
       const strideHop =
         !isReducedMotion() && !isDragged && a.y <= 0.1 && abs(a.vx) > 6 && frameIdx % 2 === 1
           ? -1
@@ -2743,10 +2746,15 @@ export function createPetRenderer(
         shadowY: contactShadowY,
         liftAmount: a.y,
       });
-      lastActorHeadGeo[id] = {
-        headDx: box.headX - drawX,
-        headH: max(14, baseFloorY - a.y - box.topY),
-      };
+      const headDx = box.headX - drawX;
+      const headH = max(14, baseFloorY - a.y - box.topY);
+      const prevGeo = lastActorHeadGeo[id];
+      if (prevGeo) {
+        prevGeo.headDx = headDx;
+        prevGeo.headH = headH;
+      } else {
+        lastActorHeadGeo[id] = { headDx, headH };
+      }
       if (id === 0) {
         leadDrawX = box.headX;
         leadTopY = box.topY;
@@ -2954,7 +2962,7 @@ export function createPetRenderer(
       const target =
         ambientLink?.theme === 'fireflies'
           ? ambientLink.fireflyTarget
-          : ambientLink?.theme === 'bubbles'
+          : ambientLink?.theme === 'jellyfish'
             ? ambientLink.bubbleTarget ?? null
             : null;
       if (target && target.y <= 54) {
@@ -2986,7 +2994,7 @@ export function createPetRenderer(
           triggerActorSquash(a, 0.22);
           spawnParticles('snow', 3, a.x, PET_CANVAS_H - 30);
         }
-      } else if (ambientLink?.theme === 'coffee' && rnd() < dt * 0.22) {
+      } else if (ambientLink?.theme === 'hearth' && rnd() < dt * 0.22) {
         lastLeadThemeSparkAt = nowMs;
         spawnParticles('note', 1, actors[0].x, PET_CANVAS_H - 42);
       }
@@ -3224,7 +3232,7 @@ export function createPetRenderer(
         const liveTarget =
           ambientLink?.theme === 'fireflies'
             ? ambientLink.fireflyTarget
-            : ambientLink?.theme === 'bubbles'
+            : ambientLink?.theme === 'jellyfish'
               ? ambientLink.bubbleTarget ?? null
               : null;
         if (liveTarget) a.tx = cl(liveTarget.x, minX, maxX);
@@ -3236,7 +3244,7 @@ export function createPetRenderer(
           hopA(a, 155);
           moodA(a, 'happy', nowMs + 900);
           triggerActorSquash(a, -0.22);
-          spawnParticles(ambientLink?.theme === 'bubbles' ? 'spark' : 'star', 3, a.x, PET_CANVAS_H - 42);
+          spawnParticles(ambientLink?.theme === 'jellyfish' ? 'spark' : 'star', 3, a.x, PET_CANVAS_H - 42);
           a.b = 'stand';
           a.bu = nowMs + 1_600;
         }
@@ -3289,9 +3297,14 @@ export function createPetRenderer(
             // Pick a fresh wander spot that doesn't overlap teammates
             let candidate = minX + rnd() * max(12, maxX - minX);
             for (let tries = 0; tries < 4; tries += 1) {
-              const tooClose = actors
-                .slice(0, count)
-                .some((o) => o.id !== a.id && abs(o.x - candidate) < 34);
+              let tooClose = false;
+              for (let j = 0; j < count; j += 1) {
+                const o = actors[j];
+                if (o.id !== a.id && abs(o.x - candidate) < 34) {
+                  tooClose = true;
+                  break;
+                }
+              }
               if (!tooClose) break;
               candidate = minX + rnd() * max(12, maxX - minX);
             }
@@ -3379,28 +3392,31 @@ export function createPetRenderer(
   };
 
   const resolveFrameInterval = (): { highPhysics: boolean; frameInterval: number } => {
-    const highPhysics =
+    let highPhysics =
       dragActor !== null ||
       activeToy !== null ||
       planes.length > 0 ||
-      flyingProps.length > 0 ||
-      actors.some(
-        (a) =>
-          a.b === 'tossed' ||
+      flyingProps.length > 0;
+    let activeMotion = skitActive;
+    for (let i = 0; i < actors.length; i += 1) {
+      const a = actors[i];
+      if (
+        !highPhysics &&
+        (a.b === 'tossed' ||
           a.b === 'chase_mouse' ||
           a.b === 'chase_ambient' ||
           a.y > 0.5 ||
-          abs(a.squash) > 0.025
-      );
-    const activeMotion =
-      skitActive ||
-      actors.some(
-        (a) =>
-          abs(a.vx) > 2 ||
-          a.b === 'work' ||
-          a.b === 'social' ||
-          a.b === 'revenge'
-      );
+          abs(a.squash) > 0.025)
+      ) {
+        highPhysics = true;
+      }
+      if (
+        !activeMotion &&
+        (abs(a.vx) > 2 || a.b === 'work' || a.b === 'social' || a.b === 'revenge')
+      ) {
+        activeMotion = true;
+      }
+    }
     const frameInterval = highPhysics ? 24 : activeMotion ? 32 : 68;
     return { highPhysics, frameInterval };
   };
@@ -3622,16 +3638,21 @@ export function createPetRenderer(
       mouseLocalY = localY;
 
       const inNearBand = localX >= -60 && localX <= r.width + 60 && localY >= -110 && localY <= 140;
+      const nearChanged = inNearBand !== mouseNear;
       if (inNearBand || mouseNear) {
         mouseNear = inNearBand;
-        wakeActive(750);
+        if (derived.mood !== 'sleep' && derived.mood !== 'typing') {
+          wakeActive(nearChanged ? 750 : 450);
+        }
       }
       const inApproachBand = localX >= 0 && localX <= r.width && localY >= 10 && localY <= PET_CANVAS_H + 36;
       if (!inApproachBand) {
         pointerDwellSince = 0;
       } else if (pointerDwellSince === 0) {
         pointerDwellSince = nowT();
-        wakeActive(900);
+        if (derived.mood !== 'sleep') {
+          wakeActive(900);
+        }
       }
 
       // Detect rapid side-to-side cursor wiggle right above the composer border (cat-wand tease!)
@@ -3708,6 +3729,13 @@ export function createPetRenderer(
       const prevPetalSig = ambientLink ? ambientLink.headPetalUntil.join(',') : '';
       const nextPetalSig = link ? link.headPetalUntil.join(',') : '';
       const prevPokeAt = ambientLink?.poke?.at ?? 0;
+      const pickTarget = (l: PetAmbientLinkState | null) =>
+        (l?.theme === 'fireflies' ? l.fireflyTarget : l?.theme === 'jellyfish' ? l.bubbleTarget : null) ?? null;
+      const prevT = pickTarget(ambientLink);
+      const nextT = pickTarget(link);
+      const targetChanged =
+        (prevT === null) !== (nextT === null) ||
+        (prevT !== null && nextT !== null && (abs(prevT.x - nextT.x) >= 2 || abs(prevT.y - nextT.y) >= 2));
       ambientLink = link;
       if (disposed || !config.enabled || !visible) return;
       const poke = link?.poke;
@@ -3755,7 +3783,10 @@ export function createPetRenderer(
         }
       }
       if (prevTheme !== (link?.theme ?? null) || prevPetalSig !== nextPetalSig) {
-        if (prevPetalSig !== nextPetalSig && (link?.theme === 'sakura' || link?.theme === 'osmanthus')) {
+        if (
+          prevPetalSig !== nextPetalSig &&
+          (link?.theme === 'sakura' || link?.theme === 'osmanthus' || link?.theme === 'valentine')
+        ) {
           const now = nowT();
           for (let i = 0; i < activeActorCount(); i += 1) {
             if ((link.headPetalUntil[i] ?? 0) > now + 4_500 && actors[i].y <= 0.1) {
@@ -3767,7 +3798,12 @@ export function createPetRenderer(
         }
         drawScene(nowT());
         wakeActive(700);
-      } else if (link?.theme === 'fireflies' || link?.theme === 'bubbles') {
+      } else if (
+        targetChanged &&
+        derived.mood !== 'sleep' &&
+        rafId === null &&
+        (link?.theme === 'fireflies' || link?.theme === 'jellyfish')
+      ) {
         drawScene(nowT());
       }
     },
@@ -4485,6 +4521,8 @@ export function createPetRenderer(
       planes.length = 0;
       particles.length = 0;
       flyingProps.length = 0;
+      if (canvas.width !== 0) canvas.width = 0;
+      if (canvas.height !== 0) canvas.height = 0;
     },
   };
 }

@@ -1,3 +1,4 @@
+import { escapeHtml as escHtml } from '../../host/adapter.ts';
 import type { QuickActionIcon, ResolvedQuickAction } from '../../../shared/features/actions.ts';
 import {
   countChangelogItems,
@@ -464,14 +465,6 @@ export function getToolbarStrings(locale: UiLocale): ToolbarStrings {
 
 function fmt(tpl: string, ...args: ReadonlyArray<string | number>): string {
   return tpl.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ''));
-}
-
-function escHtml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function formatInlineCodeHtml(value: string): string {

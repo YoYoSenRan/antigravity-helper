@@ -36,7 +36,11 @@ import {
 } from '../shared/features/file-menu.ts';
 import type { I18nDict, TextTranslator } from '../shared/features/i18n.ts';
 import { APP_META, compareSemver, parseSemverTuple } from '../shared/core/meta.ts';
-import { extractTurnProgressSnapshot, formatProgressTurnClock } from '../shared/features/progress.ts';
+import {
+  extractTurnProgressSnapshot,
+  formatProgressTurnClock,
+  getContextSummaryHookRemainingMs,
+} from '../shared/features/progress.ts';
 import {
   extractLiveConfigSnapshot,
   formatUpdateBytes,
@@ -94,6 +98,7 @@ import { mountOverviewSubagents } from './features/overview/subagents.ts';
 import { mountTheme } from './features/theme/index.ts';
 import {
   detectHostThemeMode,
+  escapeHtml,
   findActiveComposerSurface,
   findAgentStateManager,
   findCascadeIdFromElement,
@@ -101,6 +106,7 @@ import {
   findHostReduxStore,
   findSplitOverlayTargets,
   getActiveConversationId,
+  getReactFiber,
   isComposerCompacting,
   isComposerRunning,
   isDynamicUpperSlotObstructing,
@@ -156,6 +162,7 @@ export interface BootPayload {
 
 const bridgedAdapter = {
   detectHostThemeMode,
+  escapeHtml,
   findActiveComposerSurface,
   findAgentStateManager,
   findCascadeIdFromElement,
@@ -163,6 +170,7 @@ const bridgedAdapter = {
   findHostReduxStore,
   findSplitOverlayTargets,
   getActiveConversationId,
+  getReactFiber,
   isComposerCompacting,
   isComposerRunning,
   isDynamicUpperSlotObstructing,
@@ -283,6 +291,7 @@ const bridgedFileMenu = {
 const bridgedProgress = {
   extractTurnProgressSnapshot,
   formatProgressTurnClock,
+  getContextSummaryHookRemainingMs,
 };
 
 const bridgedRpc = {

@@ -19,6 +19,7 @@ import {
 } from '../../../shared/features/file-menu.ts';
 import { resolveUiLocale, type UiLocale } from '../../../shared/features/i18n.ts';
 import {
+  escapeHtml as escHtml,
   findAgentStateManager,
   findCommandsService,
   findComposerBoxForTarget,
@@ -224,14 +225,6 @@ const ZH_MENU_STRINGS: MenuStrings = {
 
 function getMenuStrings(locale: UiLocale): MenuStrings {
   return locale === 'zh' ? ZH_MENU_STRINGS : EN_MENU_STRINGS;
-}
-
-function escHtml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 const ICON_OPEN =

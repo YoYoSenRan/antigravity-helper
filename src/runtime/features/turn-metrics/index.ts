@@ -19,11 +19,14 @@ import {
   type TurnStepBounds,
 } from '../../../shared/features/turn-metrics.ts';
 import {
+  escapeHtml as _escHtml,
   findCascadeIdFromElement,
   findHostReduxStore,
   getActiveConversationId,
+  getReactFiber,
   type HostReduxStore,
 } from '../../host/adapter.ts';
+const escHtml = _escHtml;
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
@@ -94,25 +97,6 @@ export interface MountTurnMetricsOptions {
   resolveCascadeId?: (el: Element) => string | null;
 }
 
-function escHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function getReactFiber(el: Element): FiberLike | null {
-  const rec = el as unknown as Record<string, unknown>;
-  const key = Object.keys(rec).find(
-    (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-  );
-  if (!key) return null;
-  const node = rec[key];
-  return node && typeof node === 'object' ? (node as FiberLike) : null;
-}
-
 function normalizeUuid(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().toLowerCase();
@@ -132,7 +116,7 @@ export function readToolbarFiberMeta(
   let cascadeId: string | null = null;
 
   try {
-    let fiber = getReactFiber(toolbarEl);
+    let fiber = getReactFiber(toolbarEl) as FiberLike | null;
     for (let i = 0; fiber && i < MAX_FIBER_DEPTH; i += 1, fiber = fiber.return ?? null) {
       const p = fiber.memoizedProps;
       if (!p || typeof p !== 'object') continue;
@@ -1080,6 +1064,16 @@ export function mountTurnMetrics(
     cascadeId: string,
     item: TurnMetricsItem
   ) => {
+    const existing = slotByToolbar.get(toolbarEl);
+    if (
+      existing &&
+      existing.hostEl.isConnected &&
+      existing.item === item &&
+      existing.cascadeId === cascadeId
+    ) {
+      return;
+    }
+
     const { html, sig } = buildInlineMetricsHtml(item, config.currency, strings, locale);
     if (!html) {
       removeHostForToolbar(toolbarEl);
@@ -1089,7 +1083,6 @@ export function mountTurnMetrics(
     const triggerLabel =
       item.turnKind === 'compaction' ? strings.compactionTriggerAriaLabel : strings.triggerAriaLabel;
     const actionRow = findToolbarActionRow(toolbarEl);
-    const existing = slotByToolbar.get(toolbarEl);
     if (existing && existing.hostEl.isConnected && existing.hostEl.parentElement === actionRow) {
       existing.item = item;
       existing.cascadeId = cascadeId;

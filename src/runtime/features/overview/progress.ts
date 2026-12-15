@@ -11,6 +11,7 @@ import {
   extractTurnSubagentInvocations,
   formatProgressStepDuration,
   formatProgressTurnClock,
+  getContextSummaryHookRemainingMs,
   getProgressStrings,
   type ProgressNodeDetail,
   type ProgressRoundItem,
@@ -1282,7 +1283,7 @@ export function mountOverviewProgress(
         progress >= 1 ? latestTarget : startTop + (latestTarget - startTop) * eased;
       ignoreScrollUntilMs = Date.now() + 180;
       el.scrollTop = nextTop;
-      programmaticScrollTop = el.scrollTop;
+      programmaticScrollTop = Math.min(latestTarget, Math.max(0, nextTop));
       if (progress < 1 && Math.abs(latestTarget - nextTop) >= 0.5) {
         scheduleFrame();
       } else {
@@ -1466,24 +1467,17 @@ export function mountOverviewProgress(
 
     setHiddenIfChanged(dom.split, false);
     const sigTokens: string[] = [];
-    const lineNodes: HTMLElement[] = [];
+    const items: Array<
+      | { kind: 'part'; text: string; tone?: 'warn' }
+      | { kind: 'jump'; text: string; jump: 'cacheDrop' | 'retry' }
+    > = [];
     const pushPart = (text: string, tone?: 'warn') => {
       sigTokens.push(`p:${tone ?? ''}:${text}`);
-      lineNodes.push(
-        mkEl(
-          'span',
-          tone ? `agt-op-split-item is-${tone}` : 'agt-op-split-item agt-op-split-meta',
-          undefined,
-          false,
-          text
-        )
-      );
+      items.push({ kind: 'part', text, tone });
     };
-    const pushJump = (text: string, kind: 'cacheDrop' | 'retry') => {
-      sigTokens.push(`j:${kind}:${text}`);
-      lineNodes.push(
-        mkEl('button', 'agt-op-split-link is-warn', { 'data-agt-split-jump': kind }, false, text)
-      );
+    const pushJump = (text: string, jump: 'cacheDrop' | 'retry') => {
+      sigTokens.push(`j:${jump}:${text}`);
+      items.push({ kind: 'jump', text, jump });
     };
 
     if (sig.cacheDropRoundIds.length > 0) {
@@ -1538,6 +1532,17 @@ export function mountOverviewProgress(
     const nextSplitSig = sigTokens.join('\0');
     if (nextSplitSig !== lastSplitLineSig) {
       lastSplitLineSig = nextSplitSig;
+      const lineNodes = items.map((it) =>
+        it.kind === 'jump'
+          ? mkEl('button', 'agt-op-split-link is-warn', { 'data-agt-split-jump': it.jump }, false, it.text)
+          : mkEl(
+              'span',
+              it.tone ? `agt-op-split-item is-${it.tone}` : 'agt-op-split-item agt-op-split-meta',
+              undefined,
+              false,
+              it.text
+            )
+      );
       dom.splitLine.replaceChildren(...lineNodes);
     }
   };
@@ -2166,9 +2171,14 @@ export function mountOverviewProgress(
       ? `${liveSummary.status ?? ''}|${liveSummary.notFullyIdle ? 1 : 0}|${liveSummary.killed ? 1 : 0}|${liveSummary.hasRunningSubagents ? 1 : 0}|${liveSummary.hasActiveSubagents ? 1 : 0}|${serializeWaitingSig(liveSummary.waitingSteps)}|${liveSummary.backgroundTaskCount ?? ''}|${userInputTsSig}|${liveSummary.interrupted ? 1 : 0}`
       : '';
 
+    const needsCompactingRefresh =
+      getContextSummaryHookRemainingMs(rawState, nowMs) === 0 &&
+      lastExtractedSnapshot?.phase !== 'compacting';
+
     // Zero-allocation 1s tick fast path: updates header pill clock, tail step duration, and active subagent clocks in place.
     if (
       isClockTick &&
+      !needsCompactingRefresh &&
       rawState === lastExtractedRawState &&
       liveSig === lastExtractedLiveSig &&
       lastExtractedSnapshot &&
@@ -2209,6 +2219,7 @@ export function mountOverviewProgress(
 
     let snapshot: TurnProgressSnapshot | null;
     if (
+      !needsCompactingRefresh &&
       rawState === lastExtractedRawState &&
       liveSig === lastExtractedLiveSig &&
       (!lastExtractedSnapshot?.isActive || nowMs - lastExtractedAtMs < 120)

@@ -1,6 +1,6 @@
 import type { ThemeConfig } from '../../../shared/core/config.ts';
 import type { ProjectDirInspectItem } from '../../../shared/features/file-menu.ts';
-import { SELECTORS } from '../../host/adapter.ts';
+import { getReactFiber, SELECTORS } from '../../host/adapter.ts';
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 
@@ -369,12 +369,8 @@ function findHostHandles(): {
   ];
   for (const el of seeds) {
     if (!el) continue;
-    const rec = el as unknown as Record<string, unknown>;
-    const fk = Object.keys(rec).find(
-      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-    );
-    if (!fk) continue;
-    let f = rec[fk] as FiberLike | null;
+    let f = getReactFiber(el) as FiberLike | null;
+    if (!f) continue;
     for (let i = 0; f && i < MAX_FIBER_DEPTH; i += 1, f = f.return ?? null) {
       const v = f.memoizedProps?.value;
       if (!v || typeof v !== 'object') continue;
@@ -986,6 +982,7 @@ export function mountFolderDrop(
 
   const syncBind = (): void => {
     if (disposed || isStale()) return;
+    if (boundSidebar && boundSidebar.isConnected && boundZone && boundZone.isConnected) return;
     const sidebar = document.querySelector<HTMLElement>(SELECTORS.sidebarList);
     if (!sidebar) {
       if (boundZone && !boundZone.isConnected) unbindZone();
@@ -1003,9 +1000,12 @@ export function mountFolderDrop(
   };
 
   syncBind();
-  const unsubDom = subscribeBodyChildList(() => {
-    syncBind();
-  });
+  const unsubDom = subscribeBodyChildList(
+    () => {
+      syncBind();
+    },
+    { ignoreFloatingAndSidebar: true }
+  );
   window.addEventListener('dragstart', onWinDragStart, true);
   window.addEventListener('dragend', onWinDismiss, true);
   window.addEventListener('drop', onWinDrop, true);

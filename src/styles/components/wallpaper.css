@@ -417,7 +417,7 @@ html[data-agt-wallpaper='on'][data-agt-wp-tone='light']:not([data-agt-wallpaper-
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1'])
   [data-markdown-root]
-  pre:not(:has(> .md-code-surface)):not(.md-code-surface *) {
+  pre:not(:has(> .md-code-surface)) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-panel, 69%),
@@ -432,7 +432,7 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
 html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
   [data-testid='agent-response']
   [data-markdown-root]
-  pre:not(:has(> .md-code-surface)):not(.md-code-surface *) {
+  pre:not(:has(> .md-code-surface)) {
   background-color: color-mix(
     in srgb,
     var(--agt-host-bg) var(--agt-wp-surface-frame, 48%),
@@ -440,6 +440,11 @@ html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole
   ) !important;
 }
 
+html[data-agt-wallpaper='on'][data-agt-wp-card='1']:not([data-agt-wallpaper-hole='1'])
+  [data-testid='agent-response']
+  [data-markdown-root]
+  .md-code-surface
+  pre,
 html[data-agt-wallpaper='on']:not([data-agt-wallpaper-hole='1']) .md-code-surface pre {
   background-color: transparent !important;
 }

@@ -10,7 +10,7 @@ import {
 } from '../../shared/features/telemetry.ts';
 import {
   closeReadOnlyHostDb,
-  getSqliteFileStatInfo,
+  getSqliteFileStatInfoAsync,
   loadDatabaseSync,
   openReadOnlyHostDb,
   type SqliteDatabaseLike,
@@ -59,17 +59,22 @@ function toUint8Array(raw: unknown): Uint8Array | null {
 }
 
 function readVarint(buf: Uint8Array, pos: number): { value: number; nextPos: number } | null {
-  let result = 0n;
-  let shift = 0n;
+  let result = 0;
+  let mult = 1;
+  let shift = 0;
   let i = pos;
-  while (i < buf.length && shift < 64n) {
+  while (i < buf.length && shift < 64) {
     const b = buf[i++]!;
-    result |= BigInt(b & 0x7f) << shift;
-    if ((b & 0x80) === 0) {
-      const clamped = result > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(result);
-      return { value: clamped, nextPos: i };
+    if (shift < 49) {
+      result += (b & 0x7f) * mult;
+      mult *= 128;
+    } else if ((b & 0x7f) !== 0) {
+      result = Number.MAX_SAFE_INTEGER;
     }
-    shift += 7n;
+    if ((b & 0x80) === 0) {
+      return { value: result, nextPos: i };
+    }
+    shift += 7;
   }
   return null;
 }
@@ -188,15 +193,19 @@ function extractSummaryFromTruncatedArgs(argsJson: string): {
   parsedArgs: Record<string, unknown> | null;
 } {
   if (!argsJson) return { toolSummary: '', parsedArgs: null };
-  try {
-    const parsed = JSON.parse(argsJson);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const rec = parsed as Record<string, unknown>;
-      const toolSummary = typeof rec.toolSummary === 'string' ? rec.toolSummary.trim() : '';
-      return { toolSummary, parsedArgs: rec };
+  // Avoid throwing SyntaxError on truncated (>4 KiB) payloads that clearly do not close with '}'.
+  const trimmedEnd = argsJson.trimEnd();
+  if (trimmedEnd.startsWith('{') && trimmedEnd.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(argsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const toolSummary = typeof rec.toolSummary === 'string' ? rec.toolSummary.trim() : '';
+        return { toolSummary, parsedArgs: rec };
+      }
+    } catch {
+      // Fallback for arguments truncated at MAX_TOOL_ARGS_DECODE_BYTES: pick common fields via precompiled regexes.
     }
-  } catch {
-    // Fallback for arguments truncated at MAX_TOOL_ARGS_DECODE_BYTES: pick common fields via precompiled regexes.
   }
   const toolSummary = readTruncatedStrField(argsJson, 'toolSummary');
   const fallbackArgs: Record<string, unknown> = {};
@@ -246,7 +255,7 @@ export function createSubagentProgressReader(): SubagentProgressReader {
       return { ok: false, snapshot: null, error: 'Invalid cascadeId' };
     }
     const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
-    const stat = getSqliteFileStatInfo(dbPath);
+    const stat = await getSqliteFileStatInfoAsync(dbPath);
     if (!stat) {
       return { ok: true, snapshot: null };
     }

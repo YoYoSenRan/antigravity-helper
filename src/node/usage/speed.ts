@@ -73,133 +73,106 @@ function finalizeTrendPoints(rows: readonly RawTrendBucket[]): SpeedTrendPoint[]
   return pts.length >= 2 ? pts : undefined;
 }
 
-function queryModelTrendBuckets(
-  db: LocalSqliteDb,
-  models: readonly string[],
-  bucketMs: number,
-  tzOffsetMs: number,
-  cutoffMs: number | null
-): Map<string, RawTrendBucket[]> {
-  const placeholders = models.map(() => '?').join(',');
-  const params: unknown[] = [tzOffsetMs, bucketMs, ...models];
-  if (cutoffMs !== null) params.push(cutoffMs);
-  params.push(MONITOR_MIN_RATE_STREAM_SEC, MONITOR_MAX_SANE_STREAM_SEC);
-
-  const rows = db
-    .prepare(
-      `SELECT
-        model_monitor AS model,
-        CAST((ts_ms + ?) / ? AS INTEGER) AS bkt,
-        MAX(ts_ms) AS max_ts,
-        SUM(output_tokens) AS out_sum,
-        SUM(stream_sec) AS sec_sum,
-        COUNT(*) AS n
-       FROM usage_events
-       WHERE in_monitor = 1
-         AND model_monitor IN (${placeholders})
-         ${cutoffMs !== null ? 'AND ts_ms >= ?' : ''}
-         AND tps IS NOT NULL
-         AND stream_sec >= ?
-         AND stream_sec <= ?
-         AND output_tokens > 0
-       GROUP BY model_monitor, bkt
-       ORDER BY model_monitor ASC, bkt ASC`
-    )
-    .all(...params);
-
-  const map = new Map<string, RawTrendBucket[]>();
-  for (let i = 0; i < rows.length; i += 1) {
-    const r = rows[i]!;
-    const model = String(r.model || '');
-    if (!model) continue;
-    let list = map.get(model);
-    if (!list) {
-      list = [];
-      map.set(model, list);
-    }
-    list.push({
-      bkt: Number(r.bkt || 0),
-      maxTs: Number(r.max_ts || 0),
-      outSum: Number(r.out_sum || 0),
-      secSum: Number(r.sec_sum || 0),
-      n: Number(r.n || 0),
-    });
-  }
-  return map;
+interface WindowStatsAcc {
+  out: number;
+  sec: number;
+  rateN: number;
+  ttftSum: number;
+  ttftN: number;
+  cacheRead: number;
+  cachePrompt: number;
+  cacheN: number;
 }
 
-const CACHE_VALID_EXPR = '(input_tokens + cache_read_tokens + cache_write_tokens) > 0';
-
-function buildWindowSelectSql(prefix: string, hasCutoff: boolean): string {
-  const tsCond = hasCutoff ? 'ts_ms >= ? AND ' : '';
-  return [
-    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN output_tokens ELSE 0 END), 0) AS ${prefix}_out`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN stream_sec ELSE 0 END), 0) AS ${prefix}_sec`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0 THEN 1 ELSE 0 END), 0) AS ${prefix}_rate_n`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS ${prefix}_ttft_sum`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS ${prefix}_ttft_n`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN cache_read_tokens ELSE 0 END), 0) AS ${prefix}_cache_read`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN (input_tokens + cache_read_tokens + cache_write_tokens) ELSE 0 END), 0) AS ${prefix}_cache_prompt`,
-    `COALESCE(SUM(CASE WHEN ${tsCond}${CACHE_VALID_EXPR} THEN 1 ELSE 0 END), 0) AS ${prefix}_cache_n`,
-  ].join(',\n        ');
+function createWindowAcc(): WindowStatsAcc {
+  return { out: 0, sec: 0, rateN: 0, ttftSum: 0, ttftN: 0, cacheRead: 0, cachePrompt: 0, cacheN: 0 };
 }
 
-function pushWindowParams(params: unknown[], cutoffMs: number | null): void {
-  const pushTs = () => {
-    if (cutoffMs !== null) params.push(cutoffMs);
-  };
-  for (let i = 0; i < 3; i += 1) {
-    pushTs();
-    params.push(MONITOR_MIN_RATE_STREAM_SEC, MONITOR_MAX_SANE_STREAM_SEC);
-  }
-  for (let i = 0; i < 2; i += 1) {
-    pushTs();
-    params.push(MONITOR_MAX_SANE_TTFT_SEC);
-  }
-  for (let i = 0; i < 3; i += 1) {
-    pushTs();
-  }
+function addGroupToWindowAcc(
+  acc: WindowStatsAcc,
+  rOut: number,
+  rSec: number,
+  rN: number,
+  tSum: number,
+  tN: number,
+  cRead: number,
+  cPrompt: number,
+  cN: number
+): void {
+  acc.out += rOut;
+  acc.sec += rSec;
+  acc.rateN += rN;
+  acc.ttftSum += tSum;
+  acc.ttftN += tN;
+  acc.cacheRead += cRead;
+  acc.cachePrompt += cPrompt;
+  acc.cacheN += cN;
 }
 
-function toBaselinePoint(
+function addTrendBucket(
+  map: Map<number, RawTrendBucket>,
+  bkt: number,
+  maxTs: number,
   outSum: number,
   secSum: number,
-  rateSamples: number,
-  ttftSum: number,
-  ttftSamples: number,
-  cacheReadSum: number,
-  cachePromptSum: number,
-  cacheSamples: number,
-  minSamples: number
-): SpeedBaselinePoint | undefined {
+  n: number
+): void {
+  const existing = map.get(bkt);
+  if (existing) {
+    if (maxTs > existing.maxTs) existing.maxTs = maxTs;
+    existing.outSum += outSum;
+    existing.secSum += secSum;
+    existing.n += n;
+  } else {
+    map.set(bkt, { bkt, maxTs, outSum, secSum, n });
+  }
+}
+
+function sortedBuckets(map: Map<number, RawTrendBucket>): RawTrendBucket[] {
+  if (map.size === 0) return [];
+  return Array.from(map.values()).sort((a, b) => a.bkt - b.bkt);
+}
+
+function toBaselinePoint(acc: WindowStatsAcc, minSamples: number): SpeedBaselinePoint | undefined {
   const avgTps =
-    rateSamples >= minSamples && secSum > 0 && Number.isFinite(outSum / secSum)
-      ? outSum / secSum
+    acc.rateN >= minSamples && acc.sec > 0 && Number.isFinite(acc.out / acc.sec)
+      ? acc.out / acc.sec
       : null;
   const avgTtftSec =
-    ttftSamples >= minSamples && Number.isFinite(ttftSum / ttftSamples)
-      ? ttftSum / ttftSamples
+    acc.ttftN >= minSamples && Number.isFinite(acc.ttftSum / acc.ttftN)
+      ? acc.ttftSum / acc.ttftN
       : null;
   const cacheHitRate =
-    cacheSamples >= minSamples &&
-    cachePromptSum > 0 &&
-    Number.isFinite(cacheReadSum / cachePromptSum)
-      ? Math.min(1, Math.max(0, cacheReadSum / cachePromptSum))
+    acc.cacheN >= minSamples &&
+    acc.cachePrompt > 0 &&
+    Number.isFinite(acc.cacheRead / acc.cachePrompt)
+      ? Math.min(1, Math.max(0, acc.cacheRead / acc.cachePrompt))
       : null;
   if (avgTps === null && avgTtftSec === null && cacheHitRate === null) return undefined;
   return {
     avgTps,
     avgTtftSec,
-    rateSamples,
-    ttftSamples,
+    rateSamples: acc.rateN,
+    ttftSamples: acc.ttftN,
     cacheHitRate,
-    cacheSamples,
+    cacheSamples: acc.cacheN,
   };
 }
 
+interface ModelBaselineAcc {
+  accAll: WindowStatsAcc;
+  acc30d: WindowStatsAcc;
+  acc7d: WindowStatsAcc;
+  acc24h: WindowStatsAcc;
+  b15m: Map<number, RawTrendBucket>;
+  b6h: Map<number, RawTrendBucket>;
+  b1d: Map<number, RawTrendBucket>;
+}
+
 /**
- * Queries same-model historical speed, TTFT, and cache hit baselines (trailing 24h, 7d, 30d, and
- * all-time) from usage_events in a single indexed pass while excluding the active conversation.
+ * Queries same-model historical speed, TTFT, cache hit baselines, and multi-dimension trend curves
+ * (trailing 24h, 7d, 30d, and all-time) in ONE single SQLite C++ aggregation pass over
+ * idx_ue_mon_model_ts, avoiding both multi-pass scans and per-row V8 marshaling overhead.
  */
 export function queryModelSpeedBaselinesSql(
   db: LocalSqliteDb,
@@ -221,126 +194,166 @@ export function queryModelSpeedBaselinesSql(
   const cutoff24hMs = Math.max(0, nowMs - SPEED_BASELINE_24H_MS);
   const cutoff7dMs = Math.max(0, nowMs - SPEED_BASELINE_7D_MS);
   const cutoff30dMs = Math.max(0, nowMs - SPEED_BASELINE_30D_MS);
+  const tzOffsetMs = -new Date(nowMs).getTimezoneOffset() * 60_000;
   const placeholders = models.map(() => '?').join(',');
-  const out: Record<string, ModelSpeedBaselines> = {};
 
-  const params: unknown[] = [];
-  pushWindowParams(params, null);
-  pushWindowParams(params, cutoff30dMs);
-  pushWindowParams(params, cutoff7dMs);
-  pushWindowParams(params, cutoff24hMs);
-  params.push(excludeCid, ...models);
-
-  const aggRows = db
+  const rateCond = 'tps IS NOT NULL AND stream_sec >= ? AND stream_sec <= ? AND output_tokens > 0';
+  const cacheCond = '(input_tokens + cache_read_tokens + cache_write_tokens) > 0';
+  const rows = db
     .prepare(
       `SELECT
         model_monitor AS model,
-        ${buildWindowSelectSql('all', false)},
-        ${buildWindowSelectSql('d30', true)},
-        ${buildWindowSelectSql('d7', true)},
-        ${buildWindowSelectSql('h24', true)}
+        CASE WHEN cascade_id = ? THEN 1 ELSE 0 END AS is_excl,
+        CASE
+          WHEN ts_ms >= ? THEN 1
+          WHEN ts_ms >= ? THEN 2
+          WHEN ts_ms >= ? THEN 3
+          ELSE 4
+        END AS win,
+        CASE
+          WHEN ts_ms >= ? THEN CAST((ts_ms + ?) / ${TREND_15M_MS} AS INTEGER)
+          WHEN ts_ms >= ? THEN CAST((ts_ms + ?) / ${TREND_6H_MS} AS INTEGER)
+          ELSE CAST((ts_ms + ?) / ${DAY_MS} AS INTEGER)
+        END AS bkt,
+        MAX(CASE WHEN ${rateCond} THEN ts_ms ELSE 0 END) AS r_max_ts,
+        COALESCE(SUM(CASE WHEN ${rateCond} THEN output_tokens ELSE 0 END), 0) AS r_out,
+        COALESCE(SUM(CASE WHEN ${rateCond} THEN stream_sec ELSE 0 END), 0) AS r_sec,
+        COALESCE(SUM(CASE WHEN ${rateCond} THEN 1 ELSE 0 END), 0) AS r_n,
+        COALESCE(SUM(CASE WHEN ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN ttft_sec ELSE 0 END), 0) AS t_sum,
+        COALESCE(SUM(CASE WHEN ttft_sec IS NOT NULL AND ttft_sec >= 0 AND ttft_sec <= ? THEN 1 ELSE 0 END), 0) AS t_n,
+        COALESCE(SUM(CASE WHEN ${cacheCond} THEN cache_read_tokens ELSE 0 END), 0) AS c_read,
+        COALESCE(SUM(CASE WHEN ${cacheCond} THEN (input_tokens + cache_read_tokens + cache_write_tokens) ELSE 0 END), 0) AS c_prompt,
+        COALESCE(SUM(CASE WHEN ${cacheCond} THEN 1 ELSE 0 END), 0) AS c_n
        FROM usage_events
-       WHERE in_monitor = 1
-         AND cascade_id != ?
-         AND model_monitor IN (${placeholders})
-       GROUP BY model_monitor`
+       WHERE in_monitor = 1 AND model_monitor IN (${placeholders})
+       GROUP BY model_monitor, is_excl, win, bkt`
     )
-    .all(...params);
+    .all(
+      excludeCid,
+      cutoff24hMs,
+      cutoff7dMs,
+      cutoff30dMs,
+      cutoff24hMs,
+      tzOffsetMs,
+      cutoff7dMs,
+      tzOffsetMs,
+      tzOffsetMs,
+      MONITOR_MIN_RATE_STREAM_SEC,
+      MONITOR_MAX_SANE_STREAM_SEC,
+      MONITOR_MIN_RATE_STREAM_SEC,
+      MONITOR_MAX_SANE_STREAM_SEC,
+      MONITOR_MIN_RATE_STREAM_SEC,
+      MONITOR_MAX_SANE_STREAM_SEC,
+      MONITOR_MIN_RATE_STREAM_SEC,
+      MONITOR_MAX_SANE_STREAM_SEC,
+      MONITOR_MAX_SANE_TTFT_SEC,
+      MONITOR_MAX_SANE_TTFT_SEC,
+      ...models
+    );
 
-  for (const r of aggRows) {
+  const byModel = new Map<string, ModelBaselineAcc>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
     const model = String(r.model || '');
     if (!model) continue;
-    const h24 = toBaselinePoint(
-      Number(r.h24_out || 0),
-      Number(r.h24_sec || 0),
-      Number(r.h24_rate_n || 0),
-      Number(r.h24_ttft_sum || 0),
-      Number(r.h24_ttft_n || 0),
-      Number(r.h24_cache_read || 0),
-      Number(r.h24_cache_prompt || 0),
-      Number(r.h24_cache_n || 0),
-      SPEED_BASELINE_MIN_24H_SAMPLES
-    );
-    const d7 = toBaselinePoint(
-      Number(r.d7_out || 0),
-      Number(r.d7_sec || 0),
-      Number(r.d7_rate_n || 0),
-      Number(r.d7_ttft_sum || 0),
-      Number(r.d7_ttft_n || 0),
-      Number(r.d7_cache_read || 0),
-      Number(r.d7_cache_prompt || 0),
-      Number(r.d7_cache_n || 0),
-      SPEED_BASELINE_MIN_AGG_SAMPLES
-    );
-    const d30 = toBaselinePoint(
-      Number(r.d30_out || 0),
-      Number(r.d30_sec || 0),
-      Number(r.d30_rate_n || 0),
-      Number(r.d30_ttft_sum || 0),
-      Number(r.d30_ttft_n || 0),
-      Number(r.d30_cache_read || 0),
-      Number(r.d30_cache_prompt || 0),
-      Number(r.d30_cache_n || 0),
-      SPEED_BASELINE_MIN_AGG_SAMPLES
-    );
-    const all = toBaselinePoint(
-      Number(r.all_out || 0),
-      Number(r.all_sec || 0),
-      Number(r.all_rate_n || 0),
-      Number(r.all_ttft_sum || 0),
-      Number(r.all_ttft_n || 0),
-      Number(r.all_cache_read || 0),
-      Number(r.all_cache_prompt || 0),
-      Number(r.all_cache_n || 0),
-      SPEED_BASELINE_MIN_AGG_SAMPLES
-    );
-    if (h24 || d7 || d30 || all) {
-      out[model] = {
-        ...(h24 ? { h24 } : {}),
-        ...(d7 ? { d7 } : {}),
-        ...(d30 ? { d30 } : {}),
-        ...(all ? { all } : {}),
+    let mAcc = byModel.get(model);
+    if (!mAcc) {
+      mAcc = {
+        accAll: createWindowAcc(),
+        acc30d: createWindowAcc(),
+        acc7d: createWindowAcc(),
+        acc24h: createWindowAcc(),
+        b15m: new Map(),
+        b6h: new Map(),
+        b1d: new Map(),
       };
+      byModel.set(model, mAcc);
+    }
+
+    const isExcl = Number(r.is_excl || 0) === 1;
+    const win = Number(r.win || 4);
+    const bkt = Number(r.bkt || 0);
+    const rMaxTs = Number(r.r_max_ts || 0);
+    const rOut = Number(r.r_out || 0);
+    const rSec = Number(r.r_sec || 0);
+    const rN = Number(r.r_n || 0);
+
+    if (rN > 0) {
+      if (win === 1) {
+        addTrendBucket(mAcc.b15m, bkt, rMaxTs, rOut, rSec, rN);
+        addTrendBucket(mAcc.b6h, Math.floor(bkt / 24), rMaxTs, rOut, rSec, rN);
+        addTrendBucket(mAcc.b1d, Math.floor(bkt / 96), rMaxTs, rOut, rSec, rN);
+      } else if (win === 2) {
+        addTrendBucket(mAcc.b6h, bkt, rMaxTs, rOut, rSec, rN);
+        addTrendBucket(mAcc.b1d, Math.floor(bkt / 4), rMaxTs, rOut, rSec, rN);
+      } else {
+        addTrendBucket(mAcc.b1d, bkt, rMaxTs, rOut, rSec, rN);
+      }
+    }
+
+    if (isExcl) continue;
+
+    const tSum = Number(r.t_sum || 0);
+    const tN = Number(r.t_n || 0);
+    const cRead = Number(r.c_read || 0);
+    const cPrompt = Number(r.c_prompt || 0);
+    const cN = Number(r.c_n || 0);
+
+    addGroupToWindowAcc(mAcc.accAll, rOut, rSec, rN, tSum, tN, cRead, cPrompt, cN);
+    if (win <= 3) {
+      addGroupToWindowAcc(mAcc.acc30d, rOut, rSec, rN, tSum, tN, cRead, cPrompt, cN);
+      if (win <= 2) {
+        addGroupToWindowAcc(mAcc.acc7d, rOut, rSec, rN, tSum, tN, cRead, cPrompt, cN);
+        if (win === 1) {
+          addGroupToWindowAcc(mAcc.acc24h, rOut, rSec, rN, tSum, tN, cRead, cPrompt, cN);
+        }
+      }
     }
   }
 
-  const baselineModels = Object.keys(out);
-  if (baselineModels.length > 0) {
-    const tzOffsetMs = -new Date(nowMs).getTimezoneOffset() * 60_000;
-    const b15mMap = queryModelTrendBuckets(db, baselineModels, TREND_15M_MS, tzOffsetMs, cutoff24hMs);
-    const b6hMap = queryModelTrendBuckets(db, baselineModels, TREND_6H_MS, tzOffsetMs, cutoff7dMs);
-    const b1dMap = queryModelTrendBuckets(db, baselineModels, DAY_MS, tzOffsetMs, null);
+  const out: Record<string, ModelSpeedBaselines> = {};
+  for (const [model, mAcc] of byModel) {
+    const h24 = toBaselinePoint(mAcc.acc24h, SPEED_BASELINE_MIN_24H_SAMPLES);
+    const d7 = toBaselinePoint(mAcc.acc7d, SPEED_BASELINE_MIN_AGG_SAMPLES);
+    const d30 = toBaselinePoint(mAcc.acc30d, SPEED_BASELINE_MIN_AGG_SAMPLES);
+    const all = toBaselinePoint(mAcc.accAll, SPEED_BASELINE_MIN_AGG_SAMPLES);
+    if (!h24 && !d7 && !d30 && !all) continue;
 
-    for (const model of baselineModels) {
-      const entry = out[model];
-      if (!entry) continue;
-      const raw15m = b15mMap.get(model) ?? [];
-      const raw1h = mergeTrendBuckets(raw15m, (r) => Math.floor(r.bkt / 4));
-      const h24Rows = raw1h.length >= 4 ? raw1h : raw15m.length >= 2 ? raw15m : raw1h;
-      const raw6h = b6hMap.get(model) ?? [];
-      const d7Rows = raw6h.length >= 2 ? raw6h : h24Rows;
-      const raw1dAll = b1dMap.get(model) ?? [];
-      const raw1d30 = raw1dAll.filter((r) => r.maxTs >= cutoff30dMs);
-      const d30Rows = raw1d30.length >= 2 ? raw1d30 : d7Rows;
-      const allRows = raw1dAll.length >= 2 ? raw1dAll : d7Rows;
+    const entry: ModelSpeedBaselines = {
+      ...(h24 ? { h24 } : {}),
+      ...(d7 ? { d7 } : {}),
+      ...(d30 ? { d30 } : {}),
+      ...(all ? { all } : {}),
+    };
 
-      if (entry.h24) {
-        const trend = finalizeTrendPoints(h24Rows);
-        if (trend) entry.h24.trend = trend;
-      }
-      if (entry.d7) {
-        const trend = finalizeTrendPoints(d7Rows);
-        if (trend) entry.d7.trend = trend;
-      }
-      if (entry.d30) {
-        const trend = finalizeTrendPoints(d30Rows);
-        if (trend) entry.d30.trend = trend;
-      }
-      if (entry.all) {
-        const trend = finalizeTrendPoints(allRows);
-        if (trend) entry.all.trend = trend;
-      }
+    const raw15m = sortedBuckets(mAcc.b15m);
+    const raw1h = mergeTrendBuckets(raw15m, (r) => Math.floor(r.bkt / 4));
+    const h24Rows = raw1h.length >= 4 ? raw1h : raw15m.length >= 2 ? raw15m : raw1h;
+    const raw6h = sortedBuckets(mAcc.b6h);
+    const d7Rows = raw6h.length >= 2 ? raw6h : h24Rows;
+    const raw1dAll = sortedBuckets(mAcc.b1d);
+    const raw1d30 = raw1dAll.filter((r) => r.maxTs >= cutoff30dMs);
+    const d30Rows = raw1d30.length >= 2 ? raw1d30 : d7Rows;
+    const allRows = raw1dAll.length >= 2 ? raw1dAll : d7Rows;
+
+    if (entry.h24) {
+      const trend = finalizeTrendPoints(h24Rows);
+      if (trend) entry.h24.trend = trend;
     }
+    if (entry.d7) {
+      const trend = finalizeTrendPoints(d7Rows);
+      if (trend) entry.d7.trend = trend;
+    }
+    if (entry.d30) {
+      const trend = finalizeTrendPoints(d30Rows);
+      if (trend) entry.d30.trend = trend;
+    }
+    if (entry.all) {
+      const trend = finalizeTrendPoints(allRows);
+      if (trend) entry.all.trend = trend;
+    }
+
+    out[model] = entry;
   }
 
   return out;

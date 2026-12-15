@@ -117,21 +117,15 @@ export function queryHomeAnalyticsSql(
 
   // Load lightweight cursor lookup once (~tens of rows) to avoid 20k+ repeated PK joins.
   const cursorMap = new Map<string, { resolvedProjectId: string; sessionGroupKey: string }>();
-  const projectCascadeIds = new Map<string, string[]>();
   for (const r of db
     .prepare('SELECT cascade_id, resolved_project_id, session_group_key FROM file_cursors')
     .all()) {
     const cid = String(r.cascade_id || '');
     if (!cid) continue;
-    const pid = String(r.resolved_project_id || OUTSIDE_PROJECT_ID);
-    const sgk = String(r.session_group_key || '');
-    cursorMap.set(cid, { resolvedProjectId: pid, sessionGroupKey: sgk });
-    let list = projectCascadeIds.get(pid);
-    if (!list) {
-      list = [];
-      projectCascadeIds.set(pid, list);
-    }
-    list.push(cid);
+    cursorMap.set(cid, {
+      resolvedProjectId: String(r.resolved_project_id || OUTSIDE_PROJECT_ID),
+      sessionGroupKey: String(r.session_group_key || ''),
+    });
   }
 
   // Single streaming pass ordered by idx_ue_home_day(in_home, day_key, cascade_id) — zero temp B-tree.
@@ -212,23 +206,29 @@ export function queryHomeAnalyticsSql(
     list.push(pair);
   }
 
+  const curStartSec = curStartKey !== null ? parseLocalDayKey(curStartKey).getTime() / 1000 : -Infinity;
+  const todayEndSec = (today.getTime() + 86_400_000) / 1000;
   const existingProjectIds = new Set<string>();
+  const mergedSpansByProject = new Map<string, Array<[number, number]>>();
   const projectsWithAll: Array<HomeProjectSummary & { allTokens: number }> = [];
   for (const [id, pAcc] of projAccMap) {
     if (pAcc.allTokens <= 0 && pAcc.allCalls <= 0) continue;
     existingProjectIds.add(id);
     const mergedProjSpans = mergeActiveSpans(spansByProject.get(id) ?? []);
-    const projDist = distributeSpansByDayAndHour(mergedProjSpans);
-    let rangeMins = 0;
-    for (const [dk, mins] of projDist.byDay) {
-      if (inCurRange(dk)) rangeMins += mins;
+    mergedSpansByProject.set(id, mergedProjSpans);
+    let rangeSec = 0;
+    for (let i = 0; i < mergedProjSpans.length; i += 1) {
+      const [s, e] = mergedProjSpans[i]!;
+      const lo = s > curStartSec ? s : curStartSec;
+      const hi = e < todayEndSec ? e : todayEndSec;
+      if (hi > lo) rangeSec += hi - lo;
     }
     projectsWithAll.push({
       id,
       tokens: pAcc.curTokens,
       calls: pAcc.curCalls,
       sessions: pAcc.curSessionKeys.size,
-      minutes: Math.round(rangeMins * 10) / 10,
+      minutes: Math.round((rangeSec / 60) * 10) / 10,
       allTokens: pAcc.allTokens,
     });
   }
@@ -255,9 +255,10 @@ export function queryHomeAnalyticsSql(
   const projFilterSql = activeProject === 'all' ? '' : ' AND c.resolved_project_id = ?';
   const projParams = activeProject === 'all' ? [] : [activeProject];
 
-  const mergedSpans = mergeActiveSpans(
-    activeProject === 'all' ? allSpans : (spansByProject.get(activeProject) ?? [])
-  );
+  const mergedSpans =
+    activeProject === 'all'
+      ? mergeActiveSpans(allSpans)
+      : (mergedSpansByProject.get(activeProject) ?? mergeActiveSpans(spansByProject.get(activeProject) ?? []));
   const activeDist = distributeSpansByDayAndHour(mergedSpans);
 
   const dayAgg = new Map<
@@ -428,6 +429,7 @@ export function queryHomeAnalyticsSql(
     }
   }
 
+  const dowMonByDay = new Map<string, number>();
   for (const [hk, mins] of activeDist.byDayHour) {
     const sep = hk.indexOf('|');
     if (sep < 0) continue;
@@ -435,7 +437,11 @@ export function queryHomeAnalyticsSql(
     const h = Number(hk.slice(sep + 1));
     if (dk > todayKey || !Number.isInteger(h) || h < 0 || h > 23) continue;
     if (inCurRange(dk)) {
-      const dowMon = (parseLocalDayKey(dk).getDay() + 6) % 7;
+      let dowMon = dowMonByDay.get(dk);
+      if (dowMon === undefined) {
+        dowMon = (parseLocalDayKey(dk).getDay() + 6) % 7;
+        dowMonByDay.set(dk, dowMon);
+      }
       hourlyMatrix[dowMon][h].minutes += mins;
       if (dk === todayKey) {
         todayHourly[h].minutes += mins;
@@ -786,9 +792,6 @@ export function createHomeAnalyticsReader(options?: HomeAnalyticsReaderOptions):
         return { ok: false, snapshot: null, error: refresh.error };
       }
       const snapshot = queryHomeAnalyticsSql(refresh.db, req, nowMs);
-      try {
-        refresh.db.exec('PRAGMA shrink_memory;');
-      } catch {}
       return { ok: true, snapshot };
     },
     clear() {

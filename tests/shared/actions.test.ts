@@ -307,26 +307,76 @@ test('resolveQuickActions supports extensible toolbar-footer and custom context-
   assert.equal(footerUnsupported.length, 0);
 });
 
-test('isProviderCompacting detects active context_summary hooks and running checkpoint steps', () => {
+test('isProviderCompacting enforces 5s context_summary hook gate and running non-intentOnly checkpoint steps', () => {
   assert.equal(isProviderCompacting(null), false);
   assert.equal(isProviderCompacting({ getState: () => ({}) }), false);
 
+  // Missing startedAt or sub-5s pre-invocation context_summary check must not report compacting
   assert.equal(
-    isProviderCompacting({
-      getState: () => ({ activeHook: { hookName: 'context_summary' } }),
-    }),
+    isProviderCompacting(
+      { getState: () => ({ activeHook: { hookName: 'context_summary' } }) },
+      106_000
+    ),
+    false
+  );
+  assert.equal(
+    isProviderCompacting(
+      {
+        getState: () => ({
+          activeHook: { hookName: 'context_summary', startedAt: { seconds: 100, nanos: 0 } },
+        }),
+      },
+      100_300
+    ),
+    false
+  );
+  assert.equal(
+    isProviderCompacting(
+      {
+        getState: () => ({
+          activeHook: { hookName: 'context_summary', startedAt: { seconds: 100, nanos: 0 } },
+        }),
+      },
+      104_999
+    ),
+    false
+  );
+
+  // Sustained context_summary hook (>= 5s, mirroring host xtd) reports compacting
+  assert.equal(
+    isProviderCompacting(
+      {
+        getState: () => ({
+          activeHook: { hookName: 'context_summary', startedAt: { seconds: 100, nanos: 0 } },
+        }),
+      },
+      105_000
+    ),
     true
   );
 
+  // Running non-intentOnly checkpoint step reports compacting immediately
   assert.equal(
     isProviderCompacting({
       getState: () => ({
         trajectorySlice: {
-          stepsInSlice: [{ step: { case: 'checkpoint' }, status: 2 }],
+          stepsInSlice: [{ step: { case: 'checkpoint', value: {} }, status: 2 }],
         },
       }),
     }),
     true
+  );
+
+  // intentOnly checkpoint is not a context compaction
+  assert.equal(
+    isProviderCompacting({
+      getState: () => ({
+        trajectorySlice: {
+          stepsInSlice: [{ step: { case: 'checkpoint', value: { intentOnly: true } }, status: 2 }],
+        },
+      }),
+    }),
+    false
   );
 
   assert.equal(

@@ -1055,8 +1055,7 @@ export type PetSlangCategory =
   | 'send_plane'
   | 'work_banter'
   | 'ctx_heavy'
-  | 'ambient_petal'
-  | 'ambient_rain';
+  | 'ambient_petal';
 
 interface LocalizedLines {
   readonly zh: readonly string[];
@@ -1233,11 +1232,6 @@ export const PET_ACTOR_SLANG: Readonly<
     0: ll("头顶长花了！别动，挺帅|花瓣精准空投我脑门上", "Direct hit by a petal!|Free floral hat!"),
     1: ll("猫顶落花，颜值又涨十分|哇，有花瓣掉我耳朵上了", "Cat + blossom = 10/10 vibe|Ooh, petal on my ear!"),
     2: ll("咕嘎！头顶这朵能吃吗？|好浪漫，鹅成氛围感担当了", "Quack! Is this flower edible?|Peak aesthetic penguin"),
-  },
-  ambient_rain: {
-    0: ll("还好带了伞，稳得一批|听着雨声敲代码，有点惬意", "Glad I brought the umbrella|Cozy rain-coding vibes"),
-    1: ll("猫最讨厌淋雨了，伞往这边歪点！|下雨天最适合窝着睡觉了", "Share that umbrella, no wet fur!|Perfect weather for naps"),
-    2: ll("企鹅不怕水，但蹭个伞也行|雨天配冰美式，精神状态绝了", "Waterproof, still sharing!|Rainy day iced coffee mood"),
   },
 }))();
 

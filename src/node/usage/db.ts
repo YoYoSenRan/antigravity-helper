@@ -279,18 +279,24 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       }
       if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
 
-      const dbFiles: Array<{ cascadeId: string; dbPath: string }> = [];
+      const dbFiles: Array<{ cascadeId: string; dbPath: string; name: string }> = [];
       const presentIds = new Set<string>();
+      const walNames = new Set<string>();
       for (const name of entries) {
+        if (name.endsWith('-wal')) {
+          walNames.add(name);
+          continue;
+        }
         const match = name.match(UUID_DB_RE);
         if (!match) continue;
         const cascadeId = match[1].toLowerCase();
         presentIds.add(cascadeId);
-        dbFiles.push({ cascadeId, dbPath: path.join(conversationsDir, name) });
+        dbFiles.push({ cascadeId, dbPath: path.join(conversationsDir, name), name });
       }
 
       const cursors = readAllCursorMeta(storeDb);
       let dirty = false;
+      let structureChanged = false;
 
       // Prune deleted conversations from SQLite store.
       const deletedIds: string[] = [];
@@ -319,6 +325,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
           throw err;
         }
         dirty = true;
+        structureChanged = true;
       }
 
       for (const failedId of [...failedSignatures.keys()]) {
@@ -341,7 +348,7 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
         if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
         const batch = dbFiles.slice(i, i + statBatchSize);
         const statResults = await Promise.all(
-          batch.map((item) => getSqliteFileStatInfoAsync(item.dbPath))
+          batch.map((item) => getSqliteFileStatInfoAsync(item.dbPath, walNames.has(`${item.name}-wal`)))
         );
         if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
         for (let j = 0; j < batch.length; j += 1) {
@@ -395,6 +402,9 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
           if (ok) {
             failedSignatures.delete(item.cascadeId);
             dirty = true;
+            if (!item.cursor || item.cursor.lastStepIdx < 0 || !item.cursor.projectId) {
+              structureChanged = true;
+            }
           } else {
             failedSignatures.set(item.cascadeId, {
               signature: item.signature,
@@ -407,13 +417,11 @@ export function createUsageDbEngine(options?: UsageDbEngineOptions): UsageDbEngi
       if (activeDb !== storeDb) return { ok: false, error: 'Usage store closed' };
 
       if (dirty) {
-        recomputeResolvedProjectAndSessionKeys(storeDb);
+        if (structureChanged) {
+          recomputeResolvedProjectAndSessionKeys(storeDb);
+        }
         try {
           storeDb.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;');
-        } catch {}
-      } else {
-        try {
-          storeDb.exec('PRAGMA shrink_memory;');
         } catch {}
       }
 

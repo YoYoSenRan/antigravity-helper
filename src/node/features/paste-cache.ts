@@ -89,16 +89,24 @@ export async function prunePasteCacheDir(cacheDir: string, nowMs = Date.now()): 
     const dirStat = await fs.promises.lstat(cacheDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
     const dirents = await fs.promises.readdir(cacheDir, { withFileTypes: true });
+    const fileDirents = dirents.filter((d) => d.isFile() && !d.isSymbolicLink());
     const entries: Array<{ full: string; mtimeMs: number; size: number }> = [];
-    for (const d of dirents) {
-      if (!d.isFile() || d.isSymbolicLink()) continue;
-      const full = path.join(cacheDir, d.name);
-      try {
-        const st = await fs.promises.lstat(full);
-        if (st.isSymbolicLink() || !st.isFile()) continue;
-        entries.push({ full, mtimeMs: st.mtimeMs, size: st.size });
-      } catch {
-        // Ignore vanished entry.
+    for (let i = 0; i < fileDirents.length; i += 16) {
+      const chunk = fileDirents.slice(i, i + 16);
+      const stats = await Promise.all(
+        chunk.map(async (d) => {
+          const full = path.join(cacheDir, d.name);
+          try {
+            const st = await fs.promises.lstat(full);
+            if (st.isSymbolicLink() || !st.isFile()) return null;
+            return { full, mtimeMs: st.mtimeMs, size: st.size };
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const s of stats) {
+        if (s) entries.push(s);
       }
     }
     entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
