@@ -62,7 +62,7 @@ export function getActiveRuntimeSlices(config: ThemeConfig): RuntimeSliceName[] 
   if (config.i18n.enabled) active.push('i18n');
   if (config.wallpaper.enabled) active.push('wallpaper');
   if (config.pet.enabled) active.push('pet');
-  if (config.ambient.enabled) active.push('ambient');
+  if (config.ambient.enabled || config.ambient.eventFx) active.push('ambient');
   if (config.inputAssist.enabled) active.push('input-assist');
   if (config.sidebar.folderDrop) active.push('folder-drop');
   if (config.sidebar.activityView) active.push('activity');

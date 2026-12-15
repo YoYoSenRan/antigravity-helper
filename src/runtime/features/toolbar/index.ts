@@ -650,19 +650,23 @@ export function mountToolbar(config: ThemeConfig, generation?: number): ToolbarH
     const bottom = Math.min(rawBottom, maxBottom);
     const maxHeight = Math.max(minCardHeight, window.innerHeight - bottom - viewportPad);
 
-    const nextLeft = `${Math.round(left)}px`;
-    const nextWidth = `${Math.round(width)}px`;
-    const nextBottom = `${Math.round(bottom)}px`;
-    const nextMaxHeight = `${Math.round(maxHeight)}px`;
-    const nextNarrow = width < NARROW_CARD_BREAKPOINT_PX ? 'true' : 'false';
-
-    if (cardEl.style.left !== nextLeft) cardEl.style.left = nextLeft;
-    if (cardEl.style.width !== nextWidth) cardEl.style.width = nextWidth;
-    if (cardEl.style.bottom !== nextBottom) cardEl.style.bottom = nextBottom;
-    if (cardEl.style.maxHeight !== nextMaxHeight) cardEl.style.maxHeight = nextMaxHeight;
-    if (cardEl.getAttribute('data-narrow') !== nextNarrow) {
-      cardEl.setAttribute('data-narrow', nextNarrow);
-    }
+    const st = cardEl.style;
+    const setPx = (k: 'left' | 'width' | 'bottom' | 'maxHeight', v: number) => {
+      const p = `${Math.round(v)}px`;
+      if (st[k] !== p) st[k] = p;
+    };
+    const setAttr = (k: string, v: string) => {
+      if (cardEl.getAttribute(k) !== v) cardEl.setAttribute(k, v);
+    };
+    setPx('left', left);
+    setPx('width', width);
+    setPx('bottom', bottom);
+    setPx('maxHeight', maxHeight);
+    setAttr('data-narrow', String(width < NARROW_CARD_BREAKPOINT_PX));
+    const last = cardEl.lastElementChild as HTMLElement | null;
+    const scrollable = Boolean(last && last.offsetTop + last.offsetHeight + 16 > maxHeight);
+    setAttr('data-scrollable', String(scrollable));
+    if (!scrollable && cardEl.scrollTop) cardEl.scrollTop = 0;
   };
 
   const resetConfirmActions = () => {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { normalizeConfig } from '../../src/shared/core/config.ts';
 import { HOME_POPOVER_ID, HOME_PROJECT_TRIGGER_ID, mountHomePanel } from '../../src/runtime/features/home/index.ts';
@@ -20,6 +22,8 @@ class FakeEl {
   textContent = '';
   offsetWidth = 240;
   offsetHeight = 160;
+  offsetTop = 0;
+  scrollTop = 0;
   parentElement: FakeEl | null = null;
   children: FakeEl[] = [];
   readonly attrs = new Map<string, string>();
@@ -60,6 +64,10 @@ class FakeEl {
 
   get childElementCount(): number {
     return this.children.length;
+  }
+
+  get lastElementChild(): FakeEl | null {
+    return this.children[this.children.length - 1] ?? null;
   }
 
   get innerHTML(): string {
@@ -528,6 +536,101 @@ test('closed #agt-toolbar-card omits role="dialog" until opened and removes it o
     } finally {
       handle.dispose();
     }
+  } finally {
+    restore();
+  }
+});
+
+test('#agt-toolbar-card toggles data-scrollable only when flow content exceeds maxHeight', () => {
+  const { body, fakeDoc, restore } = createDomEnv();
+  try {
+    const cid = '22222222-2222-2222-2222-222222222222';
+    const pane = new FakeEl('div');
+    pane.setAttribute('data-cascade-id', cid);
+    const composer = new FakeEl('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    composer.getBoundingClientRect = () => ({
+      left: 120,
+      top: 680,
+      right: 760,
+      bottom: 740,
+      width: 640,
+      height: 60,
+      x: 120,
+      y: 680,
+    });
+    const footer = new FakeEl('div');
+    const permTrigger = new FakeEl('button');
+    permTrigger.setAttribute('data-testid', 'permissions-selector-trigger');
+    footer.appendChild(permTrigger);
+    composer.appendChild(footer);
+    pane.appendChild(composer);
+    body.appendChild(pane);
+
+    const fakeProvider = {
+      getState: () => ({
+        contextWindowUsage: { estimatedTokensUsed: 14_000, maxContextTokens: 200_000 },
+        trajectorySlice: { stepsInSlice: [] },
+      }),
+      onDidChange: () => () => {},
+    };
+    (composer as unknown as Record<string, unknown>).__reactFiber$test = {
+      memoizedProps: {
+        value: {
+          agentStateManager: {
+            peek: (id: string) => (id.toLowerCase() === cid ? fakeProvider : null),
+            acquire: () => fakeProvider,
+          },
+        },
+      },
+      return: null,
+    };
+
+    const handle = mountToolbar(
+      normalizeConfig({ toolbar: { enabled: true, quota: false, context: true } })
+    );
+    try {
+      const triggerEl = fakeDoc.getElementById(TOOLBAR_BTN_ID);
+      const cardEl = fakeDoc.getElementById(TOOLBAR_CARD_ID);
+      assert.ok(triggerEl && cardEl);
+
+      // Normal height: flow child ends well within maxHeight -> non-scrollable (overflow: visible)
+      const normalFlow = new FakeEl('div');
+      normalFlow.offsetTop = 180;
+      normalFlow.offsetHeight = 60;
+      cardEl.appendChild(normalFlow);
+      triggerEl.dispatchEvent('click');
+      assert.equal(cardEl.getAttribute('data-scrollable'), 'false');
+
+      // Cramped height: flow child exceeds maxHeight -> scrollable (overflow-y: auto)
+      handle.closeCard();
+      const tallFlow = new FakeEl('div');
+      tallFlow.offsetTop = 820;
+      tallFlow.offsetHeight = 140;
+      cardEl.appendChild(tallFlow);
+      cardEl.scrollTop = 48;
+      triggerEl.dispatchEvent('click');
+      assert.equal(cardEl.getAttribute('data-scrollable'), 'true');
+      assert.equal(cardEl.scrollTop, 48);
+
+      // Returning to normal height clears data-scrollable and resets scrollTop
+      handle.closeCard();
+      tallFlow.offsetTop = 120;
+      tallFlow.offsetHeight = 40;
+      triggerEl.dispatchEvent('click');
+      assert.equal(cardEl.getAttribute('data-scrollable'), 'false');
+      assert.equal(cardEl.scrollTop, 0);
+    } finally {
+      handle.dispose();
+    }
+
+    const toolbarCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/styles/components/toolbar.css'),
+      'utf8'
+    );
+    assert.match(toolbarCss, /\.agt-toolbar-card\s*\{[^}]*overflow:\s*visible;/);
+    assert.match(toolbarCss, /\.agt-toolbar-card\[data-scrollable='true'\]\s*\{[^}]*overflow-y:\s*auto;/);
+    assert.match(toolbarCss, /:where\(\.agt-toolbar-card\[data-scrollable='true'\]\)[^{]*\.agt-quota-pace-pop\s*\{[^}]*top:\s*calc\(100%\s*\+\s*9px\);/);
   } finally {
     restore();
   }

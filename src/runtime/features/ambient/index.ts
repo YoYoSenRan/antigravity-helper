@@ -66,6 +66,75 @@ interface SunbeamEvent {
   maxLife: number;
 }
 
+type StageFxKind =
+  | 'waiting'
+  | 'compacting'
+  | 'eureka'
+  | 'tool_web'
+  | 'tool_cmd'
+  | 'overclock'
+  | 'bg_done';
+
+interface StageFxItem {
+  kind: StageFxKind;
+  x: number;
+  life: number;
+  maxLife: number;
+  popped?: boolean;
+  lines?: Array<readonly [number, number, number, number, boolean]>;
+}
+
+interface FxSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  col: string;
+  star?: boolean;
+}
+
+function mkRad(
+  c: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  r0: number,
+  x1: number,
+  y1: number,
+  r1: number,
+  stops: ReadonlyArray<readonly [number, string]>
+): CanvasGradient {
+  const g = c.createRadialGradient(x0, y0, r0, x1, y1, r1);
+  for (const [o, col] of stops) g.addColorStop(o, col);
+  return g;
+}
+
+function mkLin(
+  c: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  stops: ReadonlyArray<readonly [number, string]>
+): CanvasGradient {
+  const g = c.createLinearGradient(x0, y0, x1, y1);
+  for (const [o, col] of stops) g.addColorStop(o, col);
+  return g;
+}
+
+const STAGE_FX_META: Readonly<
+  Record<StageFxKind, readonly [number, string, string, string, string]>
+> = {
+  waiting: [1.45, '217,119,6', '251,191,36', '245,158,11', '254,243,199'],
+  compacting: [1.55, '124,58,237', '167,139,250', '8,145,178', '103,232,249'],
+  eureka: [1.05, '217,119,6', '253,224,71', '245,158,11', '255,251,235'],
+  tool_web: [1.35, '2,132,199', '34,211,238', '14,165,233', '207,250,254'],
+  tool_cmd: [0.95, '3,105,161', '56,189,248', '2,132,199', '224,242,254'],
+  overclock: [1.15, '217,119,6', '251,191,36', '234,88,12', '251,146,60'],
+  bg_done: [1.35, '5,150,105', '52,211,153', '16,185,129', '209,250,229'],
+};
+
 const THEME_CANOPY_RGB: Readonly<Record<AmbientThemeId, readonly [string, string]>> = {
   winter: ['147,197,253', '96,158,218'],
   rain: ['125,186,232', '56,142,196'],
@@ -651,6 +720,10 @@ export function mountAmbient(
   const wakeTrail: WakePoint[] = [];
   let lightning: LightningBolt | null = null;
   let sunbeam: SunbeamEvent | null = null;
+  const stageFx: StageFxItem[] = [];
+  const fxSparks: FxSpark[] = [];
+  const lastStageFxAt: Partial<Record<StageFxKind, number>> = {};
+  let lastWaitingFxMs = -1e9;
 
   let rafId: number | null = null;
   let paceTimer: number | null = null;
@@ -764,11 +837,7 @@ export function mountAmbient(
     const sakura = sakPal.map(([c0, c1, vein]) =>
       makeOffscreen(24, (ctx, s) => {
         ctx.translate(s / 2, s / 2);
-        const g = ctx.createRadialGradient(0, 3, 1, 0, 0, 9.5);
-        g.addColorStop(0, c0);
-        g.addColorStop(0.65, c1);
-        g.addColorStop(1, c1);
-        ctx.fillStyle = g;
+        ctx.fillStyle = mkRad(ctx, 0, 3, 1, 0, 0, 9.5, [[0, c0], [0.65, c1], [1, c1]]);
         ctx.beginPath();
         ctx.moveTo(0, 8.2);
         ctx.bezierCurveTo(7.4, 4, 8.4, -5, 2.2, -8);
@@ -807,10 +876,7 @@ export function mountAmbient(
         ctx.moveTo(0, 0);
         ctx.quadraticCurveTo(1.1, 4.5, 0.3, 7.5);
         ctx.stroke();
-        const g = ctx.createRadialGradient(0, -2, 1, 0, -6, 13);
-        g.addColorStop(0, c0);
-        g.addColorStop(1, c1);
-        ctx.fillStyle = g;
+        ctx.fillStyle = mkRad(ctx, 0, -2, 1, 0, -6, 13, [[0, c0], [1, c1]]);
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.quadraticCurveTo(-8.5, -4, -10.5, -10.5);
@@ -869,12 +935,12 @@ export function mountAmbient(
       const cx = s / 2;
       const cy = s / 2;
       const r = 10.5;
-      const rim = ctx.createRadialGradient(cx, cy, r * 0.58, cx, cy, r);
-      rim.addColorStop(0, 'rgba(186,230,253,0.02)');
-      rim.addColorStop(0.78, light ? 'rgba(56,189,248,0.14)' : 'rgba(125,211,252,0.14)');
-      rim.addColorStop(0.92, light ? 'rgba(139,92,246,0.32)' : 'rgba(216,180,254,0.34)');
-      rim.addColorStop(1, light ? 'rgba(14,165,233,0.48)' : 'rgba(186,230,253,0.52)');
-      ctx.fillStyle = rim;
+      ctx.fillStyle = mkRad(ctx, cx, cy, r * 0.58, cx, cy, r, [
+        [0, 'rgba(186,230,253,0.02)'],
+        [0.78, light ? 'rgba(56,189,248,0.14)' : 'rgba(125,211,252,0.14)'],
+        [0.92, light ? 'rgba(139,92,246,0.32)' : 'rgba(216,180,254,0.34)'],
+        [1, light ? 'rgba(14,165,233,0.48)' : 'rgba(186,230,253,0.52)'],
+      ]);
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, PI * 2);
       ctx.fill();
@@ -953,12 +1019,13 @@ export function mountAmbient(
         const cTop = light ? '139,92,246' : '167,139,250';
         const cMid = light ? '14,165,233' : '56,189,248';
         const cBot = light ? '16,185,129' : '52,211,153';
-        const cg = actx.createLinearGradient(0, 0, 0, 128);
-        cg.addColorStop(0, `rgba(${cTop}, 0)`);
-        cg.addColorStop(0.28, `rgba(${cTop}, 0.7)`);
-        cg.addColorStop(0.62, `rgba(${cMid}, 0.95)`);
-        cg.addColorStop(0.86, `rgba(${cBot}, 0.75)`);
-        cg.addColorStop(1, `rgba(${cBot}, 0)`);
+        const cg = mkLin(actx, 0, 0, 0, 128, [
+          [0, `rgba(${cTop}, 0)`],
+          [0.28, `rgba(${cTop}, 0.7)`],
+          [0.62, `rgba(${cMid}, 0.95)`],
+          [0.86, `rgba(${cBot}, 0.75)`],
+          [1, `rgba(${cBot}, 0)`],
+        ]);
         actx.fillStyle = cg;
         actx.fillRect(0, 0, 2, 128);
         return c;
@@ -1005,10 +1072,10 @@ export function mountAmbient(
       try {
         return makeOffscreen(44, (ctx) => {
           ctx.translate(22, 6);
-          const hg = ctx.createRadialGradient(0, 12, 1, 0, 12, 18);
-          hg.addColorStop(0, light ? 'rgba(234,88,12,0.22)' : 'rgba(251,146,60,0.34)');
-          hg.addColorStop(1, 'rgba(251,146,60,0)');
-          ctx.fillStyle = hg;
+          ctx.fillStyle = mkRad(ctx, 0, 12, 1, 0, 12, 18, [
+            [0, light ? 'rgba(234,88,12,0.22)' : 'rgba(251,146,60,0.34)'],
+            [1, 'rgba(251,146,60,0)'],
+          ]);
           ctx.beginPath();
           ctx.arc(0, 12, 18, 0, PI * 2);
           ctx.fill();
@@ -1024,11 +1091,11 @@ export function mountAmbient(
           ctx.fillRect(-3.2, 4.5, 6.4, 1.6);
           ctx.fillRect(-2.6, 15.8, 5.2, 1.4);
 
-          const bg = ctx.createRadialGradient(0, 10.5, 0.8, 0, 10.5, 6.5);
-          bg.addColorStop(0, '#fef08a');
-          bg.addColorStop(0.45, '#f97316');
-          bg.addColorStop(1, '#b91c1c');
-          ctx.fillStyle = bg;
+          ctx.fillStyle = mkRad(ctx, 0, 10.5, 0.8, 0, 10.5, 6.5, [
+            [0, '#fef08a'],
+            [0.45, '#f97316'],
+            [1, '#b91c1c'],
+          ]);
           ctx.beginPath();
           ctx.ellipse(0, 10.8, 5.6, 5.2, 0, 0, PI * 2);
           ctx.fill();
@@ -1068,11 +1135,11 @@ export function mountAmbient(
           ctx.beginPath();
           ctx.ellipse(cx + 0.5, cy + r * 0.45, r * 0.95, r * 0.85, 0, 0, PI * 2);
           ctx.fill();
-          const dg = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, 0.4, cx, cy, r * 1.3);
-          dg.addColorStop(0, 'rgba(255,255,255,0.45)');
-          dg.addColorStop(0.55, `rgba(${hRgb},0.24)`);
-          dg.addColorStop(1, `rgba(${rRgb},0.42)`);
-          ctx.fillStyle = dg;
+          ctx.fillStyle = mkRad(ctx, cx - r * 0.2, cy - r * 0.2, 0.4, cx, cy, r * 1.3, [
+            [0, 'rgba(255,255,255,0.45)'],
+            [0.55, `rgba(${hRgb},0.24)`],
+            [1, `rgba(${rRgb},0.42)`],
+          ]);
           ctx.beginPath();
           ctx.ellipse(cx, cy, r, r * 1.24, 0, 0, PI * 2);
           ctx.fill();
@@ -1421,11 +1488,11 @@ export function mountAmbient(
     }
 
     if (drawStatic) {
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-      g.addColorStop(0, rgba(palH, 0.18));
-      g.addColorStop(0.48, rgba(palH, 0.07));
-      g.addColorStop(1, `rgba(${palH},0)`);
-      ctx.fillStyle = g;
+      ctx.fillStyle = mkRad(ctx, 0, 0, 0, 0, 0, radius, [
+        [0, rgba(palH, 0.18)],
+        [0.48, rgba(palH, 0.07)],
+        [1, `rgba(${palH},0)`],
+      ]);
       ctx.fillRect(0, 0, radius, radius);
     }
 
@@ -1903,9 +1970,10 @@ export function mountAmbient(
     }
 
     if (drawStatic) {
-      const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.92);
-      rimGrad.addColorStop(0, rgba(palR, 0.58));
-      rimGrad.addColorStop(1, `rgba(${palR},0)`);
+      const rimGrad = mkRad(ctx, 0, 0, 0, 0, 0, radius * 0.92, [
+        [0, rgba(palR, 0.58)],
+        [1, `rgba(${palR},0)`],
+      ]);
       ctx.strokeStyle = rimGrad;
       ctx.lineWidth = 1.15;
       ctx.beginPath();
@@ -1922,7 +1990,7 @@ export function mountAmbient(
   const drawCorners = (t = 0) => {
     if (!cornerCtx) return;
     cornerCtx.clearRect(0, 0, cw, ch);
-    if (!ambientConfig.corners) return;
+    if (!ambientConfig.enabled || !ambientConfig.corners) return;
 
     if (typeof cornerCtx.drawImage === 'function') {
       const key = `${resolvedTheme}:${cw}:${ch}:${lightMode ? 1 : 0}:${accentRgb}:${lastTopRightRadius}:${lastBottomLeftRadius}`;
@@ -2128,7 +2196,7 @@ export function mountAmbient(
 
   // Procedural branching lightning arc on agent error or tool failure, plus radial gust on nearby motes
   const triggerLightning = (anchorX: number, mini = false) => {
-    if (isReducedMotion()) return;
+    if (!ambientConfig.eventFx || isReducedMotion()) return;
     const x = max(TOP_BLEED_X + 36, min(pw - TOP_BLEED_X - 36, anchorX));
     const topY = max(6, RIDGE_Y - (mini ? 108 : 156));
     const segs = mini ? 8 : 11;
@@ -2147,20 +2215,79 @@ export function mountAmbient(
     }
     pts.push([x, RIDGE_Y - 2]);
     lightning = { x, pts, forks, life: 0, maxLife: mini ? 0.42 : 0.56 };
+    pushMotesRadial(x, RIDGE_Y, 170, mini ? 14 : 24);
+  };
+
+  const triggerSunbeam = (anchorX: number) => {
+    if (!ambientConfig.eventFx || isReducedMotion()) return;
+    const x = max(TOP_BLEED_X + 48, min(pw - TOP_BLEED_X - 48, anchorX));
+    sunbeam = { x, life: 0, maxLife: 1.9 };
+  };
+
+  const pushMotesRadial = (cx: number, cy: number, radius: number, strength: number) => {
     for (const m of motes) {
-      const dx = m.x - x;
+      const dx = m.x - cx;
       const d = abs(dx);
-      if (d < 170) {
-        const dir = dx >= 0 ? 1 : -1;
-        m.x += dir * (1 - d / 170) * (mini ? 14 : 24);
+      if (d < radius) {
+        const k = (1 - d / radius) * strength;
+        m.x += (dx >= 0 ? 1 : -1) * k;
+        m.y = max(10, m.y - (m.y > cy ? 0 : k * 0.45));
       }
     }
   };
 
-  const triggerSunbeam = (anchorX: number) => {
-    if (isReducedMotion()) return;
-    const x = max(TOP_BLEED_X + 48, min(pw - TOP_BLEED_X - 48, anchorX));
-    sunbeam = { x, life: 0, maxLife: 1.9 };
+  const pushFxSparks = (
+    count: number,
+    ox: number,
+    oy: number,
+    spdLo: number,
+    spdHi: number,
+    cols: readonly string[],
+    star = false,
+    lifeBase = 0.44
+  ) => {
+    for (let i = 0; i < count; i += 1) {
+      if (fxSparks.length >= 36) fxSparks.shift();
+      const ang = -PI * (0.08 + rnd() * 0.84);
+      const spd = spdLo + rnd() * (spdHi - spdLo);
+      fxSparks.push({
+        x: ox + (rnd() - 0.5) * 14,
+        y: oy,
+        vx: cos(ang) * spd,
+        vy: sin(ang) * spd,
+        life: 0,
+        maxLife: lifeBase + rnd() * 0.28,
+        col: cols[i % cols.length],
+        star,
+      });
+    }
+  };
+
+  const triggerStageFx = (kind: StageFxKind, anchorX: number) => {
+    if (!ambientConfig.eventFx || isReducedMotion()) return;
+    const now = performance.now();
+    const prevAt = lastStageFxAt[kind];
+    if (prevAt !== undefined && now - prevAt < (kind === 'waiting' ? 4_600 : 2_000)) return;
+    lastStageFxAt[kind] = now;
+    if (kind === 'waiting') lastWaitingFxMs = now;
+    const x = max(TOP_BLEED_X + 40, min(pw - TOP_BLEED_X - 40, anchorX));
+    const item: StageFxItem = { kind, x, life: 0, maxLife: STAGE_FX_META[kind][0] };
+    if (kind === 'tool_cmd') {
+      pushMotesRadial(x, RIDGE_Y - 12, 165, 22);
+      pushFxSparks(12, x, RIDGE_Y - 10, 72, 178, ['#38bdf8', '#e0f2fe', '#fde047']);
+    } else if (kind === 'eureka') {
+      pushFxSparks(9, x, RIDGE_Y - 46, 32, 82, ['#fde68a', '#ffffff'], true, 0.52);
+    } else if (kind === 'overclock') {
+      item.lines = Array.from({ length: 6 }, (_, i) => [
+        RIDGE_Y - 12 - i * 16 - rnd() * 7,
+        52 + rnd() * 68,
+        rnd() * 40,
+        235 + rnd() * 145,
+        i % 3 === 0,
+      ]);
+    }
+    if (stageFx.length >= 2) stageFx.shift();
+    stageFx.push(item);
   };
 
   // Left-click on the ridge strip: local theme burst; quick double-click unleashes a weather swirl & full-squad cheer
@@ -2225,14 +2352,14 @@ export function mountAmbient(
   const resetThemeVisuals = () => {
     resolvedTheme = resolveAmbientTheme(ambientConfig.theme);
     syncPointerMoveBinding();
-    buildSprites();
-    initSculptures();
     motes = [];
     puffs = [];
     ripples = [];
     wakeTrail.length = 0;
     lightning = null;
     sunbeam = null;
+    stageFx.length = 0;
+    fxSparks.length = 0;
     secondBurstAt = 0;
     headPetalUntil[0] = 0;
     headPetalUntil[1] = 0;
@@ -2242,6 +2369,17 @@ export function mountAmbient(
     prevActorY[2] = 0;
     lastFireflyTarget = null;
     lastBubbleTarget = null;
+
+    if (!ambientConfig.enabled) {
+      syncPetLink(true);
+      lastDrawMs = 0;
+      drawCorners(0);
+      if (topCtx) topCtx.clearRect(0, 0, pw, ph);
+      return;
+    }
+
+    buildSprites();
+    initSculptures();
 
     const counts: Record<AmbientThemeId, number> = {
       winter: 40,
@@ -2271,14 +2409,323 @@ export function mountAmbient(
     }
   };
 
+  const drawEventFxOverlay = (c: CanvasRenderingContext2D, dt: number, light: boolean) => {
+    if (
+      !ambientConfig.eventFx ||
+      isAmbientMotionPaused() ||
+      pw <= 80 ||
+      (!lightning && stageFx.length === 0 && fxSparks.length === 0)
+    ) {
+      return;
+    }
+    c.save();
+    if (typeof c.rect === 'function' && typeof c.clip === 'function') {
+      c.beginPath();
+      c.rect(0, 0, pw, RIDGE_Y);
+      c.clip();
+    }
+    if (!light) c.globalCompositeOperation = 'lighter';
+
+    function bloom(cx: number, cy: number, r: number, c0: string, a0: number, c1: string, a1: number) {
+      c.fillStyle = mkRad(c, cx, cy, 2, cx, cy, r, [
+        [0, rgba(c0, a0)],
+        [0.42, rgba(c1, a1)],
+        [1, rgba(c1, 0)],
+      ]);
+      c.fillRect(cx - r, cy - r, r * 2, r * 2);
+    }
+    function st(col: string | CanvasGradient, lw: number) {
+      c.strokeStyle = col;
+      c.lineWidth = lw;
+      c.stroke();
+    }
+    function ring(x: number, y: number, rx: number, ry: number, col: string, lw: number, a0 = 0, a1 = PI * 2) {
+      c.beginPath();
+      c.ellipse(x, y, rx, ry, 0, a0, a1);
+      st(col, lw);
+    }
+    function gSeg(x0: number, y0: number, x1: number, y1: number, rgb: string, a: number, lw: number) {
+      c.beginPath();
+      c.moveTo(x0, y0);
+      c.lineTo(x1, y1);
+      st(
+        mkLin(c, x0, y0, x1, y1, [
+          [0, rgba(rgb, 0)],
+          [0.68, rgba(rgb, a)],
+          [1, rgba('255,255,255', min(1, a * 1.45))],
+        ]),
+        lw
+      );
+    }
+
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+
+    for (let idx = stageFx.length - 1; idx >= 0; idx -= 1) {
+      const f = stageFx[idx];
+      f.life += dt;
+      if (f.life >= f.maxLife) {
+        stageFx.splice(idx, 1);
+        continue;
+      }
+      const u = f.life / f.maxLife;
+      const ax = f.x;
+      const pm = STAGE_FX_META[f.kind];
+      const c1 = pm[light ? 1 : 2];
+      const c2 = pm[light ? 3 : 4];
+
+      if (f.kind === 'waiting' || f.kind === 'tool_web') {
+        const isWeb = f.kind === 'tool_web';
+        const ox = isWeb ? ax : ax + 8;
+        const oy = isWeb ? RIDGE_Y - 38 : RIDGE_Y - 26;
+        if (isWeb) {
+          for (const m of motes) {
+            if (abs(m.x - ox) < 95 && m.y < oy) m.y -= 18 * dt;
+          }
+        }
+        const env = sin(u * PI);
+        bloom(ox, isWeb ? oy - 32 : oy, isWeb ? 86 : 54, c2, 0.3 * env, c1, 0.13 * env);
+        const stepD = isWeb ? 0.18 : 0.2;
+        for (let i = 0; i < 3; i += 1) {
+          const lu = (u - i * stepD) / (1 - i * stepD);
+          if (lu <= 0 || lu >= 1) continue;
+          const ease = 1 - pow(1 - lu, isWeb ? 1.8 : 2.2);
+          const r = (isWeb ? 18 : 14) + ease * (isWeb ? 94 : 112);
+          const a = isWeb ? sin(lu * PI) : (1 - lu) * min(1, lu * 6);
+          const sp = isWeb ? 0.52 + ease * 0.18 : PI * 0.44;
+          const a0 = -PI / 2 - sp;
+          const a1 = -PI / 2 + sp;
+          ring(ox, oy, r, r, rgba(c1, (light ? 0.37 : 0.44) * a), 6.2 * (1 - lu * 0.4), a0, a1);
+          ring(ox, oy, r, r, rgba(c2, (light ? 0.84 : 0.94) * a), 1.9, a0 + 0.04, a1 - 0.04);
+          if (isWeb) {
+            c.fillStyle = rgba('255,255,255', 0.9 * a);
+            for (let k = -1; k <= 1; k += 1) {
+              const ang = -PI / 2 + k * sp * 0.56 + sin(lu * 6 + i) * 0.08;
+              c.fillRect(rn(ox + cos(ang) * r) - 1, rn(oy + sin(ang) * r) - 1, 3, 3);
+            }
+          }
+        }
+      } else if (f.kind === 'compacting') {
+        const cy = RIDGE_Y - 56;
+        if (u < 0.72) {
+          const p = u / 0.72;
+          const pullR = 144 * (1 - p * p * 0.72);
+          const env = min(1, p * 4) * (1 - max(0, (p - 0.85) / 0.15));
+          for (const m of motes) {
+            const dx = ax - m.x;
+            const dy = cy - m.y;
+            const d = hypot(dx, dy);
+            if (d < 170 && d > 8) {
+              const pull = ((1 - d / 170) * 185 * dt) / d;
+              m.x += (dx * 0.75 - dy * 0.65) * pull;
+              m.y += (dy * 0.75 + dx * 0.65) * pull;
+            }
+          }
+          bloom(ax, cy, 24 + (1 - p) * 44, '255,255,255', 0.52 * p, c2, 0.28 * env);
+          for (let a = 0; a < 5; a += 1) {
+            const base = (a / 5) * PI * 2 + p * 6.5;
+            c.beginPath();
+            for (let s = 0; s <= 16; s += 1) {
+              const su = s / 16;
+              const r = pullR * su;
+              const ang = base + su * 2.1;
+              if (s === 0) c.moveTo(ax + cos(ang) * r, cy + sin(ang) * r * 0.62);
+              else c.lineTo(ax + cos(ang) * r, cy + sin(ang) * r * 0.62);
+            }
+            st(rgba(a % 2 === 0 ? c1 : c2, (light ? 0.52 : 0.62) * env), 2.5 * (1 - p * 0.35));
+          }
+        } else {
+          if (!f.popped) {
+            f.popped = true;
+            pushFxSparks(9, ax, cy, 38, 86, ['#67e8f9', '#e9d5ff'], true, 0.38);
+          }
+          const ru = (u - 0.72) / 0.28;
+          const al = 1 - ru;
+          const rx = 8 + (1 - pow(1 - ru, 2.6)) * 54;
+          bloom(ax, cy, 34 * (1 - ru * 0.4), '255,255,255', 0.9 * al, c2, 0.5 * al);
+          ring(ax, cy, rx, rx * 0.65, rgba(c2, 0.78 * al), 2.2 * (1 - ru * 0.6));
+        }
+      } else if (f.kind === 'eureka') {
+        const cy = RIDGE_Y - 56;
+        const pop = u < 0.18 ? u / 0.18 : 1;
+        const fade = u < 0.24 ? 1 : pow(1 - (u - 0.24) / 0.76, 1.5);
+        bloom(ax, cy, 38 * (0.65 + pop * 0.35), c2, 0.72 * fade, c1, 0.28 * fade);
+        const rr = 8 + (1 - pow(1 - u, 2.5)) * 66;
+        ring(ax, cy, rr, rr, rgba(c1, 0.56 * fade), 1.8 * (1 - u * 0.55));
+        const rH = (48 + pop * 34) * (1 - u * 0.32);
+        const rV = (30 + pop * 22) * (1 - u * 0.32);
+        for (const [lx, ly, w, rot, col] of [
+          [rH, rV, 2.3 * fade, 0, rgba(c1, 0.48 * fade)],
+          [rH * 0.92, rV * 0.92, fade, 0, rgba('255,255,255', 0.98 * fade)],
+          [rV * 0.65, rV * 0.65, 0.85 * fade, PI / 4, rgba(c2, 0.72 * fade)],
+        ] as const) {
+          c.save();
+          c.translate(ax, cy);
+          c.rotate(rot);
+          c.fillStyle = col;
+          c.beginPath();
+          c.moveTo(0, -ly);
+          c.quadraticCurveTo(w, -w, lx, 0);
+          c.quadraticCurveTo(w, w, 0, ly);
+          c.quadraticCurveTo(-w, w, -lx, 0);
+          c.quadraticCurveTo(-w, -w, 0, -ly);
+          c.fill();
+          c.restore();
+        }
+      } else if (f.kind === 'tool_cmd') {
+        const oy = RIDGE_Y - 2;
+        const ease = 1 - pow(1 - u, 2.7);
+        const fade = pow(1 - u, 1.25);
+        bloom(ax, oy - 8, 92 * (0.4 + ease * 0.6), c2, 0.54 * fade, c1, 0.26 * fade);
+        ring(ax, oy, 20 + ease * 146, 14 + ease * 60, rgba(c1, 0.5 * fade), 7 * (1 - u * 0.6), PI, PI * 2);
+        st(rgba(c2, 0.94 * fade), 2 * (1 - u * 0.4));
+        if (u > 0.14) {
+          const u2 = (u - 0.14) / 0.86;
+          const e2 = 1 - pow(1 - u2, 2.2);
+          ring(ax, oy, 12 + e2 * 94, 8 + e2 * 36, rgba('253,224,71', 0.6 * (1 - u2)), 1.6, PI, PI * 2);
+        }
+      } else if (f.kind === 'overclock') {
+        const cyan = light ? '2,132,199' : '56,189,248';
+        const env = u < 0.18 ? u / 0.18 : pow(1 - (u - 0.18) / 0.82, 1.25);
+        for (const [sy, len, off, spd, isWarm] of f.lines ?? []) {
+          const sx = ax - 138 - off + u * spd;
+          gSeg(sx - len, sy, sx, sy, isWarm ? c2 : cyan, 0.55 * env, isWarm ? 2.2 : 1.5);
+        }
+        const p0x = max(TOP_BLEED_X + 14, ax - 190);
+        const p1x = min(pw - TOP_BLEED_X - 14, ax + 168);
+        const hT = min(1, u * 1.35);
+        const tT = max(0, hT - 0.34);
+        if (hT > tT) {
+          let hx = 0;
+          let hy = 0;
+          let tx = 0;
+          let ty = 0;
+          c.beginPath();
+          for (let i = 0; i <= 12; i += 1) {
+            const s = tT + (hT - tT) * (i / 12);
+            const iv = 1 - s;
+            const px = iv * iv * p0x + 2 * iv * s * (ax - 12) + s * s * p1x;
+            const py = RIDGE_Y - (iv * iv * 108 + 2 * iv * s * 96 + s * s * 38);
+            if (i === 0) {
+              tx = px;
+              ty = py;
+              c.moveTo(px, py);
+            } else {
+              c.lineTo(px, py);
+            }
+            hx = px;
+            hy = py;
+          }
+          st(
+            mkLin(c, tx, ty, hx, hy, [
+              [0, rgba(c1, 0)],
+              [0.65, rgba(c1, 0.72 * env)],
+              [1, rgba('255,255,255', 0.98 * env)],
+            ]),
+            3.2
+          );
+          bloom(hx, hy, 16, '255,255,255', 0.92 * env, c1, 0.52 * env);
+        }
+      } else if (f.kind === 'bg_done') {
+        const sx = max(TOP_BLEED_X + 18, ax - 236);
+        const ex = ax + 8;
+        const ey = RIDGE_Y - 36;
+        if (u < 0.42) {
+          const ease = 1 - pow(1 - u / 0.42, 1.5);
+          const tail = max(0, ease - 0.38);
+          const hx = sx + (ex - sx) * ease;
+          const hy = 12 + (ey - 12) * ease - sin(ease * PI) * 18;
+          gSeg(sx + (ex - sx) * tail, 12 + (ey - 12) * tail - sin(tail * PI) * 18, hx, hy, c1, 0.72, 4);
+          bloom(hx, hy, 17, '255,255,255', 0.95, c1, 0.52);
+        } else {
+          if (!f.popped) {
+            f.popped = true;
+            pushMotesRadial(ex, ey, 140, 16);
+            pushFxSparks(11, ex, ey, 36, 98, ['#34d399', '#d1fae5'], true, 0.56);
+          }
+          const lu = (u - 0.42) / 0.58;
+          const fade = pow(1 - lu, 1.3);
+          bloom(ex, ey, 60 * (0.45 + (1 - pow(1 - lu, 2.3)) * 0.55), c2, 0.6 * fade, c1, 0.26 * fade);
+          for (let k = 0; k < 2; k += 1) {
+            const ru = (lu - k * 0.16) / (1 - k * 0.16);
+            if (ru <= 0 || ru >= 1) continue;
+            const rr = 10 + (1 - pow(1 - ru, 2.2)) * 76;
+            ring(ex, ey, rr, rr, rgba(k === 0 ? c1 : c2, 0.7 * (1 - ru)), k === 0 ? 2.4 : 1.4);
+          }
+        }
+      }
+    }
+
+    for (let i = fxSparks.length - 1; i >= 0; i -= 1) {
+      const sp = fxSparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        fxSparks.splice(i, 1);
+        continue;
+      }
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += (sp.star ? 35 : 210) * dt;
+      sp.vx *= pow(0.45, dt);
+      c.save();
+      c.globalAlpha = 1 - sp.life / sp.maxLife;
+      if (sp.star) {
+        c.fillStyle = sp.col;
+        const sx = rn(sp.x);
+        const sy = rn(sp.y);
+        c.fillRect(sx - 2, sy, 5, 1);
+        c.fillRect(sx, sy - 2, 1, 5);
+      } else {
+        c.beginPath();
+        c.moveTo(sp.x, sp.y);
+        c.lineTo(sp.x - sp.vx * 0.032, sp.y - sp.vy * 0.032);
+        st(sp.col, 1.6);
+      }
+      c.restore();
+    }
+
+    if (lightning) {
+      lightning.life += dt;
+      if (lightning.life >= lightning.maxLife) {
+        lightning = null;
+      } else {
+        const u = lightning.life / lightning.maxLife;
+        const flick = u < 0.25 ? 1 : u < 0.38 ? 0.48 : max(0, 1 - (u - 0.38) / 0.62);
+        const boltRgb = light ? '220,38,38' : '251,146,160';
+        bloom(
+          lightning.x,
+          RIDGE_Y - 12,
+          min(125, max(48, min(lightning.x - 2, pw - lightning.x - 2))),
+          '254,226,226',
+          0.36 * flick,
+          boltRgb,
+          0.22 * flick
+        );
+        c.beginPath();
+        const pts = lightning.pts;
+        c.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i += 1) c.lineTo(pts[i][0], pts[i][1]);
+        for (const [x1, y1, x2, y2] of lightning.forks) {
+          c.moveTo(x1, y1);
+          c.lineTo(x2, y2);
+        }
+        st(rgba(boltRgb, 0.52 * flick), 6.5);
+        st(rgba('254,240,138', 0.72 * flick), 2.6);
+        st(rgba('255,255,255', 0.98 * flick), 1.2);
+      }
+    }
+    c.restore();
+  };
+
   const drawTopLayer = (dt: number, t: number, petSnap: PetLiveSnapshot | null) => {
     if (!topCtx) return;
     const ctx = topCtx;
     ctx.clearRect(0, 0, pw, ph);
     const light = lightMode;
     const nowPerf = performance.now();
+    const snapActors = petSnap && petSnap.active ? petSnap.actors : [];
     const linkedActors =
-      ambientConfig.petLink && petSnap && petSnap.active ? petSnap.actors : [];
+      ambientConfig.enabled && ambientConfig.petLink ? snapActors : [];
     const trackOffset = (petSnap?.trackInset ?? 18) + TOP_BLEED_X;
 
     // Derive live activity state from pet snapshot (or standalone composer running detection)
@@ -2298,39 +2745,52 @@ export function mountAmbient(
       }
       wasComposerRunning = running;
     }
+    const leadX = snapActors[0] ? snapActors[0].x + trackOffset : pw * 0.5;
     if (activity === 'celebrate' && lastActivity !== 'celebrate') {
-      const leadX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
-      triggerCelebration(leadX);
-      triggerSunbeam(leadX);
-      secondBurstAt = nowPerf + 260;
-      secondBurstX = leadX + (leadX > pw * 0.5 ? -80 : 80);
+      if (ambientConfig.enabled) {
+        triggerCelebration(leadX);
+        secondBurstAt = nowPerf + 260;
+        secondBurstX = leadX + (leadX > pw * 0.5 ? -80 : 80);
+      }
+      if (ambientConfig.eventFx) triggerSunbeam(leadX);
     } else if (activity === 'error' && lastActivity !== 'error') {
-      const leadX = linkedActors[0] ? linkedActors[0].x + trackOffset : pw * 0.5;
-      errorShiverUntil = nowPerf + 750;
-      triggerLightning(leadX, false);
-      triggerPuff(12, 1.0, leadX);
+      if (ambientConfig.enabled) {
+        errorShiverUntil = nowPerf + 750;
+        triggerPuff(12, 1.0, leadX);
+      }
+      if (ambientConfig.eventFx) triggerLightning(leadX, false);
+    } else if (
+      activity === 'waiting' &&
+      ambientConfig.eventFx &&
+      (lastActivity !== 'waiting' || nowPerf - lastWaitingFxMs >= 5_500)
+    ) {
+      triggerStageFx('waiting', leadX);
     }
     lastActivity = activity;
     if (secondBurstAt > 0 && nowPerf >= secondBurstAt) {
       secondBurstAt = 0;
-      triggerCelebration(secondBurstX);
+      if (ambientConfig.enabled) triggerCelebration(secondBurstX);
     }
 
-    // Mirror pet highlights (combo, toy win, skit climax, step failure) once per event
-    const pulse = linkedActors.length > 0 ? petSnap?.pulse : null;
+    // Mirror pet highlights & state-event pulses once per event
+    const pulse = petSnap && petSnap.active ? petSnap.pulse : null;
     if (lastPulseSeq === -1) {
-      if (linkedActors.length > 0) lastPulseSeq = pulse?.seq ?? 0;
+      if (petSnap && petSnap.active) lastPulseSeq = pulse?.seq ?? 0;
     } else if (pulse && pulse.seq !== lastPulseSeq) {
       lastPulseSeq = pulse.seq;
       const px = pulse.x + trackOffset;
       if (pulse.kind === 'fail') {
-        errorShiverUntil = nowPerf + 520;
-        triggerLightning(px, true);
-        triggerPuff(8, 0.85, px);
+        if (ambientConfig.enabled) {
+          errorShiverUntil = nowPerf + 520;
+          triggerPuff(8, 0.85, px);
+        }
+        if (ambientConfig.eventFx) triggerLightning(px, true);
+      } else if (pulse.kind && pulse.kind in STAGE_FX_META) {
+        if (ambientConfig.eventFx) triggerStageFx(pulse.kind as StageFxKind, px);
       } else if (pulse.level === 2) {
-        triggerCelebration(px);
-        triggerSunbeam(px);
-      } else {
+        if (ambientConfig.enabled && ambientConfig.petLink) triggerCelebration(px);
+        if (ambientConfig.eventFx) triggerSunbeam(px);
+      } else if (ambientConfig.enabled && ambientConfig.petLink) {
         triggerPuff(10, 0.95, px);
       }
     }
@@ -2358,7 +2818,7 @@ export function mountAmbient(
 
     const canopyRgb = THEME_CANOPY_RGB[resolvedTheme][light ? 1 : 0];
     // Celebrate: soft feathered radial light rays fanning upward from behind the pets (clipped above RIDGE_Y)
-    if (sunbeam && !isAmbientMotionPaused() && pw > 80) {
+    if (ambientConfig.eventFx && sunbeam && !isAmbientMotionPaused() && pw > 80) {
       sunbeam.life += dt;
       if (sunbeam.life >= sunbeam.maxLife) {
         sunbeam = null;
@@ -2384,17 +2844,23 @@ export function mountAmbient(
           ctx.save();
           ctx.rotate(ang);
           ctx.scale(rx / ry, 1);
-          const sg = ctx.createRadialGradient(0, -ry * 0.12, 4, 0, -ry * 0.12, ry);
-          sg.addColorStop(0, rgba(sbRgb, sbAlpha));
-          sg.addColorStop(0.45, rgba(canopyRgb, sbAlpha * 0.42));
-          sg.addColorStop(1, rgba(sbRgb, 0));
-          ctx.fillStyle = sg;
+          ctx.fillStyle = mkRad(ctx, 0, -ry * 0.12, 4, 0, -ry * 0.12, ry, [
+            [0, rgba(sbRgb, sbAlpha)],
+            [0.45, rgba(canopyRgb, sbAlpha * 0.42)],
+            [1, rgba(sbRgb, 0)],
+          ]);
           ctx.fillRect(-ry, -ry * 1.12, ry * 2, ry * 2);
           ctx.restore();
         }
         ctx.restore();
         ctx.restore();
       }
+    }
+
+    // Event-FX-only mode: skip all seasonal theme sculptures, motes, and pet props
+    if (!ambientConfig.enabled) {
+      drawEventFxOverlay(ctx, dt, light);
+      return;
     }
 
     // --- Pet ↔ Environment physics hooks ---
@@ -2554,10 +3020,10 @@ export function mountAmbient(
             if (ictx) {
               ictx.clearRect(0, 0, pw, icH);
               for (const ic of icicles) {
-                const ig = ictx.createLinearGradient(ic.x, 0, ic.x, ic.len);
-                ig.addColorStop(0, light ? 'rgba(186,220,248,0.88)' : 'rgba(232,244,255,0.84)');
-                ig.addColorStop(1, light ? 'rgba(110,168,224,0.18)' : 'rgba(196,224,255,0.16)');
-                ictx.fillStyle = ig;
+                ictx.fillStyle = mkLin(ictx, ic.x, 0, ic.x, ic.len, [
+                  [0, light ? 'rgba(186,220,248,0.88)' : 'rgba(232,244,255,0.84)'],
+                  [1, light ? 'rgba(110,168,224,0.18)' : 'rgba(196,224,255,0.16)'],
+                ]);
                 ictx.beginPath();
                 ictx.moveTo(ic.x - ic.w * 0.5, 0);
                 ictx.lineTo(ic.x + ic.w * 0.5, 0);
@@ -2588,10 +3054,10 @@ export function mountAmbient(
       const endIdx = snowHeight.length - 1 - snowInset;
       if (endIdx > startIdx + 4) {
         if (!winterSnowGrad || winterSnowGradCtx !== ctx || winterSnowGradLight !== light) {
-          const sg = ctx.createLinearGradient(0, RIDGE_Y - 7, 0, RIDGE_Y + 4);
-          sg.addColorStop(0, light ? 'rgba(242,249,255,0.98)' : 'rgba(255,255,255,0.98)');
-          sg.addColorStop(1, light ? 'rgba(168,204,240,0.94)' : 'rgba(206,224,246,0.95)');
-          winterSnowGrad = sg;
+          winterSnowGrad = mkLin(ctx, 0, RIDGE_Y - 7, 0, RIDGE_Y + 4, [
+            [0, light ? 'rgba(242,249,255,0.98)' : 'rgba(255,255,255,0.98)'],
+            [1, light ? 'rgba(168,204,240,0.94)' : 'rgba(206,224,246,0.95)'],
+          ]);
           winterSnowGradCtx = ctx;
           winterSnowGradLight = light;
         }
@@ -2669,12 +3135,13 @@ export function mountAmbient(
     ) => {
       const x0 = TOP_BLEED_X + pad;
       const x1 = pw - TOP_BLEED_X - pad;
-      const g = ctx.createLinearGradient(x0, RIDGE_Y, x1, RIDGE_Y);
       const mid = `rgba(${rgb}, ${alpha.toFixed(3)})`;
-      g.addColorStop(0, `rgba(${rgb}, 0)`);
-      g.addColorStop(stop, mid);
-      g.addColorStop(1 - stop, mid);
-      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      const g = mkLin(ctx, x0, RIDGE_Y, x1, RIDGE_Y, [
+        [0, `rgba(${rgb}, 0)`],
+        [stop, mid],
+        [1 - stop, mid],
+        [1, `rgba(${rgb}, 0)`],
+      ]);
       ctx.fillStyle = g;
       ctx.fillRect(x0, RIDGE_Y + yOff, max(10, x1 - x0), h);
     };
@@ -2870,21 +3337,21 @@ export function mountAmbient(
     if (resolvedTheme === 'osmanthus') {
       const mx = pw - TOP_BLEED_X - 48;
       const my = 44;
-      const mg = ctx.createRadialGradient(mx, my, 4, mx, my, 40);
-      mg.addColorStop(0, light ? 'rgba(234,158,28,0.24)' : 'rgba(254,240,138,0.3)');
-      mg.addColorStop(1, 'rgba(254,240,138,0)');
-      ctx.fillStyle = mg;
+      ctx.fillStyle = mkRad(ctx, mx, my, 4, mx, my, 40, [
+        [0, light ? 'rgba(234,158,28,0.24)' : 'rgba(254,240,138,0.3)'],
+        [1, 'rgba(254,240,138,0)'],
+      ]);
       fillDot(ctx, mx, my, 40);
       if (sprites.crescentMoon) {
         ctx.drawImage(sprites.crescentMoon, mx - 16, my - 16, 32, 32);
       }
       const cx2 = mx - 14 + sin(t * 0.28) * 14;
-      const clg = ctx.createLinearGradient(cx2 - 34, my + 10, cx2 + 34, my + 10);
       const clRgb = light ? '148,163,184' : '226,232,240';
-      clg.addColorStop(0, `rgba(${clRgb}, 0)`);
-      clg.addColorStop(0.5, `rgba(${clRgb}, 0.22)`);
-      clg.addColorStop(1, `rgba(${clRgb}, 0)`);
-      ctx.fillStyle = clg;
+      ctx.fillStyle = mkLin(ctx, cx2 - 34, my + 10, cx2 + 34, my + 10, [
+        [0, `rgba(${clRgb}, 0)`],
+        [0.5, `rgba(${clRgb}, 0.22)`],
+        [1, `rgba(${clRgb}, 0)`],
+      ]);
       ctx.beginPath();
       ctx.ellipse(cx2, my + 10, 34, 4.5, 0, 0, PI * 2);
       ctx.fill();
@@ -3520,56 +3987,7 @@ export function mountAmbient(
       }
     }
 
-    // Procedural branching lightning arc + additive impact flash on error/failure
-    if (lightning) {
-      lightning.life += dt;
-      if (lightning.life >= lightning.maxLife) {
-        lightning = null;
-      } else {
-        const u = lightning.life / lightning.maxLife;
-        const flick = u < 0.25 ? 1 : u < 0.38 ? 0.48 : max(0, 1 - (u - 0.38) / 0.62);
-        const boltRgb = light ? '220,38,38' : '251,146,160';
-        ctx.save();
-        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-          ctx.beginPath();
-          ctx.rect(0, 0, pw, RIDGE_Y);
-          ctx.clip();
-        }
-        if (!light) ctx.globalCompositeOperation = 'lighter';
-        const flashR = min(125, max(48, min(lightning.x - 2, pw - lightning.x - 2)));
-        const fg = ctx.createRadialGradient(lightning.x, RIDGE_Y - 12, 3, lightning.x, RIDGE_Y - 12, flashR);
-        fg.addColorStop(0, rgba('254,226,226', 0.36 * flick));
-        fg.addColorStop(0.4, rgba(boltRgb, 0.22 * flick));
-        fg.addColorStop(1, rgba(boltRgb, 0));
-        ctx.fillStyle = fg;
-        ctx.fillRect(lightning.x - flashR, 0, flashR * 2, RIDGE_Y);
-        const traceBolt = () => {
-          ctx.beginPath();
-          const pts = lightning!.pts;
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
-          for (const [x1, y1, x2, y2] of lightning!.forks) {
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
-          }
-        };
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        traceBolt();
-        ctx.strokeStyle = rgba(boltRgb, 0.52 * flick);
-        ctx.lineWidth = 6.5;
-        ctx.stroke();
-        traceBolt();
-        ctx.strokeStyle = rgba('254,240,138', 0.72 * flick);
-        ctx.lineWidth = 2.6;
-        ctx.stroke();
-        traceBolt();
-        ctx.strokeStyle = rgba('255,255,255', 0.98 * flick);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
+    drawEventFxOverlay(ctx, dt, light);
   };
 
   const stopLoop = () => {
@@ -3627,14 +4045,18 @@ export function mountAmbient(
       return;
     }
 
+    const hasEventFx =
+      lightning !== null || sunbeam !== null || stageFx.length > 0 || fxSparks.length > 0;
     const hasInteractiveBurst =
-      ripples.length > 0 ||
-      wakeTrail.length > 0 ||
-      lightning !== null ||
-      sunbeam !== null ||
-      resolvedTheme === 'rain';
-    // Cap ambient cadence to ~24 FPS steady / ~31 FPS burst (never lock to 60 FPS on continuous rim sparkles).
-    const minInterval = hasInteractiveBurst ? 32 : 42;
+      ripples.length > 0 || wakeTrail.length > 0 || hasEventFx || resolvedTheme === 'rain';
+    // Cap ambient cadence to ~24 FPS steady / ~31 FPS burst; event-FX-only mode idles at 5 FPS until a burst fires.
+    const minInterval = !ambientConfig.enabled
+      ? hasEventFx
+        ? 32
+        : 200
+      : hasInteractiveBurst
+        ? 32
+        : 42;
 
     if (lastDrawMs > 0 && nowMs - lastDrawMs + 6 < minInterval) {
       scheduleNextFrame(minInterval - (nowMs - lastDrawMs));
@@ -3648,7 +4070,7 @@ export function mountAmbient(
     const t = nowMs / 1000;
 
     // 1. Update corner micro-art (~12.5 FPS for twinkle themes, full cadence for rain slides)
-    if (ambientConfig.corners) {
+    if (ambientConfig.enabled && ambientConfig.corners) {
       const cornerInterval = resolvedTheme === 'rain' ? 32 : 80;
       if (resolvedTheme === 'rain') {
         const dropLimitY = max(52, ch - 6);
@@ -3848,6 +4270,7 @@ export function mountAmbient(
   };
 
   const triggerClearOrSendBurst = () => {
+    if (!ambientConfig.enabled) return;
     const now = performance.now();
     if (now - lastClearBurstMs < 180) return;
     lastClearBurstMs = now;
@@ -3860,7 +4283,7 @@ export function mountAmbient(
   };
 
   const onEditorInput = () => {
-    if (isStale() || !activeRunning) return;
+    if (isStale() || !activeRunning || !ambientConfig.enabled) return;
     const len = readEditorPlainText(currentEditorEl).length;
     const prevLen = lastEditorTextLen;
     lastEditorTextLen = len;
@@ -3882,7 +4305,7 @@ export function mountAmbient(
   };
 
   const onEditorKeydown = (e: KeyboardEvent) => {
-    if (isStale() || !activeRunning || e.isComposing) return;
+    if (isStale() || !activeRunning || !ambientConfig.enabled || e.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       const txt = readEditorPlainText(currentEditorEl).trim();
       if (txt.length > 0) {
@@ -3994,7 +4417,7 @@ export function mountAmbient(
   };
 
   const syncPointerMoveBinding = () => {
-    const needPointer = activeRunning;
+    const needPointer = activeRunning && ambientConfig.enabled;
     if (needPointer && !pointerMoveBound) {
       document.addEventListener('pointermove', onPointerMove, { passive: true });
       pointerMoveBound = true;
@@ -4190,7 +4613,7 @@ export function mountAmbient(
     cornersWrapEl.setAttribute('aria-hidden', 'true');
     cornerCanvas = document.createElement('canvas');
     cornersWrapEl.appendChild(cornerCanvas);
-    cornersWrapEl.style.display = ambientConfig.corners ? '' : 'none';
+    cornersWrapEl.style.display = ambientConfig.enabled && ambientConfig.corners ? '' : 'none';
 
     const topWrap = document.createElement('div');
     topWrap.className = 'agt-amb-top';
@@ -4201,6 +4624,7 @@ export function mountAmbient(
     ridgeHitEl = document.createElement('div');
     ridgeHitEl.className = 'agt-amb-ridge-hit';
     ridgeHitEl.setAttribute('data-testid', 'agt-ambient-ridge-hit');
+    ridgeHitEl.style.display = ambientConfig.enabled ? '' : 'none';
     ridgeHitEl.addEventListener('contextmenu', (e: MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4400,6 +4824,8 @@ export function mountAmbient(
     wakeTrail.length = 0;
     lightning = null;
     sunbeam = null;
+    stageFx.length = 0;
+    fxSparks.length = 0;
     secondBurstAt = 0;
     footprints = [];
 
@@ -4408,7 +4834,7 @@ export function mountAmbient(
   };
 
   syncNativeHolidayAttr();
-  if (ambientConfig.enabled) {
+  if (ambientConfig.enabled || ambientConfig.eventFx) {
     startActive();
   }
 
@@ -4420,16 +4846,18 @@ export function mountAmbient(
       normalized.theme === ambientConfig.theme &&
       normalized.corners === ambientConfig.corners &&
       normalized.petLink === ambientConfig.petLink &&
-      normalized.hideNativeHoliday === ambientConfig.hideNativeHoliday
+      normalized.hideNativeHoliday === ambientConfig.hideNativeHoliday &&
+      normalized.eventFx === ambientConfig.eventFx
     ) {
       return;
     }
+    const prevEnabled = ambientConfig.enabled;
     const prevThemeChoice = ambientConfig.theme;
     const prevResolved = resolvedTheme;
     ambientConfig = normalized;
     syncNativeHolidayAttr();
 
-    if (!ambientConfig.enabled) {
+    if (!ambientConfig.enabled && !ambientConfig.eventFx) {
       teardownActive();
       return;
     }
@@ -4438,12 +4866,27 @@ export function mountAmbient(
       return;
     }
 
-    if (cornersWrapEl) {
-      cornersWrapEl.style.display = ambientConfig.corners ? '' : 'none';
+    if (!ambientConfig.eventFx) {
+      lightning = null;
+      sunbeam = null;
+      stageFx.length = 0;
+      fxSparks.length = 0;
+      secondBurstAt = 0;
     }
 
+    if (cornersWrapEl) {
+      cornersWrapEl.style.display = ambientConfig.enabled && ambientConfig.corners ? '' : 'none';
+    }
+    if (ridgeHitEl) {
+      ridgeHitEl.style.display = ambientConfig.enabled ? '' : 'none';
+    }
+    syncPointerMoveBinding();
+
     const nextResolved = resolveAmbientTheme(ambientConfig.theme);
-    if (nextResolved !== prevResolved || ambientConfig.theme !== prevThemeChoice) {
+    if (
+      ambientConfig.enabled !== prevEnabled ||
+      (ambientConfig.enabled && (nextResolved !== prevResolved || ambientConfig.theme !== prevThemeChoice))
+    ) {
       resetThemeVisuals();
     } else {
       drawCorners(0);

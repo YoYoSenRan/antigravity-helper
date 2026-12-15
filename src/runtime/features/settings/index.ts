@@ -1296,6 +1296,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         }) +
         ambInnerHtml +
         renderSwitchRowHtml({
+          key: 'ambient.eventFx',
+          label: s.ambientEventFxLabel,
+          desc: s.ambientEventFxDesc,
+          checked: ambCfg.eventFx,
+          disabled: controlsDisabled,
+        }) +
+        renderSwitchRowHtml({
           key: 'pet.glow',
           label: s.petGlowLabel,
           desc: s.petGlowDesc,
@@ -2896,6 +2903,16 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         const patched = updateToggleInPlace(key, cfg.ambient.hideNativeHoliday);
         void submitConfigPatch(
           { ambient: { hideNativeHoliday: cfg.ambient.hideNativeHoliday } },
+          { silentRerender: patched }
+        );
+        return;
+      }
+      case 'ambient.eventFx': {
+        cfg.ambient.eventFx = !cfg.ambient.eventFx;
+        getAmbient()?.setConfig(cfg.ambient);
+        const patched = updateToggleInPlace(key, cfg.ambient.eventFx);
+        void submitConfigPatch(
+          { ambient: { eventFx: cfg.ambient.eventFx } },
           { silentRerender: patched }
         );
         return;

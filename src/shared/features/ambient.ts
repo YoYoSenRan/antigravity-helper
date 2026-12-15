@@ -201,6 +201,7 @@ export interface AmbientConfig {
   corners: boolean;
   petLink: boolean;
   hideNativeHoliday: boolean;
+  eventFx: boolean;
 }
 
 export const DEFAULT_AMBIENT_CONFIG: AmbientConfig = {
@@ -209,6 +210,7 @@ export const DEFAULT_AMBIENT_CONFIG: AmbientConfig = {
   corners: true,
   petLink: true,
   hideNativeHoliday: true,
+  eventFx: true,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -224,16 +226,16 @@ export function normalizeAmbientConfig(raw: unknown): AmbientConfig {
   const theme: AmbientThemeChoice = VALID_THEME_CHOICES.has(rawTheme)
     ? (rawTheme as AmbientThemeChoice)
     : DEFAULT_AMBIENT_CONFIG.theme;
+  const b = (k: 'enabled' | 'corners' | 'petLink' | 'hideNativeHoliday' | 'eventFx'): boolean =>
+    typeof obj[k] === 'boolean' ? obj[k] : DEFAULT_AMBIENT_CONFIG[k];
 
   return {
-    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_AMBIENT_CONFIG.enabled,
+    enabled: b('enabled'),
     theme,
-    corners: typeof obj.corners === 'boolean' ? obj.corners : DEFAULT_AMBIENT_CONFIG.corners,
-    petLink: typeof obj.petLink === 'boolean' ? obj.petLink : DEFAULT_AMBIENT_CONFIG.petLink,
-    hideNativeHoliday:
-      typeof obj.hideNativeHoliday === 'boolean'
-        ? obj.hideNativeHoliday
-        : DEFAULT_AMBIENT_CONFIG.hideNativeHoliday,
+    corners: b('corners'),
+    petLink: b('petLink'),
+    hideNativeHoliday: b('hideNativeHoliday'),
+    eventFx: b('eventFx'),
   };
 }
 
@@ -358,12 +360,23 @@ export type AmbientActivityState =
   | 'error'
   | 'sleep';
 
-/** One-shot pet highlight (combo, toy win, skit climax, step failure) mirrored by the ambient layer; `seq` increments per event. */
+export type PetLivePulseKind =
+  | 'burst'
+  | 'fail'
+  | 'waiting'
+  | 'compacting'
+  | 'eureka'
+  | 'tool_web'
+  | 'tool_cmd'
+  | 'overclock'
+  | 'bg_done';
+
+/** One-shot pet highlight mirrored by the ambient layer; `seq` increments per event. */
 export interface PetLivePulse {
   readonly level: 1 | 2;
   readonly x: number;
   readonly seq: number;
-  readonly kind?: 'burst' | 'fail';
+  readonly kind?: PetLivePulseKind;
 }
 
 export interface PetLiveSnapshot {

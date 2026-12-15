@@ -97,6 +97,16 @@ test('BASE_ZH_CN_DICT passes hygiene checks and keeps compact composer labels', 
     BASE_ZH_CN_DICT['No cookies found for the selected sites in Chrome.'],
     '未在 Chrome 中找到所选站点的 Cookie。'
   );
+  assert.equal(BASE_ZH_CN_DICT['Resolve / Return to Inbox'], '标记已解决 / 退回收件箱');
+  assert.equal(BASE_ZH_CN_DICT['Table of contents'], '目录');
+  assert.equal(BASE_ZH_CN_DICT['Idle Guard Warning'], '空闲守护提醒');
+  assert.equal(
+    BASE_ZH_CN_DICT['Daily voice dictation limit reached. Try again later.'],
+    '今日语音听写已达上限，请稍后再试。'
+  );
+  assert.equal(BASE_ZH_CN_DICT['Invited by @'], '邀请人 @');
+  assert.equal(BASE_ZH_CN_DICT['Validated with GitHub and stored in'], '已通过 GitHub 验证并保存在');
+  assert.equal(BASE_ZH_CN_DICT['Gemini platform API'], 'Gemini 平台 API');
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Agent'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Worktree'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(BASE_ZH_CN_DICT, 'Hooks'), false);
@@ -430,9 +440,45 @@ test('createTextTranslator translates high-frequency dynamic templates', () => {
   assert.equal(tr.translate('See more plugins'), '查看更多插件');
   assert.equal(tr.translate('Scroll to: Summary on page 4'), '滚动至第 4 页：Summary');
   assert.equal(tr.translate('Highlight annotation on page 3'), '第 3 页上的 Highlight 批注');
+  // Background agent singular/plural + browser actuation + settings/template gaps
+  assert.equal(
+    tr.translate('1 agent is working quietly in the background. Anything that needs your input will show up here.'),
+    '1 个 Agent 正在后台静默工作。需要您介入的事项会显示在这里。'
+  );
+  assert.equal(
+    tr.translate('2 agents are working quietly in the background. Anything that needs your input will show up here.'),
+    '2 个 Agent 正在后台静默工作。需要您介入的事项会显示在这里。'
+  );
+  assert.equal(tr.translate('Clicking'), '正在点击');
+  assert.equal(tr.translate('Double-clicking'), '正在双击');
+  assert.equal(tr.translate('Hovering'), '正在悬停');
+  assert.equal(tr.translate('Typing'), '正在输入');
+  assert.equal(tr.translate('Pressing Space'), '正在按空格键');
+  assert.equal(tr.translate('Pressing key'), '正在按键');
+  assert.equal(tr.translate('Pressing Enter'), '正在按下 Enter');
+  assert.equal(tr.translate('Pressing Cmd+K in Browser'), '正在浏览器中按下 Cmd+K');
+  assert.equal(tr.translate('Pressed Cmd+K in Browser'), '已在浏览器中按下 Cmd+K');
+  assert.equal(tr.translate('Scrolling up'), '正在向上滚动');
+  assert.equal(tr.translate('Scrolling down'), '正在向下滚动');
+  assert.equal(tr.translate('Scrolling left'), '正在向左滚动');
+  assert.equal(tr.translate('Scrolling right'), '正在向右滚动');
+  assert.equal(tr.translate('Opening github.com'), '正在打开 github.com');
+  assert.equal(tr.translate('in Browser'), '在浏览器中');
+  assert.equal(tr.translate('Manage project settings.'), '管理项目设置。');
+  assert.equal(tr.translate('Manage project agent settings and permissions.'), '管理项目 Agent 设置与权限。');
+  assert.equal(tr.translate('Manage workspace settings.'), '管理工作区设置。');
+  assert.equal(tr.translate('Manage workspace agent settings and permissions.'), '管理工作区 Agent 设置与权限。');
+  assert.equal(tr.translate('See 4 more comments'), '查看另外 4 条评论');
+  assert.equal(tr.translate('See 2 more threads'), '查看另外 2 个话题');
+  assert.equal(tr.translate('No plugins found for'), '未找到插件：');
+  assert.equal(tr.translate('No results found for'), '未找到结果：');
+  assert.equal(tr.translate('Conversation 1'), '对话 1');
+  assert.equal(tr.translate('Conversation A'), '对话 A');
   // Generic verb rules must not partially mangle full English prose sentences
   assert.equal(tr.translate('Open the file and check it.'), null);
   assert.equal(tr.translate('Reading this sentence ends cleanly.'), null);
+  assert.equal(tr.translate('Opening the file failed.'), null);
+  assert.equal(tr.translate('Conversation should stay untouched.'), null);
 });
 
 test('loadI18nOverrides reads valid files and degrades safely on missing or broken JSON', () => {

@@ -579,7 +579,7 @@ function createRuntimeShell(): void {
 
     if (config.wallpaper.enabled) mountSlice('wallpaper');
     if (config.pet.enabled) mountSlice('pet');
-    if (config.ambient.enabled) mountSlice('ambient');
+    if (config.ambient.enabled || config.ambient.eventFx) mountSlice('ambient');
     if (config.i18n.enabled) mountSlice('i18n');
 
     const settingsLoaderDispose = safeMount(() =>

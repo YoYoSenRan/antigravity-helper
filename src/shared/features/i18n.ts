@@ -55,7 +55,8 @@ const ENTITY_MAP = /*#__PURE__*/ expandMap(
     'host,hosts=主机;item,items=条目;model,models=模型;plugin,plugins=插件;rule,rules=规则;skill,skills=技能;' +
     'tool,tools=工具;agent,agents=Agent;branch,branches=分支;command,commands=命令;folder,folders=文件夹;' +
     'mcp server,mcp servers=MCP 服务器;session,sessions=会话;shortcut,shortcuts=快捷键;tab,tabs=标签页;' +
-    'theme,themes=主题;trigger,triggers=触发器;workflow,workflows=工作流;subagent,subagents=子 Agent'
+    'theme,themes=主题;trigger,triggers=触发器;workflow,workflows=工作流;subagent,subagents=子 Agent;' +
+    'comment,comments=评论;thread,threads=话题;result,results=结果'
 );
 const COUNT_ENTITY_MAP = /*#__PURE__*/ expandMap(
   'question,questions=个问题;comment,comments=条评论;conversation,conversations=个对话;' +
@@ -63,7 +64,8 @@ const COUNT_ENTITY_MAP = /*#__PURE__*/ expandMap(
     'timer,timers=个计时器;project,projects=个项目;draft,drafts=份草稿;tool,tools=个工具;' +
     'update,updates=条进展;day,days=天;second,seconds=秒;item,items=项;file,files=个文件;' +
     'plugin,plugins=个插件;skill,skills=个技能;task,tasks=个任务;message,messages=条消息;' +
-    'result,results=条结果;match,matches=处匹配;change,changes=处变更;invitation,invitations=条邀请'
+    'result,results=条结果;match,matches=处匹配;change,changes=处变更;invitation,invitations=条邀请;' +
+    'thread,threads=个话题'
 );
 const APPROVAL_ACTION_MAP = /*#__PURE__*/ expandMap(
   'run=运行;run (unsandboxed)=在沙箱外运行;read=读取;write=写入;use=使用;access=访问;' +
@@ -170,6 +172,9 @@ const PACKED_UI_PHRASES_ZH: Readonly<Record<string, string>> = /*#__PURE__*/ (()
         'read page=已读取网页;created outline=已创建大纲;failed to edit=编辑失败;failed to read=读取失败;' +
         'unknown notebook=未知 Notebook;unknown edit=未知编辑;unknown file edit=未知文件编辑;' +
         'asking=正在提问;asked=已提问;capturing=正在截取;pressing=正在按键;pressed=已按键;scrolled=已滚动;' +
+        'clicking=正在点击;double-clicking=正在双击;hovering=正在悬停;typing=正在输入;' +
+        'pressing space=正在按空格键;pressing key=正在按键;in browser=在浏览器中;' +
+        'scrolling up=正在向上滚动;scrolling down=正在向下滚动;scrolling left=正在向左滚动;scrolling right=正在向右滚动;' +
         'click to disable tool=点击禁用工具;click to enable tool=点击启用工具;' +
         '(opens in a new tab)=（在新标签页中打开）;(opens in external browser)=（在外部浏览器中打开）;' +
         '(opens in preview pane)=（在预览面板中打开）;(opens in your browser)=（在浏览器中打开）;' +
@@ -415,7 +420,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^(\d+)\s+hidden\s+hosts?$/i, '$1 个隐藏主机'],
     [/^(\d+)\s+skills?\s+uploaded to Remote$/i, '已上传 $1 个技能到远端'],
     [
-      /^(\d+)\s+agents?\s+working quietly in the background\.\s*Anything that needs your input will show up here\.?$/i,
+      /^(\d+)\s+agents?(?:\s+(?:is|are))?\s+working quietly in the background\.\s*Anything that needs your input will show up here\.?$/i,
       '$1 个 Agent 正在后台静默工作。需要您介入的事项会显示在这里。',
     ],
     [
@@ -524,6 +529,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Copy link to\s+(.+)$/i, '复制 $1 的链接'],
     [/^Copied link to\s+(.+)$/i, '已复制 $1 的链接'],
     [/^Commit\s+([0-9a-f]{7,40})$/i, '提交 $1'],
+    [/^Conversation\s+([A-Z]|[0-9a-f]{6,12}|\d+)$/, '对话 $1'],
     [/^Configure\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `配置 ${m[1].trim()}` : null)],
     [/^Connect\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `连接 ${m[1].trim()}` : null)],
     [/^Close\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `关闭 ${m[1].trim()}` : null)],
@@ -662,9 +668,10 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Move this conversation to\s+"(.+?)"\?$/i, '将此对话移至“$1”？'],
     [/^Manage\s+(\S(?:.*\S)?)\s+app settings\.?$/i, '管理 $1 应用设置。'],
     [
-      /^Manage (project|workspace) (folders|resources)( and settings|, agent settings, and permissions)?\.?$/i,
+      /^Manage (project|workspace) (?:(folders|resources)( and settings|, agent settings, and permissions)?|(agent settings and permissions|settings))\.?$/i,
       (m) => {
         const sc = m[1].toLowerCase() === 'project' ? '项目' : '工作区';
+        if (m[4]) return `管理${sc}${m[4].toLowerCase().includes('agent') ? ' Agent 设置与权限' : '设置'}。`;
         const res = m[2].toLowerCase() === 'folders' ? '文件夹' : '资源';
         const tail = m[3] ? (m[3].includes('agent') ? '、Agent 设置与权限' : '与设置') : '';
         return `管理${sc}${res}${tail}。`;
@@ -707,6 +714,13 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
       (m) => `未找到匹配“${m[2]}”的${m[1].toLowerCase() === 'plugins' ? '插件' : 'MCP 服务器'}。`,
     ],
     [
+      /^No\s+([a-z][a-z ]{1,24}?)\s+found for$/i,
+      (m) => {
+        const ent = ENTITY_MAP[m[1].trim().toLowerCase()];
+        return ent ? `未找到${ent}：` : null;
+      },
+    ],
+    [
       /^No server is listening on port\s+(\d+)\s+inside the\s+(\S(?:.*\S)?)\s+workspace\.\s*Start it, or ask the agent to, then retry\.?$/i,
       '$2 工作区中端口 $1 上没有服务监听。请先启动服务或让 Agent 启动后重试。',
     ],
@@ -714,6 +728,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
   ],
   O: [
     [/^Out of quota\s*·\s*resets in\s+(.+)$/i, (m) => `配额已用尽 · ${formatCompactDurationZh(m[1])}后重置`],
+    [/^Opening\s+([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+)$/i, '正在打开 $1'],
     [/^Open\s+(\S(?:.*\S)?)\s+skill$/i, '打开 $1 技能'],
     [
       /^Open Settings(\s+again)?\s+for\s+(.+)$/i,
@@ -756,6 +771,8 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
     [/^Push\s+(\d+)\s+commits?\s+to\s+(.+)$/i, '推送 $1 个提交到 $2'],
     [/^Pushed\s+(\d+)\s+commits?\s+to\s+(.+?)\.?$/i, '已推送 $1 个提交到 $2。'],
     [/^Pushed to\s+(.+?)\.?$/i, '已推送到 $1。'],
+    [/^(Pressing|Pressed)\s+(.+?)\s+in Browser$/i, (m) => `${m[1].toLowerCase() === 'pressing' ? '正在' : '已在'}浏览器中按下 ${m[2].trim()}`],
+    [/^Pressing\s+(.+)$/, (m) => (isSafeStatusTarget(m[1]) ? `正在按下 ${m[1].trim()}` : null)],
     [/^Pause\s+(.+)$/, (m) => (isSafeActionTarget(m[1]) ? `暂停 ${m[1].trim()}` : null)],
   ],
   Q: [[/^Question\s+(\d+)\s+of\s+(\d+)$/i, '第 $1/$2 题']],
@@ -795,7 +812,7 @@ const BUCKET_RULES: Readonly<Record<string, readonly DynRule[]>> = {
   S: [
     [/^See all\s*\((\d+)\)$/i, '查看全部 ($1)'],
     [
-      /^See\s+(\d+)\s+more\s+(conversations?|projects?|items?|files?|plugins?|skills?|agents?|subagents?|tasks?|messages?|results?|matches?|changes?)$/i,
+      /^See\s+(\d+)\s+more\s+(conversations?|projects?|items?|files?|plugins?|skills?|agents?|subagents?|tasks?|messages?|results?|matches?|changes?|comments?|threads?)$/i,
       (m) => `查看另外 ${m[1]} ${COUNT_ENTITY_MAP[m[2].toLowerCase()] || m[2]}`,
     ],
     [/^See\s+(\d+)\s+more$/i, '查看更多 ($1)'],

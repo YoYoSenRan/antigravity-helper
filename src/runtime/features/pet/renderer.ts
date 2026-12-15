@@ -2,6 +2,7 @@ import type {
   PetAmbientLinkState,
   PetLiveActorSnapshot,
   PetLivePulse,
+  PetLivePulseKind,
 } from '../../../shared/features/ambient.ts';
 import {
   buildPetPresetThumbSvg,
@@ -1372,7 +1373,7 @@ export function createPetRenderer(
   let chipFitW = 0;
   // One-shot highlights mirrored by the ambient layer
   let pulse: PetLivePulse | null = null;
-  const emitPulse = (level: 1 | 2, x: number, kind?: 'burst' | 'fail') => {
+  const emitPulse = (level: 1 | 2, x: number, kind?: PetLivePulseKind) => {
     pulse = { level, x, seq: (pulse?.seq ?? 0) + 1, kind };
   };
 
@@ -3527,6 +3528,7 @@ export function createPetRenderer(
 
     setDerivedState(next: PetDerivedState, tps: number | null) {
       const prevMood = derived.mood;
+      const prevBoost = derived.overclock || derived.highCache;
       const wasWorking = isWorkMood(prevMood);
       derived = { ...next };
       latestTps = tps;
@@ -3554,6 +3556,7 @@ export function createPetRenderer(
           lightbulbUntil = nowT() + 1_300;
           spawnParticles('star', 4, actors[0].x, PET_CANVAS_H - 44);
           triggerActorSquash(actors[0], -0.2);
+          emitPulse(1, actors[0].x, 'eureka');
         } else if (derived.mood === 'celebrate') {
           for (let i = 0; i < count; i += 1) {
             actors[i].vy = 165 + i * 16;
@@ -3565,10 +3568,16 @@ export function createPetRenderer(
         } else if (derived.mood === 'compacting') {
           triggerActorSquash(actors[0], 0.24);
           spawnParticles('star', 3, actors[0].x + propDir * 18, PET_CANVAS_H - 32);
+          emitPulse(1, actors[0].x, 'compacting');
+        } else if (derived.mood === 'waiting' || derived.mood === 'tool_web' || derived.mood === 'tool_cmd') {
+          emitPulse(1, actors[0].x, derived.mood);
         } else if (derived.mood === 'error') {
           triggerActorSquash(actors[0], 0.2);
           spawnParticles('sweat', 2, actors[0].x - propDir * 12, PET_CANVAS_H - 36);
         }
+      }
+      if (!prevBoost && (derived.overclock || derived.highCache)) {
+        emitPulse(1, actors[0].x, 'overclock');
       }
       drawScene(nowT());
       wakeActive(2_000);
@@ -4092,6 +4101,7 @@ export function createPetRenderer(
       bgDoneFlagUntil = nowT() + 2_400;
       triggerActorSquash(actors[0], -0.2);
       spawnParticles('star', 4, actors[0].x + 16, PET_CANVAS_H - 38);
+      emitPulse(1, actors[0].x, 'bg_done');
       wakeActive(2_400);
     },
 

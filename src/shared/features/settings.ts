@@ -102,6 +102,8 @@ export interface SettingsStrings {
   ambientPetLinkDesc: string;
   ambientHideNativeLabel: string;
   ambientHideNativeDesc: string;
+  ambientEventFxLabel: string;
+  ambientEventFxDesc: string;
 
   petEnabledLabel: string;
   petEnabledDesc: string;
@@ -420,6 +422,9 @@ const EN_STRINGS: SettingsStrings = {
   ambientPetLinkDesc: 'Let desk pets react to every theme with hats, umbrellas, lanterns, or footprints.',
   ambientHideNativeLabel: 'Hide native winter snow',
   ambientHideNativeDesc: 'Hide Antigravity’s built-in snow and frost overlay while enabled.',
+  ambientEventFxLabel: 'Status event effects',
+  ambientEventFxDesc:
+    'Short stage effects for errors, approvals, compacting, web search, commands, and completions; independent of ambient themes.',
 
   petEnabledLabel: 'Enable desk pet',
   petEnabledDesc: 'Show a quiet pixel pet on the composer border reflecting live AI state.',
@@ -779,6 +784,9 @@ const ZH_STRINGS: SettingsStrings = {
   ambientPetLinkDesc: '让电子宠物按当前氛围切换道具与互动，如圣诞帽、撑伞、提灯或踩雪。',
   ambientHideNativeLabel: '隐藏原生冬日特效',
   ambientHideNativeDesc: '开启时自动隐藏应用自带的雪花与冰霜层，避免重叠。',
+  ambientEventFxLabel: '状态事件特效',
+  ambientEventFxDesc:
+    '在报错、等待审批、压缩、联网、跑命令、超频与完成时触发短时舞台特效，可独立于节日氛围开关。',
 
   petEnabledLabel: '启用电子宠物',
   petEnabledDesc: '在输入框顶边显示低饱和像素电子宠物，实时反馈运行状态。',

@@ -2740,6 +2740,60 @@ test('createPetRenderer renders crisp pure-pixel companions, aligned hats, smoot
     }
     assert.equal(arcCalls, prevArcs, '16-bit squad micro-scenes must stay pure-pixel without smooth arcs');
 
+    // Stage event pulses fire with exact kinds across all 7 new workflow triggers
+    renderer.setDerivedState(derivePetState(baseSignalInput({ config: cfg, isComposerRunning: true })), null);
+    renderer.setDerivedState(
+      derivePetState(
+        baseSignalInput({
+          config: cfg,
+          isComposerRunning: true,
+          agentSignals: { activeToolMood: null, activeToolName: '', plannerStreamingText: true, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 },
+        })
+      ),
+      null
+    );
+    assert.equal(renderer.getPulse()?.kind, 'eureka');
+    renderer.setDerivedState(
+      derivePetState(
+        baseSignalInput({
+          config: cfg,
+          isComposerRunning: true,
+          latestTps: 180,
+          agentSignals: { activeToolMood: null, activeToolName: '', plannerStreamingText: true, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 },
+        })
+      ),
+      180
+    );
+    assert.equal(renderer.getPulse()?.kind, 'overclock');
+    renderer.setDerivedState(derivePetState(baseSignalInput({ config: cfg, isCompacting: true })), null);
+    assert.equal(renderer.getPulse()?.kind, 'compacting');
+    renderer.setDerivedState(derivePetState(baseSignalInput({ config: cfg, progressPhase: 'waiting', isComposerRunning: true })), null);
+    assert.equal(renderer.getPulse()?.kind, 'waiting');
+    renderer.setDerivedState(
+      derivePetState(
+        baseSignalInput({
+          config: cfg,
+          isComposerRunning: true,
+          agentSignals: { activeToolMood: 'tool_web', activeToolName: 'search_web', plannerStreamingText: false, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 },
+        })
+      ),
+      null
+    );
+    assert.equal(renderer.getPulse()?.kind, 'tool_web');
+    renderer.setDerivedState(
+      derivePetState(
+        baseSignalInput({
+          config: cfg,
+          isComposerRunning: true,
+          agentSignals: { activeToolMood: 'tool_cmd', activeToolName: 'run_command', plannerStreamingText: false, hasWaitingStep: false, hasActiveStep: true, backgroundTasks: 0 },
+        })
+      ),
+      null
+    );
+    assert.equal(renderer.getPulse()?.kind, 'tool_cmd');
+    renderer.triggerBgDoneFlag();
+    assert.equal(renderer.getPulse()?.kind, 'bg_done');
+
     renderer.dispose();
   } finally {
     (globalThis as unknown as Record<string, unknown>).window = prevWin;

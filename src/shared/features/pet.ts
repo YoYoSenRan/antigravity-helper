@@ -130,430 +130,247 @@ const pal = (s: string): Readonly<Record<string, string>> =>
   Object.fromEntries(s.split(' ').map((kv) => [kv[0], '#' + kv.slice(1)]));
 
 interface PixelGridBuilder {
-  readonly g: string[][];
-  set: (x: number, y: number, ch: string) => void;
   rect: (x: number, y: number, rw: number, rh: number, ch: string) => void;
-  ellipse: (
-    cx: number,
-    cy: number,
-    rx: number,
-    ry: number,
-    ch: string,
-    pred?: (x: number, y: number, dx: number, dy: number) => boolean
-  ) => void;
-  roundRect: (
-    x: number,
-    y: number,
-    rw: number,
-    rh: number,
-    r: number,
-    ch: string,
-    pred?: (x: number, y: number) => boolean
-  ) => void;
-  tri: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, ch: string) => void;
-  outline: (ch?: string) => void;
-  paste: (src: PixelGridBuilder) => void;
   rows: () => readonly string[];
 }
 
 function createPixelGrid(w: number, h: number): PixelGridBuilder {
   const g: string[][] = Array.from({ length: h }, () => Array<string>(w).fill('.'));
-  const set = (x: number, y: number, ch: string) => {
-    const ix = Math.round(x);
-    const iy = Math.round(y);
-    if (ix >= 0 && ix < w && iy >= 0 && iy < h) g[iy][ix] = ch;
-  };
   const rect = (x: number, y: number, rw: number, rh: number, ch: string) => {
-    for (let j = 0; j < rh; j += 1) {
-      for (let i = 0; i < rw; i += 1) set(x + i, y + j, ch);
+    const x0 = Math.max(0, Math.round(x));
+    const y0 = Math.max(0, Math.round(y));
+    const x1 = Math.min(w, x0 + Math.round(rw));
+    const y1 = Math.min(h, y0 + Math.round(rh));
+    for (let j = y0; j < y1; j += 1) {
+      for (let i = x0; i < x1; i += 1) g[j][i] = ch;
     }
   };
-  const ellipse = (
-    cx: number,
-    cy: number,
-    rx: number,
-    ry: number,
-    ch: string,
-    pred?: (x: number, y: number, dx: number, dy: number) => boolean
-  ) => {
-    for (let y = Math.floor(cy - ry - 1); y <= Math.ceil(cy + ry + 1); y += 1) {
-      for (let x = Math.floor(cx - rx - 1); x <= Math.ceil(cx + rx + 1); x += 1) {
-        const dx = (x - cx) / rx;
-        const dy = (y - cy) / ry;
-        if (dx * dx + dy * dy <= 1 && (!pred || pred(x, y, dx, dy))) set(x, y, ch);
-      }
-    }
-  };
-  const roundRect = (
-    x: number,
-    y: number,
-    rw: number,
-    rh: number,
-    r: number,
-    ch: string,
-    pred?: (x: number, y: number) => boolean
-  ) => {
-    for (let j = 0; j < rh; j += 1) {
-      for (let i = 0; i < rw; i += 1) {
-        const px = x + i;
-        const py = y + j;
-        const cx = i < r ? r : i >= rw - r ? rw - 1 - r : i;
-        const cy = j < r ? r : j >= rh - r ? rh - 1 - r : j;
-        if (Math.hypot(i - cx, j - cy) <= r + 0.35 && (!pred || pred(px, py))) set(px, py, ch);
-      }
-    }
-  };
-  const tri = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, ch: string) => {
-    const minX = Math.floor(Math.min(x0, x1, x2));
-    const maxX = Math.ceil(Math.max(x0, x1, x2));
-    const minY = Math.floor(Math.min(y0, y1, y2));
-    const maxY = Math.ceil(Math.max(y0, y1, y2));
-    const area = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number) =>
-      (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const a = area(x0, y0, x1, y1, x2, y2);
-    for (let y = minY; y <= maxY; y += 1) {
-      for (let x = minX; x <= maxX; x += 1) {
-        const w0 = area(x1, y1, x2, y2, x, y);
-        const w1 = area(x2, y2, x0, y0, x, y);
-        const w2 = area(x0, y0, x1, y1, x, y);
-        if (
-          (a >= 0 && w0 >= -0.5 && w1 >= -0.5 && w2 >= -0.5) ||
-          (a < 0 && w0 <= 0.5 && w1 <= 0.5 && w2 <= 0.5)
-        ) {
-          set(x, y, ch);
-        }
-      }
-    }
-  };
-  const outline = (ch = 'O') => {
-    const copy = g.map((r) => r.slice());
-    for (let y = 0; y < h; y += 1) {
-      for (let x = 0; x < w; x += 1) {
-        if (copy[y][x] !== '.') continue;
-        if (
-          (x + 1 < w && copy[y][x + 1] !== '.' && copy[y][x + 1] !== ch) ||
-          (x > 0 && copy[y][x - 1] !== '.' && copy[y][x - 1] !== ch) ||
-          (y + 1 < h && copy[y + 1][x] !== '.' && copy[y + 1][x] !== ch) ||
-          (y > 0 && copy[y - 1][x] !== '.' && copy[y - 1][x] !== ch)
-        ) {
-          g[y][x] = ch;
-        }
-      }
-    }
-  };
-  const paste = (src: PixelGridBuilder) => {
-    for (let y = 0; y < h; y += 1) {
-      for (let x = 0; x < w; x += 1) {
-        if (src.g[y][x] !== '.') g[y][x] = src.g[y][x];
-      }
-    }
-  };
-  return { g, set, rect, ellipse, roundRect, tri, outline, paste, rows: () => g.map((r) => r.join('')) };
+  return { rect, rows: () => g.map((r) => r.join('')) };
 }
 
 /** 2x2 crisp retro block helper on the 36x32 / 32x28 integer sprite grids. */
 function makePx2(p: PixelGridBuilder) {
+  type B = readonly [number, number, number, number, string];
   const b = (x: number, y: number, w: number, h: number, ch: string) => p.rect(x * 2, y * 2, w * 2, h * 2, ch);
+  const bs = (list: readonly B[]) => {
+    for (const [x, y, w, h, ch] of list) b(x, y, w, h, ch);
+  };
+  const rs = (list: readonly B[]) => {
+    for (const [x, y, w, h, ch] of list) p.rect(x, y, w, h, ch);
+  };
   /** Sculpted 16-bit chamfered torso: crisp 1px dark rim, top bevel highlight, 3-step depth ramp. */
   const box = (x: number, y: number, w: number, h: number, hi = 'H', base = 'M', mid = 'S', lo = 'D') => {
-    b(x + 1, y, w - 2, 1, 'O');
-    b(x, y + 1, 1, h - 2, 'O');
-    b(x + w - 1, y + 1, 1, h - 2, 'O');
-    b(x + 1, y + h - 1, w - 2, 1, 'O');
-    b(x + 1, y + 1, w - 2, h - 2, base);
-    b(x + 1, y + 1, w - 2, 1, hi);
+    bs([
+      [x + 1, y, w - 2, 1, 'O'],
+      [x, y + 1, 1, h - 2, 'O'],
+      [x + w - 1, y + 1, 1, h - 2, 'O'],
+      [x + 1, y + h - 1, w - 2, 1, 'O'],
+      [x + 1, y + 1, w - 2, h - 2, base],
+      [x + 1, y + 1, w - 2, 1, hi],
+      [x + 1, y + h - 2, w - 2, 1, lo],
+    ]);
     if (w >= 8) b(x + 2, y + 1, 3, 1, 'L');
     if (h >= 6) b(x + 1, y + h - 3, w - 2, 1, mid);
-    b(x + 1, y + h - 2, w - 2, 1, lo);
   };
-  return { b, box };
+  return { b, bs, rs, box };
 }
 
 /** Lead preset 1 (clay_base): Terracotta Clawd — iconic Claude-style sculpted geometric pixel crab. */
 function buildHdClayBase(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
     box(2, 7, 14, 8);
-    b(4, 11, 1, 1, 'B');
-    b(13, 11, 1, 1, 'B');
+    bs([[4, 11, 1, 1, 'B'], [13, 11, 1, 1, 'B']]);
     return p.rows();
   }
   const sA = f === 1 ? 1 : 0;
   const sB = f === 3 ? 1 : 0;
-  // Iconic 2+2 paired pixel legs (▘▘  ▝▝)
-  for (const [lx, lift] of [
-    [3, sA],
-    [5, sB],
-    [11, sA],
-    [13, sB],
-  ] as const) {
-    const lh = 2 - lift;
-    p.rect(lx * 2, 26, 4, lh * 2, 'O');
-    p.rect(lx * 2 + 1, 26, 2, Math.max(1, lh * 2 - 1), 'D');
+  for (const [lx, lift] of [[3, sA], [5, sB], [11, sA], [13, sB]] as const) {
+    const lh = (2 - lift) * 2;
+    rs([[lx * 2, 26, 4, lh, 'O'], [lx * 2 + 1, 26, 2, Math.max(1, lh - 1), 'D']]);
   }
   const dy = f === 2 ? 1 : 0;
-  const lArm = 7 + (f === 1 ? -1 : 0) + dy;
-  const rArm = 7 + (f === 3 ? -1 : 0) + dy;
-  // Sculpted articulated side claws
-  p.rect(0, lArm * 2, 6, 6, 'O');
-  p.rect(2, lArm * 2 + 2, 3, 2, 'M');
-  p.rect(2, lArm * 2 + 2, 1, 1, 'H');
-  p.rect(30, rArm * 2, 6, 6, 'O');
-  p.rect(31, rArm * 2 + 2, 3, 2, 'M');
-  p.rect(33, rArm * 2 + 2, 1, 1, 'H');
+  const lA = (7 + (f === 1 ? -1 : 0) + dy) * 2;
+  const rA = (7 + (f === 3 ? -1 : 0) + dy) * 2;
+  rs([
+    [0, lA, 6, 6, 'O'], [2, lA + 2, 3, 2, 'M'], [2, lA + 2, 1, 1, 'H'],
+    [30, rA, 6, 6, 'O'], [31, rA + 2, 3, 2, 'M'], [33, rA + 2, 1, 1, 'H'],
+  ]);
   box(2, 4 + dy, 14, 9);
-  b(4, 9 + dy, 1, 1, 'B');
-  b(13, 9 + dy, 1, 1, 'B');
+  bs([[4, 9 + dy, 1, 1, 'B'], [13, 9 + dy, 1, 1, 'B']]);
   return p.rows();
 }
 
 /** Lead preset 2 (oat_cat): Studio Pixel Cat — compact geometric oat cat with swaying tail & ears. */
 function buildHdOatCat(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
-    // Curled tail tucked on left
-    b(1, 11, 2, 3, 'O');
-    b(2, 12, 1, 1, 'S');
+    bs([[1, 11, 2, 3, 'O'], [2, 12, 1, 1, 'S']]);
     box(3, 7, 14, 8);
-    // Pointed ears
-    b(4, 5, 2, 2, 'O');
-    p.rect(9, 11, 2, 3, 'P');
-    b(14, 5, 2, 2, 'O');
-    p.rect(29, 11, 2, 3, 'P');
-    b(9, 8, 2, 1, 'S');
-    b(7, 12, 6, 2, 'W');
-    b(5, 11, 1, 1, 'B');
-    b(14, 11, 1, 1, 'B');
-    b(9, 11, 2, 1, 'P');
+    bs([
+      [4, 5, 2, 2, 'O'], [14, 5, 2, 2, 'O'], [9, 8, 2, 1, 'S'],
+      [7, 12, 6, 2, 'W'], [5, 11, 1, 1, 'B'], [14, 11, 1, 1, 'B'], [9, 11, 2, 1, 'P'],
+    ]);
+    rs([[9, 11, 2, 3, 'P'], [29, 11, 2, 3, 'P']]);
     return p.rows();
   }
   const dy = f === 2 ? 1 : 0;
-  const tailY = 8 + (f === 1 || f === 2 ? -1 : 0) + dy;
-  // Trailing curved tail on left (authored facing right)
-  b(1, 10 + dy, 3, 2, 'O');
-  p.rect(4, (10 + dy) * 2 + 1, 4, 2, 'M');
-  b(0, tailY, 2, 3, 'O');
-  p.rect(2, tailY * 2 + 1, 2, 4, 'S');
-  // Neat white-tipped paws with stride cycle
-  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
-  p.rect(10 + lf * 2, 26, 6, 4, 'O');
-  p.rect(12 + lf * 2, 26, 2, 3, 'W');
-  p.rect(24 - lf * 2, 26, 6, 4, 'O');
-  p.rect(26 - lf * 2, 26, 2, 3, 'W');
+  const ty = 8 + (f === 1 || f === 2 ? -1 : 0) + dy;
+  const lf = (f === 1 ? -1 : f === 3 ? 1 : 0) * 2;
+  bs([[1, 10 + dy, 3, 2, 'O'], [0, ty, 2, 3, 'O']]);
+  rs([
+    [4, (10 + dy) * 2 + 1, 4, 2, 'M'], [2, ty * 2 + 1, 2, 4, 'S'],
+    [10 + lf, 26, 6, 4, 'O'], [12 + lf, 26, 2, 3, 'W'],
+    [24 - lf, 26, 6, 4, 'O'], [26 - lf, 26, 2, 3, 'W'],
+  ]);
   box(3, 4 + dy, 14, 9);
-  // Crisp triangular pixel ears with warm inner ear
-  b(4, 2 + dy, 3, 2, 'O');
-  p.rect(10, (2 + dy) * 2 + 1, 3, 4, 'M');
-  p.rect(10, (3 + dy) * 2, 2, 2, 'P');
-  b(13, 2 + dy, 3, 2, 'O');
-  p.rect(27, (2 + dy) * 2 + 1, 3, 4, 'M');
-  p.rect(28, (3 + dy) * 2, 2, 2, 'P');
-  // Forehead stripe, cream belly, rosy cheeks, tiny pink nose
-  b(9, 5 + dy, 2, 1, 'S');
-  b(7, 10 + dy, 6, 2, 'W');
-  b(5, 9 + dy, 1, 1, 'B');
-  b(14, 9 + dy, 1, 1, 'B');
-  p.rect(19, (9 + dy) * 2, 2, 2, 'P');
+  bs([
+    [4, 2 + dy, 3, 2, 'O'], [13, 2 + dy, 3, 2, 'O'], [9, 5 + dy, 2, 1, 'S'],
+    [7, 10 + dy, 6, 2, 'W'], [5, 9 + dy, 1, 1, 'B'], [14, 9 + dy, 1, 1, 'B'],
+  ]);
+  rs([
+    [10, (2 + dy) * 2 + 1, 3, 4, 'M'], [10, (3 + dy) * 2, 2, 2, 'P'],
+    [27, (2 + dy) * 2 + 1, 3, 4, 'M'], [28, (3 + dy) * 2, 2, 2, 'P'],
+    [19, (9 + dy) * 2, 2, 2, 'P'],
+  ]);
   return p.rows();
 }
 
 /** Lead preset 3 (mist_wisp): Mist Spirit — sculpted floating slate-blue wisp with star crest. */
 function buildHdMistWisp(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
     box(2, 7, 14, 8);
-    b(8, 8, 2, 1, 'A');
-    b(6, 12, 6, 2, 'W');
-    b(4, 11, 1, 1, 'B');
-    b(13, 11, 1, 1, 'B');
+    bs([[8, 8, 2, 1, 'A'], [6, 12, 6, 2, 'W'], [4, 11, 1, 1, 'B'], [13, 11, 1, 1, 'B']]);
     return p.rows();
   }
-  const hover = f === 1 ? -1 : f === 3 ? 1 : 0;
-  const by = 4 + hover;
-  // Floating stubby arms
-  b(0, 8 + hover, 2, 2, 'O');
-  p.rect(2, (8 + hover) * 2 + 1, 2, 2, 'H');
-  b(16, 8 - hover, 2, 2, 'O');
-  p.rect(32, (8 - hover) * 2 + 1, 2, 2, 'H');
-  // Undulating 3-lobe wispy hem
-  const w1 = f === 1 ? 1 : 0;
-  const w2 = f === 2 ? 1 : 0;
-  const w3 = f === 3 ? 1 : 0;
-  b(3, 12 + hover, 3, 2 - w1, 'O');
-  p.rect(8, (12 + hover) * 2, 2, Math.max(2, (2 - w1) * 2 - 1), 'S');
-  b(7, 12 + hover, 4, 2 - w2, 'O');
-  p.rect(16, (12 + hover) * 2, 4, Math.max(2, (2 - w2) * 2 - 1), 'M');
-  b(12, 12 + hover, 3, 2 - w3, 'O');
-  p.rect(26, (12 + hover) * 2, 2, Math.max(2, (2 - w3) * 2 - 1), 'S');
+  const h = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const by = 4 + h;
+  const w1 = 2 - (f === 1 ? 1 : 0);
+  const w2 = 2 - (f === 2 ? 1 : 0);
+  const w3 = 2 - (f === 3 ? 1 : 0);
+  bs([
+    [0, 8 + h, 2, 2, 'O'], [16, 8 - h, 2, 2, 'O'],
+    [3, 12 + h, 3, w1, 'O'], [7, 12 + h, 4, w2, 'O'], [12, 12 + h, 3, w3, 'O'],
+  ]);
+  rs([
+    [2, (8 + h) * 2 + 1, 2, 2, 'H'], [32, (8 - h) * 2 + 1, 2, 2, 'H'],
+    [8, (12 + h) * 2, 2, Math.max(2, w1 * 2 - 1), 'S'],
+    [16, (12 + h) * 2, 4, Math.max(2, w2 * 2 - 1), 'M'],
+    [26, (12 + h) * 2, 2, Math.max(2, w3 * 2 - 1), 'S'],
+  ]);
   box(2, by, 14, 9);
-  // Top star crest
-  b(8, by - 2, 2, 2, 'O');
-  p.rect(17, (by - 1) * 2 - 1, 2, 3, 'H');
-  b(8, by + 1, 2, 1, 'A');
-  p.rect(17, (by + 1) * 2, 2, 1, 'L');
-  b(6, by + 6, 6, 2, 'W');
-  b(4, by + 5, 1, 1, 'B');
-  b(13, by + 5, 1, 1, 'B');
+  bs([[8, by - 2, 2, 2, 'O'], [8, by + 1, 2, 1, 'A'], [6, by + 6, 6, 2, 'W'], [4, by + 5, 1, 1, 'B'], [13, by + 5, 1, 1, 'B']]);
+  rs([[17, (by - 1) * 2 - 1, 2, 3, 'H'], [17, (by + 1) * 2, 2, 1, 'L']]);
   return p.rows();
 }
 
 /** Lead preset 4 (slate_bot): Gravity Bot — zero-G visor droid with floating diamond star core. */
 function buildHdSlateBot(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(36, 32);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
     box(2, 7, 14, 8);
-    // Dimmed docked star core
-    b(8, 5, 2, 2, 'O');
-    p.rect(17, 11, 2, 2, 'S');
-    // Glossy recessed visor
-    b(4, 9, 10, 5, 'V');
-    p.rect(9, 19, 4, 2, 'G');
+    bs([[8, 5, 2, 2, 'O'], [4, 9, 10, 5, 'V']]);
+    rs([[17, 11, 2, 2, 'S'], [9, 19, 4, 2, 'G']]);
     return p.rows();
   }
-  const bob = f === 1 ? -1 : f === 3 ? 0 : 0;
-  const by = 4 + bob;
-  // Floating diamond star-core above head
-  const coreY = by - 3 + (f === 2 ? 1 : 0);
-  const coreCol = f === 2 ? 'A' : 'C';
-  p.rect(15, coreY * 2 + 1, 6, 4, 'O');
-  p.rect(16, coreY * 2, 4, 6, 'O');
-  p.rect(16, coreY * 2 + 1, 4, 4, coreCol);
-  p.rect(16, coreY * 2 + 1, 2, 2, 'L');
-  // Zero-G ion thruster glow below body
-  p.rect(12, 28, 12, 2, 'C');
+  const by = 4 + (f === 1 ? -1 : 0);
+  const cy = (by - 3 + (f === 2 ? 1 : 0)) * 2;
+  const lM = (8 + (f === 1 ? -1 : 0)) * 2;
+  const rM = (8 + (f === 3 ? -1 : 0)) * 2;
+  rs([
+    [15, cy + 1, 6, 4, 'O'], [16, cy, 4, 6, 'O'], [16, cy + 1, 4, 4, f === 2 ? 'A' : 'C'], [16, cy + 1, 2, 2, 'L'],
+    [12, 28, 12, 2, 'C'],
+    [0, lM, 5, 6, 'O'], [1, lM + 2, 3, 2, 'M'], [31, rM, 5, 6, 'O'], [32, rM + 2, 3, 2, 'M'],
+  ]);
   if (f % 2 === 0) p.rect(14, 30, 8, 1, 'G');
-  // Floating side mittens
-  const lM = 8 + (f === 1 ? -1 : 0);
-  const rM = 8 + (f === 3 ? -1 : 0);
-  p.rect(0, lM * 2, 5, 6, 'O');
-  p.rect(1, lM * 2 + 2, 3, 2, 'M');
-  p.rect(31, rM * 2, 5, 6, 'O');
-  p.rect(32, rM * 2 + 2, 3, 2, 'M');
   box(2, by, 14, 9);
-  // Side ear sensor pods
-  p.rect(2, (by + 2) * 2, 3, 6, 'O');
-  p.rect(3, (by + 3) * 2, 2, 3, 'S');
-  p.rect(31, (by + 2) * 2, 3, 6, 'O');
-  p.rect(31, (by + 3) * 2, 2, 3, 'S');
-  // Recessed glossy obsidian visor
-  b(4, by + 1, 10, 6, 'V');
-  p.rect(9, (by + 2) * 2, 4, 2, 'G');
-  p.rect(9, (by + 3) * 2, 2, 1, 'G');
+  bs([[4, by + 1, 10, 6, 'V']]);
+  rs([
+    [2, (by + 2) * 2, 3, 6, 'O'], [3, (by + 3) * 2, 2, 3, 'S'],
+    [31, (by + 2) * 2, 3, 6, 'O'], [31, (by + 3) * 2, 2, 3, 'S'],
+    [9, (by + 2) * 2, 4, 2, 'G'], [9, (by + 3) * 2, 2, 1, 'G'],
+  ]);
   return p.rows();
 }
 
 /** Sidekick 1 (mini_cat): Mochi — 16-bit lavender-gray tuxedo pixel kitten (32x28). */
 function buildHdMiniCat(f = 0, sleep = false): readonly string[] {
   const p = createPixelGrid(32, 28);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
-    b(1, 10, 2, 2, 'O');
-    b(2, 11, 1, 1, 'D');
+    bs([[1, 10, 2, 2, 'O'], [2, 11, 1, 1, 'D']]);
     box(3, 6, 12, 7, 'H', 'M', 'D', 'D');
-    b(4, 4, 2, 2, 'O');
-    p.rect(9, 9, 2, 2, 'P');
-    b(12, 4, 2, 2, 'O');
-    p.rect(25, 9, 2, 2, 'P');
-    b(6, 10, 6, 2, 'W');
-    b(5, 10, 1, 1, 'B');
-    b(12, 10, 1, 1, 'B');
+    bs([[4, 4, 2, 2, 'O'], [12, 4, 2, 2, 'O'], [6, 10, 6, 2, 'W'], [5, 10, 1, 1, 'B'], [12, 10, 1, 1, 'B']]);
+    rs([[9, 9, 2, 2, 'P'], [25, 9, 2, 2, 'P']]);
     return p.rows();
   }
   const dy = f === 2 ? 1 : 0;
-  const tailY = 7 + (f === 1 || f === 2 ? -1 : 0) + dy;
-  // Trailing curled swaying tail on left (authored facing right)
-  b(1, 9 + dy, 3, 2, 'O');
-  p.rect(4, (9 + dy) * 2 + 1, 4, 2, 'M');
-  b(0, tailY, 2, 3, 'O');
-  p.rect(2, tailY * 2 + 1, 2, 3, 'H');
-  // White-tipped stride paws
-  const lf = f === 1 ? -1 : f === 3 ? 1 : 0;
-  p.rect(10 + lf * 2, 23, 5, 3, 'O');
-  p.rect(11 + lf * 2, 23, 3, 2, 'W');
-  p.rect(21 - lf * 2, 23, 5, 3, 'O');
-  p.rect(22 - lf * 2, 23, 3, 2, 'W');
+  const ty = 7 + (f === 1 || f === 2 ? -1 : 0) + dy;
+  const lf = (f === 1 ? -1 : f === 3 ? 1 : 0) * 2;
+  bs([[1, 9 + dy, 3, 2, 'O'], [0, ty, 2, 3, 'O']]);
+  rs([
+    [4, (9 + dy) * 2 + 1, 4, 2, 'M'], [2, ty * 2 + 1, 2, 3, 'H'],
+    [10 + lf, 23, 5, 3, 'O'], [11 + lf, 23, 3, 2, 'W'],
+    [21 - lf, 23, 5, 3, 'O'], [22 - lf, 23, 3, 2, 'W'],
+  ]);
   box(3, 4 + dy, 12, 8, 'H', 'M', 'D', 'D');
-  // Pointed ears with pink inner ear
-  b(4, 2 + dy, 2, 2, 'O');
-  p.rect(9, (3 + dy) * 2 - 1, 2, 3, 'P');
-  b(12, 2 + dy, 2, 2, 'O');
-  p.rect(25, (3 + dy) * 2 - 1, 2, 3, 'P');
-  // Tuxedo chest, rosy cheeks, tiny pink nose
-  b(6, 9 + dy, 6, 2, 'W');
-  b(5, 8 + dy, 1, 1, 'B');
-  b(12, 8 + dy, 1, 1, 'B');
-  p.rect(17, (8 + dy) * 2, 2, 2, 'P');
+  bs([[4, 2 + dy, 2, 2, 'O'], [12, 2 + dy, 2, 2, 'O'], [6, 9 + dy, 6, 2, 'W'], [5, 8 + dy, 1, 1, 'B'], [12, 8 + dy, 1, 1, 'B']]);
+  rs([[9, (3 + dy) * 2 - 1, 2, 3, 'P'], [25, (3 + dy) * 2 - 1, 2, 3, 'P'], [17, (8 + dy) * 2, 2, 2, 'P']]);
   return p.rows();
 }
 
 /** Sidekick 2 (mini_wisp): Pip — 16-bit coral-beanie pixel penguin (32x28, supports hatless skit). */
 function buildHdMiniPenguin(f = 0, sleep = false, hatless = false): readonly string[] {
   const p = createPixelGrid(32, 28);
-  const { b, box } = makePx2(p);
+  const { bs, rs, box } = makePx2(p);
   if (sleep) {
     box(2, 6, 12, 7, 'H', 'M', 'D', 'D');
-    b(4, 8, 8, 4, 'W');
-    b(7, 9, 2, 1, 'K');
-    b(4, 10, 1, 1, 'B');
-    b(11, 10, 1, 1, 'B');
+    bs([[4, 8, 8, 4, 'W'], [7, 9, 2, 1, 'K'], [4, 10, 1, 1, 'B'], [11, 10, 1, 1, 'B']]);
     if (!hatless) {
-      b(3, 4, 10, 2, 'O');
-      b(4, 4, 8, 1, 'R');
-      b(2, 5, 12, 1, 'O');
-      p.rect(6, 10, 20, 2, 'T');
-      b(7, 3, 2, 1, 'O');
-      p.rect(15, 6, 2, 2, 'W');
+      bs([[3, 4, 10, 2, 'O'], [4, 4, 8, 1, 'R'], [2, 5, 12, 1, 'O'], [7, 3, 2, 1, 'O']]);
+      rs([[6, 10, 20, 2, 'T'], [15, 6, 2, 2, 'W']]);
     }
     return p.rows();
   }
   const dy = f === 2 ? 1 : 0;
-  const flap = f === 1 ? -1 : f === 3 ? 1 : 0;
-  // Orange waddling feet
-  p.rect(8, 23 - (f === 1 ? 1 : 0), 5, 3, 'O');
-  p.rect(9, 23 - (f === 1 ? 1 : 0), 3, 2, 'K');
-  p.rect(19, 23 - (f === 3 ? 1 : 0), 5, 3, 'O');
-  p.rect(20, 23 - (f === 3 ? 1 : 0), 3, 2, 'K');
-  // Flapping side flippers
-  p.rect(1, (7 + dy + flap) * 2, 4, 6, 'O');
-  p.rect(2, (7 + dy + flap) * 2 + 2, 2, 2, 'H');
-  p.rect(27, (7 + dy - flap) * 2, 4, 6, 'O');
-  p.rect(28, (7 + dy - flap) * 2 + 2, 2, 2, 'H');
+  const fl = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const lfY = 23 - (f === 1 ? 1 : 0);
+  const rfY = 23 - (f === 3 ? 1 : 0);
+  const lY = (7 + dy + fl) * 2;
+  const rY = (7 + dy - fl) * 2;
+  rs([
+    [8, lfY, 5, 3, 'O'], [9, lfY, 3, 2, 'K'], [19, rfY, 5, 3, 'O'], [20, rfY, 3, 2, 'K'],
+    [1, lY, 4, 6, 'O'], [2, lY + 2, 2, 2, 'H'], [27, rY, 4, 6, 'O'], [28, rY + 2, 2, 2, 'H'],
+  ]);
   box(2, 4 + dy, 12, 8, 'H', 'M', 'D', 'D');
-  // Crisp white penguin belly, cheeks & orange beak
-  b(4, 6 + dy, 8, 5, 'W');
-  b(7, 7 + dy, 2, 1, 'K');
-  b(4, 8 + dy, 1, 1, 'B');
-  b(11, 8 + dy, 1, 1, 'B');
-  // Iconic coral knit beanie with full rounded dome & fluffy pompom
+  bs([[4, 6 + dy, 8, 5, 'W'], [7, 7 + dy, 2, 1, 'K'], [4, 8 + dy, 1, 1, 'B'], [11, 8 + dy, 1, 1, 'B']]);
   if (!hatless) {
-    const pomDx = f === 1 ? -1 : f === 3 ? 1 : 0;
-    p.rect(6, (1 + dy) * 2 + 1, 20, 5, 'O');
-    p.rect(8, (1 + dy) * 2 + 2, 16, 4, 'R');
-    p.rect(10, (1 + dy) * 2 + 2, 4, 2, 'T');
-    p.rect(16, (1 + dy) * 2 + 2, 2, 3, 'T');
-    p.rect(4, (3 + dy) * 2, 24, 4, 'O');
-    p.rect(6, (3 + dy) * 2 + 1, 20, 2, 'T');
-    p.rect(14 + pomDx * 2, dy * 2, 4, 3, 'O');
-    p.rect(15 + pomDx * 2, dy * 2 + 1, 2, 2, 'W');
+    const pdx = (f === 1 ? -1 : f === 3 ? 1 : 0) * 2;
+    const hY = (1 + dy) * 2;
+    rs([
+      [6, hY + 1, 20, 5, 'O'], [8, hY + 2, 16, 4, 'R'], [10, hY + 2, 4, 2, 'T'], [16, hY + 2, 2, 3, 'T'],
+      [4, (3 + dy) * 2, 24, 4, 'O'], [6, (3 + dy) * 2 + 1, 20, 2, 'T'],
+      [14 + pdx, dy * 2, 4, 3, 'O'], [15 + pdx, dy * 2 + 1, 2, 2, 'W'],
+    ]);
   }
   return p.rows();
 }
 
 function buildHdSantaHat(sway = 0): readonly string[] {
   const p = createPixelGrid(19, 13);
-  p.tri(6, 8, 11, 2, 16, 8, 'R');
-  p.tri(8, 7, 11, 3, 14, 7, 'H');
-  p.ellipse(7, 4.2, 2.8, 2.0, 'R');
-  p.ellipse(4.5, 5.5, 2.0, 1.6, 'D');
-  p.roundRect(5, 8, 12, 3, 1.1, 'W');
-  p.rect(6, 10, 10, 1, 'S');
-  p.ellipse(2.6, 7.2 + sway, 1.9, 1.9, 'W');
-  p.set(2, 8 + sway, 'S');
-  p.outline();
+  for (const [x, y, w, h, ch] of [
+    [7, 1, 6, 3, 'O'], [5, 3, 10, 5, 'O'], [3, 4, 4, 4, 'O'], [4, 7, 14, 5, 'O'],
+    [1, 5 + sway, 4, 4, 'O'], [8, 2, 4, 2, 'R'], [6, 4, 8, 4, 'R'], [8, 3, 4, 4, 'H'],
+    [4, 5, 3, 2, 'D'], [5, 8, 12, 3, 'W'], [6, 10, 10, 1, 'S'], [2, 6 + sway, 2, 2, 'W'],
+    [2, 7 + sway, 1, 1, 'S'],
+  ] as const) {
+    p.rect(x, y, w, h, ch);
+  }
   return p.rows();
 }
 
@@ -573,96 +390,78 @@ interface PresetSpriteThumbBase {
   readonly visorEyeColor?: string;
 }
 
+const leadBase = (
+  headX: number,
+  headY: number,
+  ex: number,
+  buildFrame: (f: number, sleep: boolean) => readonly string[],
+  darkPal: string,
+  lightPal: string,
+  sleepEyeOffsetY = 6,
+  visorEyeColor?: string
+): PresetSpriteThumbBase => ({
+  w: 36,
+  h: 32,
+  seatDrop: 2,
+  headX,
+  headY,
+  eyePos: [
+    [ex, 13],
+    [ex + 12, 13],
+  ],
+  eyeWidth: 4,
+  eyeHeight: 5,
+  sleepEyeOffsetY,
+  buildFrame,
+  darkPalette: pal(darkPal),
+  lightPalette: pal(lightPal),
+  ...(visorEyeColor ? { visorEyeColor } : {}),
+});
+
 const PET_PRESET_SPRITE_BASES: Readonly<
   Record<'clay_base' | 'oat_cat' | 'mist_wisp' | 'slate_bot', PresetSpriteThumbBase>
 > = /* @__PURE__ */ (() => ({
-  clay_base: {
-    w: 36,
-    h: 32,
-    seatDrop: 2,
-    headX: 18,
-    headY: 8,
-    eyePos: [
-      [10, 13],
-      [22, 13],
-    ],
-    eyeWidth: 4,
-    eyeHeight: 5,
-    sleepEyeOffsetY: 6,
-    buildFrame: buildHdClayBase,
-    darkPalette: pal('O351c16 Lf9cbb8 Hf6b69c Mde7b57 Sc15e3c D8f3e25 Bffa6a6'),
-    lightPalette: pal('O3d211a Lf5bfa8 Hf0a88b Md6714d Sb85535 D853720 Bf59696'),
-  },
-  oat_cat: {
-    w: 36,
-    h: 32,
-    seatDrop: 2,
-    headX: 20,
-    headY: 6,
-    eyePos: [
-      [12, 13],
-      [24, 13],
-    ],
-    eyeWidth: 4,
-    eyeHeight: 5,
-    sleepEyeOffsetY: 6,
-    buildFrame: buildHdOatCat,
-    darkPalette: pal('O362b23 Lfffaf2 Hfcf4e8 Me2ceb5 Sc4a889 D967b5e Wfffbf4 Pf59e9e Bffa8a8'),
-    lightPalette: pal('O3e3128 Lfcf5ea Hf5eadb Md9c3a8 Sba9d7d D8c7054 Wfffcf6 Pe88f8f Bf09a9a'),
-  },
-  mist_wisp: {
-    w: 36,
-    h: 32,
-    seatDrop: 2,
-    headX: 18,
-    headY: 6,
-    eyePos: [
-      [10, 13],
-      [22, 13],
-    ],
-    eyeWidth: 4,
-    eyeHeight: 5,
-    sleepEyeOffsetY: 6,
-    buildFrame: buildHdMistWisp,
-    darkPalette: pal('O223044 Ledf6ff Hc2daf2 M92b4d9 S6e92bd D4e6f96 Wf0f8ff Af5c451 Bf2a6c2'),
-    lightPalette: pal('O2b3b54 Le4f1fc Hb3cfe8 M82a6ce S5f83ad D44648a Wf5faff Ae3af39 Be698b6'),
-  },
-  slate_bot: {
-    w: 36,
-    h: 32,
-    seatDrop: 2,
-    headX: 18,
-    headY: 6,
-    eyePos: [
-      [10, 13],
-      [22, 13],
-    ],
-    eyeWidth: 4,
-    eyeHeight: 5,
-    sleepEyeOffsetY: 5,
-    buildFrame: buildHdSlateBot,
-    darkPalette: pal('O18213a Le8f2ff Hb8d4ff M5c8ef2 S3f6fd4 D284c9e V121722 G3c5270 C5eead4 Afbbf24'),
-    lightPalette: pal('O1f2a47 Ldce9ff Ha5c5f7 M4e80e6 S3662c2 D23438f V151c2b G465e80 C38d4be Ae5a71a'),
-    visorEyeColor: '#5eead4',
-  },
+  clay_base: leadBase(
+    18,
+    8,
+    10,
+    buildHdClayBase,
+    'O351c16 Lf9cbb8 Hf6b69c Mde7b57 Sc15e3c D8f3e25 Bffa6a6',
+    'O3d211a Lf5bfa8 Hf0a88b Md6714d Sb85535 D853720 Bf59696'
+  ),
+  oat_cat: leadBase(
+    20,
+    6,
+    12,
+    buildHdOatCat,
+    'O362b23 Lfffaf2 Hfcf4e8 Me2ceb5 Sc4a889 D967b5e Wfffbf4 Pf59e9e Bffa8a8',
+    'O3e3128 Lfcf5ea Hf5eadb Md9c3a8 Sba9d7d D8c7054 Wfffcf6 Pe88f8f Bf09a9a'
+  ),
+  mist_wisp: leadBase(
+    18,
+    6,
+    10,
+    buildHdMistWisp,
+    'O223044 Ledf6ff Hc2daf2 M92b4d9 S6e92bd D4e6f96 Wf0f8ff Af5c451 Bf2a6c2',
+    'O2b3b54 Le4f1fc Hb3cfe8 M82a6ce S5f83ad D44648a Wf5faff Ae3af39 Be698b6'
+  ),
+  slate_bot: leadBase(
+    18,
+    6,
+    10,
+    buildHdSlateBot,
+    'O18213a Le8f2ff Hb8d4ff M5c8ef2 S3f6fd4 D284c9e V121722 G3c5270 C5eead4 Afbbf24',
+    'O1f2a47 Ldce9ff Ha5c5f7 M4e80e6 S3662c2 D23438f V151c2b G465e80 C38d4be Ae5a71a',
+    5,
+    '#5eead4'
+  ),
 }))();
 
 function buildPresetSpriteFromBase(base: PresetSpriteThumbBase): PixelSpriteDef {
   return {
-    w: base.w,
-    h: base.h,
-    seatDrop: base.seatDrop,
-    headX: base.headX,
-    headY: base.headY,
-    eyePos: base.eyePos,
-    eyeWidth: base.eyeWidth,
-    eyeHeight: base.eyeHeight,
-    sleepEyeOffsetY: base.sleepEyeOffsetY,
+    ...base,
     frames: [0, 1, 2, 3].map((f) => base.buildFrame(f, false)),
     sleepFrame: base.buildFrame(0, true),
-    darkPalette: base.darkPalette,
-    lightPalette: base.lightPalette,
-    ...(base.visorEyeColor ? { visorEyeColor: base.visorEyeColor } : {}),
   };
 }
 
@@ -1906,44 +1705,31 @@ export function buildPetPresetThumbSvg(spriteKey: PetSpriteKey, lightMode: boole
       : null;
   if (!base) return '';
   const rows = base.buildFrame(0, false);
-  const palette = lightMode ? base.lightPalette : base.darkPalette;
+  const palMap = lightMode ? base.lightPalette : base.darkPalette;
   const rects: string[] = [];
-
+  const pushRect = (x: number, y: number, w: number, h: number, fill: string) => {
+    rects.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`);
+  };
   for (let r = 0; r < rows.length; r += 1) {
     const row = rows[r];
-    let c = 0;
-    while (c < row.length) {
+    for (let c = 0; c < row.length; ) {
       const ch = row[c];
-      if (ch === '.') {
-        c += 1;
-        continue;
-      }
       let end = c + 1;
       while (end < row.length && row[end] === ch) end += 1;
-      const fill = palette[ch];
-      if (fill) {
-        rects.push(`<rect x="${c}" y="${r}" width="${end - c}" height="1" fill="${fill}"/>`);
-      }
+      if (ch !== '.' && palMap[ch]) pushRect(c, r, end - c, 1, palMap[ch]);
       c = end;
     }
   }
-
   if (base.eyePos) {
     const eyeFill = base.visorEyeColor ?? '#1c1514';
-    const ew = base.eyeWidth;
-    const eh = base.eyeHeight;
     const shineFill = base.visorEyeColor ? '#e8fbff' : '#ffffff';
-    const sh = ew >= 4 ? 2 : 1;
+    const sh = base.eyeWidth >= 4 ? 2 : 1;
     for (const [ex, ey] of base.eyePos) {
-      rects.push(`<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" fill="${eyeFill}"/>`);
-      rects.push(`<rect x="${ex}" y="${ey}" width="${sh}" height="${sh}" fill="${shineFill}"/>`);
+      pushRect(ex, ey, base.eyeWidth, base.eyeHeight, eyeFill);
+      pushRect(ex, ey, sh, sh, shineFill);
     }
   }
-
-  return (
-    `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -2 ${base.w + 2} ${base.h + 3}" ` +
-    `shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`
-  );
+  return `<svg class="agt-s-pet-preset-thumb" viewBox="-1 -2 ${base.w + 2} ${base.h + 3}" shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`;
 }
 
 

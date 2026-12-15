@@ -13,7 +13,9 @@ import {
   normalizeAmbientConfig,
   resolveAmbientTheme,
   type PetAmbientLinkState,
+  type PetLiveSnapshot,
 } from '../../src/shared/features/ambient.ts';
+import { getActiveRuntimeSlices } from '../../src/shared/core/slices.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../../src/shared/core/config.ts';
 import {
   extractLiveConfigSnapshot,
@@ -55,6 +57,7 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
     corners: false,
     petLink: false,
     hideNativeHoliday: false,
+    eventFx: false,
   });
   assert.deepEqual(custom, {
     enabled: false,
@@ -62,6 +65,7 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
     corners: false,
     petLink: false,
     hideNativeHoliday: false,
+    eventFx: false,
   });
 
   const fallback = normalizeAmbientConfig({
@@ -70,6 +74,7 @@ test('normalizeAmbientConfig handles valid overrides and invalid fallbacks', () 
     corners: 1,
     petLink: 'no',
     hideNativeHoliday: null,
+    eventFx: 'bad',
   });
   assert.deepEqual(fallback, DEFAULT_AMBIENT_CONFIG);
 
@@ -122,7 +127,7 @@ test('resolveAmbientTheme resolves explicit themes and seasonal/festival windows
 test('config normalization and RPC patch merging preserve ambient settings', () => {
   assert.deepEqual(DEFAULT_CONFIG.ambient, DEFAULT_AMBIENT_CONFIG);
   const patched = mergeConfigPatch(DEFAULT_CONFIG, {
-    ambient: { theme: 'aurora', corners: false },
+    ambient: { theme: 'aurora', corners: false, eventFx: false },
   });
   assert.deepEqual(patched.ambient, {
     enabled: true,
@@ -130,12 +135,14 @@ test('config normalization and RPC patch merging preserve ambient settings', () 
     corners: false,
     petLink: true,
     hideNativeHoliday: true,
+    eventFx: false,
   });
 
   const normalized = normalizeConfig({ ambient: { enabled: false, theme: 'rain' } });
   assert.equal(normalized.ambient.enabled, false);
   assert.equal(normalized.ambient.theme, 'rain');
   assert.equal(normalized.ambient.petLink, true);
+  assert.equal(normalized.ambient.eventFx, true);
 });
 
 test('Settings strings include full zh and en ambient labels and group names', () => {
@@ -143,6 +150,8 @@ test('Settings strings include full zh and en ambient labels and group names', (
     const s = getSettingsStrings(loc);
     assert.ok(s.sections.ambient.title.length > 0);
     assert.ok(s.ambientEnabledLabel.length > 0);
+    assert.ok(s.ambientEventFxLabel.length > 0);
+    assert.ok(s.ambientEventFxDesc.length > 0);
     assert.ok(s.ambientAutoDesc('Winter').includes('Winter'));
     for (const gid of AMBIENT_GROUP_IDS) {
       assert.ok(s.ambientGroups[gid].length > 0);
@@ -429,8 +438,8 @@ test('mountAmbient stays dormant when disabled, renders all 13 themes, syncs pet
     (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
     (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
 
-    // 1. Disabled -> strictly dormant, zero DOM, zero native-holiday suppression
-    const disabledCfg = normalizeConfig({ ambient: { enabled: false } });
+    // 1. Both enabled & eventFx disabled -> strictly dormant, zero DOM, zero native-holiday suppression
+    const disabledCfg = normalizeConfig({ ambient: { enabled: false, eventFx: false } });
     const handle = mountAmbient(disabledCfg, { pet: fakePet });
     assert.equal(findById(body, AMBIENT_STAGE_ID), null);
     assert.equal(docElem.getAttribute('data-agt-hide-native-holiday'), null);
@@ -607,6 +616,7 @@ test('mountAmbient hides stage when chat split pane is overlaid and ignores aux-
     parentElement: MiniEl | null = null;
     children: MiniEl[] = [];
     attrs = new Map<string, string>();
+    classList = { contains: () => false, add() {}, remove() {} };
     style: { setProperty: (k: string, v: string) => void; [k: string]: unknown } = {
       setProperty() {},
     };
@@ -830,6 +840,7 @@ test('mountAmbient hides stage when chat split pane is overlaid and ignores aux-
       corners: true,
       petLink: true,
       hideNativeHoliday: true,
+      eventFx: true,
     });
     assert.equal(stage.getAttribute('data-anchored'), 'true');
 
@@ -1325,18 +1336,23 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     menu.dispatch('click', { target: nextThemeBtn });
     assert.equal(menu.getAttribute('data-open'), 'false');
 
-    // 5. Right-clicking again and clicking hide-ambient disables ambient and cleans up stage + menu + MediaQueryList listener
+    // 5. Right-clicking hide-ambient disables seasonal accents while eventFx can stay active independently;
+    // disabling both cleans up stage + menu + MediaQueryList listener
     assert.equal(mqlChangeListeners.length, 1, 'active ambient must hold exactly one reduced-motion listener');
     ridgeHit.dispatch('contextmenu', { clientX: 300, clientY: 595 });
     const hideBtn = menu.children.find((el) => el.getAttribute('data-act') === 'hide-ambient');
     assert.ok(hideBtn);
     menu.dispatch('click', { target: hideBtn });
+    assert.ok(findById(body, AMBIENT_STAGE_ID), 'eventFx stays mounted independently after hiding seasonal accents');
+    assert.equal(ridgeHit.style.display, 'none', 'ridge hit target hides when seasonal accents are off');
+
+    handle.setConfig(normalizeAmbientConfig({ enabled: false, eventFx: false }));
     assert.equal(findById(body, AMBIENT_STAGE_ID), null);
     assert.equal(findById(body, AMBIENT_MENU_ID), null);
     assert.equal(
       mqlChangeListeners.length,
       0,
-      'disabling ambient must remove reduced-motion MediaQueryList listener to prevent hot-reload bundle retention'
+      'disabling both ambient and eventFx must remove reduced-motion MediaQueryList listener'
     );
 
     // Re-enabling re-attaches cleanly, and dispose() detaches without leaking
@@ -1346,6 +1362,330 @@ test('mountAmbient keeps animating under perf-relief, renders no hover dismiss p
     assert.equal(mqlChangeListeners.length, 0, 'dispose() must remove reduced-motion MediaQueryList listener');
   } finally {
     for (const id of timers) clearTimeout(id);
+    (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+    (globalThis as unknown as Record<string, unknown>).window = prevWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
+    (globalThis as unknown as Record<string, unknown>).Element = prevElem;
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = prevRO;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = prevIO;
+  }
+});
+
+test('mountAmbient eventFx toggle runs all 7 stage event effects independently of seasonal themes and suppresses them when false', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevElem = globalThis.Element;
+  const prevMO = globalThis.MutationObserver;
+  const prevRO = globalThis.ResizeObserver;
+  const prevIO = globalThis.IntersectionObserver;
+
+  let strokeCount = 0;
+  let fillCount = 0;
+  let gradCount = 0;
+  let radialGradCount = 0;
+
+  class FxEl {
+    tagName: string;
+    id = '';
+    className = '';
+    textContent = '';
+    width = 0;
+    height = 0;
+    parentElement: FxEl | null = null;
+    children: FxEl[] = [];
+    attrs = new Map<string, string>();
+    classList = { contains: () => false, add() {}, remove() {} };
+    style: { setProperty: (k: string, v: string) => void; [k: string]: unknown } = {
+      setProperty() {},
+    };
+    rect = { left: 100, top: 600, width: 640, height: 112 };
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get isConnected(): boolean {
+      let cur: FxEl | null = this;
+      while (cur) {
+        if (cur === body || cur === docElem) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get previousElementSibling(): FxEl | null {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    append(...nodes: FxEl[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+    appendChild(child: FxEl): FxEl {
+      if (child.parentElement) {
+        const idx = child.parentElement.children.indexOf(child);
+        if (idx >= 0) child.parentElement.children.splice(idx, 1);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove(): void {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    matches(sel: string): boolean {
+      return sel.split(',').some((s) => s.trim() === '.surface-composer' && this.className.includes('surface-composer'));
+    }
+    closest(sel: string): FxEl | null {
+      let cur: FxEl | null = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel: string): FxEl | null {
+      for (const ch of this.children) {
+        if (ch.matches(sel)) return ch;
+        const found = ch.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+    querySelectorAll(sel: string): FxEl[] {
+      const out: FxEl[] = [];
+      for (const ch of this.children) {
+        if (ch.matches(sel)) out.push(ch);
+        out.push(...ch.querySelectorAll(sel));
+      }
+      return out;
+    }
+    getBoundingClientRect() {
+      return {
+        ...this.rect,
+        right: this.rect.left + this.rect.width,
+        bottom: this.rect.top + this.rect.height,
+      };
+    }
+    getContext() {
+      return {
+        save() {},
+        restore() {},
+        clearRect() {},
+        beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        arc() {},
+        ellipse() {},
+        rect() {},
+        clip() {},
+        translate() {},
+        rotate() {},
+        scale() {},
+        setTransform() {},
+        fillRect() {
+          fillCount += 1;
+        },
+        fill() {
+          fillCount += 1;
+        },
+        stroke() {
+          strokeCount += 1;
+        },
+        drawImage() {},
+        createLinearGradient() {
+          gradCount += 1;
+          return { addColorStop() {} };
+        },
+        createRadialGradient() {
+          gradCount += 1;
+          radialGradCount += 1;
+          return { addColorStop() {} };
+        },
+      };
+    }
+  }
+
+  const findById = (root: FxEl, id: string): FxEl | null => {
+    if (root.id === id) return root;
+    for (const ch of root.children) {
+      const f = findById(ch, id);
+      if (f) return f;
+    }
+    return null;
+  };
+
+  const body = new FxEl('body');
+  const docElem = new FxEl('html');
+  const surface = new FxEl('div');
+  surface.className = 'surface-composer';
+  surface.rect = { left: 100, top: 600, width: 640, height: 112 };
+  body.appendChild(surface);
+
+  const rafQueue: Array<(t: number) => void> = [];
+  const timerQueue = new Map<number, () => void>();
+  let nextTimerId = 1;
+
+  class FakeMO {
+    observe() {}
+    disconnect() {}
+  }
+
+  let pulseSeq = 0;
+  let activePulse: PetLiveSnapshot['pulse'] = null;
+  let activeActivity: PetLiveSnapshot['activity'] = 'idle';
+  const fakePet = {
+    getLiveSnapshot: (): PetLiveSnapshot => ({
+      active: true,
+      count: 3,
+      trackInset: 18,
+      actors: [{ id: 0, x: 300, y: 0, vx: 0, facing: -1 }],
+      activity: activeActivity,
+      pulse: activePulse,
+    }),
+    setAmbientLink() {},
+  };
+
+  const fakeWin = {
+    innerWidth: 1280,
+    innerHeight: 820,
+    devicePixelRatio: 1,
+    requestAnimationFrame(cb: (t: number) => void) {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    setTimeout(cb: () => void) {
+      const id = nextTimerId++;
+      timerQueue.set(id, cb);
+      return id;
+    },
+    clearTimeout(id: number) {
+      timerQueue.delete(id);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle() {
+      return {
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        borderTopLeftRadius: '18px',
+        borderTopWidth: '1px',
+        backgroundColor: 'rgb(24, 28, 38)',
+        getPropertyValue: () => '#de7b57',
+      };
+    },
+    matchMedia() {
+      return { matches: false };
+    },
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>).window = fakeWin;
+    (globalThis as unknown as Record<string, unknown>).HTMLElement = FxEl;
+    (globalThis as unknown as Record<string, unknown>).Element = FxEl;
+    (globalThis as unknown as Record<string, unknown>).document = {
+      body,
+      documentElement: docElem,
+      hidden: false,
+      activeElement: null,
+      createElement: (tag: string) => new FxEl(tag),
+      getElementById: (id: string) => findById(body, id),
+      querySelector: (sel: string) => body.querySelector(sel),
+      querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    (globalThis as unknown as Record<string, unknown>).MutationObserver = FakeMO;
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined;
+
+    // 0. Slice activation honors eventFx independently of ambient.enabled
+    assert.equal(
+      getActiveRuntimeSlices(normalizeConfig({ ambient: { enabled: false, eventFx: true } })).includes('ambient'),
+      true,
+      'ambient slice must load when eventFx is enabled independently'
+    );
+    assert.equal(
+      getActiveRuntimeSlices(normalizeConfig({ ambient: { enabled: false, eventFx: false } })).includes('ambient'),
+      false,
+      'ambient slice must stay inactive when both ambient.enabled and eventFx are false'
+    );
+
+    // 1. Standalone eventFx mode (enabled: false, eventFx: true)
+    const handle = mountAmbient(
+      normalizeConfig({ ambient: { enabled: false, eventFx: true } }),
+      { pet: fakePet }
+    );
+    const stage = findById(body, AMBIENT_STAGE_ID);
+    assert.ok(stage, 'eventFx must mount stage even when seasonal ambient is disabled');
+
+    let now = 1000;
+    const pump = (stepMs = 120) => {
+      now += stepMs;
+      const pendingTimers = Array.from(timerQueue.entries());
+      timerQueue.clear();
+      for (const [, fn] of pendingTimers) fn();
+      for (const fn of rafQueue.splice(0, rafQueue.length)) fn(now);
+    };
+    // Initial idle frame in eventFx-only mode draws nothing
+    strokeCount = 0;
+    fillCount = 0;
+    gradCount = 0;
+    pump(250);
+    assert.equal(strokeCount + fillCount + gradCount, 0, 'eventFx-only idle frame must not draw seasonal motes');
+
+    // Trigger all 7 new stage FX pulses + error lightning and confirm each renders strokes/gradients
+    const kinds = ['waiting', 'compacting', 'eureka', 'tool_web', 'tool_cmd', 'overclock', 'bg_done', 'fail'] as const;
+    for (const kind of kinds) {
+      pulseSeq += 1;
+      activePulse = { level: 1, x: 300, seq: pulseSeq, kind };
+      const before = strokeCount + fillCount + gradCount;
+      pump(240);
+      pump(80);
+      assert.ok(
+        strokeCount + fillCount + gradCount > before,
+        `expected stage event FX "${kind}" to render primitives in eventFx-only mode`
+      );
+    }
+
+    // 2. Turning eventFx off suppresses all event effects while seasonal ambient stays off -> unmounts stage
+    handle.setConfig(normalizeAmbientConfig({ enabled: false, eventFx: false }));
+    assert.equal(findById(body, AMBIENT_STAGE_ID), null);
+
+    // 3. Seasonal ambient on + eventFx off -> stage mounts, error/fail/stage pulses emit zero event radial blooms
+    handle.setConfig(normalizeAmbientConfig({ enabled: true, theme: 'rain', corners: false, eventFx: false }));
+    assert.ok(findById(body, AMBIENT_STAGE_ID));
+    pump(120);
+    const radBefore = radialGradCount;
+    activeActivity = 'error';
+    pulseSeq += 1;
+    activePulse = { level: 1, x: 300, seq: pulseSeq, kind: 'fail' };
+    pump(120);
+    pulseSeq += 1;
+    activePulse = { level: 1, x: 300, seq: pulseSeq, kind: 'waiting' };
+    pump(120);
+    assert.equal(radialGradCount, radBefore, 'eventFx=false must suppress lightning and stage event bursts');
+    handle.dispose();
+  } finally {
+    timerQueue.clear();
     (globalThis as unknown as Record<string, unknown>).document = prevDoc;
     (globalThis as unknown as Record<string, unknown>).window = prevWin;
     (globalThis as unknown as Record<string, unknown>).HTMLElement = prevHtmlEl;
