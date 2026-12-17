@@ -63,7 +63,11 @@ export interface CdpBridgeOptions {
   getConfig: () => ThemeConfig;
   log?: (message: string) => void;
   onAttached?: () => void;
-  onScanComplete?: (status: { portReachable: boolean; targetCount: number }) => void;
+  onScanComplete?: (status: {
+    portReachable: boolean;
+    targetCount: number;
+    forceRelaunchProbe: boolean;
+  }) => void;
   rpcHandlers?: RpcHandlerMap;
 }
 
@@ -265,6 +269,7 @@ export interface CdpOneShotResult {
 
 export interface CdpBridge {
   start: () => void;
+  triggerScan: (options?: { forceRelaunchProbe?: boolean }) => void;
   reloadAll: () => Promise<void>;
   refreshNewDocumentScripts: () => Promise<void>;
   syncSlices: (nextConfig: ThemeConfig, wallpaperMedia?: WallpaperMeta | null) => Promise<void>;
@@ -636,6 +641,8 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
   const attached = new Map<string, AttachedTarget>();
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let scanning = false;
+  let pendingScanRequested = false;
+  let pendingScanForceRelaunch = false;
   let activeScanPromise: Promise<void> | null = null;
   let stopped = false;
   let suspended = false;
@@ -1184,9 +1191,22 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     });
   };
 
-  const scan = async (): Promise<void> => {
-    if (isInactive() || scanning) return;
+  const scan = async (scanOpts?: {
+    forceRelaunchProbe?: boolean;
+    queueIfBusy?: boolean;
+  }): Promise<void> => {
+    if (isInactive()) return;
+    if (scanning) {
+      if (scanOpts?.queueIfBusy) {
+        pendingScanRequested = true;
+        if (scanOpts.forceRelaunchProbe) {
+          pendingScanForceRelaunch = true;
+        }
+      }
+      return;
+    }
     scanning = true;
+    const forceRelaunchProbe = scanOpts?.forceRelaunchProbe === true;
     const run = (async () => {
       let portReachable = false;
       let targetCount = 0;
@@ -1237,7 +1257,13 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
         scanning = false;
         activeScanPromise = null;
         if (!isInactive()) {
-          options.onScanComplete?.({ portReachable, targetCount });
+          options.onScanComplete?.({ portReachable, targetCount, forceRelaunchProbe });
+          if (pendingScanRequested) {
+            const nextForce = pendingScanForceRelaunch;
+            pendingScanRequested = false;
+            pendingScanForceRelaunch = false;
+            void scan({ forceRelaunchProbe: nextForce });
+          }
         }
       }
     })();
@@ -1256,6 +1282,10 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
   return {
     start() {
       startPolling();
+    },
+    triggerScan(scanOpts) {
+      if (isInactive()) return;
+      void scan({ forceRelaunchProbe: scanOpts?.forceRelaunchProbe, queueIfBusy: true });
     },
     async reloadAll() {
       const openTargets = Array.from(attached.values()).filter(
@@ -1730,6 +1760,8 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     async suspend() {
       if (stopped) return;
       suspended = true;
+      pendingScanRequested = false;
+      pendingScanForceRelaunch = false;
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
@@ -1751,6 +1783,8 @@ export function createCdpBridge(options: CdpBridgeOptions): CdpBridge {
     async stop(stopOpts?: { preserveDom?: boolean }) {
       stopped = true;
       suspended = false;
+      pendingScanRequested = false;
+      pendingScanForceRelaunch = false;
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;

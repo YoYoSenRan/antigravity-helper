@@ -31,7 +31,11 @@ import {
   type CurrencyFetchLike,
   type CurrencyRateCoordinator,
 } from '../features/currency.ts';
-import { createColdStartRelaunchController, isPidAlive } from '../system/relaunch.ts';
+import {
+  createColdStartRelaunchController,
+  isPidAlive,
+  sendMacDesktopNotification,
+} from '../system/relaunch.ts';
 import { ensureConfigFile, loadConfig, loadI18nOverrides, saveConfig } from './store.ts';
 import {
   isRunningProductionDaemon,
@@ -122,6 +126,21 @@ function readTextSafe(filePath: string): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Classifies top-level Antigravity user-data directory watch events so only instance lock and
+ * DevTools port file changes trigger an immediate CDP scan.
+ */
+export function classifyHostDataWatchEvent(
+  filename: string | Buffer | null | undefined,
+  portFileName = 'DevToolsActivePort'
+): 'lock' | 'port' | null {
+  if (!filename) return 'lock';
+  const name = String(filename);
+  if (name === 'SingletonLock' || name === 'lockfile') return 'lock';
+  if (name === portFileName || name === 'DevToolsActivePort') return 'port';
+  return null;
 }
 
 export interface StartDaemonOptions {
@@ -895,7 +914,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
     writeDaemonPid(currentPaths.pidFile, process.pid);
   }
 
-  const relaunchCtrl = createColdStartRelaunchController(log);
+  const relaunchCtrl = createColdStartRelaunchController(log, {
+    notify: !devMode && process.platform === 'darwin' ? sendMacDesktopNotification : undefined,
+  });
 
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshNewDocTimer: ReturnType<typeof setTimeout> | null = null;
@@ -910,6 +931,10 @@ export function startDaemon(options?: StartDaemonOptions): void {
   let standbyTransitionChain: Promise<void> = Promise.resolve();
   let distWatcher: fs.FSWatcher | null = null;
   let stateWatcher: fs.FSWatcher | null = null;
+  let hostDataWatcher: fs.FSWatcher | null = null;
+  let hostDataWatchDir: string | null = null;
+  let hostDataWatchTimer: ReturnType<typeof setTimeout> | null = null;
+  let hostDataWatchPendingForce = false;
   let scheduleReload = (_reason: string) => {};
   let broadcastUpdate = (_status: ReturnType<UpdateCoordinator['getSnapshot']>) => {};
   let syncWallpaperLive = (_snapshot: WallpaperStateSnapshot) => {};
@@ -947,6 +972,8 @@ export function startDaemon(options?: StartDaemonOptions): void {
   });
   let stopDistWatcher = () => {};
   let startDistWatcher = () => {};
+  let stopHostDataWatcher = () => {};
+  let startHostDataWatcher = () => {};
 
   const wallpaperStore = createWallpaperStore();
   const usageStore = createUsageStore({
@@ -1032,6 +1059,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
       currentConfig = nextConfig;
       currentPaths = resolvePaths(currentConfig);
       configStatSig = readFileStatSig(currentPaths.configFile);
+      if (!currentConfig.enabled) {
+        stopHostDataWatcher();
+      }
       updateCoordinator.reschedule();
       currencyCoordinator.reschedule();
       const nextSig = computeReloadSignature();
@@ -1186,14 +1216,18 @@ export function startDaemon(options?: StartDaemonOptions): void {
       relaunchCtrl.markCdpAttached(currentPaths.relaunchGuardFile);
       updateCoordinator.notifyClientAttached();
     },
-    onScanComplete: ({ portReachable }) => {
-      if (!portReachable) {
-        void relaunchCtrl.maybeRelaunch({
-          config: currentConfig,
-          paths: currentPaths,
-          hasReachableCdp: false,
-        });
+    onScanComplete: ({ portReachable, forceRelaunchProbe }) => {
+      if (portReachable || !currentConfig.enabled) {
+        stopHostDataWatcher();
+        return;
       }
+      startHostDataWatcher();
+      void relaunchCtrl.maybeRelaunch({
+        config: currentConfig,
+        paths: currentPaths,
+        hasReachableCdp: false,
+        force: forceRelaunchProbe,
+      });
     },
   });
 
@@ -1289,6 +1323,9 @@ export function startDaemon(options?: StartDaemonOptions): void {
         configStatSig = nextConfigStat;
         currentConfig = loadConfig(currentPaths.configFile);
         currentPaths = resolvePaths(currentConfig);
+        if (!currentConfig.enabled) {
+          stopHostDataWatcher();
+        }
         updateCoordinator.reschedule();
         currencyCoordinator.reschedule();
       }
@@ -1386,6 +1423,57 @@ export function startDaemon(options?: StartDaemonOptions): void {
     } catch {
       // Ignore watch failures on unsupported filesystems.
       return null;
+    }
+  };
+
+  stopHostDataWatcher = () => {
+    if (hostDataWatchTimer) {
+      clearTimeout(hostDataWatchTimer);
+      hostDataWatchTimer = null;
+    }
+    hostDataWatchPendingForce = false;
+    hostDataWatchDir = null;
+    if (!hostDataWatcher) return;
+    const active = hostDataWatcher;
+    hostDataWatcher = null;
+    try {
+      active.close();
+    } catch {}
+  };
+
+  startHostDataWatcher = () => {
+    if (shuttingDown || standbyMode || !currentConfig.enabled) return;
+    const dir = path.dirname(currentPaths.defaultPortFile);
+    if (hostDataWatcher && hostDataWatchDir === dir) return;
+    stopHostDataWatcher();
+    if (!dir || !fs.existsSync(dir)) return;
+    try {
+      const watcher = fs.watch(dir, (_event, filename) => {
+        if (shuttingDown || standbyMode) return;
+        const kind = classifyHostDataWatchEvent(filename, path.basename(currentPaths.portFile));
+        if (!kind) return;
+        if (kind === 'lock') {
+          hostDataWatchPendingForce = true;
+        }
+        if (hostDataWatchTimer) clearTimeout(hostDataWatchTimer);
+        hostDataWatchTimer = setTimeout(() => {
+          hostDataWatchTimer = null;
+          const forceRelaunchProbe = hostDataWatchPendingForce;
+          hostDataWatchPendingForce = false;
+          if (!shuttingDown && !standbyMode) {
+            bridge.triggerScan({ forceRelaunchProbe });
+          }
+        }, 150);
+        hostDataWatchTimer.unref?.();
+      });
+      watcher.on('error', () => {
+        stopHostDataWatcher();
+      });
+      hostDataWatcher = watcher;
+      hostDataWatchDir = dir;
+    } catch {
+      // Fall back to periodic CDP bridge polling when watching user-data dir is unsupported.
+      stopHostDataWatcher();
     }
   };
 
@@ -1490,6 +1578,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
     updateCoordinator.stop();
     currencyCoordinator.stop();
     stopDistWatcher();
+    stopHostDataWatcher();
     await bridge.suspend();
     perfCollector.dispose();
     telemetryReader.clear();
@@ -1655,6 +1744,7 @@ export function startDaemon(options?: StartDaemonOptions): void {
       restartFallbackTimer = null;
     }
     stopDistWatcher();
+    stopHostDataWatcher();
     for (const w of configWatchers) {
       try {
         w.close();

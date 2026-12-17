@@ -64,12 +64,107 @@ export interface HostProcessInfo {
   hasUpdatedFlag: boolean;
 }
 
-export interface RelaunchGuardState {
+export interface SystemBootStamp {
+  bootId?: string;
+  bootTimeSec?: number;
+}
+
+export interface RelaunchGuardState extends SystemBootStamp {
   lastRelaunchAtMs?: number;
   lastAttachedAtMs?: number;
   lastOldPid?: number;
   reason?: string;
   handledPids?: number[];
+}
+
+const DEFAULT_COLD_START_WINDOW_SEC = 12;
+const UPDATED_COLD_START_WINDOW_SEC = 25;
+const BOOT_INITIAL_COLD_START_WINDOW_SEC = 30;
+const SYSTEM_BOOT_GRACE_UPTIME_SEC = 120;
+const BOOT_TIME_TOLERANCE_SEC = 60;
+
+let cachedBootStamp: SystemBootStamp | null = null;
+
+/**
+ * Parses the epoch boot timestamp (`sec`) from macOS `sysctl -n kern.boottime`.
+ */
+export function parseMacBootTimeSec(raw: string): number | null {
+  const m = String(raw || '').match(/\bsec\s*=\s*(\d+)/);
+  if (!m) return null;
+  const sec = Number.parseInt(m[1], 10);
+  return Number.isFinite(sec) && sec > 0 ? sec : null;
+}
+
+/**
+ * Returns the cached boot identity for the current OS session (read once per daemon lifetime so
+ * sleep/NTP drift cannot flush guard state while running).
+ */
+export function getSystemBootStamp(platform: NodeJS.Platform = process.platform): SystemBootStamp {
+  if (platform === process.platform && cachedBootStamp) {
+    return cachedBootStamp;
+  }
+  let stamp: SystemBootStamp | null = null;
+  if (platform === 'darwin') {
+    try {
+      const res = spawnSync('sysctl', ['-n', 'kern.boottime'], {
+        encoding: 'utf8',
+        timeout: 1000,
+      });
+      const sec = res.status === 0 ? parseMacBootTimeSec(String(res.stdout || '')) : null;
+      if (sec !== null) stamp = { bootTimeSec: sec };
+    } catch {
+      // Fall back to wall clock minus uptime below.
+    }
+  } else if (platform === 'linux') {
+    try {
+      const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      if (bootId) stamp = { bootId };
+    } catch {
+      // Fall back to wall clock minus uptime below.
+    }
+  }
+  if (!stamp) {
+    stamp = { bootTimeSec: Math.round(Date.now() / 1000 - os.uptime()) };
+  }
+  if (platform === process.platform) {
+    cachedBootStamp = stamp;
+  }
+  return stamp;
+}
+
+export function isSameBootSession(guard: RelaunchGuardState, current: SystemBootStamp): boolean {
+  if (current.bootId) {
+    return typeof guard.bootId === 'string' && guard.bootId === current.bootId;
+  }
+  if (typeof current.bootTimeSec === 'number' && Number.isFinite(current.bootTimeSec)) {
+    return (
+      typeof guard.bootTimeSec === 'number' &&
+      Number.isFinite(guard.bootTimeSec) &&
+      Math.abs(guard.bootTimeSec - current.bootTimeSec) <= BOOT_TIME_TOLERANCE_SEC
+    );
+  }
+  return false;
+}
+
+/**
+ * Drops stale PID/cooldown state persisted before the latest OS reboot and stamps the current boot.
+ */
+export function normalizeGuardForBoot(
+  guard: RelaunchGuardState,
+  current: SystemBootStamp
+): RelaunchGuardState {
+  if (!isSameBootSession(guard, current)) {
+    return { ...current };
+  }
+  return { ...guard, ...current };
+}
+
+export function resolveColdStartMaxWindowSec(
+  proc: Pick<HostProcessInfo, 'hasUpdatedFlag'>,
+  isBootInitialScan = false
+): number {
+  const base = proc.hasUpdatedFlag ? UPDATED_COLD_START_WINDOW_SEC : DEFAULT_COLD_START_WINDOW_SEC;
+  return isBootInitialScan ? Math.max(base, BOOT_INITIAL_COLD_START_WINDOW_SEC) : base;
 }
 
 export interface ColdStartDecision {
@@ -192,15 +287,23 @@ export function evaluateColdStartDecision(params: {
   guard: RelaunchGuardState;
   nowMs?: number;
   isIgnored?: boolean;
+  isBootInitialScan?: boolean;
 }): ColdStartDecision {
-  const { proc, hasActivePort, hasActiveWal, guard, isIgnored = false } = params;
+  const {
+    proc,
+    hasActivePort,
+    hasActiveWal,
+    guard,
+    isIgnored = false,
+    isBootInitialScan = false,
+  } = params;
   const nowMs = params.nowMs ?? Date.now();
 
   if (!proc || proc.hasCdpFlag || isIgnored || hasActivePort) {
     return { action: 'skip', reason: 'already-ready-or-ignored' };
   }
 
-  const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+  const maxWindowSec = resolveColdStartMaxWindowSec(proc, isBootInitialScan);
   if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec > maxWindowSec) {
     return { action: 'exempt', reason: 'uptime-exceeded', maxWindowSec };
   }
@@ -212,12 +315,16 @@ export function evaluateColdStartDecision(params: {
   const handledPids = Array.isArray(guard.handledPids)
     ? guard.handledPids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
     : [];
+  if (handledPids.includes(proc.pid)) {
+    return { action: 'exempt', reason: 'pid-already-handled' };
+  }
+
   const lastAt = Number(guard.lastRelaunchAtMs) || 0;
   const lastAttachedAt = Number(guard.lastAttachedAtMs) || 0;
   const prevSucceeded = lastAt > 0 && lastAttachedAt >= lastAt;
   const cooldownMs = prevSucceeded ? 3_000 : 60_000;
 
-  if (handledPids.includes(proc.pid) || (lastAt > 0 && nowMs - lastAt < cooldownMs)) {
+  if (lastAt > 0 && nowMs - lastAt < cooldownMs) {
     return { action: 'exempt', reason: 'cooldown-active', cooldownMs };
   }
 
@@ -906,12 +1013,24 @@ function writeGuardFile(guardFile: string, state: RelaunchGuardState): void {
   }
 }
 
+function readGuardForBoot(guardFile: string, bootStamp: SystemBootStamp): RelaunchGuardState {
+  const raw = readGuardFile(guardFile);
+  if (isSameBootSession(raw, bootStamp)) {
+    return raw;
+  }
+  const clean: RelaunchGuardState = { ...bootStamp };
+  if (Object.keys(raw).length > 0) {
+    writeGuardFile(guardFile, clean);
+  }
+  return clean;
+}
+
 async function stopHostProcessAsync(
   proc: HostProcessInfo,
   platform: NodeJS.Platform
 ): Promise<void> {
   if (platform === 'darwin' && proc.appPath) {
-    await runCommandAsync(
+    const quitRes = await runCommandAsync(
       'osascript',
       [
         '-e',
@@ -923,9 +1042,11 @@ async function stopHostProcessAsync(
         '--',
         proc.appPath,
       ],
-      { ignoreStdio: true, timeout: 3000 }
+      { ignoreStdio: true, timeout: 1500 }
     );
-    for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) await sleepAsync(100);
+    if (quitRes.status === 0) {
+      for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) await sleepAsync(100);
+    }
   } else if (platform === 'win32') {
     const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
     await runPowerShellAsync(stopPs, { timeout: 7000, ignoreStdio: true });
@@ -963,7 +1084,7 @@ async function waitForHostExitAndLockReleaseAsync(
 
 function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void {
   if (platform === 'darwin' && proc.appPath) {
-    spawnSync(
+    const quitRes = spawnSync(
       'osascript',
       [
         '-e',
@@ -977,10 +1098,12 @@ function stopHostProcess(proc: HostProcessInfo, platform: NodeJS.Platform): void
       ],
       {
         stdio: 'ignore',
-        timeout: 3000,
+        timeout: 1500,
       }
     );
-    for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) sleepSync(100);
+    if (quitRes.status === 0) {
+      for (let i = 0; i < 25 && isPidAlive(proc.pid); i += 1) sleepSync(100);
+    }
   } else if (platform === 'win32') {
     const stopPs = `$gp = Get-Process -Id ${proc.pid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(4000)) { Stop-Process -Id ${proc.pid} -Force -ErrorAction SilentlyContinue } }`;
     runPowerShellSync(stopPs, { timeout: 7000, ignoreStdio: true });
@@ -1078,10 +1201,12 @@ export function relaunchAntigravitySafely(options: {
   }
 
   const running = probeAntigravityHostProcesses(platform);
-  const prevGuard = readGuardFile(options.paths.relaunchGuardFile);
+  const bootStamp = getSystemBootStamp(platform);
+  const prevGuard = readGuardForBoot(options.paths.relaunchGuardFile, bootStamp);
   const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
   writeGuardFile(options.paths.relaunchGuardFile, {
     ...prevGuard,
+    ...bootStamp,
     lastRelaunchAtMs: Date.now(),
     reason: 'manual-relaunch',
     handledPids: Array.from(new Set([...prevHandled.slice(-15), ...running.map((p) => p.pid)])),
@@ -1127,45 +1252,119 @@ export function relaunchAntigravitySafely(options: {
   };
 }
 
+/**
+ * Best-effort macOS desktop notification via `osascript` argv binding (never blocks the caller).
+ */
+export function sendMacDesktopNotification(title: string, body: string): void {
+  if (process.platform !== 'darwin' || !title || !body) return;
+  try {
+    const child = spawn(
+      'osascript',
+      [
+        '-e',
+        'on run argv',
+        '-e',
+        'display notification (item 1 of argv) with title (item 2 of argv)',
+        '-e',
+        'end run',
+        '--',
+        body,
+        title,
+      ],
+      { detached: true, stdio: 'ignore' }
+    );
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // Ignore notification spawn errors.
+  }
+}
+
 export interface ColdStartRelaunchController {
   maybeRelaunch: (params: {
     config: ThemeConfig;
     paths: ResolvedPaths;
     hasReachableCdp: boolean;
+    force?: boolean;
   }) => Promise<boolean>;
   markCdpAttached: (guardFile: string) => void;
 }
 
+export interface ColdStartRelaunchControllerOptions {
+  platform?: NodeJS.Platform;
+  bootStamp?: SystemBootStamp;
+  getSystemUptimeSec?: () => number;
+  probeProcesses?: () => Promise<HostProcessInfo[]>;
+  findActiveWals?: (conversationsDir: string, procElapsedSec: number) => ActiveWalFile[];
+  checkPidAlive?: (pid: number) => boolean;
+  notify?: (title: string, body: string) => void;
+}
+
 export function createColdStartRelaunchController(
-  log: (message: string) => void = () => {}
+  log: (message: string) => void = () => {},
+  options?: ColdStartRelaunchControllerOptions
 ): ColdStartRelaunchController {
+  const platform = options?.platform ?? process.platform;
+  const bootStamp = options?.bootStamp ?? getSystemBootStamp(platform);
+  const getSystemUptimeSec = options?.getSystemUptimeSec ?? (() => os.uptime());
+  const probeProcesses = options?.probeProcesses ?? (() => probeAntigravityHostProcessesAsync(platform));
+  const findActiveWals =
+    options?.findActiveWals ??
+    ((conversationsDir, procElapsedSec) =>
+      findActiveConversationWals(conversationsDir, { windowSec: 15, procElapsedSec }));
+  const checkPidAlive = options?.checkPidAlive ?? isPidAlive;
+  const notify = options?.notify;
+
   const ignoredPids = new Set<number>();
+  const notifiedPids = new Set<number>();
+  const startedNearSystemBoot = getSystemUptimeSec() < SYSTEM_BOOT_GRACE_UPTIME_SEC;
+  let completedFirstProbe = false;
   let relaunching = false;
   let lastProbeAtMs = 0;
   let idleProbeStreak = 0;
-  const probeBackoffMs = process.platform === 'win32' ? 15_000 : 9_000;
+  // Leave a 200ms margin below multiples of the 3s bridge scan tick so minor timer jitter never slips a full tick.
+  const probeBackoffMs = platform === 'win32' ? 14_800 : 5_800;
 
   const pruneDead = () => {
     for (const pid of ignoredPids) {
-      if (!isPidAlive(pid)) ignoredPids.delete(pid);
+      if (!checkPidAlive(pid)) ignoredPids.delete(pid);
     }
+    for (const pid of notifiedPids) {
+      if (!checkPidAlive(pid)) notifiedPids.delete(pid);
+    }
+  };
+
+  const notifyOnce = (pid: number, zh: boolean, kind: 'active' | 'failed') => {
+    if (!notify || notifiedPids.has(pid)) return;
+    notifiedPids.add(pid);
+    const body =
+      kind === 'failed'
+        ? zh
+          ? '自动重启 Antigravity 失败，请手动重新打开应用以启用助手。'
+          : 'Failed to relaunch Antigravity automatically. Please reopen it manually to enable the helper.'
+        : zh
+          ? '检测到 Antigravity 正在使用中，已跳过自动重启。空闲后请手动重开应用以启用助手。'
+          : 'Skipped auto-relaunch to protect an active session. Restart Antigravity when idle to enable the helper.';
+    notify(APP_META.displayName, body);
   };
 
   return {
     markCdpAttached(guardFile: string) {
       idleProbeStreak = 0;
-      const guard = readGuardFile(guardFile);
+      completedFirstProbe = true;
+      const guard = readGuardForBoot(guardFile, bootStamp);
       const lastRelaunchAtMs = Number(guard.lastRelaunchAtMs) || 0;
       const lastAttachedAtMs = Number(guard.lastAttachedAtMs) || 0;
       if (lastRelaunchAtMs > 0 && lastAttachedAtMs < lastRelaunchAtMs) {
         writeGuardFile(guardFile, {
           ...guard,
+          ...bootStamp,
           lastAttachedAtMs: Date.now(),
         });
       }
     },
 
-    async maybeRelaunch({ config, paths, hasReachableCdp }) {
+    async maybeRelaunch({ config, paths, hasReachableCdp, force = false }) {
       if (relaunching || !config.enabled || !config.cdp.autoRelaunch || hasReachableCdp) {
         return false;
       }
@@ -1174,20 +1373,27 @@ export function createColdStartRelaunchController(
       pruneDead();
       if (ignoredPids.size > 0) {
         // On macOS, any live exempted host PID blocks `osascript` relaunch unconditionally — skip spawning `ps`.
-        if (process.platform === 'darwin') {
+        if (platform === 'darwin') {
           return false;
         }
-        if (nowMs - lastProbeAtMs < 60_000) {
+        if (!force && nowMs - lastProbeAtMs < 60_000) {
           return false;
         }
-      } else if (idleProbeStreak >= 3 && nowMs - lastProbeAtMs < probeBackoffMs) {
+      } else if (!force && idleProbeStreak >= 3 && nowMs - lastProbeAtMs < probeBackoffMs) {
         return false;
       }
       lastProbeAtMs = nowMs;
 
+      const isBootInitialScan =
+        startedNearSystemBoot &&
+        !completedFirstProbe &&
+        getSystemUptimeSec() < SYSTEM_BOOT_GRACE_UPTIME_SEC;
+      const zh = config.i18n.enabled;
+
       relaunching = true;
       try {
-        const procs = await probeAntigravityHostProcessesAsync();
+        const procs = await probeProcesses();
+        completedFirstProbe = true;
         if (procs.length === 0) {
           idleProbeStreak += 1;
           return false;
@@ -1199,37 +1405,39 @@ export function createColdStartRelaunchController(
           (p) =>
             p.hasCdpFlag ||
             ignoredPids.has(p.pid) ||
-            p.elapsedSec > (p.hasUpdatedFlag ? 25 : 12)
+            p.elapsedSec > resolveColdStartMaxWindowSec(p, isBootInitialScan)
         );
 
         for (const proc of procs) {
           if (proc.hasCdpFlag || ignoredPids.has(proc.pid)) {
             continue;
           }
-          const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+          const maxWindowSec = resolveColdStartMaxWindowSec(proc, isBootInitialScan);
           if (!Number.isFinite(proc.elapsedSec) || proc.elapsedSec > maxWindowSec) {
             ignoredPids.add(proc.pid);
             log(
-              `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+              `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s, window ${maxWindowSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+            );
+            notifyOnce(proc.pid, zh, 'active');
+            continue;
+          }
+          if (platform === 'darwin' && hasProtectedHost) {
+            ignoredPids.add(proc.pid);
+            log(
+              `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) alongside an existing host process; skipping auto-relaunch.`
             );
             continue;
           }
-          if (process.platform === 'darwin' && hasProtectedHost) {
-            ignoredPids.add(proc.pid);
-            continue;
-          }
 
-          const activeWals = findActiveConversationWals(paths.conversationsDir, {
-            windowSec: 15,
-            procElapsedSec: proc.elapsedSec,
-          });
-          const guard = readGuardFile(paths.relaunchGuardFile);
+          const activeWals = findActiveWals(paths.conversationsDir, proc.elapsedSec);
+          const guard = readGuardForBoot(paths.relaunchGuardFile, bootStamp);
           const decision = evaluateColdStartDecision({
             proc,
             hasActivePort: hasReachableCdp,
             hasActiveWal: activeWals.length > 0,
             guard,
             isIgnored: false,
+            isBootInitialScan,
           });
 
           if (decision.action === 'skip') continue;
@@ -1237,7 +1445,26 @@ export function createColdStartRelaunchController(
             ignoredPids.add(proc.pid);
             if (decision.reason === 'uptime-exceeded') {
               log(
-                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s, window ${maxWindowSec}s) without --remote-debugging-port; skipping auto-relaunch to protect active session.`
+              );
+              notifyOnce(proc.pid, zh, 'active');
+            } else if (decision.reason === 'active-wal-write') {
+              const sample = activeWals
+                .slice(0, 3)
+                .map((w) => w.file)
+                .join(', ');
+              log(
+                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) without --remote-debugging-port while ${activeWals.length} conversation WAL file(s) were active (${sample}); skipping auto-relaunch.`
+              );
+              notifyOnce(proc.pid, zh, 'active');
+            } else if (decision.reason === 'pid-already-handled') {
+              log(
+                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) already handled during this boot session; skipping auto-relaunch.`
+              );
+            } else if (decision.reason === 'cooldown-active') {
+              const cooldownSec = Math.round((decision.cooldownMs ?? 0) / 1000);
+              log(
+                `Detected Antigravity (PID ${proc.pid}, uptime ${proc.elapsedSec}s) during ${cooldownSec}s relaunch cooldown; skipping auto-relaunch.`
               );
             }
             continue;
@@ -1247,18 +1474,19 @@ export function createColdStartRelaunchController(
           ignoredPids.add(proc.pid);
           const prevHandled = Array.isArray(guard.handledPids) ? guard.handledPids : [];
           writeGuardFile(paths.relaunchGuardFile, {
+            ...bootStamp,
             lastRelaunchAtMs: Date.now(),
             lastOldPid: proc.pid,
             reason: decision.reason,
             handledPids: Array.from(new Set([...prevHandled.slice(-15), proc.pid])),
           });
 
-          await stopHostProcessAsync(proc, process.platform);
-          await waitForHostExitAndLockReleaseAsync([proc.pid], process.platform);
+          await stopHostProcessAsync(proc, platform);
+          await waitForHostExitAndLockReleaseAsync([proc.pid], platform);
           const launched = launchHostWithDebugPort(
             { appPath: proc.appPath, exePath: proc.exePath },
             0,
-            process.platform,
+            platform,
             { goMemLimitGb: config.cdp.goMemLimitGb }
           );
           if (launched) {
@@ -1267,6 +1495,11 @@ export function createColdStartRelaunchController(
             log(
               `Cold-start relaunched Antigravity (old PID ${proc.pid}, age ${proc.elapsedSec}s) with --remote-debugging-port=0${limitHint}`
             );
+          } else {
+            log(
+              `Failed to relaunch Antigravity (old PID ${proc.pid}, age ${proc.elapsedSec}s) with --remote-debugging-port=0.`
+            );
+            notifyOnce(proc.pid, zh, 'failed');
           }
           return launched;
         }

@@ -5,16 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { isEligibleAntigravityTarget } from '../../src/node/core/bridge.ts';
+import { classifyHostDataWatchEvent } from '../../src/node/core/runner.ts';
 import {
   buildCleanHostEnv,
+  createColdStartRelaunchController,
   evaluateColdStartDecision,
   findActiveConversationWals,
   generateMacLauncherInfoPlist,
   generateMacLauncherScript,
   isPidAlive,
+  isSameBootSession,
+  normalizeGuardForBoot,
+  parseMacBootTimeSec,
   parsePosixEtimeSeconds,
   patchLinuxDesktopEntry,
 } from '../../src/node/system/relaunch.ts';
+import { DEFAULT_CONFIG } from '../../src/shared/core/config.ts';
 import {
   acquireDevLease,
   isDevLeaseActive,
@@ -218,6 +224,195 @@ test('evaluateColdStartDecision enforces window, active WAL, cooldown, and flag 
     }).action,
     'relaunch'
   );
+
+  assert.equal(
+    evaluateColdStartDecision({
+      proc: baseProc,
+      hasActivePort: false,
+      hasActiveWal: false,
+      guard: { handledPids: [1001] },
+      nowMs: 100_000,
+    }).reason,
+    'pid-already-handled'
+  );
+
+  assert.equal(
+    evaluateColdStartDecision({
+      proc: { ...baseProc, elapsedSec: 25 },
+      hasActivePort: false,
+      hasActiveWal: false,
+      guard: {},
+      nowMs: 100_000,
+      isBootInitialScan: true,
+    }).action,
+    'relaunch'
+  );
+
+  assert.equal(
+    evaluateColdStartDecision({
+      proc: { ...baseProc, elapsedSec: 31 },
+      hasActivePort: false,
+      hasActiveWal: false,
+      guard: {},
+      nowMs: 100_000,
+      isBootInitialScan: true,
+    }).reason,
+    'uptime-exceeded'
+  );
+});
+
+test('boot stamp parsing and guard normalization flush stale PIDs after reboot', () => {
+  assert.equal(
+    parseMacBootTimeSec('{ sec = 1797470203, usec = 68847 } Thu Dec 17 09:16:43 2026'),
+    1797470203
+  );
+  assert.equal(parseMacBootTimeSec('invalid'), null);
+
+  assert.equal(isSameBootSession({ bootTimeSec: 1_000_000 }, { bootTimeSec: 1_000_045 }), true);
+  assert.equal(isSameBootSession({ bootTimeSec: 1_000_000 }, { bootTimeSec: 1_000_200 }), false);
+  assert.equal(isSameBootSession({ bootId: 'abc' }, { bootId: 'abc' }), true);
+  assert.equal(isSameBootSession({ bootId: 'abc' }, { bootId: 'def' }), false);
+
+  const stale = {
+    bootTimeSec: 1_000_000,
+    handledPids: [1258, 2381],
+    lastRelaunchAtMs: 999_000,
+  };
+  assert.deepEqual(normalizeGuardForBoot(stale, { bootTimeSec: 1_005_000 }), {
+    bootTimeSec: 1_005_000,
+  });
+  assert.deepEqual(normalizeGuardForBoot({ handledPids: [1258] }, { bootTimeSec: 1_005_000 }), {
+    bootTimeSec: 1_005_000,
+  });
+  assert.deepEqual(normalizeGuardForBoot(stale, { bootTimeSec: 1_000_010 }), {
+    ...stale,
+    bootTimeSec: 1_000_010,
+  });
+});
+
+test('classifyHostDataWatchEvent only passes instance lock and DevTools port filenames', () => {
+  assert.equal(classifyHostDataWatchEvent('SingletonLock'), 'lock');
+  assert.equal(classifyHostDataWatchEvent('lockfile'), 'lock');
+  assert.equal(classifyHostDataWatchEvent('DevToolsActivePort'), 'port');
+  assert.equal(classifyHostDataWatchEvent('CustomPort', 'CustomPort'), 'port');
+  assert.equal(classifyHostDataWatchEvent(null), 'lock');
+  assert.equal(classifyHostDataWatchEvent('Preferences'), null);
+  assert.equal(classifyHostDataWatchEvent('DIPS-wal'), null);
+});
+
+test('cold-start controller logs skips, notifies once per PID, bypasses backoff on force, and resets guard on reboot', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agt-relaunch-ctrl-'));
+  try {
+    const paths = resolvePaths(DEFAULT_CONFIG, { baseDir: tmpDir, platform: 'darwin' });
+    fs.mkdirSync(paths.stateDir, { recursive: true });
+    fs.writeFileSync(
+      paths.relaunchGuardFile,
+      JSON.stringify({ bootTimeSec: 1000, handledPids: [2381], lastRelaunchAtMs: Date.now() })
+    );
+
+    const logs: string[] = [];
+    const notifications: Array<{ title: string; body: string }> = [];
+    let probeCalls = 0;
+    let procs: Array<{
+      pid: number;
+      elapsedSec: number;
+      appPath: string;
+      exePath: string;
+      hasCdpFlag: boolean;
+      hasUpdatedFlag: boolean;
+    }> = [];
+    let walActive = false;
+    let alive = new Set<number>([2381]);
+
+    const ctrl = createColdStartRelaunchController(
+      (msg) => logs.push(msg),
+      {
+        platform: 'darwin',
+        bootStamp: { bootTimeSec: 5000 },
+        getSystemUptimeSec: () => 20,
+        probeProcesses: async () => {
+          probeCalls += 1;
+          return procs;
+        },
+        findActiveWals: () => (walActive ? [{ file: 'conv.db-wal', ageMs: 500, bytes: 8192 }] : []),
+        checkPidAlive: (pid) => alive.has(pid),
+        notify: (title, body) => notifications.push({ title, body }),
+      }
+    );
+
+    // 3 empty polls build idleProbeStreak to 3; 4th regular poll is backed off, force poll penetrates.
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false });
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false });
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false });
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false });
+    assert.equal(probeCalls, 3);
+
+    // Reused PID 2381 from previous boot hits active WAL instead of stale pid-already-handled; logs and notifies once.
+    walActive = true;
+    procs = [
+      {
+        pid: 2381,
+        elapsedSec: 5,
+        appPath: '/Applications/Antigravity.app',
+        exePath: '/Applications/Antigravity.app/Contents/MacOS/Antigravity',
+        hasCdpFlag: false,
+        hasUpdatedFlag: false,
+      },
+    ];
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false, force: true });
+    assert.equal(probeCalls, 4);
+    assert.ok(logs.some((l) => l.includes('conversation WAL file(s) were active')));
+    assert.ok(!logs.some((l) => l.includes('already handled')));
+    assert.equal(notifications.length, 1);
+
+    // Stale guard on disk was replaced with the new bootTimeSec.
+    const flushedGuard = JSON.parse(fs.readFileSync(paths.relaunchGuardFile, 'utf8'));
+    assert.deepEqual(flushedGuard, { bootTimeSec: 5000 });
+
+    // While PID 2381 remains alive, macOS skips re-probing and never emits duplicate notifications.
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false, force: true });
+    assert.equal(probeCalls, 4);
+    assert.equal(notifications.length, 1);
+
+    // After first probe completed, a fresh 25s process exceeds the normal 12s window (no longer boot-initial 30s).
+    alive = new Set<number>([3478]);
+    walActive = false;
+    procs = [{ ...procs[0], pid: 3478, elapsedSec: 25 }];
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false, force: true });
+    assert.equal(probeCalls, 5);
+    assert.ok(logs.some((l) => l.includes('PID 3478, uptime 25s, window 12s')));
+    assert.equal(notifications.length, 2);
+
+    // Same-boot handled PID logs pid-already-handled and does not emit a notification.
+    fs.writeFileSync(
+      paths.relaunchGuardFile,
+      JSON.stringify({ bootTimeSec: 5000, handledPids: [4001] })
+    );
+    alive = new Set<number>([4001]);
+    procs = [{ ...procs[0], pid: 4001, elapsedSec: 2 }];
+    await ctrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false, force: true });
+    assert.ok(logs.some((l) => l.includes('PID 4001') && l.includes('already handled')));
+    assert.equal(notifications.length, 2);
+
+    // Boot-initial scan grants 30s window to a 25s process (checked via active WAL so no real relaunch spawns).
+    const bootLogs: string[] = [];
+    const bootCtrl = createColdStartRelaunchController(
+      (msg) => bootLogs.push(msg),
+      {
+        platform: 'darwin',
+        bootStamp: { bootTimeSec: 5000 },
+        getSystemUptimeSec: () => 30,
+        probeProcesses: async () => [{ ...procs[0], pid: 5001, elapsedSec: 25 }],
+        findActiveWals: () => [{ file: 'boot.db-wal', ageMs: 100, bytes: 8192 }],
+        checkPidAlive: () => true,
+      }
+    );
+    await bootCtrl.maybeRelaunch({ config: DEFAULT_CONFIG, paths, hasReachableCdp: false });
+    assert.ok(bootLogs.some((l) => l.includes('conversation WAL file(s) were active')));
+    assert.ok(!bootLogs.some((l) => l.includes('window 12s')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('findActiveConversationWals detects recent WAL writes and ignores brand-new cold starts', () => {
