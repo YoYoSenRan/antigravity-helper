@@ -1024,14 +1024,24 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
     holdNextEval: boolean;
     heldEvalReply: (() => void) | null;
     onHeldEvalCaptured: (() => void) | null;
+    evalReturnQueue: Array<Record<string, unknown>>;
+    holdShellEvalOnly: boolean;
   } = {
     activeSocket: null,
     nextScriptId: 1,
     holdNextEval: false,
     heldEvalReply: null,
     onHeldEvalCaptured: null,
+    evalReturnQueue: [],
+    holdShellEvalOnly: false,
   };
   const evaluatedExpressions: string[] = [];
+  const newDocSources: string[] = [];
+  const flushHeldEval = () => {
+    const fn = cdpState.heldEvalReply;
+    cdpState.heldEvalReply = null;
+    fn?.();
+  };
 
   const sendEvent = (method: string, params: Record<string, unknown> = {}) => {
     if (!cdpState.activeSocket || cdpState.activeSocket.destroyed) return;
@@ -1106,7 +1116,7 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
         const msg = JSON.parse(decoded.toString('utf8')) as {
           id: number;
           method: string;
-          params?: { expression?: string };
+          params?: { expression?: string; source?: string };
         };
 
         const reply = (result: Record<string, unknown> = {}) => {
@@ -1116,19 +1126,24 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
         };
 
         if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') {
+          newDocSources.push(String(msg.params?.source || ''));
           reply({ identifier: `doc-script-${cdpState.nextScriptId++}` });
         } else if (msg.method === 'Page.getFrameTree') {
           reply({ frameTree: { frame: { id: 'main-1' } } });
         } else if (msg.method === 'Runtime.evaluate') {
           const expr = String(msg.params?.expression || '');
           evaluatedExpressions.push(expr);
-          if (cdpState.holdNextEval) {
+          const nextReturn = cdpState.evalReturnQueue.shift() ?? { type: 'undefined' };
+          const shouldHold =
+            cdpState.holdNextEval && (!cdpState.holdShellEvalOnly || expr.includes('/*CORE*/'));
+          if (shouldHold) {
             cdpState.holdNextEval = false;
-            cdpState.heldEvalReply = () => reply({ result: { type: 'undefined' } });
+            cdpState.holdShellEvalOnly = false;
+            cdpState.heldEvalReply = () => reply({ result: nextReturn });
             cdpState.onHeldEvalCaptured?.();
             cdpState.onHeldEvalCaptured = null;
           } else {
-            reply({ result: { type: 'undefined' } });
+            reply({ result: nextReturn });
           }
         } else {
           reply({});
@@ -1243,8 +1258,7 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
     await evalCaptured;
     sendEvent('Page.frameNavigated', { frame: { id: 'main-1' } });
     await new Promise((r) => setTimeout(r, 20));
-    cdpState.heldEvalReply?.();
-    cdpState.heldEvalReply = null;
+    flushHeldEval();
     await inflightSync;
     evaluatedExpressions.length = 0;
 
@@ -1320,6 +1334,86 @@ test('createCdpBridge tracks newDocSlices across main-frame/subframe navigation 
     });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(rpcCalls, 1, 'main-frame default context binding call must succeed');
+
+    // 8. Reloading while on-demand settings slice is already loaded (e.g. toggling sidebar.enabled
+    // inside Settings) must include settings directly in the reload Runtime.evaluate payload while
+    // keeping Page.addScriptToEvaluateOnNewDocument free of on-demand slices.
+    evaluatedExpressions.length = 0;
+    newDocSources.length = 0;
+    currentConfig = normalizeConfig({
+      ...currentConfig,
+      sidebar: { ...currentConfig.sidebar, enabled: false },
+    });
+    await bridge.reloadAll();
+    const reloadShellExpr = evaluatedExpressions.find((e) => e.includes('/*CORE*/')) ?? '';
+    assert.equal(
+      reloadShellExpr.includes('/*SLICE:settings*/'),
+      true,
+      'reloadAll must preserve already-loaded settings slice in synchronous eval payload'
+    );
+    assert.equal(
+      newDocSources.some((src) => src.includes('/*SLICE:settings*/')),
+      false,
+      'Page.addScriptToEvaluateOnNewDocument must remain free of on-demand settings slice'
+    );
+
+    // After main-frame navigation, settings was not in newDocSlices and must be resent on demand.
+    sendEvent('Page.frameNavigated', { frame: { id: 'main-1' } });
+    await new Promise((r) => setTimeout(r, 20));
+    evaluatedExpressions.length = 0;
+
+    // 9. Mid-reload synchronous runtime.loadSlice (before reloadAll's Runtime.evaluate replies)
+    // must see a cleared loadedSlices set, resend settings payload, and remain cached after reloadAll finishes.
+    cdpState.holdNextEval = true;
+    cdpState.holdShellEvalOnly = true;
+    const reloadCaptured = new Promise<void>((resolve) => {
+      cdpState.onHeldEvalCaptured = resolve;
+    });
+    const inflightReload = bridge.reloadAll();
+    await reloadCaptured;
+
+    const midReloadLoad = await bridge.loadSliceTarget('t1', 'settings');
+    assert.deepEqual(midReloadLoad, { ok: true, loaded: true });
+    assert.equal(
+      evaluatedExpressions.some(
+        (e) => !e.includes('/*CORE*/') && e.includes('/*SLICE:settings*/')
+      ),
+      true,
+      'loadSliceTarget during in-flight shell reload must resend settings slice code'
+    );
+
+    flushHeldEval();
+    await inflightReload;
+    evaluatedExpressions.length = 0;
+
+    // Completing reloadAll must NOT clobber the settings slice loaded during the reload.
+    const postReloadLoad = await bridge.loadSliceTarget('t1', 'settings');
+    assert.deepEqual(postReloadLoad, { ok: true, loaded: true });
+    assert.equal(
+      evaluatedExpressions.some((e) => e.includes('/*SLICE:settings*/')),
+      false,
+      'settings slice loaded during reload must remain cached in loadedSlices'
+    );
+    evaluatedExpressions.length = 0;
+
+    // 10. Fast-path self-healing: if the page reports 'missing' for a slice cached in loadedSlices,
+    // loadSliceTarget must evict stale state and resend slice code immediately; if 'mount-failed',
+    // it must report failure instead of returning ok: true.
+    cdpState.evalReturnQueue.push(
+      { type: 'string', value: 'missing' },
+      { type: 'string', value: 'mounted' }
+    );
+    const healedLoad = await bridge.loadSliceTarget('t1', 'settings');
+    assert.deepEqual(healedLoad, { ok: true, loaded: true });
+    assert.equal(evaluatedExpressions.length, 2);
+    assert.equal(evaluatedExpressions[0].includes('/*SLICE:settings*/'), false);
+    assert.equal(evaluatedExpressions[1].includes('/*SLICE:settings*/'), true);
+    evaluatedExpressions.length = 0;
+
+    cdpState.evalReturnQueue.push({ type: 'string', value: 'mount-failed' });
+    const failedMount = await bridge.loadSliceTarget('t1', 'settings');
+    assert.equal(failedMount.ok, false);
+    assert.equal(failedMount.loaded, false);
   } finally {
     await bridge.stop();
     cdpState.activeSocket?.destroy();
@@ -1645,6 +1739,76 @@ test('mountSettingsLoader stays dormant until settings-sidebar appears, then req
     assert.equal(rpcCalls.length, 1);
     assert.deepEqual(rpcCalls[0], { method: 'runtime.loadSlice', params: { name: 'settings' } });
     assert.equal(sliceMounted, true);
+
+    disposeLoader();
+    disposeRpc();
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).MutationObserver = prevMo;
+    if (prevSend === undefined) {
+      delete (globalThis as Record<string, unknown>)[RPC_SEND_BINDING];
+    } else {
+      (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = prevSend;
+    }
+  }
+});
+
+test('mountSettingsLoader schedules automatic retry when runtime.loadSlice fails while modal remains open', async () => {
+  const prevDoc = globalThis.document;
+  const prevMo = globalThis.MutationObserver;
+  const prevSend = (globalThis as Record<string, unknown>)[RPC_SEND_BINDING];
+  let sliceRegistered = false;
+  let sliceMounted = false;
+  let attemptCount = 0;
+
+  class FakeMo {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+
+  try {
+    (globalThis as Record<string, unknown>).MutationObserver = FakeMo;
+    (globalThis as Record<string, unknown>).document = {
+      body: { nodeType: 1, isConnected: true },
+      querySelector: (sel: string) =>
+        sel === '[data-testid="settings-sidebar"]' ? { nodeType: 1 } : null,
+    };
+
+    const disposeRpc = mountRpc(null, null, true);
+    (globalThis as Record<string, unknown>)[RPC_SEND_BINDING] = (raw: string) => {
+      const env = JSON.parse(raw) as { id: number; method: string; params: unknown };
+      attemptCount += 1;
+      const recv = (globalThis as Record<string, unknown>)[RPC_RECV_CALLBACK] as (
+        res: { id: number; ok: boolean; data: unknown }
+      ) => void;
+      queueMicrotask(() => {
+        if (attemptCount === 1) {
+          // Simulate stale/unmounted first response without registering the slice.
+          recv({ id: env.id, ok: true, data: { ok: true, loaded: true } });
+        } else {
+          sliceRegistered = true;
+          recv({ id: env.id, ok: true, data: { ok: true, loaded: true } });
+        }
+      });
+    };
+
+    const disposeLoader = mountSettingsLoader({
+      retryBackoffMs: 30,
+      hasSettingsSlice: () => sliceRegistered,
+      isSettingsMounted: () => sliceMounted,
+      mountSettingsSlice: () => {
+        if (!sliceRegistered) return false;
+        sliceMounted = true;
+        return true;
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(attemptCount, 2, 'loader must automatically retry after an unmounted load response');
+    assert.equal(sliceMounted, true, 'settings must mount once retry succeeds');
 
     disposeLoader();
     disposeRpc();
