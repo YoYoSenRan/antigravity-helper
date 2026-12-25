@@ -778,7 +778,14 @@ test('mountTurnMetrics injects Style A inline metrics, pins/closes popover clean
       },
     });
 
-    await new Promise((r) => setTimeout(r, 30));
+    const waitUntil = async (pred: () => boolean, timeoutMs = 500): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    await waitUntil(() => Boolean(actionRow.querySelector(`.${TURN_METRICS_INLINE_CLASS}`)));
     assert.equal(fetchCount, 1);
 
     const hostEl = actionRow.querySelector(`.${TURN_METRICS_INLINE_CLASS}`);
@@ -837,7 +844,7 @@ test('mountTurnMetrics injects Style A inline metrics, pins/closes popover clean
 
     // Hover open -> unrelated pane scrolls & non-moving ancestor scrolls must NOT auto-close popover.
     triggerEl.dispatch('mouseenter');
-    await new Promise((r) => setTimeout(r, 55));
+    await waitUntil(() => popEl.getAttribute('data-open') === 'true');
     assert.equal(popEl.getAttribute('data-open'), 'true');
     assert.equal(popEl.getAttribute('data-pinned'), 'false');
 

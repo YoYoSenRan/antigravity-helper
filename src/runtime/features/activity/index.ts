@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import {
   ACTIVITY_MAX_PREVIEW_BATCH,
   countActivityBuckets,
@@ -275,7 +275,7 @@ export function mountActivity(
 ): () => void {
   if (!config.sidebar.activityView || typeof document === 'undefined') return () => {};
 
-  const locale: UiLocale = config.i18n.enabled ? 'zh' : 'en';
+  const locale: UiLocale = resolveUiLocale(config);
   const strings = getActivityStrings(locale);
   const isMac = detectIsMac();
   const shortcutLabel = isMac ? '⌥⌘U' : 'Ctrl+Alt+U';

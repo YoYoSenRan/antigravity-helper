@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import type { ConfigPatch } from '../../../shared/core/rpc.ts';
 import { SELECTORS } from '../../host/adapter.ts';
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
@@ -6,7 +6,7 @@ import { callDaemon, isDaemonRpcAvailable } from '../../host/rpc.ts';
 
 export const OVERVIEW_MENU_ITEM_ATTR = 'data-agt-overview-menu-item';
 const OVERVIEW_MENU_ITEM_SELECTOR = `[${OVERVIEW_MENU_ITEM_ATTR}]`;
-const CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块)$/i;
+const CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块|自定义分区)$/i;
 const CHECK_ICON_PATH =
   'M382-339.38L727.54-684.92q8.92-8.92 20.88-9.12t21.27,9.12T779-663.54t-9.31,21.38l-362.38,363Q396.46-268.31 382-268.31t-25.31-10.85l-167-167q-8.92-8.92-8.81-21.19t9.42-21.58t21.38-9.31t21.38,9.31L382-339.38Z';
 
@@ -202,7 +202,7 @@ export function mountOverviewMenu(
   config: ThemeConfig,
   opts: MountOverviewMenuOptions
 ): () => void {
-  const isZh = config.i18n.enabled;
+  const isZh = resolveUiLocale(config) === 'zh';
   const specs: readonly MenuItemSpec[] = [
     {
       key: 'progress',

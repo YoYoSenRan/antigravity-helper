@@ -1024,7 +1024,7 @@ test('mountOverviewProgress mounts cleanly, preserves 4-dot icon node across liv
       },
     };
 
-    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: false } }, {
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
       resolveProvider: () => ({ conversationId: 'conv-1', provider }),
     });
@@ -2461,7 +2461,7 @@ test('mountOverviewProgress lazily mounts left-side floating hover card with hov
     };
 
     const provider: AgentStateProvider = { getState: () => state };
-    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: false } }, {
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
       resolveProvider: () => ({ conversationId: 'conv-inline', provider }),
     });
@@ -2892,7 +2892,7 @@ test('mountOverviewProgress cycles multi-drop top links, locates folded rounds i
     };
 
     const provider: AgentStateProvider = { getState: () => state };
-    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { enabled: true } }, {
+    const handle = mountOverviewProgress({ ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } }, {
       findPanel: () => overviewPanel as unknown as HTMLElement,
       resolveProvider: () => ({ conversationId: 'conv-loc', provider }),
     });
@@ -3260,7 +3260,7 @@ test('extractTurnProgressSnapshot and hero DOM track main headline across focus,
       },
     };
     const handle = mountOverviewProgress(
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       {
         findPanel: () => overviewPanel as unknown as HTMLElement,
         resolveProvider: () => ({ conversationId: 'conv-hero-stage', provider }),
@@ -3560,7 +3560,7 @@ test('mountOverviewProgress renders redesigned status pill, status card, and exp
     };
 
     const handle = mountOverviewProgress(
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       {
         findPanel: () => overviewPanel as unknown as HTMLElement,
         resolveProvider: () => ({ conversationId: 'parent-conv-1', provider: mainProvider }),
@@ -3662,7 +3662,7 @@ test('mountOverviewProgress renders redesigned status pill, status card, and exp
     };
     const staleHold: { resolve?: () => void } = {};
     const retryHandle = mountOverviewProgress(
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       {
         findPanel: () => overviewPanel as unknown as HTMLElement,
         resolveProvider: () => ({ conversationId: activeConvId, provider: retryProvider }),
@@ -3979,7 +3979,7 @@ test('signal strip stays flat without timing bar/legend on normal turns and show
     };
 
     const handle = mountOverviewProgress(
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       {
         findPanel: () => overviewPanel as unknown as HTMLElement,
         resolveProvider: () => ({ conversationId: 'conv-split', provider }),

@@ -3,7 +3,7 @@ import type {
   PetAmbientLinkState,
   PetLiveSnapshot,
 } from '../../../shared/features/ambient.ts';
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import {
   classifyPromptReaction,
   derivePetState,
@@ -242,7 +242,7 @@ function buildStageDom(isZh: boolean): {
 export function mountPet(themeConfig: ThemeConfig, opts: MountPetOptions = {}): PetHandle {
   let disposed = false;
   let petConfig: PetConfig = normalizePetConfig(themeConfig.pet);
-  const locale: 'zh' | 'en' = themeConfig.i18n.enabled ? 'zh' : 'en';
+  const locale: 'zh' | 'en' = resolveUiLocale(themeConfig);
   const isZh = locale === 'zh';
 
   const isStale = (): boolean =>

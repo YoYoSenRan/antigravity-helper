@@ -1,9 +1,5 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
-import {
-  resolveUiLocale,
-  type I18nDict,
-  type TextTranslator,
-} from '../../../shared/features/i18n.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
+import type { I18nDict, TextTranslator } from '../../../shared/features/i18n.ts';
 import {
   buildSubagentProgressSnapshot,
   extractProgressNodeDetail,

@@ -1,5 +1,4 @@
-import type { PerfReliefOptions, ThemeConfig } from '../../../shared/core/config.ts';
-import { resolveUiLocale } from '../../../shared/features/i18n.ts';
+import { resolveUiLocale, type PerfReliefOptions, type ThemeConfig } from '../../../shared/core/config.ts';
 import { APP_META } from '../../../shared/core/meta.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
 import { MONITOR_NAV_BTN_ID } from '../../../shared/features/monitor.ts';

@@ -83,6 +83,11 @@ const PROTECTED_ARIA_EXACT: ReadonlySet<string> = new Set([
   'Send',
   'Send message',
   'Stop generating',
+  '取消',
+  '消息输入框',
+  '发送',
+  '发送消息',
+  '停止生成',
 ]);
 
 const BUILTIN_PROJECT_HEADER_LABELS: ReadonlySet<string> = new Set(['Standalone', 'Archived']);
@@ -101,7 +106,7 @@ const OVERVIEW_SECTION_LABELS: Readonly<Record<string, string>> = {
 };
 const OVERVIEW_ITEM_ROW_SELECTOR =
   '[data-testid="artifact-row"], [data-testid="changed-file-row"], [data-testid^="accumulated-item-"], [data-testid^="overview-panel-row-"]';
-const OVERVIEW_CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块)$/i;
+const OVERVIEW_CUSTOMIZE_HEADING_RE = /^(?:customize\s+sections|自定义显示模块|自定义分区)$/i;
 
 const SIDEBAR_NOW_ROW_SELECTOR =
   '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid="inbox-row"], time';

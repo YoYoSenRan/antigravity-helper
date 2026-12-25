@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCompactCurrency } from '../../../shared/features/currency.ts';
 import type { UiLocale } from '../../../shared/features/i18n.ts';
 import { parseProtobufTimestampMs } from '../../../shared/features/sidebar.ts';
@@ -714,7 +714,7 @@ export function mountTurnMetrics(
     return () => {};
   }
 
-  const locale: UiLocale = config.i18n.enabled ? 'zh' : 'en';
+  const locale: UiLocale = resolveUiLocale(config);
   const strings = getTurnMetricsStrings(locale);
   const fetchTurnsFn =
     opts.fetchTurns ?? ((cascadeId: string) => callDaemon('telemetry.getTurns', { cascadeId }, 5_000));

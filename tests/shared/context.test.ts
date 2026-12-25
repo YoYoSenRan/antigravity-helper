@@ -376,7 +376,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   assert.match(aria, /Cache 42\.00%, Speed 153 tok\/s/);
   assert.doesNotMatch(aria, /[\u4e00-\u9fff]/);
 
-  const enConfig = { ...DEFAULT_CONFIG, i18n: { enabled: false } };
+  const enConfig = { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } };
   const cardHtml = renderCardHtml(
     null,
     -1,
@@ -401,7 +401,7 @@ test('toolbar trigger and card render tok/s and cache hit rate with tooltips and
   assert.doesNotMatch(cardHtml, /agt-ctx-cache/);
   assert.doesNotMatch(cardHtml, /[\u4e00-\u9fff]/);
 
-  const zhConfig = { ...DEFAULT_CONFIG, i18n: { enabled: true } };
+  const zhConfig = { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } };
   const ctxZh = parseContextSnapshot(
     {
       estimatedTokensUsed: 180_000,
@@ -532,7 +532,7 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
     0,
     'Gemini 4 Neon',
     snapWithPerf,
-    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } },
     0,
     1_700_000_000_000,
     'idle',
@@ -564,7 +564,7 @@ test('parseContextSnapshot tracks compactionCount, up-to-2-decimal pctExact, and
     0,
     'Gemini 4 Neon',
     snapWithPerf,
-    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
     0,
     1_700_000_000_000,
     'idle',
@@ -675,7 +675,7 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     -1,
     'Gemini 4 Neon',
     ctx,
-    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
     0,
     1_700_000_000_000,
     'idle',
@@ -692,7 +692,7 @@ test('resolveSessionPerfWithTelemetry unifies toolbar cache and rate metrics wit
     -1,
     'Gemini 4 Neon',
     ctx,
-    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } },
     0,
     1_700_000_000_000,
     'idle',
@@ -824,7 +824,7 @@ test('detectCompactedSinceLastCall mirrors host checkpoint scan and skips stale 
     -1,
     'Gemini 4 Neon',
     pendingSnap,
-    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
     0,
     1_700_000_000_000,
     'idle',
@@ -842,7 +842,7 @@ test('detectCompactedSinceLastCall mirrors host checkpoint scan and skips stale 
     -1,
     'Gemini 4 Neon',
     pendingSnap,
-    { ...DEFAULT_CONFIG, i18n: { enabled: false } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: false } },
     0,
     1_700_000_000_000,
     'idle',

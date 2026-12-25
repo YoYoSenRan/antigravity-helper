@@ -1,14 +1,4 @@
-export type UiLocale = 'en' | 'zh';
-
-/**
- * Resolves the active UI locale strictly from `config.i18n.enabled` so all injected
- * components stay aligned with Antigravity's active display language (English unless i18n is on).
- */
-export function resolveUiLocale(
-  config: { i18n?: { enabled?: boolean } } | null | undefined
-): UiLocale {
-  return config?.i18n?.enabled ? 'zh' : 'en';
-}
+export type { UiLocale, UiLocalePreference } from '../core/config.ts';
 
 export type I18nDict = Record<string, string>;
 
@@ -1114,7 +1104,7 @@ export function createTextTranslator(
   const MAX_DYN_CACHE = 512;
 
   const translateDynamicCore = (trimmed: string): string | null => {
-    if (trimmed.length > MAX_DYNAMIC_TRANSLATE_LEN) return null;
+    if (trimmed.length > MAX_DYNAMIC_TRANSLATE_LEN || RE_HAS_CJK.test(trimmed)) return null;
     const hit = dynCache.get(trimmed);
     if (hit !== undefined) return hit;
     const res = translateDynamicUncached(trimmed);

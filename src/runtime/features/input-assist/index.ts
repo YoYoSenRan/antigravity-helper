@@ -1,6 +1,5 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig, type UiLocale } from '../../../shared/core/config.ts';
 import { RPC_MAX_REASSEMBLED_CHARS } from '../../../shared/core/rpc.ts';
-import { resolveUiLocale, type UiLocale } from '../../../shared/features/i18n.ts';
 import {
   computeTargetDimensions,
   formatFileLinkSnippet,
@@ -503,7 +502,7 @@ function isChatComposerTarget(el: HTMLElement): boolean {
       el.closest(SELECTORS.composerBox) ||
       el.closest(SELECTORS.composerSurface) ||
       el.closest(
-        '[aria-label="Message input"], [data-agt-i18n-orig-aria-label="Message input"]'
+        '[aria-label="Message input"], [aria-label="消息输入框"], [data-agt-i18n-orig-aria-label="Message input"]'
       )
   );
 }

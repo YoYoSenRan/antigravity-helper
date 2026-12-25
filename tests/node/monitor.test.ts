@@ -8,8 +8,7 @@ import { createMonitorDataReader } from '../../src/node/usage/monitor.ts';
 import { initUsageStoreSchema, USAGE_STORE_SCHEMA_VERSION } from '../../src/node/usage/schema.ts';
 import { resolvePaths } from '../../src/node/core/paths.ts';
 import { createDaemonRpcHandlers } from '../../src/node/core/runner.ts';
-import { DEFAULT_CONFIG, normalizeConfig } from '../../src/shared/core/config.ts';
-import { resolveUiLocale } from '../../src/shared/features/i18n.ts';
+import { DEFAULT_CONFIG, normalizeConfig, resolveUiLocale } from '../../src/shared/core/config.ts';
 import {
   aggregateMonitorOverview,
   annotateConversationCacheDrops,
@@ -458,10 +457,13 @@ test('config normalization, rate/span guards, formatting helpers, and settings c
   assert.ok(getSettingsStrings('zh').monitorEnabledLabel.length > 0);
   assert.ok(getSettingsStrings('en').monitorEnabledLabel.length > 0);
 
-  // UI locale strictly follows config.i18n.enabled (never falls back to OS language)
-  assert.equal(resolveUiLocale(DEFAULT_CONFIG), 'zh');
-  assert.equal(resolveUiLocale({ i18n: { enabled: false } }), 'en');
-  assert.equal(resolveUiLocale({ i18n: { enabled: true } }), 'zh');
+  // UI locale supports explicit override, host <html lang> detection, and i18n.enabled fallback
+  assert.equal(resolveUiLocale(DEFAULT_CONFIG, 'en'), 'zh');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'auto' } }, 'en'), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'auto' } }, 'zh-CN'), 'zh');
+  assert.equal(resolveUiLocale({ i18n: { enabled: true, locale: 'en' } }, 'zh-CN'), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'zh' } }, 'en'), 'zh');
+  assert.equal(resolveUiLocale({ i18n: { enabled: true } }, 'en'), 'zh');
   const zhMonitor = getMonitorStrings('zh');
   assert.equal(zhMonitor.navLabel, '请求日志');
   assert.equal(zhMonitor.pageTitle, '请求日志');

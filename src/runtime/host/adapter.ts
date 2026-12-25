@@ -36,17 +36,21 @@ export const SELECTORS = {
   composerEditors: [
     '[role="combobox"][contenteditable="true"]',
     '[aria-label="Message input"]',
+    '[aria-label="消息输入框"]',
     '[contenteditable="true"]',
     'textarea',
   ],
   sendButtons: [
     '[data-testid="send-button"]',
     'button[aria-label*="Send" i]',
+    'button[aria-label*="发送"]',
   ],
   cancelButtons: [
     '[data-testid="input-cancel-button"]',
     'button[aria-label^="Cancel"]',
     'button[aria-label*="Stop generating" i]',
+    'button[aria-label^="取消"]',
+    'button[aria-label*="停止生成"]',
   ],
   agentLoading: '[data-testid="agent-loading"]',
   overviewPanel: '[data-testid="overview-panel"]',
@@ -1224,6 +1228,8 @@ export interface FileContextTarget {
 const FILE_CONTEXT_PROTECTED_SELECTOR = [
   '.file-viewer-root',
   'nav[aria-label="File path breadcrumbs"]',
+  'nav[aria-label="面包屑导航"]',
+  'nav[aria-label="文件路径面包屑导航"]',
   '[data-testid="builtin-browser-pane"]',
   '[data-testid="conversation-row-sidebar"]',
   '[data-testid="conversation-list-sidebar"]',

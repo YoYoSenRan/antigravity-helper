@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCacheHitPct } from '../../../shared/features/context.ts';
 import { applyDigitRoll } from '../../../shared/ui/digit-roll.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
@@ -929,7 +929,7 @@ export function mountHomePanel(config: ThemeConfig, options?: MountHomePanelOpti
     disposed || (expectedGen !== undefined && globalThis.__AGT_GEN__ !== expectedGen);
 
   let disposed = false;
-  const locale: HomeLocale = config.i18n.enabled ? 'zh' : 'en';
+  const locale: HomeLocale = resolveUiLocale(config);
   const strings = getHomeStrings(locale);
   const prefs = loadPrefs();
 

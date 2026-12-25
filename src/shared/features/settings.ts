@@ -1,12 +1,20 @@
 import type { AmbientGroupId } from './ambient.ts';
-import type { DisplayCurrency, ThemeConfig, UpdateCheckMode } from '../core/config.ts';
-import { resolveUiLocale, type UiLocale } from './i18n.ts';
+import {
+  resolveUiLocale,
+  UI_LOCALE_PREFERENCES,
+  type DisplayCurrency,
+  type ThemeConfig,
+  type UiLocale,
+  type UiLocalePreference,
+  type UpdateCheckMode,
+} from '../core/config.ts';
 import type { PetCompanionMode, PetMotionMode } from './pet.ts';
 import type { WallpaperErrorCode, WallpaperFit, WallpaperScope } from './wallpaper.ts';
 
 export type SettingsLocale = UiLocale;
+export type SettingsLocalePreference = UiLocalePreference;
 
-export const SETTINGS_LOCALES: readonly SettingsLocale[] = ['zh', 'en'];
+export const SETTINGS_LOCALES: readonly SettingsLocalePreference[] = UI_LOCALE_PREFERENCES;
 
 export const SETTINGS_SECTIONS = [
   'general',
@@ -46,7 +54,9 @@ export interface SettingsStrings {
 
   languageLabel: string;
   languageDesc: string;
-  languages: Record<SettingsLocale, string>;
+  languages: Record<SettingsLocalePreference, string>;
+  i18nFillLabel: string;
+  i18nFillDesc: string;
   currencyLabel: string;
   currencyDesc: string;
   currencies: Record<DisplayCurrency, string>;
@@ -262,7 +272,8 @@ const EN_STRINGS: SettingsStrings = {
     general: {
       navLabel: 'General',
       title: 'General',
-      subtitle: 'Configure interface language, display currency, and exchange rate.',
+      subtitle:
+        'Configure helper language, missing translation fallback, display currency, and exchange rate.',
     },
     privacy: {
       navLabel: 'Privacy',
@@ -320,12 +331,16 @@ const EN_STRINGS: SettingsStrings = {
   savingHint: 'Saving…',
   savedHint: 'Saved',
 
-  languageLabel: 'Interface language',
-  languageDesc: 'Choose display language. Chinese terms can be customized in i18n.override.json.',
+  languageLabel: 'Helper language',
+  languageDesc: 'Choose display language for helper panels, toolbar, and tips. Defaults to the app language.',
   languages: {
+    auto: 'Follow app',
     zh: '简体中文',
     en: 'English',
   },
+  i18nFillLabel: 'Fill missing Chinese',
+  i18nFillDesc:
+    'Translate remaining untranslated English UI without overwriting native Chinese. Customize terms in i18n.override.json.',
   currencyLabel: 'Display currency',
   currencyDesc:
     'Choose the currency used for estimated costs across session stats, quota budget, and session call logs.',
@@ -627,7 +642,7 @@ const ZH_STRINGS: SettingsStrings = {
     general: {
       navLabel: '通用',
       title: '通用',
-      subtitle: '设置界面语言、费用币种与参考汇率。',
+      subtitle: '设置助手语言、英文补全、费用币种与参考汇率。',
     },
     privacy: {
       navLabel: '隐私打码',
@@ -684,12 +699,16 @@ const ZH_STRINGS: SettingsStrings = {
   savingHint: '正在保存…',
   savedHint: '已保存',
 
-  languageLabel: '界面语言',
-  languageDesc: '切换客户端显示语言，中文词条可在 i18n.override.json 中自定义。',
+  languageLabel: '助手语言',
+  languageDesc: '控制助手面板、工具条与提示的显示语言，默认跟随客户端。',
   languages: {
+    auto: '跟随客户端',
     zh: '简体中文',
     en: 'English',
   },
+  i18nFillLabel: '补全未翻译英文',
+  i18nFillDesc:
+    '自动翻译客户端尚未汉化的英文界面，不覆盖官方中文，可在 i18n.override.json 中自定义词条。',
   currencyLabel: '费用币种',
   currencyDesc: '设置会话统计、底栏配额与请求日志中估算费用的显示币种。',
   currencies: {
@@ -972,8 +991,11 @@ const ZH_STRINGS: SettingsStrings = {
   invalidPortError: '备用端口必须为 1 到 65535 之间的整数。',
 };
 
-export function resolveSettingsLocale(config: ThemeConfig): SettingsLocale {
-  return resolveUiLocale(config);
+export function resolveSettingsLocale(
+  config: ThemeConfig,
+  hostLang?: string | null
+): SettingsLocale {
+  return resolveUiLocale(config, hostLang);
 }
 
 export function getSettingsStrings(locale: SettingsLocale): SettingsStrings {

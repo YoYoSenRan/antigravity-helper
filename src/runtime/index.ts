@@ -11,6 +11,8 @@ import {
   GO_MEM_LIMIT_OPTIONS,
   normalizeConfig,
   normalizeGoMemLimitGb,
+  resolveUiLocale,
+  UI_LOCALE_PREFERENCES,
   UPDATE_CHECK_MODES,
   type ThemeConfig,
 } from '../shared/core/config.ts';
@@ -251,6 +253,8 @@ const bridgedConfig = {
   GO_MEM_LIMIT_OPTIONS,
   normalizeConfig,
   normalizeGoMemLimitGb,
+  resolveUiLocale,
+  UI_LOCALE_PREFERENCES,
   UPDATE_CHECK_MODES,
 };
 

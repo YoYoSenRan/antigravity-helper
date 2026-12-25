@@ -542,6 +542,15 @@ test('mountOverviewMenu injects progress and stats checkboxes into Customize Sec
     assert.equal(matchedGroups.length, 1);
     assert.equal(matchedGroups[0], group as unknown as HTMLElement);
 
+    // Fallback heading match must also recognize Antigravity's native Chinese "自定义分区" heading
+    trigger.removeAttribute('aria-controls');
+    heading.textContent = '自定义分区';
+    const fallbackGroups = findCustomizeMenuGroups(fakeDoc as unknown as Document);
+    assert.equal(fallbackGroups.length, 1);
+    assert.equal(fallbackGroups[0], group as unknown as HTMLElement);
+    trigger.setAttribute('aria-controls', 'customize-popup-1');
+    heading.textContent = '自定义显示模块';
+
     const state: Record<OverviewMenuSectionKey, boolean> = {
       progress: true,
       stats: false,
@@ -549,7 +558,7 @@ test('mountOverviewMenu injects progress and stats checkboxes into Customize Sec
     const patches: ConfigPatch[] = [];
 
     const dispose = mountOverviewMenu(
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       {
         getSectionEnabled: (key) => state[key],
         onToggleSection: (key, enabled) => {

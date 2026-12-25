@@ -5,7 +5,7 @@ import {
   type QuickActionGroup,
   type ResolvedQuickAction,
 } from '../../../shared/features/actions.ts';
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig, type UiLocale } from '../../../shared/core/config.ts';
 import {
   computeRelativePath,
   detectRendererPlatform,
@@ -17,7 +17,6 @@ import {
   type KnownEditorId,
   type ResolvedMenuEditor,
 } from '../../../shared/features/file-menu.ts';
-import { resolveUiLocale, type UiLocale } from '../../../shared/features/i18n.ts';
 import {
   escapeHtml as escHtml,
   findAgentStateManager,
@@ -49,6 +48,8 @@ const MENU_TOAST_ID = 'agt-menu-toast';
 const NATIVE_PROTECTED_SELECTOR = [
   '.file-viewer-root',
   'nav[aria-label="File path breadcrumbs"]',
+  'nav[aria-label="面包屑导航"]',
+  'nav[aria-label="文件路径面包屑导航"]',
   '[data-testid="builtin-browser-pane"]',
   '[contenteditable="true"]',
   'textarea',

@@ -936,7 +936,7 @@ test('applyReleaseUpdate streams tar.gz download progress, maps verify/timeout e
       0,
       '',
       null,
-      { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+      { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
       0,
       Date.now(),
       'idle',

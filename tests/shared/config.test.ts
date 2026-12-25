@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONFIG, normalizeConfig } from '../../src/shared/core/config.ts';
+import { DEFAULT_CONFIG, normalizeConfig, resolveUiLocale } from '../../src/shared/core/config.ts';
 
 test('normalizeConfig returns defaults for null or non-object inputs', () => {
   assert.equal(DEFAULT_CONFIG.i18n.enabled, true);
+  assert.equal(DEFAULT_CONFIG.i18n.locale, 'auto');
   assert.equal(DEFAULT_CONFIG.pet.enabled, true);
   assert.deepEqual(normalizeConfig(null), DEFAULT_CONFIG);
   assert.deepEqual(normalizeConfig('invalid'), DEFAULT_CONFIG);
@@ -24,7 +25,7 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
       replyCard: false,
       surfaceOpacity: 0.55,
     },
-    i18n: { enabled: false },
+    i18n: { enabled: false, locale: 'EN' },
     quota: { enabled: false, style: 'compact' },
     toolbar: {
       enabled: false,
@@ -60,6 +61,12 @@ test('normalizeConfig accepts valid overrides, ignores legacy keys, and falls ba
     surfaceOpacity: 0.55,
   });
   assert.equal(cfg.i18n.enabled, false);
+  assert.equal(cfg.i18n.locale, 'en');
+  assert.equal(normalizeConfig({ i18n: { locale: 'fr' } }).i18n.locale, 'auto');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'auto' } }, 'zh-CN'), 'zh');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'auto' } }, 'en'), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: true, locale: 'en' } }, 'zh-CN'), 'en');
+  assert.equal(resolveUiLocale({ i18n: { enabled: false, locale: 'zh' } }, 'en'), 'zh');
   assert.equal(cfg.toolbar.enabled, false);
   assert.equal(cfg.toolbar.context, false);
   assert.equal(cfg.toolbar.quota, false);

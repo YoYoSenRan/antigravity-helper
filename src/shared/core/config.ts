@@ -36,6 +36,32 @@ export type {
   MenuEditorPreference,
 };
 
+export type UiLocale = 'en' | 'zh';
+export type UiLocalePreference = 'auto' | UiLocale;
+
+export const UI_LOCALE_PREFERENCES: readonly UiLocalePreference[] = ['auto', 'zh', 'en'];
+
+/**
+ * Resolves the active helper UI locale.
+ * Explicit `'zh'` / `'en'` overrides everything; `'auto'` follows host `<html lang>` when Chinese
+ * or falls back to `config.i18n.enabled` so helper UI stays aligned with the visible app language.
+ */
+export function resolveUiLocale(
+  config: { i18n?: { enabled?: boolean; locale?: UiLocalePreference } } | null | undefined,
+  hostLang?: string | null
+): UiLocale {
+  const pref = config?.i18n?.locale;
+  if (pref === 'zh' || pref === 'en') return pref;
+  if (config?.i18n?.enabled) return 'zh';
+  const raw =
+    hostLang !== undefined
+      ? hostLang
+      : typeof document !== 'undefined'
+        ? document.documentElement?.lang
+        : undefined;
+  return typeof raw === 'string' && /^zh(?:[-_]|$)/i.test(raw.trim()) ? 'zh' : 'en';
+}
+
 export type UpdateCheckMode = 'auto' | 'manual';
 
 export const UPDATE_CHECK_MODES: readonly UpdateCheckMode[] = ['auto', 'manual'];
@@ -71,6 +97,7 @@ export interface ThemeConfig {
   pet: PetConfig;
   i18n: {
     enabled: boolean;
+    locale: UiLocalePreference;
   };
   currency: CurrencyConfig;
   toolbar: {
@@ -124,6 +151,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   pet: { ...DEFAULT_PET_CONFIG },
   i18n: {
     enabled: true,
+    locale: 'auto',
   },
   currency: { ...DEFAULT_CURRENCY_CONFIG },
   toolbar: {
@@ -218,6 +246,13 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
   const portFile =
     typeof rawCdp.portFile === 'string' ? rawCdp.portFile.trim() : DEFAULT_CONFIG.cdp.portFile;
 
+  const rawLocale =
+    typeof rawI18n.locale === 'string' ? rawI18n.locale.trim().toLowerCase() : '';
+  const i18nLocale: UiLocalePreference =
+    rawLocale === 'auto' || rawLocale === 'zh' || rawLocale === 'en'
+      ? rawLocale
+      : DEFAULT_CONFIG.i18n.locale;
+
   return {
     enabled: boolOr(obj.enabled, DEFAULT_CONFIG.enabled),
     wallpaper: normalizeWallpaperConfig(obj.wallpaper),
@@ -225,6 +260,7 @@ export function normalizeConfig(raw: unknown): ThemeConfig {
     pet: normalizePetConfig(obj.pet),
     i18n: {
       enabled: boolOr(rawI18n.enabled, DEFAULT_CONFIG.i18n.enabled),
+      locale: i18nLocale,
     },
     currency: normalizeCurrencyConfig(obj.currency),
     toolbar: {

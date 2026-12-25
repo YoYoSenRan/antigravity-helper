@@ -1,6 +1,6 @@
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
 import { notifyOverlayOpen, registerOverlay } from '../../host/overlay-bus.ts';
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCacheHitPct, formatTps } from '../../../shared/features/context.ts';
 import {
   DEFAULT_CURRENCY_CONFIG,
@@ -1268,7 +1268,7 @@ export function mountSessionStats(
   let overviewEnabled = config.sidebar.overviewStats;
   const enableHover = config.sidebar.hoverStats;
 
-  const isZh = config.i18n.enabled;
+  const isZh = resolveUiLocale(config) === 'zh';
   const labels = isZh ? ZH_LABELS : EN_LABELS;
 
   let disposed = false;

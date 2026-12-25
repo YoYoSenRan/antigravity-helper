@@ -5,7 +5,7 @@ import {
   flattenChangelogItems,
   getChangelogCategoryLabel,
 } from '../../../shared/core/changelog.ts';
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig, type UiLocale } from '../../../shared/core/config.ts';
 import {
   formatCacheHitPct,
   formatContextPct,
@@ -17,7 +17,6 @@ import {
   type SessionPerfSnapshot,
 } from '../../../shared/features/context.ts';
 import { formatBudgetCurrency, type CurrencyConfig } from '../../../shared/features/currency.ts';
-import { resolveUiLocale, type UiLocale } from '../../../shared/features/i18n.ts';
 import {
   buildQuotaBucketKey,
   classifyQuotaLevel,

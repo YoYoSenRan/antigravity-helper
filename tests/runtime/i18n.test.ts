@@ -1123,3 +1123,26 @@ test('mountI18n trips per-node circuit breaker when host repeatedly reverts a no
     (globalThis as Record<string, unknown>).cancelAnimationFrame = prevCancel;
   }
 });
+
+test('dynamic rules skip strings containing CJK so native Chinese mixed copy is never overwritten', () => {
+  const tr = createTextTranslator(BASE_ZH_CN_DICT, { 自定义键: '手动覆写' });
+
+  // Native Chinese strings with English suffixes or tokens must remain untouched by dynamic rules
+  assert.equal(tr.translate('模型 (default)'), null);
+  assert.equal(tr.translate('对话 (Archived)'), null);
+  assert.equal(tr.translate('输入: 1,200 tokens'), null);
+  assert.equal(tr.translate('全部模型 Weekly limit'), null);
+  assert.equal(tr.translate('批注 annotations on page 3'), null);
+  assert.equal(tr.translate('已失败. Click to retry.'), null);
+
+  // Explicit exact dictionary keys (including mixed-script English keys or user overrides) still work
+  assert.equal(
+    tr.translate('Search languages to add (e.g. English, Spanish, 中文, yue)...'),
+    '搜索要添加的语言（例如 English、Spanish、中文、yue）...'
+  );
+  assert.equal(tr.translate('自定义键'), '手动覆写');
+
+  // Untranslated English strings still fall back cleanly
+  assert.equal(tr.translate('5/5 steps'), '5/5 步');
+  assert.equal(tr.translate('4m ago'), '4 分钟前');
+});

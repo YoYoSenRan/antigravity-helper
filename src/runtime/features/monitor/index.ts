@@ -1,9 +1,8 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import { formatCacheHitPct } from '../../../shared/features/context.ts';
 import { formatExchangeRate } from '../../../shared/features/currency.ts';
 import { applyDigitRoll } from '../../../shared/ui/digit-roll.ts';
 import { METRIC_GAP } from '../../../shared/ui/text.ts';
-import { resolveUiLocale } from '../../../shared/features/i18n.ts';
 import {
   detectMonitorModelBrand,
   extractMonitorModelSubLabel,

@@ -73,6 +73,7 @@ import {
   SETTINGS_SECTIONS,
   validateCdpDraft,
   type SettingsLocale,
+  type SettingsLocalePreference,
   type SettingsSectionId,
   type SettingsStrings,
 } from '../../../shared/features/settings.ts';
@@ -886,7 +887,7 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
       const currencyMenuOpen = openSelectMenu === 'currency' && !controlsDisabled;
 
       const langOptionsHtml = SETTINGS_LOCALES.map((loc) => {
-        const selected = locale === loc;
+        const selected = cfg.i18n.locale === loc;
         return (
           `<button type="button" role="option" class="agt-s-select-opt" data-agt-lang-option="${loc}" ` +
           `aria-selected="${selected ? 'true' : 'false'}">` +
@@ -975,11 +976,18 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
         `aria-controls="agt-s-lang-menu" aria-labelledby="agt-s-lbl-language"${
           controlsDisabled ? ' disabled' : ''
         }>` +
-        `<span class="agt-s-select-value">${escHtml(s.languages[locale])}</span>` +
+        `<span class="agt-s-select-value">${escHtml(s.languages[cfg.i18n.locale])}</span>` +
         chevronSvg +
         `</button>` +
         `</div>` +
         `</div>` +
+        renderSwitchRowHtml({
+          key: 'i18n.enabled',
+          label: s.i18nFillLabel,
+          desc: s.i18nFillDesc,
+          checked: cfg.i18n.enabled,
+          disabled: controlsDisabled,
+        }) +
         `<div class="agt-s-row"${controlsDisabled ? ' data-disabled="true"' : ''}>` +
         `<div class="agt-s-row-info">` +
         `<span class="agt-s-row-label" id="agt-s-lbl-currency">${escHtml(s.currencyLabel)}</span>` +
@@ -2844,6 +2852,11 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
   const handleToggleKey = (key: string) => {
     const cfg = state.config;
     switch (key) {
+      case 'i18n.enabled':
+        cfg.i18n.enabled = !cfg.i18n.enabled;
+        renderNav();
+        void submitConfigPatch({ i18n: { enabled: cfg.i18n.enabled } });
+        return;
       case 'wallpaper.enabled':
         void submitWallpaperPatch({ enabled: !cfg.wallpaper.enabled });
         return;
@@ -3366,13 +3379,13 @@ export function mountSettings(initialConfig: ThemeConfig, opts: MountSettingsOpt
 
       const langOpt = target.closest<HTMLButtonElement>('[data-agt-lang-option]');
       if (langOpt && !langOpt.disabled) {
-        const nextLocale = langOpt.getAttribute('data-agt-lang-option') as SettingsLocale;
+        const nextLocale = langOpt.getAttribute('data-agt-lang-option') as SettingsLocalePreference;
         openSelectMenu = null;
-        if (nextLocale === 'zh' || nextLocale === 'en') {
-          const nextEnabled = nextLocale === 'zh';
-          if (nextEnabled !== state.config.i18n.enabled) {
-            state.config.i18n.enabled = nextEnabled;
-            void submitConfigPatch({ i18n: { enabled: nextEnabled } });
+        if (nextLocale === 'auto' || nextLocale === 'zh' || nextLocale === 'en') {
+          if (nextLocale !== state.config.i18n.locale) {
+            state.config.i18n.locale = nextLocale;
+            renderNav();
+            void submitConfigPatch({ i18n: { locale: nextLocale } });
           } else {
             renderPane();
           }

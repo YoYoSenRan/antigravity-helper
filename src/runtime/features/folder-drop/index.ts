@@ -1,4 +1,4 @@
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import type { ProjectDirInspectItem } from '../../../shared/features/file-menu.ts';
 import { getReactFiber, SELECTORS } from '../../host/adapter.ts';
 import { subscribeBodyChildList } from '../../host/dom-bus.ts';
@@ -440,7 +440,7 @@ export function mountFolderDrop(
   opts: MountFolderDropOptions = {}
 ): () => void {
   if (!config.sidebar.folderDrop || typeof document === 'undefined') return () => {};
-  const zh = Boolean(config.i18n.enabled);
+  const zh = resolveUiLocale(config) === 'zh';
   const myGen = opts.generation;
   const isStale = (): boolean =>
     myGen !== undefined &&

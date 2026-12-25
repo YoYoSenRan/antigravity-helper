@@ -25,11 +25,18 @@ import {
   validateCdpDraft,
 } from '../../src/shared/features/settings.ts';
 
-test('resolveSettingsLocale follows i18n.enabled with Chinese default', () => {
-  assert.equal(resolveSettingsLocale(DEFAULT_CONFIG), 'zh');
+test('resolveSettingsLocale decouples helper UI locale from host translation fallback', () => {
+  assert.equal(resolveSettingsLocale(DEFAULT_CONFIG, 'en'), 'zh');
 
   const enConfig = normalizeConfig({ i18n: { enabled: false } });
-  assert.equal(resolveSettingsLocale(enConfig), 'en');
+  assert.equal(resolveSettingsLocale(enConfig, 'en'), 'en');
+  assert.equal(resolveSettingsLocale(enConfig, 'zh-CN'), 'zh');
+
+  const forcedEn = normalizeConfig({ i18n: { enabled: true, locale: 'en' } });
+  assert.equal(resolveSettingsLocale(forcedEn, 'zh-CN'), 'en');
+
+  const forcedZh = normalizeConfig({ i18n: { enabled: false, locale: 'zh' } });
+  assert.equal(resolveSettingsLocale(forcedZh, 'en'), 'zh');
 });
 
 test('getSettingsStrings returns complete English and Chinese copy', () => {
@@ -48,9 +55,12 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(en.sections.perf.navLabel, 'Performance');
   assert.equal(en.sections.connection.navLabel, 'Connection');
   assert.equal(en.sections.updates.navLabel, 'Updates');
-  assert.equal(en.languageLabel, 'Interface language');
+  assert.equal(en.languageLabel, 'Helper language');
+  assert.equal(en.languages.auto, 'Follow app');
   assert.equal(en.languages.zh, '简体中文');
   assert.equal(en.languages.en, 'English');
+  assert.equal(en.i18nFillLabel, 'Fill missing Chinese');
+  assert.ok(en.i18nFillDesc.length > 0);
   assert.ok(en.secPanelsWorkspace.length > 0);
   assert.ok(en.secPanelsAnalytics.length > 0);
   for (const id of SETTINGS_SECTIONS) {
@@ -98,9 +108,12 @@ test('getSettingsStrings returns complete English and Chinese copy', () => {
   assert.equal(zh.sections.perf.navLabel, '性能优化');
   assert.equal(zh.sections.connection.navLabel, '调试连接');
   assert.equal(zh.sections.updates.navLabel, '版本更新');
-  assert.equal(zh.languageLabel, '界面语言');
+  assert.equal(zh.languageLabel, '助手语言');
+  assert.equal(zh.languages.auto, '跟随客户端');
   assert.equal(zh.languages.zh, '简体中文');
   assert.equal(zh.languages.en, 'English');
+  assert.equal(zh.i18nFillLabel, '补全未翻译英文');
+  assert.ok(zh.i18nFillDesc.length > 0);
   assert.equal(zh.secPanelsWorkspace, '侧边栏与概览');
   assert.equal(zh.secPanelsAnalytics, '首页与日志');
   for (const id of SETTINGS_SECTIONS) {
@@ -310,6 +323,9 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       let cur: MiniEl | null = this;
       while (cur) {
         if (sel === `#${SETTINGS_NAV_ID}` && cur.id === SETTINGS_NAV_ID) return cur;
+        if (sel === '[data-agt-toggle]' && cur.hasAttribute('data-agt-toggle')) {
+          return cur;
+        }
         if (sel === '[data-agt-lang-trigger]' && cur.getAttribute('data-agt-lang-trigger') === 'true') {
           return cur;
         }
@@ -478,8 +494,8 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
     assert.match(pane.innerHTML, /data-agt-currency-trigger="true"/);
     assert.match(pane.innerHTML, /美元 \(\$\)/);
     assert.doesNotMatch(pane.innerHTML, /id="agt-s-cny-rate"/);
-    assert.match(pane.innerHTML, /简体中文/);
-    assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="i18n\.enabled"/);
+    assert.match(pane.innerHTML, /跟随客户端/);
+    assert.match(pane.innerHTML, /data-agt-toggle="i18n\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="ambient\.enabled"/);
     assert.doesNotMatch(pane.innerHTML, /data-agt-toggle="pet\.enabled"/);
 
@@ -517,13 +533,15 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       fn({ target: fakeTrigger, preventDefault() {}, stopPropagation() {} });
     }
     assert.match(pane.innerHTML, /id="agt-s-lang-menu"/);
-    assert.match(pane.innerHTML, /data-agt-lang-option="zh"[^>]*aria-selected="true"/);
+    assert.match(pane.innerHTML, /data-agt-lang-option="auto"[^>]*aria-selected="true"/);
+    assert.match(pane.innerHTML, /data-agt-lang-option="zh"[^>]*aria-selected="false"/);
     assert.match(pane.innerHTML, /data-agt-lang-option="en"[^>]*aria-selected="false"/);
     assert.match(pane.innerHTML, />English</);
+    assert.match(pane.innerHTML, /data-agt-toggle="i18n\.enabled"/);
     // Relative to pane (left=200, top=100): left = 852 - 200 - 132 = 520, top = 350 - 100 + 6 = 256
     assert.match(pane.innerHTML, /style="left:520px;top:256px;min-width:132px;"/);
 
-    // Selecting English closes menu, updates nav heading & labels, and dispatches config.update { i18n: { enabled: false } }
+    // Selecting English closes menu, updates nav heading & labels, and dispatches config.update { i18n: { locale: 'en' } }
     const fakeEnOption = new MiniEl('BUTTON');
     fakeEnOption.setAttribute('data-agt-lang-option', 'en');
     for (const fn of pane.listeners.get('click') ?? []) {
@@ -539,9 +557,24 @@ test('mountSettings avoids MutationObserver self-trigger loops and preserves anc
       sentRpcPayloads.some(
         (p) =>
           p.method === 'config.update' &&
+          JSON.stringify(p.params) === JSON.stringify({ i18n: { locale: 'en' } })
+      ),
+      'selecting English should dispatch i18n.locale="en"'
+    );
+
+    // Toggling missing-Chinese translation dispatches i18n.enabled=false independently of helper UI locale
+    const fakeI18nToggle = new MiniEl('BUTTON');
+    fakeI18nToggle.setAttribute('data-agt-toggle', 'i18n.enabled');
+    for (const fn of pane.listeners.get('click') ?? []) {
+      fn({ target: fakeI18nToggle, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.ok(
+      sentRpcPayloads.some(
+        (p) =>
+          p.method === 'config.update' &&
           JSON.stringify(p.params) === JSON.stringify({ i18n: { enabled: false } })
       ),
-      'selecting English should dispatch i18n.enabled=false'
+      'toggling i18n.enabled should dispatch i18n.enabled=false independently'
     );
 
     // Switch to privacy -> renders privacy masking toggles only (no performance items)
@@ -772,7 +805,7 @@ test('toolbar render helpers show update dot and banner only while undismissed',
     -1,
     '',
     ctx,
-    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
     0,
     1_700_000_000_000,
     'idle',
@@ -795,7 +828,7 @@ test('toolbar render helpers show update dot and banner only while undismissed',
     -1,
     '',
     ctx,
-    { ...DEFAULT_CONFIG, i18n: { enabled: true } },
+    { ...DEFAULT_CONFIG, i18n: { ...DEFAULT_CONFIG.i18n, enabled: true } },
     0,
     1_700_000_000_000,
     'idle',

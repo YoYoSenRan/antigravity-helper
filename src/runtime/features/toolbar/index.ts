@@ -3,12 +3,11 @@ import {
   resolveQuickActions,
   type QuickActionEnv,
 } from '../../../shared/features/actions.ts';
-import type { ThemeConfig } from '../../../shared/core/config.ts';
+import { resolveUiLocale, type ThemeConfig } from '../../../shared/core/config.ts';
 import {
   resolveSessionPerfWithTelemetry,
   type ContextSnapshot,
 } from '../../../shared/features/context.ts';
-import { resolveUiLocale } from '../../../shared/features/i18n.ts';
 import { applyDigitRoll, isDigitRollDisabled } from '../../../shared/ui/digit-roll.ts';
 import {
   buildQuotaUsageQueryWindows,

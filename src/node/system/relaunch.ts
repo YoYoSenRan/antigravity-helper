@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { APP_META, type AppIdentity } from '../../shared/core/meta.ts';
-import { resolveGoMemLimitEnv, type ThemeConfig } from '../../shared/core/config.ts';
+import { resolveGoMemLimitEnv, resolveUiLocale, type ThemeConfig } from '../../shared/core/config.ts';
 import type { ResolvedPaths } from '../core/paths.ts';
 
 const POLLUTING_EXACT_ENV_KEYS = new Set([
@@ -1388,7 +1388,7 @@ export function createColdStartRelaunchController(
         startedNearSystemBoot &&
         !completedFirstProbe &&
         getSystemUptimeSec() < SYSTEM_BOOT_GRACE_UPTIME_SEC;
-      const zh = config.i18n.enabled;
+      const zh = resolveUiLocale(config) === 'zh';
 
       relaunching = true;
       try {
