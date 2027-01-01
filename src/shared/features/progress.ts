@@ -462,11 +462,14 @@ function readTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function basenameFromNormalizedPath(normalized: string): string {
+  if (!normalized) return '';
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
 function basenameOfPath(raw: string): string {
-  const cleaned = raw.replace(/^file:\/\//i, '').replace(/^"|"$/g, '').trim();
-  if (!cleaned) return '';
-  const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : cleaned;
+  return basenameFromNormalizedPath(normalizePathText(raw));
 }
 
 function normalizeStatusCode(status: unknown): 'active' | 'waiting' | 'done' | 'error' | 'dropped' | 'unknown' {
@@ -1039,7 +1042,7 @@ function extractStepPopoverData(
   }
 
   const normalizedCommand = command ? truncateText(command.replace(/\s*\r?\n\s*/g, ' '), 260) : '';
-  const compactCwd = rawCwd ? basenameOfPath(normalizePathText(rawCwd)) : '';
+  const compactCwd = rawCwd ? basenameOfPath(rawCwd) : '';
   const outputLines = extractTailOutputLines(rawOutput, 2);
 
   return {
@@ -1121,12 +1124,13 @@ function extractStepLabel(
 
   const filePath = pickStr(val, FILE_VAL_KEYS) || pickStr(args, FILE_ARG_KEYS);
   if (filePath) {
-    const base = basenameOfPath(filePath);
+    const normalizedPath = normalizePathText(filePath);
+    const base = basenameFromNormalizedPath(normalizedPath);
     if (base) {
       const rawPrefix = toolName || stepCase;
       const loc = rawPrefix ? localizeToolName(rawPrefix, translator) : { text: '', localized: false };
       const label = loc.text ? (loc.localized ? `${loc.text} ${base}` : `${loc.text}: ${base}`) : base;
-      const detail = loc.text ? `${loc.text}: ${filePath}` : filePath;
+      const detail = loc.text ? `${loc.text}: ${normalizedPath}` : normalizedPath;
       return { label, detail };
     }
   }

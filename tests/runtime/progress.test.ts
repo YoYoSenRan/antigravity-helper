@@ -459,6 +459,115 @@ test('extractTurnProgressSnapshot deduplicates repeated filenames and verbs in s
   );
 });
 
+test('extractTurnProgressSnapshot decodes percent-encoded UTF-8 file URIs in step labels and details without double-decoding', () => {
+  const translator = createTextTranslator(BASE_ZH_CN_DICT);
+  const state = {
+    trajectorySlice: {
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3, metadata: { createdAt: ts(650) } },
+        {
+          step: {
+            case: 'generic',
+            value: {
+              result: {
+                stepRenderInfo: {
+                  titlePrefix: 'Created',
+                  titleParts: [
+                    {
+                      part: {
+                        case: 'file',
+                        value: {
+                          uri: 'file:///Users/dev/docs/%E5%AE%9E%E7%8E%B0%E6%96%B9%E6%A1%88.md',
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-uri',
+            toolCall: { name: 'write_file' },
+            createdAt: ts(650),
+            completedAt: ts(652),
+          },
+        },
+        {
+          step: {
+            case: 'generic',
+            value: {
+              result: {
+                stepRenderInfo: {
+                  titlePrefix: 'Created',
+                  titleParts: [
+                    { part: { case: 'text', value: '任务清单.md' } },
+                    {
+                      part: {
+                        case: 'fileDiff',
+                        value: {
+                          uri: 'file:///Users/dev/docs/%E4%BB%BB%E5%8A%A1%E6%B8%85%E5%8D%95.md',
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-uri',
+            toolCall: { name: 'write_file' },
+            createdAt: ts(652),
+            completedAt: ts(653),
+          },
+        },
+        {
+          step: {
+            case: 'viewFile',
+            value: {
+              absolutePathUri: 'file:///Users/dev/docs/100%2520%E6%8A%A5%E5%91%8A.md',
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-uri',
+            toolCall: { name: 'read_file' },
+            createdAt: ts(653),
+            completedAt: ts(654),
+          },
+        },
+        {
+          step: {
+            case: 'viewFile',
+            value: {
+              filePath: '/Users/dev/docs/100%_raw.md',
+            },
+          },
+          status: 3,
+          metadata: {
+            executionId: 'e-uri',
+            toolCall: { name: 'read_file' },
+            createdAt: ts(654),
+            completedAt: ts(655),
+          },
+        },
+      ],
+    },
+  };
+
+  const snap = extractTurnProgressSnapshot(state, 660_000, { locale: 'zh', translator });
+  assert.ok(snap);
+  assert.deepEqual(
+    snap.steps.map((s) => s.label),
+    ['已创建 实现方案.md', '已创建 任务清单.md', '读取 100%20报告.md', '读取 100%_raw.md']
+  );
+  assert.equal(snap.steps[2]?.detail, '读取: /Users/dev/docs/100%20报告.md');
+  assert.equal(snap.steps[0]?.popover.filePath, 'docs/实现方案.md');
+});
+
 test('extractTurnProgressSnapshot localizes prefixes, tool names, and overrides via shared i18n translator', () => {
   const translator = createTextTranslator(BASE_ZH_CN_DICT);
   const state = {
